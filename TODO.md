@@ -26,8 +26,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-002 · Create Cargo.toml, .gitignore, and clippy.toml matching todo/dossier house style
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-002-claude
 - priority: P1 · difficulty: 1 · type: chore · area: cli
 - milestone: T-001
 - why: Establish the exact Edition 2024 zero-panic build standards from DEC-006 before writing modules.
@@ -39,11 +39,17 @@
   3. Create clippy.toml matching sibling crates todo and dossier.
 - accept: Cargo.toml parses cleanly with cargo metadata and enforces unwrap_used/expect_used/panic = deny.
 - verify: cargo metadata --no-deps --format-version 1
+- commit: 8d98c3c
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-002-claude): forced done outside files: Cargo.lock
+- note (2026-12-15, phase-T-002-claude): done — Crate manifest, clippy config, editor ignores and Cargo.lock are in place; static checks pass.
 
 ### T-003 · Implement typed PhaseError exit codes (0/1/2/3) and minimal lib/main entrypoints
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-003-claude
+- claimed: 2026-12-15T00:54+01:00
+- session: 45c17a62-b029-4679-a2cf-c13f11fd96c2
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-001
 - why: Guarantee consistent exit codes (0 ok, 1 gate refused/blocked, 2 invalid args/config, 3 lock busy) per DEC-006.
