@@ -83,10 +83,10 @@
 - why: Lock down the full user and agent CLI surface early so downstream command modules wire in cleanly.
 - summary: Define all subcommands and global flags in the command-line parser so every planned workflow command has a stable interface.
 - depends: T-004
-- files: src/cli.rs, src/main.rs, tests/cli_parse_tests.rs
+- files: src/cli.rs, src/cmd/, tests/cli_parse_tests.rs
 - steps:
   1. Create src/cli.rs using clap derive with global --json and --dir flags and subcommands: init, status, start (--only, --exclude), run (test|build|live-check), advance, back (--reason), defer (<id> --reason), dispatch (<id> --runner), model (<id>), set (<phase> --force --reason), off, repair, config (accept|diff), guard, hooks (install|uninstall|status --harness), skill (install|uninstall --harness), agents (install|check), log (--limit), help ([topic]) with clap's built-in help subcommand disabled, completions (<shell>), and version.
-  2. Wire Cli::parse() into src/main.rs returning structured stub errors for unimplemented commands.
+  2. Replace the placeholder src/cmd/mod.rs: pub fn run() parses Cli and dispatches each subcommand to pub fn run(args, ctx) in its own file src/cmd/<name>.rs (init, status, lifecycle for start/advance/back/set/off/log, run, defer, dispatch for dispatch/model, repair, config, guard, hooks, skill, agents, help, completions, version); every stub returns a structured not-implemented PhaseError, except version, which prints the crate version.
   3. Add CLI parsing tests in tests/cli_parse_tests.rs verifying every subcommand and invalid-argument exit code 2.
 - accept: All subcommands parse cleanly with --help and pass CLI parse tests with zero clippy warnings.
 - verify: cargo test --test cli_parse_tests
