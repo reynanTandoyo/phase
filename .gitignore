@@ -3,3 +3,10 @@
 
 # Local tool state (Serena MCP)
 .serena/
+
+# Editor temp and swap files
+*.swp
+*.swo
+*~
+.#*
+#*#
