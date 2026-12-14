@@ -2,7 +2,7 @@
 # DEC-005 · Fast PreToolUse phase guard hook enforcing per-phase command and edit blocks
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-15T00:05:20+01:00
 - author: reyna
 - via: reyna - gemini 4 neon high
@@ -11,8 +11,11 @@
 - standing: yes
 - tags: hooks,guard,claude,antigravity,determinism
 - topic: hooks
+- valid-until: 2026-12-15T00:13:03+01:00
+- superseded-by: DEC-009
 - history: 2026-12-15T00:05:20+01:00 reyna via reyna - gemini 4 neon high: created
 - history: 2026-12-15T00:05:20+01:00 reyna via reyna - gemini 4 neon high: approved
+- history: 2026-12-15T00:13:03+01:00 reyna via reyna - claude opus 5.5: superseded — by DEC-009
 
 ## Decision
 

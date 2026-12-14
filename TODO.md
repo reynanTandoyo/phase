@@ -35,7 +35,7 @@
 - files: Cargo.toml, .gitignore, clippy.toml
 - steps:
   1. Create Cargo.toml with package name phase, edition 2024, rust-version 1.89, MIT license, publish = false, bin + lib targets, dependencies (clap, clap_complete, serde, serde_json, toml, chrono, regex, windows-sys on windows, libc on unix), dev-dependencies (assert_cmd, predicates, tempfile), clippy lints denying unwrap_used/expect_used/panic, and release profile (lto, codegen-units=1, strip, panic=abort).
-  2. Create .gitignore ignoring /target, Cargo.lock only if needed (keep Cargo.lock tracked for binary crate), and editor temp files.
+  2. Extend the existing .gitignore (which already ignores .serena/ and /target) with editor temp files; keep Cargo.lock tracked for the binary crate.
   3. Create clippy.toml matching sibling crates todo and dossier.
 - accept: Cargo.toml parses cleanly with cargo metadata and enforces unwrap_used/expect_used/panic = deny.
 - verify: cargo metadata --no-deps --format-version 1
@@ -127,10 +127,10 @@
 - depends: T-007
 - files: src/config.rs, tests/config_tests.rs
 - steps:
-  1. Create src/config.rs with PhaseConfig serde struct (presets, target_branch defaulting to main, test_cmd, build_cmd, open_tasks_cmd, unmerged_cmd, live_check_cmd, blocked_in_code, blocked_in_test, block_edits_in_live_test defaulting to true, live_edit_allowlist).
+  1. Create src/config.rs with PhaseConfig serde struct (presets, target_branch defaulting to main, test_cmd, build_cmd, open_tasks_cmd, unmerged_cmd, live_check_cmd, blocked_in_code, blocked_in_test, block_edits_in_live_test defaulting to true, live_edit_allowlist, clean_ignore defaulting to TODO.md, TODO-archive.md and DOSSIER/ per DEC-010).
   2. Implement discover_config(start_dir) walking ancestors up to git root and returning Ok(None) cleanly when absent.
   3. Merge preset regexes with custom regexes into CompiledConfig, returning PhaseError::ConfigError (exit 2) with exact line/pattern details on invalid TOML or regex.
-  4. Add tests in tests/config_tests.rs covering valid configs, preset merging, missing file (None), unknown fields, and bad regex errors.
+  4. Add tests in tests/config_tests.rs covering valid configs, preset merging, clean_ignore default and override, missing file (None), unknown fields, and bad regex errors.
 - accept: Config discovery, preset merging, and validation pass all tests with exit code 2 on malformed configs.
 - verify: cargo test --test config_tests
 - note (2026-12-15, antigravity): added
@@ -165,14 +165,14 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: concurrency
 - milestone: T-010
-- why: Bind test/build stamps to exact HEAD commits and support parallel subagents in linked worktrees (DEC-002, DEC-003, settles ASM-002).
+- why: Bind test/build stamps to exact HEAD commits and support parallel subagents in linked worktrees (DEC-010, DEC-003, settles ASM-002).
 - summary: Inspect git repository roots, shared common directories, current commit hashes, dirty files, and unmerged worktree branches.
 - depends: T-003
 - files: src/git.rs, tests/git_tests.rs
 - steps:
-  1. Create src/git.rs invoking git with CREATE_NO_WINDOW on Windows for repo_root, git_common_dir (--path-format=absolute where supported, fallback canonicalized), head_sha, current_branch, is_clean (git status --porcelain), and unmerged_worktree_branches (parsing git worktree list --porcelain + merge-base --is-ancestor).
+  1. Create src/git.rs invoking git with CREATE_NO_WINDOW on Windows for repo_root, git_common_dir (--path-format=absolute where supported, fallback canonicalized), head_sha, current_branch, is_clean(ignore: &[pattern]) (git status --porcelain, skipping paths under the clean_ignore list per DEC-010), and unmerged_worktree_branches (parsing git worktree list --porcelain + merge-base --is-ancestor).
   2. Normalize Windows paths cleanly so main checkout and linked worktrees resolve the exact same <git-common-dir>/phase/ directory.
-  3. Add integration tests in tests/git_tests.rs using real temp git repos and linked worktrees verifying identical common-dir resolution, dirty detection, and unmerged worktree reporting.
+  3. Add integration tests in tests/git_tests.rs using real temp git repos and linked worktrees verifying identical common-dir resolution, dirty detection, that edits to ignored paths such as TODO.md and DOSSIER/ do not count as dirty, and unmerged worktree reporting.
 - accept: All git inspection helpers work across main checkouts and linked worktrees on Windows and pass integration tests.
 - verify: cargo test --test git_tests
 - note (2026-12-15, antigravity): added
@@ -224,12 +224,12 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: state-machine
 - milestone: T-014
-- why: Execute phase.toml commands (test_cmd, build_cmd, open_tasks_cmd, live_check_cmd) safely without leaving orphan processes.
+- why: Execute phase.toml commands (test_cmd, build_cmd, open_tasks_cmd, live_check_cmd) safely without leaving orphan processes (DEC-011).
 - summary: Run configured test, build, and gate commands reliably on Windows and Unix with clean output streaming and process cleanup.
 - depends: T-003
 - files: src/runner.rs, tests/runner_tests.rs
 - steps:
-  1. Create src/runner.rs executing shell commands (cmd /C or pwsh on Windows with CREATE_NO_WINDOW; sh -c on Unix), supporting optional streaming to terminal or capturing stdout/stderr, and attaching Windows Job Objects (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) so child trees die cleanly on exit.
+  1. Create src/runner.rs executing shell commands through cmd /C on Windows (with CREATE_NO_WINDOW) and sh -c on Unix per DEC-011, supporting optional streaming to terminal or capturing stdout/stderr, and attaching Windows Job Objects (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) so child trees die cleanly on exit.
   2. Return RunOutcome { exit_code, stdout, stderr, duration_ms } without panicking on non-UTF8 bytes (lossy decode).
   3. Add tests in tests/runner_tests.rs covering exit code 0, non-zero exit, stdout/stderr capture, and missing command handling.
 - accept: Shell runner executes commands cleanly across platforms and passes all unit tests.
@@ -241,16 +241,16 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: state-machine
 - milestone: T-014
-- why: Make it programmatically impossible to advance a phase when tasks are open, worktrees are unmerged, or HEAD changed after tests/builds (DEC-002).
+- why: Make it impossible to advance a phase when tasks are open, worktrees are unmerged, or HEAD changed after tests/builds (DEC-010).
 - summary: Validate every condition required before advancing from CODE to TEST, TEST to BUILD, BUILD to LIVE_TEST, and LIVE_TEST to DONE.
 - depends: T-008, T-013, T-015
 - files: src/gates.rs, tests/gates_tests.rs
 - steps:
   1. Create src/gates.rs with validate_advance(state, config, git) returning Ok(next_phase) or Err(GateRefused with exact unmet reasons).
-  2. CODE -> TEST: verify current branch == target_branch, working tree is clean, unmerged_cmd (or built-in git unmerged worktrees check) reports zero unmerged branches, and open_tasks_cmd (if configured) returns no unexcluded open tasks.
-  3. TEST -> BUILD: verify test_stamp exists, test_stamp.sha == current HEAD, and working tree is clean.
-  4. BUILD -> LIVE_TEST: verify build_stamp exists, build_stamp.sha == current HEAD, and working tree is clean; LIVE_TEST -> DONE: verify live_stamp exists (from live_check_cmd or explicit confirmation when unconfigured).
-  5. Add unit tests in tests/gates_tests.rs covering every passing gate, every refusal reason, and automatic invalidation after a new commit or dirty edit.
+  2. CODE -> TEST: verify current branch == target_branch, working tree is clean (honoring clean_ignore), unmerged_cmd (or built-in git unmerged worktrees check) reports zero unmerged branches, and open_tasks_cmd (if configured) returns no unexcluded open tasks.
+  3. TEST -> BUILD: verify test_stamp exists, test_stamp.sha == current HEAD, and working tree is clean (honoring clean_ignore).
+  4. BUILD -> LIVE_TEST: verify build_stamp exists, build_stamp.sha == current HEAD, and working tree is clean (honoring clean_ignore); LIVE_TEST -> DONE: verify live_stamp exists (from live_check_cmd or explicit confirmation when unconfigured).
+  5. Add unit tests in tests/gates_tests.rs covering every passing gate, every refusal reason, automatic invalidation after a new commit or dirty edit, and no invalidation from edits to TODO.md or DOSSIER/.
 - accept: Every gate transition passes only when all invariants hold and returns actionable GateRefused diagnostics otherwise.
 - verify: cargo test --test gates_tests
 - note (2026-12-15, antigravity): added
@@ -277,7 +277,7 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: state-machine
 - milestone: T-014
-- why: Automate steps 3-6 stamping so green runs bind directly to current HEAD and build errors immediately return to step 2 (DEC-002).
+- why: Automate steps 3-6 stamping so green runs bind directly to current HEAD and build errors immediately return to step 2 (DEC-010).
 - summary: Execute the repository's configured test, build, or live-check command, stamp the current commit on success, and automatically bounce build failures back to CODE.
 - depends: T-016, T-005
 - files: src/cmd/run.rs, src/cmd/mod.rs, tests/run_tests.rs
@@ -302,14 +302,14 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-019
-- why: Let one guard engine enforce rules across both AI harnesses cleanly (DEC-005).
+- why: Let one guard engine enforce rules across both AI harnesses cleanly (DEC-009).
 - summary: Parse PreToolUse tool-call JSON payloads from both Claude Code and Antigravity into a normalized internal action.
 - depends: T-003
 - files: src/guard/parse.rs, src/guard/mod.rs, tests/guard_parse_tests.rs
 - steps:
   1. Create src/guard/mod.rs and src/guard/parse.rs defining HookAction (ShellCommand{tool, command}, FileEdit{tool, path}, Other{tool}).
-  2. Parse Claude Code PreToolUse JSON (tool_name + tool_input.command / tool_input.file_path) and Antigravity PreToolUse JSON (tool_name + tool_input.CommandLine / tool_input.Path / tool_input.TargetFile) plus graceful fallback on empty or unknown JSON.
-  3. Add unit tests in tests/guard_parse_tests.rs covering Bash, PowerShell, run_command, Edit, Write, MultiEdit, edit_file, write_file, and unknown tools.
+  2. Parse Claude Code PreToolUse JSON (tool_name + tool_input.command / tool_input.file_path / tool_input.notebook_path) and Antigravity PreToolUse JSON (tool_name + tool_input.CommandLine / tool_input.Path / tool_input.TargetFile) plus graceful fallback on empty or unknown JSON.
+  3. Add unit tests in tests/guard_parse_tests.rs covering Bash, PowerShell, run_command, Edit, Write, MultiEdit, NotebookEdit, edit_file, write_file, and unknown tools.
 - accept: Parser normalizes both Claude Code and Antigravity PreToolUse payloads cleanly without panicking on malformed input.
 - verify: cargo test --test guard_parse_tests
 - note (2026-12-15, antigravity): added
@@ -319,7 +319,7 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-019
-- why: Deterministically block premature tests/builds and mid-live-test code edits before they run (DEC-005).
+- why: Block premature tests/builds and mid-live-test code edits before they run (DEC-009).
 - summary: Evaluate whether a requested shell command or file edit is allowed in the active workflow phase.
 - depends: T-020, T-008, T-013
 - files: src/guard/rules.rs, tests/guard_rules_tests.rs
@@ -337,15 +337,15 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-019
-- why: Provide the drop-in PreToolUse command invoked by Claude Code and Antigravity hooks (DEC-005).
+- why: Provide the drop-in PreToolUse command invoked by Claude Code and Antigravity hooks, blocking in the harness-native way and never trapping sessions on its own errors (DEC-009).
 - summary: Connect stdin parsing and rule evaluation to the phase guard CLI command with fast startup and clear refusal messages.
 - depends: T-021, T-005
 - files: src/cmd/guard.rs, src/cmd/mod.rs, tests/guard_cmd_tests.rs
 - steps:
-  1. Create src/cmd/guard.rs reading stdin, resolving config & unlocked state cleanly, running evaluate(), and emitting harness-compatible JSON/stderr refusal with exit code 1 (or Claude PreToolUse deny JSON + exit 2/0 per hook spec) when blocked, and exit 0 when allowed.
-  2. Fail open (exit 0) if no phase.toml exists or phase is Off/Done so non-phase repos are never disrupted.
-  3. Add integration tests in tests/guard_cmd_tests.rs piping JSON into the compiled phase binary across all 5 phases and asserting exit codes and refusal messages.
-- accept: phase guard handles stdin JSON cleanly, blocks forbidden actions per phase, fails open outside active cycles, and passes integration tests.
+  1. Create src/cmd/guard.rs reading stdin, resolving config and unlocked state, running evaluate(), and on Block emitting the harness-native refusal per DEC-009: for Claude Code exit 0 with hookSpecificOutput permissionDecision deny JSON and the reason (never exit 1, which Claude Code treats as non-blocking); for Antigravity its documented blocking response. Allow is exit 0 with no output.
+  2. Fail open (exit 0 plus a one-line stderr warning) when there is no phase.toml, the phase is Off or Done, or on any internal error: invalid phase.toml, unreadable or corrupt state, git errors, or malformed stdin. The guard must never return DEC-006 exit codes 1, 2 or 3.
+  3. Add integration tests in tests/guard_cmd_tests.rs piping JSON into the compiled phase binary across all phases, asserting deny JSON on blocks, exit 0 on allows, and exit 0 fail-open for a broken phase.toml, corrupt state file, and malformed stdin.
+- accept: phase guard blocks forbidden actions per phase with harness-native deny output, fails open on every internal error and outside active cycles, and passes integration tests.
 - verify: cargo test --test guard_cmd_tests
 - note (2026-12-15, antigravity): added
 
@@ -368,7 +368,7 @@
 - files: src/cmd/hooks.rs, src/cmd/mod.rs, tests/hooks_tests.rs
 - steps:
   1. Create src/cmd/hooks.rs supporting install, uninstall, and status with --harness claude|antigravity|all.
-  2. For Claude Code (.claude/settings.json): merge _managed_by='phase' entries into PreToolUse (Bash|PowerShell|Edit|Write|MultiEdit -> phase guard) and SessionStart (phase status) preserving all existing todo/dossier/user hooks.
+  2. For Claude Code (.claude/settings.json): merge _managed_by='phase' entries into PreToolUse (Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit -> phase guard) and SessionStart (phase status) preserving all existing todo/dossier/user hooks.
   3. For Antigravity (.agents/hooks.json): merge _managed_by='phase' PreToolUse and SessionStart entries cleanly using atomic writes.
   4. Add tests in tests/hooks_tests.rs verifying idempotent install, preservation of pre-existing todo/dossier hooks, and clean uninstall.
 - accept: phase hooks install/uninstall is idempotent, preserves existing todo and dossier hooks, and passes all tests.
@@ -434,7 +434,7 @@
 - verify: cargo test --test e2e_lifecycle
 - note (2026-12-15, antigravity): added
 
-### T-029 · Write README.md, AGENTS.md, and CLAUDE.md for phase repository
+### T-029 · Expand README.md and write AGENTS.md and CLAUDE.md for phase repository
 - status: open
 - owner: —
 - priority: P2 · difficulty: 1 · type: chore · area: cli
@@ -444,7 +444,7 @@
 - depends: T-024, T-025, T-026
 - files: README.md, AGENTS.md, CLAUDE.md
 - steps:
-  1. Write README.md covering purpose, comparison with todo and dossier, quick start (init, hooks install, skill install, start/run/advance), phase.toml schema + presets, and exit codes.
+  1. Expand the existing stub README.md covering purpose, comparison with todo and dossier, quick start (init, hooks install, skill install, start/run/advance), phase.toml schema + presets, and exit codes (including the phase guard exception from DEC-009).
   2. Write AGENTS.md with repo build/test commands, zero-panic clippy rules, and embedded todo + dossier + phase agent blocks.
   3. Write CLAUDE.md referencing @AGENTS.md and session-start commands.
 - accept: README.md, AGENTS.md, and CLAUDE.md accurately reflect all implemented commands and pass phase agents check.

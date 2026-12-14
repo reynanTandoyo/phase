@@ -1,0 +1,5 @@
+# Rust build output
+/target
+
+# Local tool state (Serena MCP)
+.serena/

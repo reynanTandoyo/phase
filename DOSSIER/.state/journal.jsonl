@@ -21,3 +21,14 @@
 {"time":"2026-12-15T00:05:25+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"SHA"}
 {"time":"2026-12-15T00:05:25+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"CLI"}
 {"time":"2026-12-15T00:05:25+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"TOML"}
+{"time":"2026-12-15T00:13:03+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"decide","id":"DEC-009","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:13:03+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"decide","id":"DEC-005","event":"superseded","detail":"by DEC-009"}
+{"time":"2026-12-15T00:13:03+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"decide","id":"DEC-010","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:13:03+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"decide","id":"DEC-002","event":"superseded","detail":"by DEC-010"}
+{"time":"2026-12-15T00:13:03+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"decide","id":"DEC-011","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"CODE"}
+{"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"TEST"}
+{"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"BUILD"}
+{"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"LIVE"}
+{"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"DONE"}
+{"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"HEAD"}
