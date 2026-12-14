@@ -1,12 +1,32 @@
 //! Library core of `phase`, the CODE -> TEST -> BUILD -> LIVE_TEST -> DONE
 //! delivery cycle enforcer.
 
+pub mod accepted;
+pub mod atomic;
+pub mod cli;
+pub mod cmd;
+pub mod config;
+pub mod dispatch;
 pub mod error;
+pub mod gates;
+pub mod git;
+pub mod guard;
+pub mod hookcheck;
+pub mod integrity;
+pub mod lock;
+pub mod next;
+pub mod output;
+pub mod owner;
+pub mod prereq;
+pub mod presets;
+pub mod runner;
+pub mod state;
+pub mod todo_cli;
 
 use crate::error::PhaseError;
 
 /// Runs the phase command. `Ok` means exit code 0; an `Err` carries the
 /// typed error whose exit code the binary reports.
 pub fn run() -> Result<(), PhaseError> {
-    Ok(())
+    cmd::run()
 }

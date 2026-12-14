@@ -46,10 +46,8 @@
 - note (2026-12-15, phase-T-002-claude): done — Crate manifest, clippy config, editor ignores and Cargo.lock are in place; static checks pass.
 
 ### T-003 · Implement typed PhaseError exit codes (0/1/2/3) and minimal lib/main entrypoints
-- status: claimed
+- status: done
 - owner: phase-T-003-claude
-- claimed: 2026-12-15T00:54+01:00
-- session: 45c17a62-b029-4679-a2cf-c13f11fd96c2
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-001
 - why: Guarantee consistent exit codes (0 ok, 1 gate refused/blocked, 2 invalid args/config, 3 lock busy) per DEC-006.
@@ -62,7 +60,10 @@
   3. Create src/main.rs calling run(), formatting errors cleanly, and exiting with the mapped code without unwrap/expect/panic.
 - accept: cargo check and cargo clippy --all-targets -- -D warnings pass with zero warnings and exit code mapping unit tests pass.
 - verify: cargo test error
+- commit: 9ff6c3b
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-003-claude): done — Added PhaseError with 11 typed variants, machine codes, hints, fix commands and the 0/1/2/3 exit mapping, plus a minimal lib run() and main that prints the error and exits with its code.
 
 ### T-004 · Implement unified human and --json output envelope
 - status: open
