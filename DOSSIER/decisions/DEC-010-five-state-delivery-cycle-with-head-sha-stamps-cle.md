@@ -2,7 +2,7 @@
 # DEC-010 · Five-state delivery cycle with HEAD SHA stamps; clean-tree check ignores tracker paths
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-15T00:13:03+01:00
 - author: reyna
 - via: reyna - claude opus 5.5
@@ -13,8 +13,11 @@
 - topic: state-machine
 - supersedes: DEC-002
 - code: src/gates.rs, src/git.rs, src/config.rs
+- valid-until: 2026-12-15T00:39:12+01:00
+- superseded-by: DEC-019
 - history: 2026-12-15T00:13:03+01:00 reyna via reyna - claude opus 5.5: created
 - history: 2026-12-15T00:13:03+01:00 reyna via reyna - claude opus 5.5: approved
+- history: 2026-12-15T00:39:12+01:00 reyna via reyna - claude opus 5.5: superseded — by DEC-019
 
 ## Decision
 

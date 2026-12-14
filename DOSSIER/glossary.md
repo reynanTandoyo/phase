@@ -51,3 +51,38 @@
 - meaning: The git commit currently checked out; test and build stamps bind to its SHA
 - history: 2026-12-15T00:14:17+01:00 reyna via reyna - claude opus 5.5: added
 
+## LLM
+
+- meaning: Large language model: the model behind an AI coding agent
+- history: 2026-12-15T00:39:19+01:00 reyna via reyna - claude opus 5.5: added
+
+## OS
+
+- meaning: Operating system: Windows, Linux or macOS
+- history: 2026-12-15T00:39:19+01:00 reyna via reyna - claude opus 5.5: added
+
+## AI
+
+- meaning: Artificial intelligence: here, AI coding agents such as Claude Code and Antigravity
+- history: 2026-12-15T00:39:19+01:00 reyna via reyna - claude opus 5.5: added
+
+## AGENTS
+
+- meaning: As in AGENTS.md: the repository file with rules for AI agents; phase, todo and dossier each manage a block in it
+- history: 2026-12-15T00:39:19+01:00 reyna via reyna - claude opus 5.5: added
+
+## ID
+
+- meaning: Identifier, such as a todo task ID (T-012) or a dossier entry ID (DEC-012)
+- history: 2026-12-15T00:39:19+01:00 reyna via reyna - claude opus 5.5: added
+
+## TODO
+
+- meaning: As in TODO.md: the task list managed by the todo tool
+- history: 2026-12-15T00:39:19+01:00 reyna via reyna - claude opus 5.5: added
+
+## TTY
+
+- meaning: An interactive terminal (console) on stdin; owner-only phase commands require one, agent shell tools have none
+- history: 2026-12-15T00:39:19+01:00 reyna via reyna - claude opus 5.5: added
+

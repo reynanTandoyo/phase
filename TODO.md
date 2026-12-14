@@ -34,7 +34,7 @@
 - summary: Initialize the Rust crate configuration with strict zero-panic clippy rules, minimal dependencies, and release optimization settings.
 - files: Cargo.toml, .gitignore, clippy.toml
 - steps:
-  1. Create Cargo.toml with package name phase, edition 2024, rust-version 1.89, MIT license, publish = false, bin + lib targets, dependencies (clap, clap_complete, serde, serde_json, toml, chrono, regex, windows-sys on windows, libc on unix), dev-dependencies (assert_cmd, predicates, tempfile), clippy lints denying unwrap_used/expect_used/panic, and release profile (lto, codegen-units=1, strip, panic=abort).
+  1. Create Cargo.toml with package name phase, edition 2024, rust-version 1.89, MIT license, publish = false, bin + lib targets, dependencies (clap, clap_complete, serde, serde_json, toml, chrono, regex, sha2, windows-sys on windows, libc on unix), dev-dependencies (assert_cmd, predicates, tempfile), clippy lints denying unwrap_used/expect_used/panic, and release profile (lto, codegen-units=1, strip, panic=abort).
   2. Extend the existing .gitignore (which already ignores .serena/ and /target) with editor temp files; keep Cargo.lock tracked for the binary crate.
   3. Create clippy.toml matching sibling crates todo and dossier.
 - accept: Cargo.toml parses cleanly with cargo metadata and enforces unwrap_used/expect_used/panic = deny.
@@ -51,8 +51,8 @@
 - depends: T-002
 - files: src/error.rs, src/lib.rs, src/main.rs
 - steps:
-  1. Create src/error.rs defining PhaseError variants (GateRefused, GuardBlocked, InvalidArgs, ConfigError, LockBusy, GitError, CommandFailed, Io) with machine-readable error codes, optional hints, and exit_code() -> i32 returning 1/2/3.
-  2. Create src/lib.rs exporting error module and top-level run() entrypoint returning Result<(), PhaseError>.
+  1. Create src/error.rs defining PhaseError variants (GateRefused, GuardBlocked, InvalidArgs, ConfigError, PrereqMissing, OwnerRequired, IntegrityError, LockBusy, GitError, CommandFailed, Io) with machine-readable error codes, optional hints and fix commands, and exit_code() -> i32: 2 for InvalidArgs, ConfigError and PrereqMissing, 3 for LockBusy, 1 for the rest.
+  2. Create src/lib.rs exporting the error module and a top-level run() entrypoint returning Result<(), PhaseError>.
   3. Create src/main.rs calling run(), formatting errors cleanly, and exiting with the mapped code without unwrap/expect/panic.
 - accept: cargo check and cargo clippy --all-targets -- -D warnings pass with zero warnings and exit code mapping unit tests pass.
 - verify: cargo test error
@@ -63,14 +63,14 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-001
-- why: Let both people and AI harnesses consume every phase command reliably (DEC-006).
+- why: Let AI agents, the main users of phase, and people consume every command reliably, with the next commands always named (DEC-006, DEC-015).
 - summary: Provide a single output formatter so every command prints clear human summaries by default and a consistent JSON envelope with --json.
 - depends: T-003
 - files: src/output.rs, tests/output_tests.rs
 - steps:
-  1. Create src/output.rs with JsonEnvelope<T> ({ok, command, data, error: Option<ErrorPayload>}) and helpers print_ok/print_err honoring json: bool.
+  1. Create src/output.rs with JsonEnvelope<T> ({ok, command, data, next: Vec<String>, error: Option<ErrorPayload{code, message, hint, fixes: Vec<String>}>}) and helpers print_ok/print_err honoring json: bool; human output prints next steps as a short list.
   2. Ensure UTF-8 stdout output works cleanly on Windows.
-  3. Add unit and integration tests in tests/output_tests.rs verifying both success and error JSON serialization shapes.
+  3. Add unit and integration tests in tests/output_tests.rs verifying success and error JSON shapes, including next and fixes.
 - accept: Human and JSON output modes serialize consistently with zero panics and passing tests.
 - verify: cargo test --test output_tests
 - note (2026-12-15, antigravity): added
@@ -85,7 +85,7 @@
 - depends: T-004
 - files: src/cli.rs, src/main.rs, tests/cli_parse_tests.rs
 - steps:
-  1. Create src/cli.rs using clap derive with global --json and --dir flags and subcommands: init, status, start (--exclude, --only), run (test|build|live-check), advance, back (--reason), set (<phase> --force --reason), off, exclude (<id> --remove), guard, hooks (install|uninstall|status --harness), skill (install|uninstall --harness), agents (install|check), log (--limit), completions (<shell>), and version.
+  1. Create src/cli.rs using clap derive with global --json and --dir flags and subcommands: init, status, start (--only, --exclude), run (test|build|live-check), advance, back (--reason), defer (<id> --reason), dispatch (<id> --runner), model (<id>), set (<phase> --force --reason), off, repair, config (accept|diff), guard, hooks (install|uninstall|status --harness), skill (install|uninstall --harness), agents (install|check), log (--limit), help ([topic]) with clap's built-in help subcommand disabled, completions (<shell>), and version.
   2. Wire Cli::parse() into src/main.rs returning structured stub errors for unimplemented commands.
   3. Add CLI parsing tests in tests/cli_parse_tests.rs verifying every subcommand and invalid-argument exit code 2.
 - accept: All subcommands parse cleanly with --help and pass CLI parse tests with zero clippy warnings.
@@ -105,32 +105,36 @@
 - owner: —
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-006
-- why: Avoid repeating boilerplate regexes in every repo's phase.toml (DEC-004).
+- why: Avoid repeating boilerplate regexes in every repo's phase.toml (DEC-004) while keeping static checks available during CODE (DEC-020).
 - summary: Provide built-in command patterns for common tech stacks so repositories get sensible test and build guard rules with minimal config.
 - depends: T-003
 - files: src/presets.rs, tests/presets_tests.rs
+- read: DOSSIER/decisions/DEC-020-presets-allow-static-checks-during-code-and-block.md
 - steps:
-  1. Create src/presets.rs defining StackPreset enum (Python, Rust, Flutter, Node) with default blocked_in_code regexes (pytest, uv run pytest, cargo test, cargo clippy, cargo build, flutter test, flutter analyze, flutter build, npm test, vitest, jest, npm run build, dev check, dev build) and blocked_in_test regexes (release/app builds only).
-  2. Include default edit-tool name lists for Claude Code (Edit, Write, MultiEdit, NotebookEdit) and Antigravity (edit_file, write_file) plus safe live-test edit allowlist patterns (TODO.md, DOSSIER/).
-  3. Add tests in tests/presets_tests.rs confirming every preset regex compiles and matches realistic commands without false positives on git/ls/cat.
-- accept: All built-in preset regexes compile cleanly and pass positive/negative match tests.
+  1. Create src/presets.rs defining StackPreset enum (Python, Rust, Flutter, Node) with default blocked_in_code regexes for test runners and builds only (pytest, uv run pytest, cargo test, cargo nextest, cargo build, flutter test, flutter build, npm test, vitest, jest, npm run build, dev check, dev build) and blocked_in_test regexes (release/app builds only).
+  2. Include default edit-tool name lists for Claude Code (Edit, Write, MultiEdit, NotebookEdit) and Antigravity (edit_file, write_file) plus safe live-test edit allowlist patterns (TODO.md, TODO-archive.md, DOSSIER/).
+  3. Add tests in tests/presets_tests.rs confirming every preset regex compiles, matches realistic test and build commands, and does not match static checks (cargo check, cargo clippy, cargo fmt, flutter analyze, dart analyze, tsc --noEmit, eslint, ruff, mypy) or git/ls/cat.
+- accept: All built-in preset regexes compile, block tests and builds, leave static checks and everyday commands alone, and pass the tests.
 - verify: cargo test --test presets_tests
 - note (2026-12-15, antigravity): added
 
 ### T-008 · Implement phase.toml schema, repo-root discovery, preset merging, and validation
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: config
+- priority: P1 · difficulty: 2 · type: feature · area: config
 - milestone: T-006
-- why: Give every repository a clean declarative config file (DEC-004) with clear exit-code-2 errors on bad regexes or fields.
+- why: Give every repository a clean declarative config file (DEC-004) with the worker mapping (DEC-016), a required live check (DEC-018) and clear exit-code-2 errors on bad values.
 - summary: Load, validate, and merge repository phase.toml settings with selected stack presets.
+- final: serde schema with nested [agents] tables, preset merging and line-exact validation errors is more than a mechanical edit
 - depends: T-007
 - files: src/config.rs, tests/config_tests.rs
+- read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/decisions/DEC-018-live-test-ends-with-a-recorded-live-run-a-failed-r.md, DOSSIER/decisions/DEC-019-five-state-cycle-with-head-stamps-that-stay-fresh.md
 - steps:
-  1. Create src/config.rs with PhaseConfig serde struct (presets, target_branch defaulting to main, test_cmd, build_cmd, open_tasks_cmd, unmerged_cmd, live_check_cmd, blocked_in_code, blocked_in_test, block_edits_in_live_test defaulting to true, live_edit_allowlist, clean_ignore defaulting to TODO.md, TODO-archive.md and DOSSIER/ per DEC-010).
-  2. Implement discover_config(start_dir) walking ancestors up to git root and returning Ok(None) cleanly when absent.
-  3. Merge preset regexes with custom regexes into CompiledConfig, returning PhaseError::ConfigError (exit 2) with exact line/pattern details on invalid TOML or regex.
-  4. Add tests in tests/config_tests.rs covering valid configs, preset merging, clean_ignore default and override, missing file (None), unknown fields, and bad regex errors.
+  1. Create src/config.rs with PhaseConfig serde struct: presets, target_branch (default main), test_cmd, build_cmd, live_check_cmd (required and non-empty), open_tasks_cmd (optional override of the built-in todo check), unmerged_cmd, blocked_in_code, blocked_in_test, block_edits_in_live_test (default true), live_edit_allowlist, clean_ignore (default TODO.md, TODO-archive.md and DOSSIER/ per DEC-019).
+  2. Add the [agents] table: enforce (default true) and levels "1" to "4", each a list of {runner, model, effort}; runner is claude or antigravity, effort is low, medium, high, xhigh or max; plus [runners.<name>] launch templates defaulting to the orca worker-start template of DEC-016.
+  3. Implement discover_config(start_dir) walking ancestors up to the git root and returning Ok(None) cleanly when absent.
+  4. Merge preset regexes with custom regexes into CompiledConfig, returning PhaseError::ConfigError (exit 2) with exact line/pattern details on invalid TOML, regex, missing live_check_cmd, unknown runner or effort, or a level outside 1 to 4.
+  5. Add tests in tests/config_tests.rs covering valid configs, preset merging, clean_ignore default and override, [agents] parsing and every invalid value, missing file (None), unknown fields, and bad regex errors.
 - accept: Config discovery, preset merging, and validation pass all tests with exit code 2 on malformed configs.
 - verify: cargo test --test config_tests
 - note (2026-12-15, antigravity): added
@@ -144,10 +148,11 @@
 - summary: Add the init command that inspects repository markers and generates a ready-to-edit phase.toml file.
 - depends: T-008, T-005
 - files: src/cmd/init.rs, src/cmd/mod.rs, tests/init_tests.rs
+- read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/decisions/DEC-018-live-test-ends-with-a-recorded-live-run-a-failed-r.md
 - steps:
   1. Create src/cmd/mod.rs and src/cmd/init.rs detecting presets from pyproject.toml (python), Cargo.toml (rust), flutter_app/pubspec.yaml or pubspec.yaml (flutter), and package.json (node).
-  2. Render a clear commented phase.toml with detected presets and sensible default test_cmd/build_cmd placeholders, refusing to overwrite an existing phase.toml unless --force is passed.
-  3. Wire init into CLI dispatch and add tests in tests/init_tests.rs covering multi-stack detection (e.g. Python+Rust+Flutter), --force, and existing-file refusal.
+  2. Render a commented phase.toml with detected presets, test_cmd/build_cmd placeholders, an empty live_check_cmd with a comment that phase start refuses until it is set, and the DEC-016 [agents] defaults (level 1 claude claude-haiku-5-5 xhigh; levels 2-4 claude sonnet-5-5/opus-5-5/fable-5-2 high or antigravity gemini-4-neon low/medium/xhigh); refuse to overwrite an existing phase.toml unless --force is passed.
+  3. Wire init into CLI dispatch and add tests in tests/init_tests.rs covering multi-stack detection (e.g. Python+Rust+Flutter), the [agents] defaults, --force, and existing-file refusal.
 - accept: phase init generates valid, parseable phase.toml files matching detected stacks and passes integration tests.
 - verify: cargo test --test init_tests
 - note (2026-12-15, antigravity): added
@@ -163,27 +168,31 @@
 ### T-011 · Implement git repo discovery, HEAD SHA, dirty status, and linked-worktree audit
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: concurrency
+- priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
-- why: Bind test/build stamps to exact HEAD commits and support parallel subagents in linked worktrees (DEC-010, DEC-003, settles ASM-002).
+- why: Decide stamp freshness from the files changed since the stamp (DEC-019) and support parallel workers in linked worktrees (DEC-003, settles ASM-002).
 - summary: Inspect git repository roots, shared common directories, current commit hashes, dirty files, and unmerged worktree branches.
+- final: Windows path normalization across linked worktrees (ASM-002) and git plumbing edge cases need care beyond the written steps
 - depends: T-003
 - files: src/git.rs, tests/git_tests.rs
+- read: DOSSIER/decisions/DEC-019-five-state-cycle-with-head-stamps-that-stay-fresh.md
 - steps:
-  1. Create src/git.rs invoking git with CREATE_NO_WINDOW on Windows for repo_root, git_common_dir (--path-format=absolute where supported, fallback canonicalized), head_sha, current_branch, is_clean(ignore: &[pattern]) (git status --porcelain, skipping paths under the clean_ignore list per DEC-010), and unmerged_worktree_branches (parsing git worktree list --porcelain + merge-base --is-ancestor).
-  2. Normalize Windows paths cleanly so main checkout and linked worktrees resolve the exact same <git-common-dir>/phase/ directory.
-  3. Add integration tests in tests/git_tests.rs using real temp git repos and linked worktrees verifying identical common-dir resolution, dirty detection, that edits to ignored paths such as TODO.md and DOSSIER/ do not count as dirty, and unmerged worktree reporting.
-- accept: All git inspection helpers work across main checkouts and linked worktrees on Windows and pass integration tests.
+  1. Create src/git.rs invoking git with CREATE_NO_WINDOW on Windows for repo_root, git_common_dir (--path-format=absolute where supported, fallback canonicalized), head_sha, current_branch, dirty_paths() (git status --porcelain), changed_paths(from_sha) (git diff --name-only <from_sha> HEAD) and unmerged_worktree_branches (git worktree list --porcelain + merge-base --is-ancestor).
+  2. Add is_fresh(stamp_sha, clean_ignore) -> bool: true when dirty_paths() and changed_paths(stamp_sha), both without paths under clean_ignore, are empty.
+  3. Normalize Windows paths so main checkout and linked worktrees resolve the exact same <git-common-dir>/phase/ directory.
+  4. Add integration tests in tests/git_tests.rs with real temp repos and linked worktrees: identical common-dir resolution, dirty detection, a committed TODO.md or DOSSIER/ change keeps a stamp fresh, a committed or uncommitted source change makes it stale, and unmerged worktree reporting.
+- accept: All git helpers, including is_fresh per DEC-019, work across main checkouts and linked worktrees on Windows and pass the integration tests.
 - verify: cargo test --test git_tests
 - note (2026-12-15, antigravity): added
 
 ### T-012 · Implement cross-platform OS file lock and atomic file writes
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: concurrency
+- priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
 - why: Prevent race conditions when multiple subagents or hooks access phase state concurrently (DEC-003).
 - summary: Add an OS-level exclusive lock with busy retries and temp-file atomic writes so parallel agents never corrupt phase state.
+- final: unsafe Win32 LockFileEx and Unix flock FFI plus atomic replace semantics on Windows need platform knowledge
 - depends: T-003
 - files: src/lock.rs, src/atomic.rs, tests/lock_atomic_tests.rs
 - steps:
@@ -197,16 +206,17 @@
 ### T-013 · Implement shared CycleState persistence and append-only audit journal in git common dir
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: concurrency
+- priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
-- why: Give all linked worktrees and hooks one atomic source of truth plus an audit trail (DEC-003, DEC-008).
+- why: Give all linked worktrees and hooks one atomic source of truth for the cycle, its scope, deferrals, dispatches and stamps, plus an audit trail (DEC-003, DEC-015, DEC-016, DEC-018).
 - summary: Store the active workflow phase, exclusions, commit stamps, and full transition history inside the shared git common directory.
+- final: the state store combines OS locking, atomic writes and linked-worktree visibility; mistakes corrupt shared state
 - depends: T-011, T-012
 - files: src/state.rs, tests/state_tests.rs
 - steps:
-  1. Create src/state.rs defining PhaseKind (Off, Code, Test, Build, LiveTest, Done), Stamp (sha, clean, at, command, report_path), CycleState (version, phase, cycle_id, started_at, excluded_ids, only_ids, test_stamp, build_stamp, live_stamp), and JournalEntry.
-  2. Implement StateStore::open(common_dir) providing read_unlocked() (fast path for guard), mutate_locked(|state| ...) using OS lock + atomic write, and append_journal() writing JSONL to <common_dir>/phase/journal.jsonl.
-  3. Add tests in tests/state_tests.rs verifying round-trip serialization, journal appending, and shared visibility between main repo and a linked git worktree.
+  1. Create src/state.rs defining PhaseKind (Off, Code, Test, Build, LiveTest, Done), Stamp (sha, at, command, exit_code, outcome Pass|Fail), Deferral, DispatchRecord, CycleState (version, phase, cycle_id, started_at, scope_only, scope_exclude, deferred, dispatches, test_stamp, build_stamp, live_stamp, live_start_max_task_id, outcome Clean|BugsFiled, journal_head) and JournalEntry (at, agent, action, details, prev_hash, state_hash, hash; hash fields filled by T-036).
+  2. Implement StateStore::open(common_dir) providing read_unlocked() (fast path for the guard), mutate_locked(|state| ...) using OS lock + atomic write, and append_journal() writing JSONL to <common_dir>/phase/journal.jsonl.
+  3. Add tests in tests/state_tests.rs verifying round-trip serialization, journal appending, and shared visibility between the main repo and a linked git worktree.
 - accept: State and journal persist atomically in git common dir and are identically visible from linked worktrees.
 - verify: cargo test --test state_tests
 - note (2026-12-15, antigravity): added
@@ -222,10 +232,11 @@
 ### T-015 · Implement cross-platform shell command runner with process-tree cleanup
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: state-machine
+- priority: P1 · difficulty: 3 · type: feature · area: state-machine
 - milestone: T-014
 - why: Execute phase.toml commands (test_cmd, build_cmd, open_tasks_cmd, live_check_cmd) safely without leaving orphan processes (DEC-011).
 - summary: Run configured test, build, and gate commands reliably on Windows and Unix with clean output streaming and process cleanup.
+- final: attaching child process trees to Windows Job Objects without races (suspended start, CREATE_NO_WINDOW) and streaming output is tricky unsafe FFI work
 - depends: T-003
 - files: src/runner.rs, tests/runner_tests.rs
 - steps:
@@ -239,52 +250,59 @@
 ### T-016 · Implement deterministic transition gate validators for all four phase boundaries
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: state-machine
+- priority: P1 · difficulty: 3 · type: feature · area: state-machine
 - milestone: T-014
-- why: Make it impossible to advance a phase when tasks are open, worktrees are unmerged, or HEAD changed after tests/builds (DEC-010).
+- why: Make it impossible to advance while tasks are open or undispatched, worktrees are unmerged, stamps are stale, the state was tampered with or the guard hook is missing (DEC-016, DEC-017, DEC-018, DEC-019).
 - summary: Validate every condition required before advancing from CODE to TEST, TEST to BUILD, BUILD to LIVE_TEST, and LIVE_TEST to DONE.
-- depends: T-008, T-013, T-015
+- final: the gate logic combines integrity, hook, freshness, dispatch and live-test rules across several modules; it is the core correctness of phase
+- depends: T-008, T-011, T-013, T-015, T-033, T-036, T-037
 - files: src/gates.rs, tests/gates_tests.rs
+- read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md, DOSSIER/decisions/DEC-018-live-test-ends-with-a-recorded-live-run-a-failed-r.md, DOSSIER/decisions/DEC-019-five-state-cycle-with-head-stamps-that-stay-fresh.md
 - steps:
-  1. Create src/gates.rs with validate_advance(state, config, git) returning Ok(next_phase) or Err(GateRefused with exact unmet reasons).
-  2. CODE -> TEST: verify current branch == target_branch, working tree is clean (honoring clean_ignore), unmerged_cmd (or built-in git unmerged worktrees check) reports zero unmerged branches, and open_tasks_cmd (if configured) returns no unexcluded open tasks.
-  3. TEST -> BUILD: verify test_stamp exists, test_stamp.sha == current HEAD, and working tree is clean (honoring clean_ignore).
-  4. BUILD -> LIVE_TEST: verify build_stamp exists, build_stamp.sha == current HEAD, and working tree is clean (honoring clean_ignore); LIVE_TEST -> DONE: verify live_stamp exists (from live_check_cmd or explicit confirmation when unconfigured).
-  5. Add unit tests in tests/gates_tests.rs covering every passing gate, every refusal reason, automatic invalidation after a new commit or dirty edit, and no invalidation from edits to TODO.md or DOSSIER/.
+  1. Create src/gates.rs with validate_advance(state, config, git, todo) returning Ok(next_phase) or Err(GateRefused listing every unmet condition with its fix command).
+  2. Every gate first requires integrity::verify to pass (fix: owner runs phase repair) and hookcheck::is_installed for Claude Code, and for Antigravity when [agents] lists it (fix: phase hooks install).
+  3. CODE -> TEST: current branch == target_branch; git::dirty_paths() empty outside clean_ignore; unmerged_cmd (or built-in worktree check) reports nothing unmerged; no in-scope task open, claimed or blocked except deferred ones (todo_cli::open_tasks, or open_tasks_cmd when set); every in-scope task finished this cycle has a DispatchRecord and its done_by equals the record's agent_name.
+  4. TEST -> BUILD: test_stamp exists, passed, and git::is_fresh(test_stamp.sha). BUILD -> LIVE_TEST: the same for build_stamp. LIVE_TEST -> DONE: live_stamp exists and is fresh; if its outcome is Fail, todo_cli::max_task_id() must exceed state.live_start_max_task_id.
+  5. Add tests in tests/gates_tests.rs covering every passing gate and every refusal reason: undispatched or wrongly finished task, deferred task ignored, stale stamp after a source commit, fresh stamp after a TODO.md commit, tampered state, missing hook, failed live run with and without a new task.
 - accept: Every gate transition passes only when all invariants hold and returns actionable GateRefused diagnostics otherwise.
 - verify: cargo test --test gates_tests
 - note (2026-12-15, antigravity): added
 
-### T-017 · Implement lifecycle CLI commands (start, advance, back, set, off, exclude, status, log)
+### T-017 · Implement lifecycle CLI commands (start, advance, back, set, off, status, log)
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: cli
+- priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-014
-- why: Expose the full deterministic state machine and owner escape hatches (DEC-008) in human and JSON modes.
+- why: Expose the state machine to the orchestrator, with the owner's escape hatches behind the terminal check (DEC-008, DEC-015, DEC-017).
 - summary: Wire all phase inspection, transition, exclusion, override, and audit-log commands into the CLI.
-- depends: T-016, T-005
+- final: lifecycle commands integrate gates, accepted config, owner check, todo adapter and journal across several modules
+- depends: T-016, T-005, T-034, T-035
 - files: src/cmd/lifecycle.rs, src/cmd/mod.rs, tests/lifecycle_tests.rs
+- read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
 - steps:
-  1. Create src/cmd/lifecycle.rs implementing start (--exclude, --only), advance (running gates), back (--reason, invalidating test/build stamps and returning to CODE), set (<phase> --force --reason), off, exclude (<id> --remove), status (showing phase, HEAD stamp freshness, next-gate blockers), and log (--limit reading journal.jsonl).
-  2. Ensure every mutating command acquires the OS lock and appends a structured JournalEntry.
-  3. Wire commands in src/cmd/mod.rs and add integration tests in tests/lifecycle_tests.rs testing both human and --json output.
-- accept: All lifecycle commands enforce gates, record journal entries, support owner overrides, and pass integration tests.
+  1. Create src/cmd/lifecycle.rs implementing start (--only/--exclude choose the scope, frozen for the cycle; runs accepted::accept_for_start first), advance (runs gates; entering LIVE_TEST records todo_cli::max_task_id(); entering DONE records outcome Clean or BugsFiled), back (--reason, returns to CODE and clears stamps), set <phase> --force --reason and off (both behind owner::require_owner), status, and log (--limit reading journal.jsonl).
+  2. status shows phase, stamp freshness, gate blockers with fix commands, in-scope tasks with level and dispatch record, deferred tasks with reasons, and accepted-config differences (accepted::classify against the working phase.toml).
+  3. Ensure every mutating command acquires the OS lock and appends a journal entry.
+  4. Wire commands in src/cmd/mod.rs and add tests in tests/lifecycle_tests.rs for human and --json output, scope freezing, and set/off refusing with OwnerRequired under piped stdin.
+- accept: All lifecycle commands enforce gates, freeze scope and config at start, keep set and off owner-only, record journal entries, and pass the tests.
 - verify: cargo test --test lifecycle_tests
 - note (2026-12-15, antigravity): added
 
 ### T-018 · Implement phase run (test, build, live-check) with HEAD stamping and automatic build bounce-back
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: state-machine
+- priority: P1 · difficulty: 2 · type: feature · area: state-machine
 - milestone: T-014
-- why: Automate steps 3-6 stamping so green runs bind directly to current HEAD and build errors immediately return to step 2 (DEC-010).
+- why: Stamp test, build and live runs on HEAD so freshness follows DEC-019, bounce build failures to CODE, and record live outcomes for DEC-018.
 - summary: Execute the repository's configured test, build, or live-check command, stamp the current commit on success, and automatically bounce build failures back to CODE.
+- final: stamping, freshness and the automatic BUILD to CODE bounce-back must stay consistent with the state and runner modules
 - depends: T-016, T-005
 - files: src/cmd/run.rs, src/cmd/mod.rs, tests/run_tests.rs
+- read: DOSSIER/decisions/DEC-018-live-test-ends-with-a-recorded-live-run-a-failed-r.md, DOSSIER/decisions/DEC-019-five-state-cycle-with-head-stamps-that-stay-fresh.md
 - steps:
-  1. Create src/cmd/run.rs implementing run test (only allowed in TEST phase; stamps test_stamp with HEAD SHA on exit 0; leaves TEST open on failure), run build (only allowed in BUILD phase with valid test_stamp on current HEAD; stamps build_stamp on exit 0; automatically transitions phase back to CODE and clears stamps on non-zero exit), and run live-check (only allowed in LIVE_TEST; stamps live_stamp on exit 0).
-  2. Refuse with exit code 1 and clear hint if run in the wrong phase or if HEAD drifted since tests passed.
-  3. Add integration tests in tests/run_tests.rs verifying stamping, wrong-phase refusal, HEAD-drift refusal, and automatic BUILD -> CODE bounce-back.
+  1. Create src/cmd/run.rs implementing run test (only in TEST; stamps test_stamp with HEAD SHA and outcome on exit 0; leaves TEST open on failure), run build (only in BUILD with a fresh passing test_stamp; stamps build_stamp on exit 0; on non-zero exit returns to CODE and clears stamps), and run live-check (only in LIVE_TEST with a fresh build_stamp; stamps live_stamp with outcome Pass or Fail on any exit code; on Fail the next step is to file each failure with todo add).
+  2. Refuse with exit code 1 and a fix command when run in the wrong phase or when the stamp it needs is stale.
+  3. Add integration tests in tests/run_tests.rs verifying stamping, wrong-phase refusal, staleness refusal, a TODO.md commit not causing staleness, live Fail recording, and automatic BUILD -> CODE bounce-back.
 - accept: phase run test/build/live-check enforce phase preconditions, stamp current HEAD, bounce build failures to CODE, and pass all tests.
 - verify: cargo test --test run_tests
 - note (2026-12-15, antigravity): added
@@ -293,23 +311,24 @@
 - status: open
 - owner: —
 - priority: P1 · type: milestone · area: hooks
-- goal: Sub-10ms PreToolUse hook enforcing phase rules across Claude Code and Antigravity without blocking unrelated repos
+- goal: Sub-10ms PreToolUse hook enforcing phase rules and protection rules across Claude Code and Antigravity without blocking unrelated repos
 - summary: Build the fast hook parser, phase-enforcement rule engine, and stdin/stdout guard command.
 - note (2026-12-15, antigravity): added
 
 ### T-020 · Implement Claude Code and Antigravity PreToolUse JSON payload parser
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: hooks
+- priority: P1 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-019
-- why: Let one guard engine enforce rules across both AI harnesses cleanly (DEC-009).
+- why: Let one guard engine enforce phase and protection rules across both AI harnesses, including subagent launches and edit contents (DEC-009, DEC-016, DEC-017).
 - summary: Parse PreToolUse tool-call JSON payloads from both Claude Code and Antigravity into a normalized internal action.
+- final: Antigravity payload field names are an open assumption (ASM-001), so the worker has to find and verify them
 - depends: T-003
 - files: src/guard/parse.rs, src/guard/mod.rs, tests/guard_parse_tests.rs
 - steps:
-  1. Create src/guard/mod.rs and src/guard/parse.rs defining HookAction (ShellCommand{tool, command}, FileEdit{tool, path}, Other{tool}).
-  2. Parse Claude Code PreToolUse JSON (tool_name + tool_input.command / tool_input.file_path / tool_input.notebook_path) and Antigravity PreToolUse JSON (tool_name + tool_input.CommandLine / tool_input.Path / tool_input.TargetFile) plus graceful fallback on empty or unknown JSON.
-  3. Add unit tests in tests/guard_parse_tests.rs covering Bash, PowerShell, run_command, Edit, Write, MultiEdit, NotebookEdit, edit_file, write_file, and unknown tools.
+  1. Create src/guard/mod.rs and src/guard/parse.rs defining HookAction: ShellCommand{tool, command}, FileEdit{tool, path, edit: Replace{old, new} | Write{content} | Unknown}, SpawnSubagent{tool, prompt, description, subagent_type, model, effort}, Other{tool}.
+  2. Parse Claude Code PreToolUse JSON (tool_name + tool_input.command / file_path / notebook_path / old_string / new_string / content; Agent and Task tools as SpawnSubagent with prompt, description, subagent_type, model, effort) and Antigravity PreToolUse JSON (tool_name + tool_input.CommandLine / Path / TargetFile and its edit content fields) with graceful fallback on empty or unknown JSON.
+  3. Add unit tests in tests/guard_parse_tests.rs covering Bash, PowerShell, run_command, Edit, Write, MultiEdit, NotebookEdit, edit_file, write_file, Agent, Task and unknown tools.
 - accept: Parser normalizes both Claude Code and Antigravity PreToolUse payloads cleanly without panicking on malformed input.
 - verify: cargo test --test guard_parse_tests
 - note (2026-12-15, antigravity): added
@@ -324,9 +343,9 @@
 - depends: T-020, T-008, T-013
 - files: src/guard/rules.rs, tests/guard_rules_tests.rs
 - steps:
-  1. Create src/guard/rules.rs evaluating Decision (Allow | Block{reason, hint}) from (HookAction, PhaseKind, CompiledConfig, CycleState, head_sha, is_clean).
-  2. Implement rules: Off/Done or missing config -> Allow; Code -> block ShellCommand matching blocked_in_code; Test -> allow tests & edits, block ShellCommand matching blocked_in_test; Build -> block builds if test_stamp missing or sha != head_sha or dirty; LiveTest -> block FileEdit when block_edits_in_live_test is true unless path matches live_edit_allowlist (TODO.md, DOSSIER/, temp logs).
-  3. Always allow 'phase ...' commands themselves so agents can inspect status or advance phases.
+  1. Create src/guard/rules.rs evaluating Decision (Allow | Block{reason, hint}) from (HookAction, PhaseKind, CompiledConfig, CycleState, freshness of the test stamp).
+  2. Implement rules: Off/Done -> Allow; Code -> block ShellCommand matching blocked_in_code; Test -> allow tests and edits, block ShellCommand matching blocked_in_test; Build -> block builds when the test stamp is missing, failed or stale per DEC-019; LiveTest -> block FileEdit when block_edits_in_live_test is true unless the path matches live_edit_allowlist (TODO.md, TODO-archive.md, DOSSIER/, temp logs).
+  3. Allow phase commands themselves; the owner-only subcommands are denied earlier by src/guard/protect.rs (T-038).
   4. Add exhaustive matrix tests in tests/guard_rules_tests.rs covering every phase x action combination.
 - accept: Guard rules match every phase invariant and pass exhaustive matrix tests.
 - verify: cargo test --test guard_rules_tests
@@ -335,42 +354,44 @@
 ### T-022 · Wire phase guard command reading stdin JSON and emitting harness refusal responses
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: hooks
+- priority: P1 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-019
 - why: Provide the drop-in PreToolUse command invoked by Claude Code and Antigravity hooks, blocking in the harness-native way and never trapping sessions on its own errors (DEC-009).
 - summary: Connect stdin parsing and rule evaluation to the phase guard CLI command with fast startup and clear refusal messages.
-- depends: T-021, T-005
+- final: harness-native deny output, fail-open on every internal error and the sub-10ms budget need care and thorough integration tests
+- depends: T-021, T-005, T-035, T-038
 - files: src/cmd/guard.rs, src/cmd/mod.rs, tests/guard_cmd_tests.rs
 - steps:
-  1. Create src/cmd/guard.rs reading stdin, resolving config and unlocked state, running evaluate(), and on Block emitting the harness-native refusal per DEC-009: for Claude Code exit 0 with hookSpecificOutput permissionDecision deny JSON and the reason (never exit 1, which Claude Code treats as non-blocking); for Antigravity its documented blocking response. Allow is exit 0 with no output.
-  2. Fail open (exit 0 plus a one-line stderr warning) when there is no phase.toml, the phase is Off or Done, or on any internal error: invalid phase.toml, unreadable or corrupt state, git errors, or malformed stdin. The guard must never return DEC-006 exit codes 1, 2 or 3.
-  3. Add integration tests in tests/guard_cmd_tests.rs piping JSON into the compiled phase binary across all phases, asserting deny JSON on blocks, exit 0 on allows, and exit 0 fail-open for a broken phase.toml, corrupt state file, and malformed stdin.
+  1. Create src/cmd/guard.rs reading stdin, loading the accepted config (accepted::load_accepted, never the working phase.toml) and unlocked state, running protect::evaluate_protect then rules::evaluate, and on Block emitting the harness-native refusal per DEC-009: for Claude Code exit 0 with hookSpecificOutput permissionDecision deny JSON and the reason (never exit 1, which Claude Code treats as non-blocking); for Antigravity its documented blocking response. Allow is exit 0 with no output.
+  2. Fail open (exit 0 plus a one-line stderr warning) when there is no accepted config, or on any internal error: invalid config, unreadable or corrupt state, git errors, or malformed stdin. Protection rules still run in OFF and DONE; per-phase rules do not. The guard must never return DEC-006 exit codes 1, 2 or 3 and never runs the prerequisite or integrity checks.
+  3. Add integration tests in tests/guard_cmd_tests.rs piping JSON into the compiled binary across all phases: deny JSON on blocks, exit 0 on allows, protection rules in OFF, edits to phase.toml ignored until accepted, and exit 0 fail-open for a broken config, corrupt state file and malformed stdin.
 - accept: phase guard blocks forbidden actions per phase with harness-native deny output, fails open on every internal error and outside active cycles, and passes integration tests.
 - verify: cargo test --test guard_cmd_tests
 - note (2026-12-15, antigravity): added
 
-### T-023 · [M6] Harness installers (hooks, skill, agents) & shell completions
+### T-023 · [M7] Harness installers (hooks, skill, agents) & shell completions
 - status: open
 - owner: —
 - priority: P2 · type: milestone · area: hooks
-- goal: One-command onboarding for Claude Code and Antigravity hooks, skills, AGENTS.md rules block, and shell completions
+- goal: One-command onboarding for Claude Code and Antigravity hooks, the orchestrator and worker skill, AGENTS.md rules block, and shell completions
 - summary: Add safe installers for Claude Code and Antigravity hooks, shared workflow skills, managed AGENTS.md rules, and shell completions.
 - note (2026-12-15, antigravity): added
 
 ### T-024 · Implement phase hooks install/uninstall/status for Claude Code and Antigravity
 - status: open
 - owner: —
-- priority: P2 · difficulty: 1 · type: feature · area: hooks
+- priority: P2 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-023
 - why: Make wiring deterministic hooks into any repo a single safe command alongside todo and dossier (DEC-007).
 - summary: Safely install, inspect, and remove phase guard and status hooks in Claude Code and Antigravity config files without disturbing existing hooks.
-- depends: T-005, T-012
+- final: merging into existing hook configs idempotently without disturbing todo, dossier or user hooks, in two harness formats, needs care
+- depends: T-005, T-012, T-034, T-037
 - files: src/cmd/hooks.rs, src/cmd/mod.rs, tests/hooks_tests.rs
 - steps:
-  1. Create src/cmd/hooks.rs supporting install, uninstall, and status with --harness claude|antigravity|all.
-  2. For Claude Code (.claude/settings.json): merge _managed_by='phase' entries into PreToolUse (Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit -> phase guard) and SessionStart (phase status) preserving all existing todo/dossier/user hooks.
-  3. For Antigravity (.agents/hooks.json): merge _managed_by='phase' PreToolUse and SessionStart entries cleanly using atomic writes.
-  4. Add tests in tests/hooks_tests.rs verifying idempotent install, preservation of pre-existing todo/dossier hooks, and clean uninstall.
+  1. Create src/cmd/hooks.rs supporting install, uninstall and status with --harness claude|antigravity|all; uninstall runs owner::require_owner; status reuses hookcheck::is_installed.
+  2. For Claude Code (.claude/settings.json, committed so worker worktrees get it): merge _managed_by='phase' entries into PreToolUse (Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Agent|Task -> phase guard) and SessionStart (phase status) preserving all existing todo/dossier/user hooks.
+  3. For Antigravity (.agents/hooks.json): merge _managed_by='phase' PreToolUse (shell, edit and subagent tools) and SessionStart entries using atomic writes.
+  4. Add tests in tests/hooks_tests.rs verifying idempotent install, preservation of pre-existing todo/dossier hooks, uninstall refusing under piped stdin, and status.
 - accept: phase hooks install/uninstall is idempotent, preserves existing todo and dossier hooks, and passes all tests.
 - verify: cargo test --test hooks_tests
 - note (2026-12-15, antigravity): added
@@ -380,14 +401,14 @@
 - owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-023
-- why: Give every agent the exact command playbook and subagent brief template so they work smoothly with phase gates (DEC-007).
+- why: Give the orchestrator and workers the exact command playbook so they work smoothly with phase gates and dispatch (DEC-007, DEC-015).
 - summary: Embed a concise workflow playbook skill and install it into Claude Code and Antigravity skill directories.
-- depends: T-005
+- depends: T-005, T-040
 - files: src/cmd/skill.rs, src/assets/SKILL.md, tests/skill_tests.rs
 - steps:
-  1. Author src/assets/SKILL.md documenting the 5-state cycle, exact phase commands per step, subagent CODE-ONLY brief template, and owner escape hatches.
-  2. Create src/cmd/skill.rs installing/uninstalling via include_str! to .claude/skills/phase/SKILL.md and .agents/skills/phase/SKILL.md (--harness claude|antigravity|all).
-  3. Add tests in tests/skill_tests.rs verifying install, overwrite/update, and uninstall.
+  1. Author src/assets/SKILL.md: when to use phase, the 5-state cycle, then the contents of src/assets/orchestrator.md and src/assets/worker.md (concatenated at build time with include_str! so the texts never drift).
+  2. Create src/cmd/skill.rs installing/uninstalling to .claude/skills/phase/SKILL.md and .agents/skills/phase/SKILL.md (--harness claude|antigravity|all).
+  3. Add tests in tests/skill_tests.rs verifying install, overwrite/update, uninstall, and that the installed text contains both playbooks.
 - accept: phase skill install/uninstall writes and removes valid SKILL.md files for both harnesses cleanly.
 - verify: cargo test --test skill_tests
 - note (2026-12-15, antigravity): added
@@ -399,17 +420,17 @@
 - milestone: T-023
 - why: Match todo and dossier ergonomics so every agent sees phase instructions in AGENTS.md and terminal users get tab completion.
 - summary: Add a managed rules block installer for AGENTS.md and tab-completion script generation for PowerShell, Bash, Zsh, and Fish.
-- depends: T-005
+- depends: T-005, T-040
 - files: src/cmd/agents.rs, src/cmd/completions.rs, tests/agents_completions_tests.rs
 - steps:
-  1. Create src/cmd/agents.rs implementing install and check for a managed <!-- phase:begin -->...<!-- phase:end --> block in AGENTS.md (replacing in place if present, appending if absent, without touching todo/dossier blocks).
+  1. Create src/cmd/agents.rs implementing install and check for a managed <!-- phase:begin -->...<!-- phase:end --> block in AGENTS.md (replacing in place if present, appending if absent, without touching todo/dossier blocks). The block tells the orchestrator to run `phase help orchestrator`, workers to run `phase help worker`, and states that task workers start only through `phase dispatch`, which sets their model and effort.
   2. Create src/cmd/completions.rs generating completion scripts for powershell, bash, zsh, fish, and elvish via clap_complete.
   3. Add tests in tests/agents_completions_tests.rs covering fresh AGENTS.md, updating an existing block, check drift exit code 1, and completions output.
 - accept: phase agents install/check and phase completions work cleanly and pass all tests.
 - verify: cargo test --test agents_completions_tests
 - note (2026-12-15, antigravity): added
 
-### T-027 · [M7] End-to-end verification, docs & MusicDownloader integration
+### T-027 · [M8] End-to-end verification, docs & MusicDownloader integration
 - status: open
 - owner: —
 - priority: P2 · type: milestone · area: testing
@@ -420,16 +441,18 @@
 ### T-028 · Write full end-to-end delivery lifecycle and linked-worktree integration test suite
 - status: open
 - owner: —
-- priority: P2 · difficulty: 1 · type: feature · area: testing
+- priority: P2 · difficulty: 3 · type: feature · area: testing
 - milestone: T-027
 - why: Prove every command, gate, HEAD stamp, build bounce-back, and guard block works together as a real compiled binary.
 - summary: Exercise the entire CODE -> TEST -> BUILD -> LIVE_TEST -> DONE flow end to end against a temporary git repository and linked worktree.
-- depends: T-009, T-017, T-018, T-022, T-024
+- final: the end-to-end suite spans every module and its failures can point to bugs anywhere in the tool
+- depends: T-009, T-017, T-018, T-022, T-024, T-032, T-035, T-036, T-039, T-040, T-042
 - files: tests/e2e_lifecycle.rs
 - steps:
-  1. Create tests/e2e_lifecycle.rs spinning up a temp git repo with a linked worktree and a fake test/build/live-check script.
-  2. Drive the compiled phase binary through: init -> start -> guard blocks test & build in CODE -> linked worktree commit unmerged blocks advance -> merge worktree -> advance to TEST -> run test fails -> fix & commit -> run test passes -> guard blocks build on dirty/new commit -> re-run test -> advance to BUILD -> run build fails bounces automatically to CODE -> fix, re-test, build passes -> advance to LIVE_TEST -> guard blocks source edits while allowing TODO.md -> run live-check passes -> advance to DONE.
-  3. Assert journal.jsonl contains the complete ordered audit trail and zero leftover lock files.
+  1. Create tests/e2e_lifecycle.rs spinning up a temp git repo with todo and dossier initialized (fake todo/dossier scripts on PATH), a linked worktree, fake test/build/live-check scripts and a fake orca script.
+  2. Drive the compiled phase binary through: commands refused before todo/dossier exist -> init -> start (first config accepted) -> dispatch a level-1 and a level-3 task (fake orca receives the DEC-016 model and effort; level-3 dispatches alternate runners) -> guard blocks a direct Agent launch naming a task and a test run in CODE -> advance refused for a task finished under another agent name -> fix -> unmerged worktree blocks advance -> merge -> advance to TEST -> run test fails, fix, passes -> TODO.md commit keeps the stamp fresh -> source commit makes it stale -> re-run test -> advance to BUILD -> run build fails and bounces to CODE -> fix, re-test, build passes -> advance to LIVE_TEST -> guard blocks a source edit, allows TODO.md -> live-check fails -> advance refused until a todo task is added -> advance to DONE (BugsFiled).
+  3. Also cover: a loosening phase.toml change refuses the next start; hand-editing state.json makes advance refuse with IntegrityError while the guard still fails open; off and set --force refuse with OwnerRequired under piped stdin.
+  4. Assert journal.jsonl holds the complete ordered, hash-chained audit trail and no lock files are left over.
 - accept: Full compiled-binary e2e lifecycle test passes cleanly on Windows.
 - verify: cargo test --test e2e_lifecycle
 - note (2026-12-15, antigravity): added
@@ -437,33 +460,265 @@
 ### T-029 · Expand README.md and write AGENTS.md and CLAUDE.md for phase repository
 - status: open
 - owner: —
-- priority: P2 · difficulty: 1 · type: chore · area: cli
+- priority: P2 · difficulty: 2 · type: chore · area: cli
 - milestone: T-027
 - why: Make phase self-documenting for both people and AI agents, matching sibling repos todo and dossier.
 - summary: Document how to configure, run, and integrate phase across repositories and set up repository rules for future contributors.
+- final: the docs must describe every command and rule accurately, which needs an understanding of the whole tool
 - depends: T-024, T-025, T-026
 - files: README.md, AGENTS.md, CLAUDE.md
 - steps:
-  1. Expand the existing stub README.md covering purpose, comparison with todo and dossier, quick start (init, hooks install, skill install, start/run/advance), phase.toml schema + presets, and exit codes (including the phase guard exception from DEC-009).
+  1. Expand the README.md covering purpose, that the orchestrator agent runs phase, comparison with todo and dossier, quick start (init, hooks install, skill install, start/dispatch/run/advance), phase.toml schema + presets + [agents] levels, what needs the owner, and exit codes (including the phase guard exception from DEC-009).
   2. Write AGENTS.md with repo build/test commands, zero-panic clippy rules, and embedded todo + dossier + phase agent blocks.
   3. Write CLAUDE.md referencing @AGENTS.md and session-start commands.
 - accept: README.md, AGENTS.md, and CLAUDE.md accurately reflect all implemented commands and pass phase agents check.
 - verify: cargo test && cargo clippy --all-targets -- -D warnings
 - note (2026-12-15, antigravity): added
 
-### T-030 · Build release phase.exe, verify live Antigravity/Claude hooks, and write MusicDownloader example config
+### T-030 · Build release phase.exe, verify live hooks, dispatch and owner check, and write the MusicDownloader example config
 - status: open
 - owner: —
-- priority: P2 · difficulty: 1 · type: chore · area: hooks
+- priority: P2 · difficulty: 3 · type: chore · area: hooks
 - milestone: T-027
-- why: Settle ASM-001 with live hook verification and make adopting phase in MusicDownloader a one-step drop-in.
+- why: Settle ASM-001, ASM-003 and ASM-004 live and make adopting phase in MusicDownloader a one-step drop-in.
 - summary: Produce the optimized release binary, verify real hook enforcement in Antigravity and Claude Code, and prepare the MusicDownloader configuration template.
+- final: live verification with real Orca, Antigravity and Claude Code is exploratory and settles open assumptions in DOSSIER
 - depends: T-028, T-029
 - files: docs/musicdownloader-example.toml, tests/hook_compat_tests.rs
+- read: DOSSIER/assumptions/ASM-003-orca-worker-start-accepts-the-default-runner-model.md, DOSSIER/assumptions/ASM-004-agent-shell-tools-run-without-a-console-on-stdin-i.md
 - steps:
-  1. Author docs/musicdownloader-example.toml showing exact phase.toml wiring to uv run music-dl dev check, dev build-all, dev merge-worktrees --audit, dev live-report, and todo list --status open --json.
-  2. Add tests/hook_compat_tests.rs validating docs/musicdownloader-example.toml parses cleanly with PhaseConfig and verifying live Antigravity and Claude PreToolUse payload compatibility.
-  3. Build cargo build --release and verify phase.exe --version, cargo fmt --check, cargo clippy --all-targets -- -D warnings, and full cargo test pass.
-- accept: Release binary builds cleanly, MusicDownloader example config validates, live hook compatibility is verified, and all checks pass.
+  1. Author docs/musicdownloader-example.toml wiring uv run music-dl dev check, dev build-all, dev merge-worktrees --audit and dev live-report, with the DEC-016 [agents] defaults.
+  2. Add tests/hook_compat_tests.rs validating docs/musicdownloader-example.toml parses with PhaseConfig and checking recorded live Antigravity and Claude Code PreToolUse payloads (shell, edit and subagent tools) parse correctly.
+  3. Live checks with the release binary: phase dispatch for every default level and runner through real Orca (settles ASM-003; record the outcome with dossier confirm or refute); phase off from a Claude Code PowerShell tool and an Antigravity run_command call must refuse with OwnerRequired (settles ASM-004); an Antigravity PreToolUse deny (settles ASM-001).
+  4. Build cargo build --release and verify phase.exe --version, cargo fmt --check, cargo clippy --all-targets -- -D warnings, and full cargo test pass.
+- accept: Release binary builds cleanly, the example config validates, live hook, dispatch and owner checks are verified and recorded in DOSSIER, and all checks pass.
 - verify: cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 - note (2026-12-15, antigravity): added
+
+### T-031 · [M6] Mixed-model worker dispatch per todo level
+- status: open
+- owner: —
+- priority: P1 · type: milestone · area: dispatch
+- goal: phase dispatch starts every task worker with the model and effort of the task's level, mixing Claude and Antigravity workers, and the gates refuse tasks finished without a matching dispatch (DEC-016)
+- summary: Let the orchestrator start each task's worker through phase, which picks a Claude or Gemini model that fits the task's level and records it, so the cycle cannot advance past work done by the wrong model.
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-032 · Refuse every command unless todo and dossier are initialized
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature · area: config
+- milestone: T-006
+- why: phase only works in repositories that also use todo and dossier (DEC-012).
+- summary: Check before each command that the repository has a task list and a project dossier, and refuse with clear setup instructions when one is missing.
+- depends: T-003, T-005
+- files: src/prereq.rs, src/lib.rs, tests/prereq_tests.rs
+- read: DOSSIER/decisions/DEC-012-phase-requires-initialized-todo-and-dossier-in-the.md
+- steps:
+  1. Create src/prereq.rs with check_prerequisites(repo_dir) that runs `todo where --json` and `dossier where --json` directly with std::process::Command (no shell; CREATE_NO_WINDOW on Windows) in repo_dir; a tool is ready only when it exits 0 and its JSON has "ok": true.
+  2. Return PhaseError::PrereqMissing (exit 2) naming each missing tool with its fix: `todo init` for todo, `dossier init --code <CODE>` for dossier; a tool missing from PATH gives the same error with an install hint.
+  3. Call check_prerequisites in the command dispatch before every command except version, help, completions and guard; guard must never run it.
+  4. Add tests in tests/prereq_tests.rs with fake `todo` and `dossier` scripts first on PATH: both ready passes, each missing one gives exit 2 with its hint, guard and version skip the check.
+- accept: Every phase command except version, help, completions and guard refuses with exit 2 and the fix command when todo or dossier is not initialized, and the tests pass.
+- verify: cargo test --test prereq_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-033 · Implement the todo CLI adapter (task level, status, finisher, open tasks, brief, highest ID)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: state-machine
+- milestone: T-014
+- why: Gates, defer and dispatch read tasks only through todo's public JSON commands, never TODO.md itself (DEC-012, DEC-016, DEC-018).
+- summary: Give phase one small module that asks the todo tool about tasks: their level, status, who finished them, which are open, the work order text and the newest task number.
+- final: the worker must learn todo's JSON shapes from todo schema and real output before writing the adapter
+- depends: T-003
+- files: src/todo_cli.rs, tests/todo_cli_tests.rs
+- read: DOSSIER/decisions/DEC-012-phase-requires-initialized-todo-and-dossier-in-the.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
+- steps:
+  1. Run `todo schema`, `todo show <id> --json`, `todo list --json` and `todo brief <id>` in this repo to learn the output shapes; deserialize only the fields phase needs with serde and ignore unknown fields.
+  2. Create src/todo_cli.rs running todo directly with std::process::Command (no shell, CREATE_NO_WINDOW) and exposing task(id) -> TaskInfo {id, title, status, owner, done_by (agent of the done note), difficulty: Option<u8>, milestone}, open_tasks() (status open, claimed or blocked; milestones, questions and ideas excluded), brief(id) -> String and max_task_id() -> u32.
+  3. Map a missing task to PhaseError::GateRefused naming the ID, and a failing or unparsable todo call to PhaseError::CommandFailed with todo's error message.
+  4. Add tests in tests/todo_cli_tests.rs against a fake todo script that prints recorded JSON samples, covering each function, a missing task and malformed output.
+- accept: phase reads task level, status, finisher, open tasks, brief and the highest task ID through todo's JSON output with clear errors, and the tests pass.
+- verify: cargo test --test todo_cli_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-034 · Implement the owner-only terminal check for off, set --force, repair, config accept and hooks uninstall
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature · area: state-machine
+- milestone: T-014
+- why: Agents run phase; only a person at a real terminal may loosen rules or bypass enforcement (DEC-015, ASM-004).
+- summary: Make the few commands that switch enforcement off or loosen rules work only when a person types a confirmation word in a real terminal, and tell agents the exact command to hand to the owner.
+- depends: T-003
+- files: src/owner.rs, tests/owner_tests.rs
+- read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/assumptions/ASM-004-agent-shell-tools-run-without-a-console-on-stdin-i.md
+- steps:
+  1. Create src/owner.rs with require_owner(action: &str, owner_command: &str) -> Result<(), PhaseError> that refuses unless std::io::IsTerminal reports both stdin and stderr as terminals.
+  2. When both are terminals, print the action on stderr and ask for the confirmation word `yes-<action>` (for example `yes-off`); any other input refuses.
+  3. Refuse with PhaseError::OwnerRequired (exit 1) whose hint is owner_command, the exact command line the owner runs in their own terminal, so an agent can pass it on.
+  4. Add tests in tests/owner_tests.rs that run a small test binary or the compiled phase with piped stdin and assert OwnerRequired with the hint, and a unit test for the confirmation-word comparison.
+- accept: Owner-only actions run only after the typed confirmation in an interactive terminal and otherwise refuse with exit 1 and the owner's command line; tests pass.
+- verify: cargo test --test owner_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-035 · Freeze the accepted phase.toml per cycle, classify changes as stricter or loosening, and add phase config accept|diff
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: config
+- milestone: T-006
+- why: Agents must not weaken the rules by editing phase.toml, while stricter changes need no owner (DEC-017).
+- summary: Keep a frozen copy of the rules for each cycle, accept stricter rule changes automatically at the next cycle, and require the owner for any change that loosens the rules.
+- final: classifying config changes as stricter or loosening needs judgment for each key, beyond the written table
+- depends: T-008, T-012, T-034
+- files: src/accepted.rs, src/cmd/config.rs, src/cmd/mod.rs, tests/accepted_tests.rs
+- read: DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
+- steps:
+  1. Create src/accepted.rs storing the accepted copy at <git-common-dir>/phase/config.accepted.toml with atomic writes, with load_accepted() returning the compiled accepted config or None.
+  2. Implement classify(old, new) -> Vec<Change{key, kind: Stricter|Neutral|Loosening}> per DEC-017: blocked patterns or presets added, clean_ignore or live_edit_allowlist entries removed, a check turned on = Stricter; target_branch or a launch template changed = Neutral; test_cmd, build_cmd or live_check_cmd changed, blocked patterns or presets removed, ignore or allowlist entries added, a check turned off, or any [agents] entry changed = Loosening.
+  3. Implement accept_for_start(): no accepted copy yet -> accept and report first_accept; only Stricter or Neutral changes -> accept and report them; any Loosening -> GateRefused listing each loosening key with the owner command `phase config accept`.
+  4. Create src/cmd/config.rs with `phase config accept` (require_owner, show the classified changes, then copy) and `phase config diff` (open to agents, prints the classified changes, JSON with --json).
+  5. Add tests in tests/accepted_tests.rs for every change kind, first accept, refusal on loosening, and that editing or deleting phase.toml leaves the accepted copy in force.
+- accept: phase uses only the accepted copy, accepts stricter or neutral changes at start, refuses loosening changes until the owner accepts them, and the tests pass.
+- verify: cargo test --test accepted_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-036 · Hash-chain the journal and state, and add phase repair
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: concurrency
+- milestone: T-010
+- why: Hand edits of the state or journal must stop every gate until the owner repairs them, while the guard keeps failing open (DEC-017, DEC-009).
+- summary: Link every journal entry and the state file with fingerprints, so phase notices when they were changed by hand and stops the cycle until the owner repairs it.
+- final: the hash chain must fit the locking and atomic write design of the state store, which needs design choices inside the task
+- depends: T-013, T-034
+- files: src/integrity.rs, src/state.rs, src/cmd/repair.rs, src/cmd/mod.rs, tests/integrity_tests.rs
+- read: DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
+- steps:
+  1. Create src/integrity.rs with sha2: entry_hash = sha256(prev_hash + canonical JSON of the entry without its hash fields); state_hash = sha256(canonical JSON of the state without journal_head).
+  2. Extend StateStore::mutate_locked in src/state.rs so every mutation appends a journal entry with prev_hash, state_hash and its own hash, and stores that hash as journal_head in state.json, all under the same lock.
+  3. Implement verify(store) -> Result<(), PhaseError::IntegrityError{reason}> recomputing the chain and comparing it with journal_head and the state hash; read_unlocked() used by the guard must never call it.
+  4. Create `phase repair` in src/cmd/repair.rs: require_owner, print what does not match, rebuild the chain from the current state and journal, and append a journal entry recording the repair.
+  5. Add tests in tests/integrity_tests.rs: an untouched chain verifies; editing state.json, or editing, deleting or reordering a journal line, is detected; repair restores verification and is journaled.
+- accept: Any hand edit of state.json or journal.jsonl is detected by verify, phase repair restores a valid chain under owner confirmation, and the tests pass.
+- verify: cargo test --test integrity_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-037 · Detect whether the phase guard hook is installed, and whether an edit would remove it
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature · area: hooks
+- milestone: T-019
+- why: Every gate refuses unless the phase guard hook is installed, and the guard blocks edits that remove it (DEC-017).
+- summary: Read the agent tool settings files to tell whether the phase guard hook is in place, and whether a planned edit would take it out.
+- depends: T-003
+- files: src/hookcheck.rs, tests/hookcheck_tests.rs
+- read: DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md, DOSSIER/assumptions/ASM-001-antigravity-workspace-pretooluse-hooks-agents-hook.md
+- steps:
+  1. Create src/hookcheck.rs with is_installed(repo_root, Harness::Claude|Antigravity) -> Result<bool>: parse .claude/settings.json and .claude/settings.local.json, or .agents/hooks.json, with serde_json and return true when a PreToolUse hook command runs `phase guard`.
+  2. Treat a missing file as not installed and malformed JSON as not installed, keeping the parse error as the reason.
+  3. Add removes_guard(path, current_text, edit) -> bool where edit is Replace{old, new} or Write{content}: true when path is one of those config files, current_text contains a phase guard command, and the text after the edit does not.
+  4. Add tests in tests/hookcheck_tests.rs: installed and missing in both harness formats, malformed JSON, an Edit that only changes another hook (false), and an Edit or Write that drops the phase guard entry (true).
+- accept: hookcheck reports the phase guard hook correctly for both harnesses and detects edits that would remove it, and the tests pass.
+- verify: cargo test --test hookcheck_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-038 · Add guard protection rules: owner-only commands, direct worker launches, phase.toml, state folder and hook configs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: hooks
+- milestone: T-019
+- why: The guard turns away the obvious ways an agent could switch enforcement off or start a task worker without phase dispatch, before they run (DEC-015, DEC-016, DEC-017).
+- summary: Block agents from running owner-only phase commands, from starting task workers without phase dispatch, and from editing the rules, the phase state or the hook settings.
+- final: the protection regexes must block real bypasses without false positives, which needs judgment and careful tests
+- depends: T-020, T-037, T-008
+- files: src/guard/protect.rs, tests/guard_protect_tests.rs
+- read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
+- steps:
+  1. Create src/guard/protect.rs with evaluate_protect(action, ctx) -> Decision, run before the per-phase rules in every phase (OFF and DONE included) whenever an accepted config exists.
+  2. Owner-only: deny a ShellCommand whose text anywhere matches `phase` or `phase.exe` followed by off, set with --force, repair, `config accept` or `hooks uninstall`, also inside `orca terminal send` or `orca agent send`; the reason tells the agent to hand that command to the owner.
+  3. Direct worker launches: deny a SpawnSubagent (Claude Code Agent or Task tool) whose prompt or description contains a todo task ID (regex T-[0-9]+), and a ShellCommand running `orca orchestration worker-start`, `orca agent launch` or `orca worktree create` with --agent whose text contains a task ID; the reason is `use: phase dispatch <id>`. Allow both when no task ID appears.
+  4. Protected files: deny a FileEdit of phase.toml while the phase is CODE, TEST, BUILD or LIVE_TEST; any FileEdit under <git-common-dir>/phase/; a ShellCommand whose text names that folder (`.git/phase` or the resolved absolute path); and a FileEdit of a hook config when hookcheck::removes_guard is true.
+  5. Add table tests in tests/guard_protect_tests.rs for every rule, including allowed look-alikes (phase status, an Agent call without a task ID, an edit of another hook, phase.toml edits while OFF).
+- accept: Every protection rule denies its target actions with a clear reason, allows the look-alikes, and the tests pass.
+- verify: cargo test --test guard_protect_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-039 · Implement phase defer for in-scope tasks that todo shows as blocked
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature · area: cli
+- milestone: T-014
+- why: The orchestrator needs a way past a task that waits on a person without being able to empty the cycle scope (DEC-015).
+- summary: Let the orchestrator move a task that is blocked on a person out of the current cycle, with a reason that is recorded and shown in the cycle summary.
+- depends: T-017, T-033
+- files: src/cmd/defer.rs, src/cmd/mod.rs, tests/defer_tests.rs
+- read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md
+- steps:
+  1. Create src/cmd/defer.rs implementing `phase defer <id> --reason <text>`, allowed only in CODE and TEST, only for in-scope tasks whose todo status is blocked (todo_cli::task); refuse other tasks with GateRefused and the hint to block the task in todo first when it waits on a person.
+  2. Record Deferral {task, reason, agent, at} in CycleState.deferred under the lock and append a journal entry.
+  3. Wire defer into src/cmd/mod.rs and add tests in tests/defer_tests.rs with a fake todo script: blocked task deferred, open task refused, wrong phase refused, journal entry written.
+- accept: phase defer moves only blocked in-scope tasks out of the cycle, records each deferral in state and journal, and the tests pass.
+- verify: cargo test --test defer_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-040 · Add next-step hints to every answer and phase help orchestrator|worker
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: cli
+- milestone: T-014
+- why: Agents operate phase, so each answer must name the exact next commands and each refusal the command that fixes every unmet condition (DEC-015).
+- summary: Make every phase answer tell the agent what to run next, and add short built-in playbooks for the orchestrator and for workers.
+- final: the next-step rules and the two playbooks are prose plus logic that needs judgment about what agents need
+- depends: T-016, T-017, T-018
+- files: src/next.rs, src/cmd/help.rs, src/assets/orchestrator.md, src/assets/worker.md, src/cmd/mod.rs, tests/next_help_tests.rs
+- read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
+- steps:
+  1. Create src/next.rs with next_steps(state, config, gate_result, ready_tasks) -> Vec<String>: CODE with ready in-scope tasks -> `phase dispatch <id>` for each; CODE with none left -> `phase advance`; TEST -> `phase run test` then `phase advance`; BUILD -> `phase run build` then `phase advance`; LIVE_TEST -> `phase run live-check`, `todo add` for each failure, `phase advance`; DONE -> `phase start`.
+  2. Give every GateRefused reason a fix command (for example `git merge <branch>`, `phase run test`, `phase dispatch T-012`, the owner command for owner-only fixes) and fill the envelope's next field and error fixes from them.
+  3. Author src/assets/orchestrator.md (the cycle, the command loop, dispatch and levels, defer, what needs the owner) and src/assets/worker.md (rules per phase, claiming and finishing the dispatched task under the given todo agent name, no tests in CODE, no source edits in LIVE_TEST), each under 80 lines.
+  4. Create src/cmd/help.rs: `phase help orchestrator` and `phase help worker` print the embedded texts (include_str!); `phase help` lists the topics and the commands.
+  5. Add tests in tests/next_help_tests.rs: the next field for each phase in JSON, a fix command on every refusal reason, and both help topics.
+- accept: Every JSON answer carries exact next commands, every refusal names its fixes, both playbooks print, and the tests pass.
+- verify: cargo test --test next_help_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-041 · Implement worker selection per level: candidates, least-used runner, --runner and fallback order
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature · area: dispatch
+- milestone: T-031
+- why: Each task must get a model and effort that fit its level, spread across Claude and Antigravity workers (DEC-016).
+- summary: Pick which model and agent tool should work on a task from its level, how often each tool was used this cycle, and an optional choice by the orchestrator.
+- depends: T-008
+- files: src/dispatch/mod.rs, src/dispatch/select.rs, tests/select_tests.rs
+- read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
+- steps:
+  1. Create src/dispatch/mod.rs and src/dispatch/select.rs with select(level, candidates, usage: BTreeMap<runner, u32>, requested: Option<runner>) -> Result<Vec<Candidate>, PhaseError> returning candidates in the order to try.
+  2. Level 5, a missing level or a level without candidates -> GateRefused (for level 5 the hint is `todo split <id>`); a requested runner outside the level's list -> GateRefused; a requested runner in the list goes first; otherwise order by usage ascending, ties in phase.toml order; the remaining candidates follow as fallbacks.
+  3. Add tests in tests/select_tests.rs with the DEC-016 defaults: level 1 gives only claude haiku xhigh; levels 2 to 4 alternate claude and antigravity as usage grows; --runner honoured; --runner outside the list refused; level 5 refused.
+- accept: select returns the DEC-016 candidates in balanced order with correct refusals, and the tests pass.
+- verify: cargo test --test select_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-042 · Implement phase dispatch and phase model: start the task worker through Orca with the selected model and effort
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: dispatch
+- milestone: T-031
+- why: phase dispatch is the one way to start a task worker, so every task runs on a model that fits its level and leaves a dispatch record for the gates (DEC-016, ASM-003).
+- summary: Start the worker for a task through Orca with the right model and reasoning level, fall back to the other agent tool if one is unavailable, and record the dispatch so the cycle can check it later.
+- final: dispatch joins todo, Orca, state and fallback handling, and the Orca launch arguments are still an open assumption (ASM-003)
+- depends: T-041, T-033, T-013, T-015, T-017
+- files: src/cmd/dispatch.rs, src/cmd/mod.rs, tests/dispatch_tests.rs
+- read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/assumptions/ASM-003-orca-worker-start-accepts-the-default-runner-model.md
+- steps:
+  1. Implement `phase dispatch <id> [--runner claude|antigravity]` in src/cmd/dispatch.rs, allowed in CODE and TEST for in-scope tasks that are open and not deferred; read the level with todo_cli::task, then call select() with this cycle's usage counts from the dispatch records.
+  2. Write the work order to <git-common-dir>/phase/briefs/<id>.md: the worker rules (src/assets/worker.md if present, else a short inline rule list), the fixed todo agent name phase-<id>-<runner> to use as TODO_AGENT, then the output of todo brief <id>.
+  3. Launch through runner.rs with the runner's launch template from the accepted config, default `orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title "{id}: {title}" --worktree new-child --name {id_lower} --json`; first check the runner is listed by `orca agent installed`; without Orca, refuse with an install hint.
+  4. On a missing runner or failed launch, try the next candidate and journal why; when all fail, refuse listing each error.
+  5. Record DispatchRecord {task, level, runner, model, effort, agent_name, orca_dispatch_id, at} in state under the lock, append a journal entry, and print the record plus next steps.
+  6. Implement `phase model <id>`: print the selection (runner, model, effort and fallbacks) without launching or recording anything.
+  7. Add tests in tests/dispatch_tests.rs with a fake orca script first on PATH that records its arguments: arguments per level, balancing across two dispatches, fallback when the first runner fails, refusal for level 5, deferred and claimed tasks, and the record in state.
+- accept: phase dispatch launches workers with the DEC-016 model and effort per level, balances and falls back between runners, records every dispatch, phase model previews it, and the tests pass.
+- verify: cargo test --test dispatch_tests
+- note (2026-12-15, claude-opus-5.5): added

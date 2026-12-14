@@ -2,7 +2,7 @@
 # DEC-001 · Standalone delivery-gate CLI separate from todo and dossier
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-15T00:05:08+01:00
 - author: reyna
 - via: reyna - gemini 4 neon high
@@ -11,8 +11,11 @@
 - standing: yes
 - tags: architecture,scope,rust,separation
 - topic: architecture
+- valid-until: 2026-12-15T00:39:12+01:00
+- superseded-by: DEC-012
 - history: 2026-12-15T00:05:08+01:00 reyna via reyna - gemini 4 neon high: created
 - history: 2026-12-15T00:05:08+01:00 reyna via reyna - gemini 4 neon high: approved
+- history: 2026-12-15T00:39:12+01:00 reyna via reyna - claude opus 5.5: superseded — by DEC-012
 
 ## Decision
 

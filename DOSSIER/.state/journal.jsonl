@@ -32,3 +32,34 @@
 {"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"LIVE"}
 {"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"DONE"}
 {"time":"2026-12-15T00:14:17+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"HEAD"}
+{"time":"2026-12-15T00:29:59+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-012","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:29:59+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-013","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:30:58+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-014","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:37:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-015","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:37:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-016","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:37:36+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-017","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:37:36+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-018","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:37:36+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-019","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:37:36+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-020","event":"created","detail":"proposed"}
+{"time":"2026-12-15T00:37:36+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"assume","id":"ASM-003","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:37:36+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"assume","id":"ASM-004","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:37:48+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"decline","id":"DEC-013","event":"declined","detail":"Replaced by DEC-016: workers mix Claude and Antigravity and start only through phase dispatch, per the owner's instruction in chat on 2026-12-15."}
+{"time":"2026-12-15T00:37:48+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"decline","id":"DEC-014","event":"declined","detail":"Replaced by DEC-015 and DEC-017: agents operate phase, so the owner-only boundary is narrowed, per the owner's instruction in chat on 2026-12-15."}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-012","event":"accepted","detail":""}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-015","event":"accepted","detail":""}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-016","event":"accepted","detail":""}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-017","event":"accepted","detail":""}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-018","event":"accepted","detail":""}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-019","event":"accepted","detail":""}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-020","event":"accepted","detail":""}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-001","event":"superseded","detail":"by DEC-012"}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-012","event":"changed","detail":"supersedes DEC-001"}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-010","event":"superseded","detail":"by DEC-019"}
+{"time":"2026-12-15T00:39:12+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-019","event":"changed","detail":"supersedes DEC-010"}
+{"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"LLM"}
+{"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"OS"}
+{"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"AI"}
+{"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"AGENTS"}
+{"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"ID"}
+{"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"TODO"}
+{"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"TTY"}
