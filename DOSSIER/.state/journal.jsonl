@@ -1,0 +1,23 @@
+{"time":"2026-12-15T00:04:01+01:00","name":"reyna - gemini 4 neon high","person":"reyna - gemini 4 neon high","llm":false,"command":"init","id":"DOSSIER","event":"created","detail":"code PHS"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna","person":"reyna","llm":false,"command":"people","id":"SETTINGS","event":"changed","detail":"person reyna"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"topics","id":"SETTINGS","event":"changed","detail":"topic added: architecture (said by reyna)"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"topics","id":"SETTINGS","event":"changed","detail":"topic added: state-machine (said by reyna)"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"topics","id":"SETTINGS","event":"changed","detail":"topic added: config (said by reyna)"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"topics","id":"SETTINGS","event":"changed","detail":"topic added: hooks (said by reyna)"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"topics","id":"SETTINGS","event":"changed","detail":"topic added: cli (said by reyna)"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"topics","id":"SETTINGS","event":"changed","detail":"topic added: concurrency (said by reyna)"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"topics","id":"SETTINGS","event":"changed","detail":"topic added: testing (said by reyna)"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-001","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"assume","id":"ASM-001","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:08+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"assume","id":"ASM-002","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:20+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-002","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:20+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-003","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:20+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-004","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:20+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-005","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:20+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-006","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:20+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-007","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:20+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"decide","id":"DEC-008","event":"created","detail":"approved"}
+{"time":"2026-12-15T00:05:25+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"JSON"}
+{"time":"2026-12-15T00:05:25+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"SHA"}
+{"time":"2026-12-15T00:05:25+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"CLI"}
+{"time":"2026-12-15T00:05:25+01:00","name":"reyna - gemini 4 neon high","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"TOML"}
