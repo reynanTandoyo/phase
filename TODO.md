@@ -78,10 +78,11 @@
 ### T-005 · Define complete clap derive CLI command tree and argument tests
 - status: open
 - owner: —
-- priority: P1 · difficulty: 1 · type: feature · area: cli
+- priority: P1 · difficulty: 2 · type: feature · area: cli
 - milestone: T-001
 - why: Lock down the full user and agent CLI surface early so downstream command modules wire in cleanly.
 - summary: Define all subcommands and global flags in the command-line parser so every planned workflow command has a stable interface.
+- final: it defines the whole CLI surface and creates the dispatch plus one stub file per command under src/cmd/, which every later command task builds on
 - depends: T-004
 - files: src/cli.rs, src/cmd/, tests/cli_parse_tests.rs
 - steps:
