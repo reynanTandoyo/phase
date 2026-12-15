@@ -1,10 +1,14 @@
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner, load_config};
 use phase::guard::parse::{
     EditContent, HookAction, HookInput, parse_hook_action, parse_hook_input,
 };
+use phase::state::{CycleState, PhaseKind};
+use serde_json::{Value, json};
 
 fn example_config_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -341,18 +345,24 @@ fn claude_code_agent_and_task_pretooluse_payloads_parse() {
 
 #[test]
 fn antigravity_run_command_pretooluse_payloads_parse() {
-    let snake_envelope = r#"{
-        "hook_event_name": "PreToolUse",
+    let payload = r#"{
+        "conversationId": "ag-conv-01",
+        "workspacePaths": ["C:\\Project\\MusicDownloader"],
+        "hookEventName": "PreToolUse",
         "cwd": "C:\\Project\\MusicDownloader",
-        "tool_name": "run_command",
-        "tool_input": {
-            "CommandLine": "uv run music-dl dev build-all",
-            "WaitMsBeforeAsync": 5000,
-            "toolSummary": "Build MusicDownloader"
-        }
+        "toolCall": {
+            "id": "call_01",
+            "name": "run_command",
+            "args": {
+                "CommandLine": "uv run music-dl dev build-all",
+                "WaitMsBeforeAsync": 5000,
+                "toolSummary": "Build MusicDownloader"
+            }
+        },
+        "stepIdx": 2
     }"#;
     assert_eq!(
-        parse_hook_input(snake_envelope),
+        parse_hook_input(payload),
         HookInput {
             action: HookAction::ShellCommand {
                 tool: "run_command".to_owned(),
@@ -362,16 +372,19 @@ fn antigravity_run_command_pretooluse_payloads_parse() {
         }
     );
 
-    let camel_envelope = r#"{
-        "hookEventName": "PreToolUse",
+    let snake_tool_call = r#"{
+        "hook_event_name": "PreToolUse",
         "workingDirectory": "C:\\Project\\MusicDownloader",
-        "toolName": "run_command",
-        "toolInput": {
-            "commandLine": "cargo test"
+        "tool_call": {
+            "id": "call_02",
+            "name": "run_command",
+            "args": {
+                "commandLine": "cargo test"
+            }
         }
     }"#;
     assert_eq!(
-        parse_hook_input(camel_envelope),
+        parse_hook_input(snake_tool_call),
         HookInput {
             action: HookAction::ShellCommand {
                 tool: "run_command".to_owned(),
@@ -385,13 +398,16 @@ fn antigravity_run_command_pretooluse_payloads_parse() {
 #[test]
 fn antigravity_edit_tools_pretooluse_payloads_parse() {
     let edit_file_payload = r#"{
-        "hook_event_name": "PreToolUse",
+        "hookEventName": "PreToolUse",
         "cwd": "C:\\Project\\MusicDownloader",
-        "tool_name": "edit_file",
-        "tool_input": {
-            "Path": "C:\\Project\\MusicDownloader\\src\\music_dl\\cli.py",
-            "TargetContent": "DEBUG = True",
-            "ReplacementContent": "DEBUG = False"
+        "toolCall": {
+            "id": "call_03",
+            "name": "edit_file",
+            "args": {
+                "Path": "C:\\Project\\MusicDownloader\\src\\music_dl\\cli.py",
+                "TargetContent": "DEBUG = True",
+                "ReplacementContent": "DEBUG = False"
+            }
         }
     }"#;
     assert_eq!(
@@ -410,13 +426,16 @@ fn antigravity_edit_tools_pretooluse_payloads_parse() {
     );
 
     let write_file_payload = r#"{
-        "hook_event_name": "PreToolUse",
+        "hookEventName": "PreToolUse",
         "cwd": "C:\\Project\\MusicDownloader",
-        "tool_name": "write_file",
-        "tool_input": {
-            "Path": "C:\\Project\\MusicDownloader\\phase.toml",
-            "Content": "presets = [\"python\"]\n",
-            "Overwrite": true
+        "toolCall": {
+            "id": "call_04",
+            "name": "write_file",
+            "args": {
+                "Path": "C:\\Project\\MusicDownloader\\phase.toml",
+                "Content": "presets = [\"python\"]\n",
+                "Overwrite": true
+            }
         }
     }"#;
     assert_eq!(
@@ -431,15 +450,18 @@ fn antigravity_edit_tools_pretooluse_payloads_parse() {
     );
 
     let multi_replace_payload = r#"{
-        "hook_event_name": "PreToolUse",
+        "hookEventName": "PreToolUse",
         "cwd": "C:\\Project\\MusicDownloader",
-        "tool_name": "multi_replace_file_content",
-        "tool_input": {
-            "TargetFile": "C:\\Project\\MusicDownloader\\src\\music_dl\\app.py",
-            "ReplacementChunks": [
-                {"TargetContent": "a = 1", "ReplacementContent": "a = 2"},
-                {"TargetContent": "b = 3", "ReplacementContent": "b = 4"}
-            ]
+        "toolCall": {
+            "id": "call_05",
+            "name": "multi_replace_file_content",
+            "args": {
+                "TargetFile": "C:\\Project\\MusicDownloader\\src\\music_dl\\app.py",
+                "ReplacementChunks": [
+                    {"TargetContent": "a = 1", "ReplacementContent": "a = 2"},
+                    {"TargetContent": "b = 3", "ReplacementContent": "b = 4"}
+                ]
+            }
         }
     }"#;
     assert_eq!(
@@ -455,12 +477,15 @@ fn antigravity_edit_tools_pretooluse_payloads_parse() {
     );
 
     let write_to_file_payload = r#"{
-        "hook_event_name": "PreToolUse",
+        "hookEventName": "PreToolUse",
         "cwd": "C:\\Project\\MusicDownloader",
-        "tool_name": "write_to_file",
-        "tool_input": {
-            "TargetFile": "C:\\Project\\MusicDownloader\\src\\music_dl\\new_mod.py",
-            "CodeContent": "def run():\n    return 0\n"
+        "toolCall": {
+            "id": "call_06",
+            "name": "write_to_file",
+            "args": {
+                "TargetFile": "C:\\Project\\MusicDownloader\\src\\music_dl\\new_mod.py",
+                "CodeContent": "def run():\n    return 0\n"
+            }
         }
     }"#;
     assert_eq!(
@@ -480,13 +505,16 @@ fn antigravity_subagent_and_readonly_pretooluse_payloads_parse() {
     let subagent_payload = r#"{
         "hookEventName": "PreToolUse",
         "workingDirectory": "C:\\Project\\MusicDownloader",
-        "toolName": "Agent",
-        "toolInput": {
-            "description": "Work on T-030",
-            "prompt": "Complete T-030",
-            "subagentType": "self",
-            "model": "gemini-4-neon",
-            "reasoningEffort": "medium"
+        "toolCall": {
+            "id": "call_07",
+            "name": "Agent",
+            "args": {
+                "description": "Work on T-030",
+                "prompt": "Complete T-030",
+                "subagentType": "self",
+                "model": "gemini-4-neon",
+                "reasoningEffort": "medium"
+            }
         }
     }"#;
     assert_eq!(
@@ -505,11 +533,14 @@ fn antigravity_subagent_and_readonly_pretooluse_payloads_parse() {
     );
 
     let read_file_payload = r#"{
-        "hook_event_name": "PreToolUse",
+        "hookEventName": "PreToolUse",
         "cwd": "C:\\Project\\MusicDownloader",
-        "tool_name": "read_file",
-        "tool_input": {
-            "Path": "C:\\Project\\MusicDownloader\\README.md"
+        "toolCall": {
+            "id": "call_08",
+            "name": "read_file",
+            "args": {
+                "Path": "C:\\Project\\MusicDownloader\\README.md"
+            }
         }
     }"#;
     assert_eq!(
@@ -520,5 +551,103 @@ fn antigravity_subagent_and_readonly_pretooluse_payloads_parse() {
             },
             cwd: Some("C:\\Project\\MusicDownloader".to_owned()),
         }
+    );
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=tester",
+            "-c",
+            "user.email=tester@example.com",
+        ])
+        .args(args)
+        .output()
+        .expect("git should run");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn antigravity_guard_denies_blocked_command_in_code_with_strict_decision_deny() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let rust_toml = r#"
+presets = ["rust"]
+test_cmd = "cargo test"
+build_cmd = "cargo build --release"
+live_check_cmd = "cargo run -- --help"
+"#;
+    git_in(dir.path(), &["init", "-q", "-b", "main"]);
+    fs::write(dir.path().join("phase.toml"), rust_toml).expect("write phase.toml");
+    git_in(dir.path(), &["add", "-A"]);
+    git_in(dir.path(), &["commit", "-q", "-m", "init"]);
+
+    let phase_dir = dir.path().join(".git").join("phase");
+    fs::create_dir_all(&phase_dir).expect("create .git/phase");
+    fs::write(phase_dir.join("config.accepted.toml"), rust_toml)
+        .expect("write config.accepted.toml");
+    let state = CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    };
+    fs::write(
+        phase_dir.join("state.json"),
+        serde_json::to_string_pretty(&state).expect("serialize state"),
+    )
+    .expect("write state.json");
+
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let payload = json!({
+        "conversationId": "c",
+        "workspacePaths": [cwd],
+        "hookEventName": "PreToolUse",
+        "cwd": cwd,
+        "toolCall": {
+            "id": "t1",
+            "name": "run_command",
+            "args": {
+                "CommandLine": "cargo test",
+                "Cwd": cwd
+            }
+        },
+        "stepIdx": 3
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_phase"))
+        .args(["guard", "--harness", "antigravity"])
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn phase guard");
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let output = child.wait_with_output().expect("wait for phase guard");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON on stdout");
+    let obj = parsed.as_object().expect("stdout JSON must be an object");
+    assert_eq!(obj.len(), 2, "expected only decision and reason: {parsed}");
+    assert_eq!(obj.get("decision"), Some(&json!("deny")));
+    let reason = obj
+        .get("reason")
+        .and_then(Value::as_str)
+        .expect("reason must be a string");
+    assert!(
+        !reason.is_empty(),
+        "denial reason should not be empty: {parsed}"
     );
 }

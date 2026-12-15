@@ -12,7 +12,8 @@
 //!    the per-phase rules ([`crate::guard::rules`]).
 //!
 //! A block is answered in the harness-native way: exit 0 with a
-//! `hookSpecificOutput` JSON on stdout whose `permissionDecision` is `deny`.
+//! `hookSpecificOutput` JSON on stdout whose `permissionDecision` is `deny`
+//! (Claude Code), or `{"decision":"deny","reason":"..."}` (Antigravity).
 //! Claude Code treats exit 1 as non-blocking, and the guard must never return
 //! the DEC-006 exit codes 1, 2 or 3, so a block is never an error exit.
 //! An allow is exit 0 with no output.
@@ -245,25 +246,24 @@ fn denial_text(reason: &str, hint: &str) -> String {
 
 /// The harness-native refusal, printed on stdout with exit 0.
 ///
-/// Claude Code reads `hookSpecificOutput.permissionDecision`. Antigravity is
-/// assumed to honor the same block (ASM-001, still open); its answer also
-/// carries the top-level `decision`/`reason` pair that other hook runners read.
+/// Claude Code reads `hookSpecificOutput.permissionDecision`. Antigravity
+/// parses hook stdout strictly and honors only
+/// `{"decision": "deny", "reason": "..."}` with no extra keys.
 fn denial(harness: GuardHarness, reason: &str, hint: &str) -> Value {
     let text = denial_text(reason, hint);
-    let mut answer = json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": text,
-        }
-    });
-    if harness == GuardHarness::Antigravity
-        && let Some(object) = answer.as_object_mut()
-    {
-        object.insert("decision".to_owned(), json!("block"));
-        object.insert("reason".to_owned(), json!(text));
+    match harness {
+        GuardHarness::Claude => json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": text,
+            }
+        }),
+        GuardHarness::Antigravity => json!({
+            "decision": "deny",
+            "reason": text,
+        }),
     }
-    answer
 }
 
 #[cfg(test)]
@@ -293,11 +293,15 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_denial_adds_the_top_level_block() {
+    fn antigravity_denial_is_strict_decision_deny() {
         let answer = denial(GuardHarness::Antigravity, "no", "yes");
-        assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert_eq!(answer["decision"], "block");
-        assert_eq!(answer["reason"], "phase guard: no. Instead: yes");
+        let object = answer.as_object().expect("denial must be a JSON object");
+        assert_eq!(object.len(), 2);
+        assert_eq!(object.get("decision"), Some(&json!("deny")));
+        assert_eq!(
+            object.get("reason"),
+            Some(&json!("phase guard: no. Instead: yes"))
+        );
     }
 
     #[test]
