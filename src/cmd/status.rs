@@ -11,13 +11,17 @@
 //! orchestrator always gets an answer. [`collect`] returns the structured
 //! data so next-step logic can build on it.
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
 use crate::cli::StatusArgs;
 use crate::cmd::lifecycle::{is_active, scope_text};
 use crate::cmd::{Ctx, Report};
-use crate::config::{self, CompiledConfig, DEFAULT_CLEAN_IGNORE};
+use crate::config::{self, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB};
 use crate::error::PhaseError;
 use crate::gates::{self, GateBlocker, TodoInspector};
 use crate::git::Repo;
@@ -57,8 +61,21 @@ pub struct StatusData {
     pub deferred: Vec<Deferral>,
     /// How the working phase.toml compares with the accepted copy.
     pub config: ConfigStatus,
+    /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
+    pub build_cache: BuildCacheStatus,
     /// Whether state and journal verify against the hash chain.
     pub integrity: IntegrityStatus,
+}
+
+/// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BuildCacheStatus {
+    /// Total size in bytes of the preset build-cache folders across all worktrees.
+    pub bytes: u64,
+    /// Configured warning limit in GB (`0` disables the check).
+    pub limit_gb: f64,
+    /// True when `limit_gb > 0` and `bytes` exceeds the limit.
+    pub over: bool,
 }
 
 /// The frozen cycle scope.
@@ -264,6 +281,8 @@ where
         }
     };
 
+    let build_cache = build_cache_status(repo, config.as_ref());
+
     let integrity = match integrity::diagnose(&store) {
         Ok(mismatches) => IntegrityStatus {
             ok: mismatches.is_empty(),
@@ -292,6 +311,7 @@ where
         tasks_error,
         deferred: state.deferred.clone(),
         config: config_status,
+        build_cache,
         integrity,
     };
     Ok(Gathered {
@@ -304,8 +324,10 @@ where
 
 /// The next commands for a gathered status. With a config the next-step rules
 /// (DEC-015) decide; without one they cannot run, so a plain fallback answers.
+/// When the build cache exceeds `max_build_cache_gb` (DEC-024), `phase finish`
+/// (in DONE) or `phase run clean` (in OFF) is placed first in `next`.
 fn next_for(gathered: &Gathered) -> Vec<String> {
-    match &gathered.config {
+    let mut next = match &gathered.config {
         Some(config) => next::next_steps(
             &gathered.state,
             config,
@@ -313,7 +335,19 @@ fn next_for(gathered: &Gathered) -> Vec<String> {
             &gathered.ready,
         ),
         None => fallback_next(&gathered.data),
+    };
+    if gathered.data.build_cache.over {
+        let cleanup = match gathered.state.phase {
+            PhaseKind::Done => Some("phase finish"),
+            PhaseKind::Off => Some("phase run clean"),
+            _ => None,
+        };
+        if let Some(cmd) = cleanup {
+            next.retain(|item| item != cmd);
+            next.insert(0, cmd.to_owned());
+        }
     }
+    next
 }
 
 /// Loads the accepted and the working config, classifies the differences and
@@ -535,6 +569,7 @@ pub fn render_human(data: &StatusData) -> String {
     }
 
     lines.extend(config_lines(&data.config));
+    lines.extend(build_cache_lines(&data.build_cache));
 
     if data.integrity.ok {
         lines.push("Integrity: ok".to_owned());
@@ -669,4 +704,150 @@ fn config_lines(config: &ConfigStatus) -> Vec<String> {
         lines.push(format!("  config error: {error}"));
     }
     lines
+}
+
+/// Bytes in one gigabyte (SI).
+const BYTES_PER_GB: f64 = 1_000_000_000.0;
+
+/// Sums the preset build-cache folders across the main checkout and every
+/// linked worktree (DEC-024). Never fails `phase status`; unreadable entries
+/// and symlinks/junctions are skipped.
+fn build_cache_status(repo: &Repo, config: Option<&CompiledConfig>) -> BuildCacheStatus {
+    let limit_gb = config.map_or(
+        DEFAULT_MAX_BUILD_CACHE_GB,
+        CompiledConfig::max_build_cache_gb,
+    );
+    let dirs = config
+        .map(CompiledConfig::build_cache_dirs)
+        .unwrap_or_default();
+    if limit_gb <= 0.0 || dirs.is_empty() {
+        return BuildCacheStatus {
+            bytes: 0,
+            limit_gb,
+            over: false,
+        };
+    }
+
+    let roots: BTreeSet<PathBuf> = match repo.worktrees() {
+        Ok(worktrees) => worktrees
+            .into_iter()
+            .filter(|wt| !wt.bare && !wt.prunable)
+            .map(|wt| wt.path)
+            .collect(),
+        Err(_) => BTreeSet::from([repo.root().to_path_buf()]),
+    };
+
+    let mut total: u64 = 0;
+    for root in roots {
+        for dir in &dirs {
+            total = total.saturating_add(dir_size_no_follow(&root.join(dir)));
+        }
+    }
+
+    let over = (total as f64) > limit_gb * BYTES_PER_GB;
+    BuildCacheStatus {
+        bytes: total,
+        limit_gb,
+        over,
+    }
+}
+
+/// Walks `root` iteratively and sums regular file sizes without following
+/// symlinks or Windows junctions. Unreadable entries are skipped.
+fn dir_size_no_follow(root: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    if is_link_or_junction(&meta) {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+
+    let mut total: u64 = 0;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_link_or_junction(&meta) {
+                continue;
+            }
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    total
+}
+
+/// True for a symlink or, on Windows, any reparse point (including junctions).
+fn is_link_or_junction(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn build_cache_lines(cache: &BuildCacheStatus) -> Vec<String> {
+    let size = format_bytes(cache.bytes);
+    let mut lines = if cache.limit_gb <= 0.0 {
+        vec![format!("Build cache: {size} (check off)")]
+    } else {
+        vec![format!(
+            "Build cache: {size} (limit {} GB)",
+            format_gb(cache.limit_gb)
+        )]
+    };
+    if cache.over {
+        lines.push(format!(
+            "Warning: build cache ({size}) exceeds max_build_cache_gb ({} GB); run `phase finish` in DONE or `phase run clean` in OFF",
+            format_gb(cache.limit_gb)
+        ));
+    }
+    lines
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1_000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.2} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_gb(gb: f64) -> String {
+    if gb.fract() == 0.0 {
+        format!("{gb:.0}")
+    } else {
+        format!("{gb}")
+    }
 }

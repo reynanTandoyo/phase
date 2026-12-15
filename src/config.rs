@@ -32,6 +32,10 @@ pub const DEFAULT_TARGET_BRANCH: &str = "main";
 /// Paths that do not make a stamp stale when `clean_ignore` is not set (DEC-019).
 pub const DEFAULT_CLEAN_IGNORE: &[&str] = &["TODO.md", "TODO-archive.md", "DOSSIER/"];
 
+/// Default maximum build-cache size in GB before `phase status` warns (DEC-024).
+/// `0.0` disables the check.
+pub const DEFAULT_MAX_BUILD_CACHE_GB: f64 = 20.0;
+
 /// Launch template of every runner when `[runners.<name>]` does not set one
 /// (DEC-016). `phase dispatch` fills in the placeholders in
 /// [`LAUNCH_PLACEHOLDERS`].
@@ -168,7 +172,7 @@ impl Default for RunnerConfig {
 }
 
 /// The raw content of `phase.toml`, exactly as written plus the defaults.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PhaseConfig {
     /// Built-in preset names (`python`, `rust`, `flutter`, `node`) whose patterns are merged in.
@@ -188,6 +192,9 @@ pub struct PhaseConfig {
     /// The command `phase run clean` runs in DONE or OFF. When unset or empty,
     /// the default of the first preset that has one applies (DEC-024).
     pub clean_cmd: Option<String>,
+    /// Maximum build-cache size in GB before `phase status` warns (DEC-024).
+    /// Defaults to 20; `0` turns the check off.
+    pub max_build_cache_gb: f64,
     /// Extra regexes of commands blocked in CODE, added to the presets' patterns.
     pub blocked_in_code: Vec<String>,
     /// Extra regexes of commands blocked in TEST, added to the presets' patterns.
@@ -215,6 +222,7 @@ impl Default for PhaseConfig {
             open_tasks_cmd: None,
             unmerged_cmd: None,
             clean_cmd: None,
+            max_build_cache_gb: DEFAULT_MAX_BUILD_CACHE_GB,
             blocked_in_code: Vec::new(),
             blocked_in_test: Vec::new(),
             block_edits_in_live_test: true,
@@ -296,6 +304,19 @@ impl PhaseConfig {
             if list.iter().any(|entry| entry.trim().is_empty()) {
                 return Err(src.error(src.key_line(key), format!("{key} contains an empty entry")));
             }
+        }
+        if !self.max_build_cache_gb.is_finite() || self.max_build_cache_gb < 0.0 {
+            return Err(src
+                .error(
+                    src.key_line("max_build_cache_gb"),
+                    format!(
+                        "max_build_cache_gb must be a non-negative number (got {})",
+                        self.max_build_cache_gb
+                    ),
+                )
+                .with_hint(
+                    "set max_build_cache_gb to 0 to turn the check off, or a positive number of GB",
+                ));
         }
         self.validate_agents(src)?;
         self.validate_runners(src)
@@ -517,6 +538,31 @@ impl CompiledConfig {
                 .filter_map(|name| StackPreset::from_name(name))
                 .find_map(StackPreset::default_clean_cmd)
         })
+    }
+
+    /// Maximum build-cache size in GB before `phase status` warns; `0.0` turns
+    /// the check off (DEC-024).
+    pub fn max_build_cache_gb(&self) -> f64 {
+        self.raw.max_build_cache_gb
+    }
+
+    /// Build-cache folder names from the configured presets, in preset order
+    /// without duplicates (DEC-024).
+    pub fn build_cache_dirs(&self) -> Vec<&'static str> {
+        let mut dirs: Vec<&'static str> = Vec::new();
+        for preset in self
+            .raw
+            .presets
+            .iter()
+            .filter_map(|name| StackPreset::from_name(name))
+        {
+            for &dir in preset.build_cache_dirs() {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        dirs
     }
 
     /// The first CODE pattern that matches `command`, if any.
