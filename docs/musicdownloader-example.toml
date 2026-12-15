@@ -1,0 +1,69 @@
+# phase.toml: example configuration for MusicDownloader.
+# Copy this file to the MusicDownloader repository root as `phase.toml`,
+# review it, and commit it. `phase start` copies it to the accepted config,
+# freezing the rules for the cycle (DEC-017).
+
+# MusicDownloader uses Python (uv) and Flutter.
+presets = ["python", "flutter"]
+
+# Branch that finished work must be merged into.
+target_branch = "main"
+
+# Commands for `phase run test`, `phase run build` and `phase run live-check`.
+test_cmd = "uv run music-dl dev check"
+build_cmd = "uv run music-dl dev build-all"
+# Required and non-empty (DEC-018): runs the project for real in LIVE_TEST.
+live_check_cmd = "uv run music-dl dev live-report"
+
+# Replace the built-in worktree merge check with MusicDownloader's audit command.
+unmerged_cmd = "uv run music-dl dev merge-worktrees --audit"
+
+# Extra command patterns blocked in addition to the python and flutter presets.
+# The shared presets block `dev check` and `dev build`; block `dev build-all` too.
+blocked_in_code = ['\bdev\s+build-all(?:[\s;&|):]|$)']
+blocked_in_test = ['\bdev\s+build-all(?:[\s;&|):]|$)']
+
+# Allowed workers per todo difficulty level (DEC-016 defaults).
+# `phase dispatch` picks one of the workers for the task's level (1 to 4).
+[agents]
+enforce = true
+
+[[agents.levels.1]]
+runner = "claude"
+model = "claude-haiku-5-5"
+effort = "xhigh"
+
+[[agents.levels.2]]
+runner = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[[agents.levels.2]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "low"
+
+[[agents.levels.3]]
+runner = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+
+[[agents.levels.3]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "medium"
+
+[[agents.levels.4]]
+runner = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+
+[[agents.levels.4]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "xhigh"
+
+# Optional keys left at defaults:
+# block_edits_in_live_test = true
+# live_edit_allowlist = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
+# clean_ignore = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
