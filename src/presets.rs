@@ -98,6 +98,17 @@ impl StackPreset {
         }
     }
 
+    /// Build-cache folders of this stack (DEC-024), relative to a checkout root.
+    /// `phase status` sums their sizes across the repository and its linked
+    /// worktrees.
+    pub fn build_cache_dirs(self) -> &'static [&'static str] {
+        match self {
+            Self::Rust => &["target"],
+            Self::Flutter => &["build", ".dart_tool"],
+            Self::Python | Self::Node => &[],
+        }
+    }
+
     /// The CODE patterns compiled and ready to match a command.
     pub fn compile_blocked_in_code(self) -> Result<Vec<Regex>, PhaseError> {
         compile(self, &self.blocked_in_code())
