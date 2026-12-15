@@ -2,7 +2,7 @@
 # DEC-021 · Level-4 Antigravity default effort becomes high while Orca refuses gemini-4-neon xhigh
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-15T06:43:01+01:00
 - author: reyna
 - via: reyna - claude opus 5.5
@@ -13,9 +13,12 @@
 - revisit-if: orca orchestration worker-start accepts gemini-4-neon at xhigh
 - approved: 2026-12-15T07:32:53+01:00 by reyna
 - valid-from: 2026-12-15T07:32:53+01:00
+- valid-until: 2026-12-15T08:38:27+01:00
+- superseded-by: DEC-023
 - history: 2026-12-15T06:43:01+01:00 reyna via reyna - claude opus 5.5: created
 - history: 2026-12-15T06:43:01+01:00 reyna via reyna - claude opus 5.5: proposed
 - history: 2026-12-15T07:32:53+01:00 reyna via reyna - claude opus 5.5: accepted
+- history: 2026-12-15T08:38:27+01:00 reyna via reyna - claude opus 5.5: superseded — by DEC-023
 
 ## Decision
 

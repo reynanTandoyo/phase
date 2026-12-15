@@ -1056,8 +1056,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-052 · Windows linked-worktree test settles git-common-dir across shells (ASM-002)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-052-claude
 - priority: P2 · difficulty: 1 · type: chore · area: testing
 - milestone: T-051
 - why: ASM-002 is the last open assumption: phase state in <git-common-dir>/phase/ must be the same folder from the main checkout and from linked worktrees, whichever shell runs git.
@@ -1070,4 +1070,48 @@
   3. Canonicalize every result (std::fs::canonicalize) and assert all are equal to the canonicalized main repository .git folder, and equal to phase::git::Repo::discover(<worktree>)?.common_dir() canonicalized, and that Repo::discover from the main checkout gives the same common_dir.
 - accept: The test passes on Windows and shows one common dir for the main checkout and the linked worktree across git, cmd.exe and PowerShell.
 - verify: cargo test --test git_tests
+- commit: e5b3b2c
+- by: Reynan Henry Tandoyo
+- note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-052-claude): done — Added linked_worktree_common_dir_is_the_same_in_every_shell (#[cfg(windows)]) to tests/git_tests.rs: git, cmd.exe and pwsh (skipped if absent) must print the same canonical common dir as Repo::discover from the worktree and main checkout; clippy -D warnings passes, the test itself runs in TEST via phase run test
+
+### T-053 · Level entries may omit effort; level-4 Antigravity default is gemini-4-neon-xhigh (DEC-023)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: config
+- milestone: T-051
+- why: Owner wants Neon XHigh at level 4. Orca accepts --model gemini-4-neon-xhigh only without --effort and runs it as gemini-4-neon at xhigh (DEC-023).
+- summary: Let a worker setting carry its effort in the model name, and use that to give level 4 the Neon XHigh model again.
+- final: optional effort ripples through config, dispatch launch, status and the default table
+- files: src/config.rs, src/cmd/dispatch.rs, src/cmd/status.rs, src/cmd/init.rs, tests/config_tests.rs, tests/dispatch_tests.rs, tests/init_tests.rs, README.md, src/assets/orchestrator.md
+- read: DOSSIER/decisions/DEC-023-level-4-antigravity-default-is-gemini-4-neon-xhigh.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
+- steps:
+  1. In src/config.rs make AgentSpec.effort an Option<Effort>: an [[agents.levels.N]] entry may leave out effort (DEC-023). Validation still rejects an empty model. Keep every existing entry with effort working unchanged.
+  2. In src/cmd/dispatch.rs: when the chosen spec has no effort, render the launch without the effort flag: remove the `--effort {effort}` pair (and a `--effort={effort}` form) from the template before substituting, so no empty --effort reaches Orca; custom templates without an effort placeholder still work. The dispatch record, journal and JSON keep effort as the string "default" for such a spec; the human report says "<model> (model default effort)". phase model shows the same.
+  3. In src/cmd/status.rs show "default" for a record without an explicit effort.
+  4. In src/cmd/init.rs change the level-4 antigravity default to model = "gemini-4-neon-xhigh" with no effort line, and a comment above it: agy models lists effort tiers as model IDs; Orca refuses --effort with gemini-4-neon-xhigh (DEC-023).
+  5. Tests: tests/config_tests.rs (an entry without effort parses; effort None), tests/dispatch_tests.rs (default-pair table: level 4 antigravity gemini-4-neon-xhigh with no effort; the launch for it has no --effort; a spec with effort still passes --effort; the record effort is "default"), tests/init_tests.rs (the level-4 default).
+  6. In README.md and src/assets/orchestrator.md: level 4 antigravity is gemini-4-neon-xhigh (no effort flag; Orca maps it to gemini-4-neon at xhigh), replacing the DEC-021 sentence with DEC-023.
+- accept: phase init writes gemini-4-neon-xhigh with no effort for level 4, its dispatch launches without --effort, entries with effort behave as before, and the tests pass.
+- verify: cargo test --test config_tests --test dispatch_tests --test init_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-054 · Guard matches test and build patterns only where a command starts
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: hooks
+- milestone: T-051
+- why: Dogfooding in CODE: the guard denied `todo add ... --verify "cargo test --test ..."` because blocked_in_code patterns match anywhere in the command line, even inside a quoted argument of another program. Agents cannot file tasks, write commit messages or grep for the test command during CODE.
+- summary: Stop the guard from blocking commands that only mention the test or build command as text, while still blocking every real run of it.
+- final: shell-aware splitter plus rule change and two test files
+- files: src/guard/shell.rs, src/guard/mod.rs, src/guard/rules.rs, tests/guard_shell_tests.rs, tests/guard_rules_tests.rs
+- read: DOSSIER/decisions/DEC-009-fast-pretooluse-phase-guard-per-phase-blocks-harne.md, DOSSIER/decisions/DEC-020-presets-allow-static-checks-during-code-and-block.md, src/config.rs, src/guard/protect.rs
+- steps:
+  1. Add src/guard/shell.rs with pub fn command_starts(command: &str) -> Option<Vec<String>>: the text of every place where a command starts, from that command word to the end of its segment. Split at unquoted ; & | && || line breaks ( and ). Skip leading NAME=value assignments and the wrappers sudo, time, env, nohup, command, call, start (with its /b, /wait style flags). Recurse into the script argument of shells: bash, sh, zsh, dash, cmd and cmd.exe (/c, /k, /s /c), pwsh, pwsh.exe, powershell, powershell.exe (-c, -Command, -EncodedCommand is left whole and judged strictly). Recurse into $(...) and backtick command substitutions when they are unquoted or inside double quotes (they run there), not inside single quotes. Return None when quotes or parentheses are unbalanced or the text cannot be split.
+  2. Declare the module in src/guard/mod.rs.
+  3. In src/guard/rules.rs, judge blocked_in_code and blocked_in_test (CODE, TEST, BUILD and LIVE_TEST rules) per command start: a pattern blocks when it matches a command-start text at its beginning (match start 0 after trimming), so `todo add --verify "cargo test"`, `git commit -m "run cargo test later"` and `echo cargo test` are allowed in CODE. When command_starts returns None, keep today's behaviour and match the whole command text (strict). Keep the reason text naming the original command and the pattern.
+  4. Do not change src/guard/protect.rs: its owner-only and direct-launch rules match anywhere on purpose (DEC-015).
+  5. Tests: tests/guard_shell_tests.rs for command_starts (segments, wrappers, assignments, nested bash -c / cmd /c / pwsh -Command, $(...) in double quotes, single quotes stay literal, unbalanced quotes give None) and tests/guard_rules_tests.rs: still blocked in CODE: cargo test, cd x && cargo test, FOO=1 cargo test, bash -c 'cargo test', cmd /c "cargo test", pwsh -Command "cargo test", echo "$(cargo test)", ls | cargo test, an unbalanced-quote command that contains cargo test; now allowed in CODE: todo add --verify "cargo test --test x", git commit -m "needs cargo test", echo 'cargo test', grep -n "cargo test" README.md; cargo check stays allowed.
+- accept: Real test and build runs are still blocked in every form listed, mentions inside other programs' quoted arguments are allowed, unparseable commands fall back to strict matching, and the tests pass.
+- verify: cargo test --test guard_shell_tests --test guard_rules_tests --test guard_cmd_tests
 - note (2026-12-15, claude-opus-5.5): added

@@ -76,3 +76,6 @@
 {"time":"2026-12-15T07:32:53+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"confirm","id":"ASM-004","event":"confirmed","detail":"live check T-047 (FND-001, docs/live-checks.md): phase off refuses with owner_required from the Claude Code Bash and PowerShell tools and from Antigravity run_command"}
 {"time":"2026-12-15T07:33:09+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"add","id":"DEC-022","event":"created","detail":"approved"}
 {"time":"2026-12-15T07:34:57+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-007","event":"created","detail":"approved"}
+{"time":"2026-12-15T08:38:20+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"add","id":"DEC-023","event":"created","detail":"approved"}
+{"time":"2026-12-15T08:38:27+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-021","event":"superseded","detail":"by DEC-023"}
+{"time":"2026-12-15T08:38:27+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-023","event":"changed","detail":"supersedes DEC-021"}
