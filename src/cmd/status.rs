@@ -15,13 +15,14 @@ use serde::Serialize;
 
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
 use crate::cli::StatusArgs;
-use crate::cmd::lifecycle::{is_active, scope_text, unique};
+use crate::cmd::lifecycle::{is_active, scope_text};
 use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, DEFAULT_CLEAN_IGNORE};
 use crate::error::PhaseError;
 use crate::gates::{self, GateBlocker, TodoInspector};
 use crate::git::Repo;
 use crate::integrity;
+use crate::next;
 use crate::state::{
     CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, Stamp, StampOutcome, StateStore,
 };
@@ -183,21 +184,37 @@ pub fn run(_args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     run_in(&repo, &todo)
 }
 
+/// The status data plus what the next-step hints need: the frozen cycle state,
+/// the config the gates used, and the in-scope tasks todo reports open.
+struct Gathered {
+    data: StatusData,
+    state: CycleState,
+    config: Option<CompiledConfig>,
+    ready: Vec<TaskInfo>,
+}
+
 /// Runs `phase status` in `repo`, reading tasks from `todo`.
 pub fn run_in<T>(repo: &Repo, todo: &T) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
-    let data = collect(repo, todo)?;
-    let human = render_human(&data);
-    let next = basic_next(&data);
-    let value = serde_json::to_value(&data)
+    let gathered = gather(repo, todo)?;
+    let next = next_for(&gathered);
+    let human = render_human(&gathered.data);
+    let value = serde_json::to_value(&gathered.data)
         .map_err(|err| PhaseError::command_failed(format!("cannot encode the report: {err}")))?;
     Ok(Report::new("status", value, human).with_next(next))
 }
 
 /// Gathers the status of `repo`. Fails only when the state file cannot be read.
 pub fn collect<T>(repo: &Repo, todo: &T) -> Result<StatusData, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    gather(repo, todo).map(|gathered| gathered.data)
+}
+
+fn gather<T>(repo: &Repo, todo: &T) -> Result<Gathered, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
@@ -231,12 +248,19 @@ where
     };
 
     let gates = gate_status(&state, config.as_ref(), repo, todo);
-    let (tasks, tasks_error) = if state.phase == PhaseKind::Off {
-        (Vec::new(), None)
+    let (tasks, tasks_error, ready) = if state.phase == PhaseKind::Off {
+        (Vec::new(), None, Vec::new())
     } else {
-        match task_statuses(&state, todo) {
-            Ok(tasks) => (tasks, None),
-            Err(err) => (Vec::new(), Some(err.to_string())),
+        match in_scope_tasks(&state, todo) {
+            Ok(in_scope) => {
+                let ready: Vec<TaskInfo> = in_scope
+                    .iter()
+                    .filter(|task| task.status.eq_ignore_ascii_case("open"))
+                    .cloned()
+                    .collect();
+                (task_statuses(&state, in_scope), None, ready)
+            }
+            Err(err) => (Vec::new(), Some(err.to_string()), Vec::new()),
         }
     };
 
@@ -251,7 +275,7 @@ where
         },
     };
 
-    Ok(StatusData {
+    let data = StatusData {
         phase: state.phase,
         cycle_id: state.cycle_id.clone(),
         started_at: state.started_at.clone(),
@@ -269,7 +293,27 @@ where
         deferred: state.deferred.clone(),
         config: config_status,
         integrity,
+    };
+    Ok(Gathered {
+        data,
+        state,
+        config,
+        ready,
     })
+}
+
+/// The next commands for a gathered status. With a config the next-step rules
+/// (DEC-015) decide; without one they cannot run, so a plain fallback answers.
+fn next_for(gathered: &Gathered) -> Vec<String> {
+    match &gathered.config {
+        Some(config) => next::next_steps(
+            &gathered.state,
+            config,
+            &gathered.data.gates.blockers,
+            &gathered.ready,
+        ),
+        None => fallback_next(&gathered.data),
+    }
 }
 
 /// Loads the accepted and the working config, classifies the differences and
@@ -371,8 +415,8 @@ where
     }
 }
 
-/// The in-scope tasks: open now, open at cycle start, or dispatched this cycle.
-fn task_statuses<T>(state: &CycleState, todo: &T) -> Result<Vec<TaskStatus>, PhaseError>
+/// The in-scope tasks, sorted by ID: open now, open at cycle start, or dispatched this cycle.
+fn in_scope_tasks<T>(state: &CycleState, todo: &T) -> Result<Vec<TaskInfo>, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
@@ -397,8 +441,12 @@ where
         }
     }
     tasks.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(tasks)
+}
 
-    Ok(tasks
+/// The status rows for the in-scope tasks from [`in_scope_tasks`].
+fn task_statuses(state: &CycleState, tasks: Vec<TaskInfo>) -> Vec<TaskStatus> {
+    tasks
         .into_iter()
         .map(|task| {
             let dispatch = state
@@ -421,23 +469,24 @@ where
                 milestone: task.milestone,
             }
         })
-        .collect())
+        .collect()
 }
 
-/// A short next-step list; richer hints come from the next-step module.
-fn basic_next(data: &StatusData) -> Vec<String> {
+/// The next commands when no config is loaded, so the next-step rules cannot
+/// run. The gates are not checked without a config, so there are no gate fixes
+/// to name: `phase start` outside a cycle, `phase init` when no phase.toml
+/// exists, and otherwise `phase status`, which shows why the config is unreadable.
+fn fallback_next(data: &StatusData) -> Vec<String> {
     if !is_active(data.phase) {
         return vec!["phase start".to_owned()];
     }
-    if data.gates.can_advance {
-        return vec!["phase advance".to_owned()];
-    }
-    unique(
-        data.gates
-            .blockers
-            .iter()
-            .map(|blocker| blocker.fix.clone()),
-    )
+    let missing = !data.config.has_accepted && !data.config.has_working;
+    let command = if missing {
+        "phase init"
+    } else {
+        "phase status"
+    };
+    vec![command.to_owned()]
 }
 
 /// The human report of [`StatusData`].
