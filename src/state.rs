@@ -1,1 +1,432 @@
-//! Placeholder, filled by T-013.
+//! Shared cycle state persistence and append-only audit journal in
+//! `<git-common-dir>/phase/` (DEC-003, DEC-015, DEC-016, DEC-018).
+//!
+//! All linked git worktrees and hooks share one source of truth:
+//! - `state.json`: atomically written current [`CycleState`]
+//! - `state.lock`: OS-level exclusive lock serializing state mutations and journal appends
+//! - `journal.jsonl`: append-only JSONL audit log of [`JournalEntry`] records
+
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::atomic::write_atomic_str;
+use crate::error::PhaseError;
+use crate::git::Repo;
+use crate::lock::FileLock;
+
+/// Schema version written into `state.json`.
+pub const STATE_VERSION: u32 = 1;
+
+/// Subdirectory under `<git-common-dir>` holding runtime phase files.
+pub const PHASE_DIR_NAME: &str = "phase";
+
+/// File name for the serialized [`CycleState`].
+pub const STATE_FILE_NAME: &str = "state.json";
+
+/// File name for the OS-level exclusive lock.
+pub const LOCK_FILE_NAME: &str = "state.lock";
+
+/// File name for the append-only JSONL audit journal.
+pub const JOURNAL_FILE_NAME: &str = "journal.jsonl";
+
+/// The active phase of the delivery cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PhaseKind {
+    /// Enforcement is off; no cycle is active.
+    #[default]
+    Off,
+    /// Writing code and tests; test/build execution is blocked.
+    Code,
+    /// Running the configured test suite; production code edits are blocked.
+    Test,
+    /// Building the configured artifact; production code edits are blocked.
+    Build,
+    /// Running the live verification check; code edits are blocked.
+    LiveTest,
+    /// Cycle completed; ready for a new cycle or off.
+    Done,
+}
+
+impl PhaseKind {
+    /// Returns the canonical uppercase identifier for this phase.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Code => "CODE",
+            Self::Test => "TEST",
+            Self::Build => "BUILD",
+            Self::LiveTest => "LIVE_TEST",
+            Self::Done => "DONE",
+        }
+    }
+}
+
+impl fmt::Display for PhaseKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for PhaseKind {
+    type Err = PhaseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_uppercase().replace('-', "_").as_str() {
+            "OFF" => Ok(Self::Off),
+            "CODE" => Ok(Self::Code),
+            "TEST" => Ok(Self::Test),
+            "BUILD" => Ok(Self::Build),
+            "LIVE_TEST" | "LIVETEST" => Ok(Self::LiveTest),
+            "DONE" => Ok(Self::Done),
+            other => Err(PhaseError::invalid_args(format!(
+                "unknown phase '{other}'; expected one of OFF, CODE, TEST, BUILD, LIVE_TEST, DONE"
+            ))),
+        }
+    }
+}
+
+/// Outcome of a recorded verification command (`test`, `build`, or `live-check`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StampOutcome {
+    /// The command exited with status 0.
+    Pass,
+    /// The command exited with a non-zero status.
+    Fail,
+}
+
+impl fmt::Display for StampOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pass => f.write_str("pass"),
+            Self::Fail => f.write_str("fail"),
+        }
+    }
+}
+
+/// A verification stamp bound to a specific git HEAD SHA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    /// Full git HEAD SHA when the command ran.
+    pub sha: String,
+    /// RFC 3339 UTC timestamp when the stamp was recorded.
+    pub at: String,
+    /// Exact command string executed.
+    pub command: String,
+    /// Process exit code.
+    pub exit_code: i32,
+    /// Whether the command passed or failed.
+    pub outcome: StampOutcome,
+}
+
+/// A task deferred out of the active cycle while blocked in `todo` (DEC-015).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deferral {
+    /// Task identifier (e.g. `"T-013"`).
+    pub task_id: String,
+    /// Human-readable reason for deferring the task.
+    pub reason: String,
+    /// RFC 3339 UTC timestamp when the deferral was recorded.
+    pub at: String,
+    /// Agent or owner that deferred the task, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Record of a worker dispatched through `phase dispatch` (DEC-016).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchRecord {
+    /// Task identifier (e.g. `"T-013"`).
+    pub task_id: String,
+    /// Task difficulty level from `todo`.
+    pub level: u8,
+    /// Selected runner harness (e.g. `"claude"` or `"antigravity"`).
+    pub runner: String,
+    /// Exact model ID passed to the runner.
+    pub model: String,
+    /// Effort level passed to the runner.
+    pub effort: String,
+    /// Assigned `todo` agent name (e.g. `"phase-T-013-antigravity"`).
+    pub agent_name: String,
+    /// RFC 3339 UTC timestamp when the worker was dispatched.
+    pub at: String,
+    /// Reason if the primary runner failed and a fallback runner was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+}
+
+/// Final outcome recorded when a cycle reaches `DONE` (DEC-018).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CycleOutcome {
+    /// Live verification passed with no bugs filed.
+    Clean,
+    /// Live verification failed and follow-up bug tasks were filed in `todo`.
+    BugsFiled,
+}
+
+impl fmt::Display for CycleOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Clean => f.write_str("clean"),
+            Self::BugsFiled => f.write_str("bugs_filed"),
+        }
+    }
+}
+
+/// Persistent state of the current delivery cycle stored in `<git-common-dir>/phase/state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleState {
+    /// Schema version (currently [`STATE_VERSION`]).
+    pub version: u32,
+    /// Current phase of the cycle.
+    pub phase: PhaseKind,
+    /// Unique identifier for the active cycle, if started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_id: Option<String>,
+    /// RFC 3339 UTC timestamp when the cycle started, if started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Frozen `--only` task/milestone scope for this cycle.
+    #[serde(default)]
+    pub scope_only: Vec<String>,
+    /// Frozen `--exclude` task/milestone scope for this cycle.
+    #[serde(default)]
+    pub scope_exclude: Vec<String>,
+    /// Tasks deferred out of this cycle while blocked.
+    #[serde(default)]
+    pub deferred: Vec<Deferral>,
+    /// Workers dispatched during this cycle.
+    #[serde(default)]
+    pub dispatches: Vec<DispatchRecord>,
+    /// Most recent `phase run test` stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_stamp: Option<Stamp>,
+    /// Most recent `phase run build` stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_stamp: Option<Stamp>,
+    /// Most recent `phase run live-check` stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_stamp: Option<Stamp>,
+    /// Highest numeric `todo` task ID observed when `LIVE_TEST` began (DEC-018).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_start_max_task_id: Option<u32>,
+    /// Final outcome when the cycle reaches `DONE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<CycleOutcome>,
+    /// Hash of the latest journal entry (populated by T-036 integrity chaining).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_head: Option<String>,
+}
+
+impl Default for CycleState {
+    fn default() -> Self {
+        Self {
+            version: STATE_VERSION,
+            phase: PhaseKind::Off,
+            cycle_id: None,
+            started_at: None,
+            scope_only: Vec::new(),
+            scope_exclude: Vec::new(),
+            deferred: Vec::new(),
+            dispatches: Vec::new(),
+            test_stamp: None,
+            build_stamp: None,
+            live_stamp: None,
+            live_start_max_task_id: None,
+            outcome: None,
+            journal_head: None,
+        }
+    }
+}
+
+/// One append-only record in `<git-common-dir>/phase/journal.jsonl`.
+///
+/// The hash chain fields (`prev_hash`, `state_hash`, `hash`) default to `None`
+/// and are populated by the integrity layer (T-036).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalEntry {
+    /// RFC 3339 UTC timestamp when the event occurred.
+    pub at: String,
+    /// Actor that performed the action (e.g. `"orchestrator"`, `"owner"`, or worker name).
+    pub agent: String,
+    /// Short machine-readable action name (e.g. `"start"`, `"advance"`, `"dispatch"`).
+    pub action: String,
+    /// Structured action-specific payload.
+    #[serde(default)]
+    pub details: Value,
+    /// Hash of the previous journal entry, if chained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_hash: Option<String>,
+    /// Hash of the serialized `CycleState` after this action, if chained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_hash: Option<String>,
+    /// Hash of this journal entry, if chained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
+
+impl JournalEntry {
+    /// Creates a new unchained [`JournalEntry`] stamped with the current UTC time.
+    pub fn new(agent: impl Into<String>, action: impl Into<String>, details: Value) -> Self {
+        Self {
+            at: Utc::now().to_rfc3339(),
+            agent: agent.into(),
+            action: action.into(),
+            details,
+            prev_hash: None,
+            state_hash: None,
+            hash: None,
+        }
+    }
+}
+
+/// Concurrency-safe store for [`CycleState`] and the append-only audit journal
+/// located inside `<git-common-dir>/phase/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateStore {
+    phase_dir: PathBuf,
+    state_path: PathBuf,
+    lock_path: PathBuf,
+    journal_path: PathBuf,
+}
+
+impl StateStore {
+    /// Opens a [`StateStore`] rooted at `<common_dir>/phase/`.
+    ///
+    /// Does not perform filesystem I/O so the fast-path guard can construct it
+    /// and immediately call [`Self::read_unlocked`].
+    pub fn open(common_dir: impl AsRef<Path>) -> Self {
+        let phase_dir = common_dir.as_ref().join(PHASE_DIR_NAME);
+        let state_path = phase_dir.join(STATE_FILE_NAME);
+        let lock_path = phase_dir.join(LOCK_FILE_NAME);
+        let journal_path = phase_dir.join(JOURNAL_FILE_NAME);
+        Self {
+            phase_dir,
+            state_path,
+            lock_path,
+            journal_path,
+        }
+    }
+
+    /// Convenience constructor opening the store for a discovered [`Repo`].
+    pub fn from_repo(repo: &Repo) -> Self {
+        Self::open(repo.common_dir())
+    }
+
+    /// Path to `<git-common-dir>/phase/`.
+    pub fn phase_dir(&self) -> &Path {
+        &self.phase_dir
+    }
+
+    /// Path to `<git-common-dir>/phase/state.json`.
+    pub fn state_path(&self) -> &Path {
+        &self.state_path
+    }
+
+    /// Path to `<git-common-dir>/phase/state.lock`.
+    pub fn lock_path(&self) -> &Path {
+        &self.lock_path
+    }
+
+    /// Path to `<git-common-dir>/phase/journal.jsonl`.
+    pub fn journal_path(&self) -> &Path {
+        &self.journal_path
+    }
+
+    /// Reads the current [`CycleState`] without acquiring the OS lock.
+    ///
+    /// Safe for concurrent readers because writers replace `state.json`
+    /// atomically. Returns [`CycleState::default`] (`PhaseKind::Off`) when
+    /// `state.json` does not exist yet.
+    pub fn read_unlocked(&self) -> Result<CycleState, PhaseError> {
+        let raw = match fs::read_to_string(&self.state_path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(CycleState::default()),
+            Err(err) => return Err(err.into()),
+        };
+
+        serde_json::from_str::<CycleState>(&raw).map_err(|err| {
+            PhaseError::integrity_error(format!(
+                "corrupt phase state file '{}': {err}",
+                self.state_path.display()
+            ))
+            .with_hint("run `phase repair` from an interactive owner terminal to recover state")
+        })
+    }
+
+    /// Acquires the exclusive OS lock, loads the current [`CycleState`], runs
+    /// `mutate`, and atomically writes the updated state back to `state.json`.
+    ///
+    /// If `mutate` returns `Err`, the state file is left untouched and the lock
+    /// is released on drop.
+    pub fn mutate_locked<F, R>(&self, mutate: F) -> Result<R, PhaseError>
+    where
+        F: FnOnce(&mut CycleState) -> Result<R, PhaseError>,
+    {
+        let _lock = FileLock::acquire(&self.lock_path)?;
+        let mut state = self.read_unlocked()?;
+        let result = mutate(&mut state)?;
+        let mut serialized = serde_json::to_string_pretty(&state).map_err(|err| {
+            PhaseError::integrity_error(format!("failed to serialize phase state: {err}"))
+        })?;
+        serialized.push('\n');
+        write_atomic_str(&self.state_path, &serialized)?;
+        Ok(result)
+    }
+
+    /// Appends a single [`JournalEntry`] as one JSONL line to
+    /// `<git-common-dir>/phase/journal.jsonl` under the exclusive OS lock.
+    pub fn append_journal(&self, entry: &JournalEntry) -> Result<(), PhaseError> {
+        let _lock = FileLock::acquire(&self.lock_path)?;
+        fs::create_dir_all(&self.phase_dir)?;
+
+        let mut line = serde_json::to_string(entry).map_err(|err| {
+            PhaseError::integrity_error(format!("failed to serialize journal entry: {err}"))
+        })?;
+        line.push('\n');
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.journal_path)?;
+        file.write_all(line.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    /// Reads all entries from `<git-common-dir>/phase/journal.jsonl`.
+    ///
+    /// Returns an empty vector when the journal file does not exist yet.
+    pub fn read_journal(&self) -> Result<Vec<JournalEntry>, PhaseError> {
+        let raw = match fs::read_to_string(&self.journal_path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+
+        let mut entries = Vec::new();
+        for (idx, line) in raw.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry = serde_json::from_str::<JournalEntry>(line).map_err(|err| {
+                PhaseError::integrity_error(format!(
+                    "corrupt journal entry at {}: line {}: {err}",
+                    self.journal_path.display(),
+                    idx + 1
+                ))
+            })?;
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+}
