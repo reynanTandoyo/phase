@@ -1020,10 +1020,15 @@ fn probe_owner_action(action: &str, repo: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The value of the `key=value` marker the child printed. libtest writes
+/// `test owner_probe_child ... ` without a newline, so the first marker can
+/// share a line with it; the marker is found anywhere in the line.
 fn probe_value<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+    let marker = format!("{key}=");
+    stdout.lines().find_map(|line| {
+        line.find(&marker)
+            .map(|at| line[at + marker.len()..].trim_end())
+    })
 }
 
 #[test]

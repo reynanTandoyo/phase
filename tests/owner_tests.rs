@@ -57,25 +57,28 @@ fn probe_with_piped_stdin() -> (String, String) {
     )
 }
 
-/// The value of the probe line that starts with `key`, if the child printed one.
+/// The value of the `key=value` marker the child printed. libtest writes
+/// `test owner_gate_probe ... ` without a newline, so the first marker can
+/// share a line with it; the marker is found anywhere in the line.
 fn field<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix(key))
-        .map(str::trim_end)
+    let marker = format!("{key}=");
+    stdout.lines().find_map(|line| {
+        line.find(&marker)
+            .map(|at| line[at + marker.len()..].trim_end())
+    })
 }
 
 #[test]
 fn piped_stdin_refuses_with_owner_required_and_the_owner_command() {
     let (stdout, _) = probe_with_piped_stdin();
     assert_eq!(
-        field(&stdout, "OWNER_OUTCOME="),
+        field(&stdout, "OWNER_OUTCOME"),
         Some("err"),
         "stdout: {stdout}"
     );
-    assert_eq!(field(&stdout, "OWNER_CODE="), Some("owner_required"));
-    assert_eq!(field(&stdout, "OWNER_EXIT="), Some("1"));
-    assert_eq!(field(&stdout, "OWNER_HINT="), Some(OWNER_COMMAND));
+    assert_eq!(field(&stdout, "OWNER_CODE"), Some("owner_required"));
+    assert_eq!(field(&stdout, "OWNER_EXIT"), Some("1"));
+    assert_eq!(field(&stdout, "OWNER_HINT"), Some(OWNER_COMMAND));
 }
 
 #[test]
