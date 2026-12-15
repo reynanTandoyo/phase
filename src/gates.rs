@@ -125,8 +125,8 @@ pub trait TodoInspector {
     /// Tasks known to have been finished during the active cycle.
     ///
     /// Defaults to empty when the backend does not expose per-cycle completions;
-    /// tasks referenced in `state.dispatches` and `state.scope_only` are always
-    /// queried via [`Self::task`].
+    /// tasks referenced in `state.dispatches`, `state.scope_only` and
+    /// `state.open_at_start` are always queried via [`Self::task`].
     fn finished_this_cycle(&self) -> Result<Vec<TaskInfo>, PhaseError> {
         Ok(Vec::new())
     }
@@ -442,6 +442,12 @@ where
     }
     for scoped_id in &state.scope_only {
         ids_to_lookup.insert(scoped_id.clone());
+    }
+    // Tasks that were open when the cycle started: without these, a task
+    // finished outside `phase dispatch` would go unseen when the scope is all
+    // tasks and `scope_only` is empty.
+    for open_id in &state.open_at_start {
+        ids_to_lookup.insert(open_id.clone());
     }
 
     for id in ids_to_lookup {

@@ -1,10 +1,616 @@
-//! Stub for `phase status`. Fills in `phase status`.
+//! `phase status`: the orchestrator's single source of truth (DEC-015).
+//!
+//! It shows the phase, every stamp and whether it is still fresh (DEC-019),
+//! the gate blockers for the next transition with their fix commands, the
+//! in-scope tasks with their level and dispatch record (DEC-016), the
+//! deferred tasks with their reasons, and how the working phase.toml differs
+//! from the accepted copy (DEC-017).
+//!
+//! Status never changes state. Problems reading todo, the gates or the config
+//! are reported inside [`StatusData`] instead of failing the command, so the
+//! orchestrator always gets an answer. [`collect`] returns the structured
+//! data so next-step logic can build on it.
 
+use serde::Serialize;
+
+use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
 use crate::cli::StatusArgs;
-use crate::cmd::{Ctx, Report, not_implemented};
+use crate::cmd::lifecycle::{is_active, scope_text, unique};
+use crate::cmd::{Ctx, Report};
+use crate::config::{self, CompiledConfig, DEFAULT_CLEAN_IGNORE};
 use crate::error::PhaseError;
+use crate::gates::{self, GateBlocker, TodoInspector};
+use crate::git::Repo;
+use crate::integrity;
+use crate::state::{
+    CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, Stamp, StampOutcome, StateStore,
+};
+use crate::todo_cli::{TaskInfo, TodoCli};
 
-/// Runs `phase status`.
-pub fn run(_args: &StatusArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    Err(not_implemented("status"))
+/// Everything `phase status` reports.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatusData {
+    /// The current phase.
+    pub phase: PhaseKind,
+    /// The active cycle's identifier, if any.
+    pub cycle_id: Option<String>,
+    /// When the cycle started, if it did.
+    pub started_at: Option<String>,
+    /// How the cycle ended, once DONE.
+    pub outcome: Option<CycleOutcome>,
+    /// The frozen `--only` and `--exclude` scope.
+    pub scope: ScopeStatus,
+    /// In-scope tasks todo reported open, claimed or blocked at start.
+    pub open_at_start: Vec<String>,
+    /// The test, build and live-check stamps with their freshness.
+    pub stamps: StampsStatus,
+    /// The highest todo task ID when LIVE_TEST began.
+    pub live_start_max_task_id: Option<u32>,
+    /// The gates for the next transition.
+    pub gates: GateStatus,
+    /// In-scope tasks: open now, open at start, or dispatched this cycle.
+    pub tasks: Vec<TaskStatus>,
+    /// Why the task list could not be read, if it could not.
+    pub tasks_error: Option<String>,
+    /// Tasks deferred out of the cycle, with their reasons.
+    pub deferred: Vec<Deferral>,
+    /// How the working phase.toml compares with the accepted copy.
+    pub config: ConfigStatus,
+    /// Whether state and journal verify against the hash chain.
+    pub integrity: IntegrityStatus,
+}
+
+/// The frozen cycle scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScopeStatus {
+    /// Only these task or milestone IDs are in scope; empty means all tasks.
+    pub only: Vec<String>,
+    /// These task or milestone IDs are left out.
+    pub exclude: Vec<String>,
+}
+
+/// The three stamps of a cycle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StampsStatus {
+    /// The latest `phase run test` stamp.
+    pub test: Option<StampStatus>,
+    /// The latest `phase run build` stamp.
+    pub build: Option<StampStatus>,
+    /// The latest `phase run live-check` stamp.
+    pub live: Option<StampStatus>,
+}
+
+/// One stamp and whether it is still fresh (DEC-019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StampStatus {
+    /// The HEAD SHA the command ran on.
+    pub sha: String,
+    /// When the stamp was recorded.
+    pub at: String,
+    /// The command that ran.
+    pub command: String,
+    /// Its exit code.
+    pub exit_code: i32,
+    /// Pass or fail.
+    pub outcome: StampOutcome,
+    /// True when no path outside clean_ignore changed since `sha` or is dirty.
+    pub fresh: bool,
+    /// The paths that make the stamp stale.
+    pub stale_paths: Vec<String>,
+    /// Why freshness could not be checked, if it could not (counts as stale).
+    pub error: Option<String>,
+}
+
+/// The gates for the next transition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GateStatus {
+    /// True when the gates were evaluated (a cycle is active and config loaded).
+    pub checked: bool,
+    /// The phase `phase advance` would enter.
+    pub next_phase: Option<PhaseKind>,
+    /// True when the gates were checked and nothing blocks.
+    pub can_advance: bool,
+    /// Every unmet condition with its fix command.
+    pub blockers: Vec<GateBlocker>,
+    /// Why the gates could not be evaluated, if they could not.
+    pub error: Option<String>,
+}
+
+/// One in-scope task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskStatus {
+    /// Task ID.
+    pub id: String,
+    /// Task title.
+    pub title: String,
+    /// todo status: open, claimed, blocked, done, ...
+    pub status: String,
+    /// todo difficulty level, which picks the worker (DEC-016).
+    pub level: Option<u8>,
+    /// Parent milestone, if any.
+    pub milestone: Option<String>,
+    /// True when the task was open, claimed or blocked at cycle start.
+    pub open_at_start: bool,
+    /// True when the task was deferred out of the cycle.
+    pub deferred: bool,
+    /// The latest dispatch record for the task this cycle.
+    pub dispatch: Option<DispatchRecord>,
+}
+
+/// Where the config shown and used by the gates came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSource {
+    /// The accepted copy frozen at `phase start`.
+    Accepted,
+    /// The working phase.toml (no accepted copy yet).
+    Working,
+    /// Neither exists.
+    None,
+}
+
+/// How the working phase.toml compares with the accepted copy (DEC-017).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigStatus {
+    /// The config the gates and stamp freshness used.
+    pub source: ConfigSource,
+    /// An accepted copy exists.
+    pub has_accepted: bool,
+    /// A working phase.toml exists.
+    pub has_working: bool,
+    /// Some change loosens the rules and needs `phase config accept` by the owner.
+    pub has_loosening: bool,
+    /// Every classified change from accepted to working.
+    pub changes: Vec<Change>,
+    /// Why a config could not be read, if one could not.
+    pub error: Option<String>,
+}
+
+/// State and journal integrity (DEC-017).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IntegrityStatus {
+    /// True when the hash chain verifies.
+    pub ok: bool,
+    /// Every mismatch found.
+    pub mismatches: Vec<String>,
+}
+
+/// Runs `phase status` in the repository at `ctx.dir`, reading tasks from the
+/// `todo` CLI.
+pub fn run(_args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let repo = Repo::discover(&ctx.dir)?;
+    let todo = TodoCli::default().with_cwd(repo.root());
+    run_in(&repo, &todo)
+}
+
+/// Runs `phase status` in `repo`, reading tasks from `todo`.
+pub fn run_in<T>(repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let data = collect(repo, todo)?;
+    let human = render_human(&data);
+    let next = basic_next(&data);
+    let value = serde_json::to_value(&data)
+        .map_err(|err| PhaseError::command_failed(format!("cannot encode the report: {err}")))?;
+    Ok(Report::new("status", value, human).with_next(next))
+}
+
+/// Gathers the status of `repo`. Fails only when the state file cannot be read.
+pub fn collect<T>(repo: &Repo, todo: &T) -> Result<StatusData, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let store = StateStore::from_repo(repo);
+    let state = store.read_unlocked()?;
+
+    let (config_status, config) = config_status(repo);
+    let clean_ignore: Vec<String> = config.as_ref().map_or_else(
+        || {
+            DEFAULT_CLEAN_IGNORE
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect()
+        },
+        |config| config.clean_ignore().to_vec(),
+    );
+
+    let stamps = StampsStatus {
+        test: state
+            .test_stamp
+            .as_ref()
+            .map(|stamp| stamp_status(repo, stamp, &clean_ignore)),
+        build: state
+            .build_stamp
+            .as_ref()
+            .map(|stamp| stamp_status(repo, stamp, &clean_ignore)),
+        live: state
+            .live_stamp
+            .as_ref()
+            .map(|stamp| stamp_status(repo, stamp, &clean_ignore)),
+    };
+
+    let gates = gate_status(&state, config.as_ref(), repo, todo);
+    let (tasks, tasks_error) = if state.phase == PhaseKind::Off {
+        (Vec::new(), None)
+    } else {
+        match task_statuses(&state, todo) {
+            Ok(tasks) => (tasks, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        }
+    };
+
+    let integrity = match integrity::diagnose(&store) {
+        Ok(mismatches) => IntegrityStatus {
+            ok: mismatches.is_empty(),
+            mismatches,
+        },
+        Err(err) => IntegrityStatus {
+            ok: false,
+            mismatches: vec![err.to_string()],
+        },
+    };
+
+    Ok(StatusData {
+        phase: state.phase,
+        cycle_id: state.cycle_id.clone(),
+        started_at: state.started_at.clone(),
+        outcome: state.outcome,
+        scope: ScopeStatus {
+            only: state.scope_only.clone(),
+            exclude: state.scope_exclude.clone(),
+        },
+        open_at_start: state.open_at_start.clone(),
+        stamps,
+        live_start_max_task_id: state.live_start_max_task_id,
+        gates,
+        tasks,
+        tasks_error,
+        deferred: state.deferred.clone(),
+        config: config_status,
+        integrity,
+    })
+}
+
+/// Loads the accepted and the working config, classifies the differences and
+/// returns the config to use: the accepted copy, else the working file.
+fn config_status(repo: &Repo) -> (ConfigStatus, Option<CompiledConfig>) {
+    let mut errors: Vec<String> = Vec::new();
+    let accepted = accepted::load_accepted(repo).unwrap_or_else(|err| {
+        errors.push(format!("accepted copy: {err}"));
+        None
+    });
+    let working = config::load_discovered(repo.root()).unwrap_or_else(|err| {
+        errors.push(format!("phase.toml: {err}"));
+        None
+    });
+
+    let changes = match (&accepted, &working) {
+        (Some(acc), Some(work)) => accepted::classify(&acc.raw, &work.raw),
+        _ => Vec::new(),
+    };
+    let has_loosening = changes
+        .iter()
+        .any(|change| change.kind == ChangeKind::Loosening);
+    let has_accepted = accepted.is_some();
+    let has_working = working.is_some();
+    let (source, chosen) = match (accepted, working) {
+        (Some(acc), _) => (ConfigSource::Accepted, Some(acc)),
+        (None, Some(work)) => (ConfigSource::Working, Some(work)),
+        (None, None) => (ConfigSource::None, None),
+    };
+
+    let status = ConfigStatus {
+        source,
+        has_accepted,
+        has_working,
+        has_loosening,
+        changes,
+        error: if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
+        },
+    };
+    (status, chosen)
+}
+
+/// A stamp and its freshness. Fails closed: an error counts as stale.
+fn stamp_status(repo: &Repo, stamp: &Stamp, clean_ignore: &[String]) -> StampStatus {
+    let (fresh, stale_paths, error) = match repo.stale_paths(&stamp.sha, clean_ignore) {
+        Ok(paths) => (paths.is_empty(), paths, None),
+        Err(err) => (false, Vec::new(), Some(err.to_string())),
+    };
+    StampStatus {
+        sha: stamp.sha.clone(),
+        at: stamp.at.clone(),
+        command: stamp.command.clone(),
+        exit_code: stamp.exit_code,
+        outcome: stamp.outcome,
+        fresh,
+        stale_paths,
+        error,
+    }
+}
+
+/// Evaluates the gates for the next transition while a cycle is active.
+fn gate_status<T>(
+    state: &CycleState,
+    config: Option<&CompiledConfig>,
+    repo: &Repo,
+    todo: &T,
+) -> GateStatus
+where
+    T: TodoInspector + ?Sized,
+{
+    let next_phase = gates::next_phase(state.phase);
+    let unchecked = |error: Option<String>| GateStatus {
+        checked: false,
+        next_phase,
+        can_advance: false,
+        blockers: Vec::new(),
+        error,
+    };
+    if !is_active(state.phase) {
+        return unchecked(None);
+    }
+    let Some(config) = config else {
+        return unchecked(Some(
+            "no phase.toml is available, so the gates cannot be checked".to_owned(),
+        ));
+    };
+    match gates::check_advance(state, config, repo, todo) {
+        Ok(blockers) => GateStatus {
+            checked: true,
+            next_phase,
+            can_advance: blockers.is_empty(),
+            blockers,
+            error: None,
+        },
+        Err(err) => unchecked(Some(err.to_string())),
+    }
+}
+
+/// The in-scope tasks: open now, open at cycle start, or dispatched this cycle.
+fn task_statuses<T>(state: &CycleState, todo: &T) -> Result<Vec<TaskStatus>, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let mut tasks: Vec<TaskInfo> = todo
+        .open_tasks()?
+        .into_iter()
+        .filter(|task| gates::is_in_scope(task, state))
+        .collect();
+
+    let extra_ids = state
+        .open_at_start
+        .iter()
+        .chain(state.dispatches.iter().map(|record| &record.task_id));
+    for id in extra_ids {
+        if tasks.iter().any(|task| task.id.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        match todo.task(id) {
+            Ok(task) if gates::is_in_scope(&task, state) => tasks.push(task),
+            Ok(_) | Err(PhaseError::GateRefused { .. }) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    tasks.sort_by(|a, b| a.id.cmp(&b.id));
+
+    Ok(tasks
+        .into_iter()
+        .map(|task| {
+            let dispatch = state
+                .dispatches
+                .iter()
+                .rev()
+                .find(|record| record.task_id.eq_ignore_ascii_case(&task.id))
+                .cloned();
+            TaskStatus {
+                open_at_start: state
+                    .open_at_start
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&task.id)),
+                deferred: gates::is_deferred(&task.id, state),
+                level: task.difficulty,
+                dispatch,
+                id: task.id,
+                title: task.title,
+                status: task.status,
+                milestone: task.milestone,
+            }
+        })
+        .collect())
+}
+
+/// A short next-step list; richer hints come from the next-step module.
+fn basic_next(data: &StatusData) -> Vec<String> {
+    if !is_active(data.phase) {
+        return vec!["phase start".to_owned()];
+    }
+    if data.gates.can_advance {
+        return vec!["phase advance".to_owned()];
+    }
+    unique(
+        data.gates
+            .blockers
+            .iter()
+            .map(|blocker| blocker.fix.clone()),
+    )
+}
+
+/// The human report of [`StatusData`].
+pub fn render_human(data: &StatusData) -> String {
+    let mut lines: Vec<String> = Vec::new();
+
+    let mut head = format!("Phase: {}", data.phase);
+    if let Some(cycle_id) = &data.cycle_id {
+        head.push_str(&format!(" (cycle {cycle_id}"));
+        if let Some(started_at) = &data.started_at {
+            head.push_str(&format!(", started {started_at}"));
+        }
+        head.push(')');
+    }
+    lines.push(head);
+    if let Some(outcome) = data.outcome {
+        lines.push(format!("Outcome: {outcome}"));
+    }
+    if data.phase != PhaseKind::Off {
+        lines.push(format!(
+            "Scope: {}",
+            scope_text(&data.scope.only, &data.scope.exclude)
+        ));
+    }
+
+    lines.push("Stamps:".to_owned());
+    for (label, stamp) in [
+        ("test", &data.stamps.test),
+        ("build", &data.stamps.build),
+        ("live-check", &data.stamps.live),
+    ] {
+        lines.push(format!("  {label}: {}", stamp_text(stamp.as_ref())));
+    }
+    if let Some(max) = data.live_start_max_task_id {
+        lines.push(format!("LIVE_TEST began at task T-{max:03}"));
+    }
+
+    lines.extend(gate_lines(data));
+    lines.extend(task_lines(data));
+
+    if !data.deferred.is_empty() {
+        lines.push(format!("Deferred ({}):", data.deferred.len()));
+        for deferral in &data.deferred {
+            lines.push(format!("  {}: {}", deferral.task_id, deferral.reason));
+        }
+    }
+
+    lines.extend(config_lines(&data.config));
+
+    if data.integrity.ok {
+        lines.push("Integrity: ok".to_owned());
+    } else {
+        lines.push(format!(
+            "Integrity: {} mismatch(es); the owner runs `phase repair`",
+            data.integrity.mismatches.len()
+        ));
+        for mismatch in &data.integrity.mismatches {
+            lines.push(format!("  - {mismatch}"));
+        }
+    }
+
+    lines.join("\n")
+}
+
+fn stamp_text(stamp: Option<&StampStatus>) -> String {
+    let Some(stamp) = stamp else {
+        return "none".to_owned();
+    };
+    let sha = stamp.sha.get(..8).unwrap_or(&stamp.sha);
+    let freshness = if stamp.fresh {
+        "fresh".to_owned()
+    } else if let Some(error) = &stamp.error {
+        format!("stale: {error}")
+    } else {
+        format!("stale: {}", stamp.stale_paths.join(", "))
+    };
+    format!("{} at {sha} ({freshness})", stamp.outcome)
+}
+
+fn gate_lines(data: &StatusData) -> Vec<String> {
+    let gates = &data.gates;
+    let label = match gates.next_phase {
+        Some(next) => format!("Gates ({} -> {next})", data.phase),
+        None => "Gates".to_owned(),
+    };
+    if !gates.checked {
+        return match &gates.error {
+            Some(error) => vec![format!("{label}: not checked: {error}")],
+            None if is_active(data.phase) => vec![format!("{label}: not checked")],
+            None => Vec::new(),
+        };
+    }
+    if gates.can_advance {
+        return vec![format!("{label}: ready")];
+    }
+    let mut lines = vec![format!("{label}: {} blocker(s)", gates.blockers.len())];
+    for blocker in &gates.blockers {
+        lines.push(format!("  - {}", blocker.reason));
+        lines.push(format!("    fix: {}", blocker.fix));
+    }
+    lines
+}
+
+fn task_lines(data: &StatusData) -> Vec<String> {
+    if data.phase == PhaseKind::Off {
+        return Vec::new();
+    }
+    if let Some(error) = &data.tasks_error {
+        return vec![format!("Tasks: could not read todo: {error}")];
+    }
+    if data.tasks.is_empty() {
+        return vec!["Tasks in scope: none".to_owned()];
+    }
+    let mut lines = vec![format!("Tasks in scope ({}):", data.tasks.len())];
+    for task in &data.tasks {
+        let level = task
+            .level
+            .map_or_else(|| "level ?".to_owned(), |level| format!("level {level}"));
+        let assignment = if task.deferred {
+            "deferred".to_owned()
+        } else {
+            match &task.dispatch {
+                Some(record) => format!(
+                    "dispatched: {} {} ({}) as {}",
+                    record.runner, record.model, record.effort, record.agent_name
+                ),
+                None => "not dispatched".to_owned(),
+            }
+        };
+        lines.push(format!(
+            "  {} [{}] {level} · {} · {assignment}",
+            task.id, task.status, task.title
+        ));
+    }
+    lines
+}
+
+fn config_lines(config: &ConfigStatus) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    match (config.has_accepted, config.has_working) {
+        (false, false) => lines.push("Config: no phase.toml; run `phase init`".to_owned()),
+        (false, true) => lines
+            .push("Config: phase.toml is not accepted yet; `phase start` accepts it".to_owned()),
+        (true, false) => {
+            lines
+                .push("Config: phase.toml is missing; the accepted copy stays in force".to_owned());
+        }
+        (true, true) if config.changes.is_empty() => {
+            lines.push("Config: phase.toml matches the accepted copy".to_owned());
+        }
+        (true, true) => {
+            let mut head = format!(
+                "Config: phase.toml differs from the accepted copy ({} change(s))",
+                config.changes.len()
+            );
+            if config.has_loosening {
+                head.push_str(&format!(
+                    "; loosening changes need the owner to run `{OWNER_ACCEPT_COMMAND}`"
+                ));
+            }
+            lines.push(head);
+            for change in &config.changes {
+                lines.push(format!(
+                    "  [{}] {}: {}",
+                    change.kind.as_str(),
+                    change.key,
+                    change.summary
+                ));
+            }
+        }
+    }
+    if let Some(error) = &config.error {
+        lines.push(format!("  config error: {error}"));
+    }
+    lines
 }

@@ -201,6 +201,13 @@ pub struct CycleState {
     /// Frozen `--exclude` task/milestone scope for this cycle.
     #[serde(default)]
     pub scope_exclude: Vec<String>,
+    /// IDs of every in-scope task `todo` reported open, claimed or blocked when
+    /// the cycle started. The dispatch gate looks each of them up, so a task
+    /// finished during the cycle without a phase dispatch is refused even when
+    /// the scope is all tasks (DEC-016). Skipped when empty so the state hash of
+    /// a state written before this field existed does not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_at_start: Vec<String>,
     /// Tasks deferred out of this cycle while blocked.
     #[serde(default)]
     pub deferred: Vec<Deferral>,
@@ -236,6 +243,7 @@ impl Default for CycleState {
             started_at: None,
             scope_only: Vec::new(),
             scope_exclude: Vec::new(),
+            open_at_start: Vec::new(),
             deferred: Vec::new(),
             dispatches: Vec::new(),
             test_stamp: None,
