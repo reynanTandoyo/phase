@@ -1,10 +1,172 @@
-//! Stub for `phase init`. Fills in `phase init` (T-009).
+//! `phase init`: detects the project stacks at the repository root and writes
+//! a commented phase.toml (DEC-004). The `[agents]` defaults follow DEC-016,
+//! and `live_check_cmd` is left empty until the owner sets it (DEC-018).
 
+use std::path::Path;
+
+use serde_json::json;
+
+use crate::atomic::write_atomic_str;
 use crate::cli::InitArgs;
-use crate::cmd::{Ctx, Report, not_implemented};
+use crate::cmd::{Ctx, Report};
+use crate::config::CONFIG_FILE_NAME;
 use crate::error::PhaseError;
+use crate::git::Repo;
+use crate::presets::StackPreset;
+
+/// The commented phase.toml that `phase init` writes. `{presets}` and
+/// `{presets_note}` are replaced by [`render_config`]; every other line is fixed.
+const TEMPLATE: &str = r#"# phase.toml: repository configuration of phase (DEC-004).
+# Written by `phase init`. Review it and commit it. `phase start` copies it to
+# the accepted config, which freezes the rules for the cycle (DEC-017).
+
+# Built-in stack presets whose blocked command patterns are merged in.
+# Known presets: python, rust, flutter, node.
+presets = [{presets}]{presets_note}
+
+# Branch that finished work must be merged into.
+target_branch = "main"
+
+# Commands for `phase run test` and `phase run build`. Set both before TEST and BUILD.
+# test_cmd = "<command that runs the tests>"
+# build_cmd = "<command that builds the project>"
+
+# Command for `phase run live-check` in LIVE_TEST. It must run the project for real (DEC-018).
+# Required: phase start refuses until live_check_cmd is set to a non-empty command.
+live_check_cmd = ""
+
+# Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
+# the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.
+[agents]
+# When true, finishing a task without a matching dispatch record refuses advance.
+enforce = true
+
+[[agents.levels.1]]
+runner = "claude"
+model = "claude-haiku-5-5"
+effort = "xhigh"
+
+[[agents.levels.2]]
+runner = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[[agents.levels.2]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "low"
+
+[[agents.levels.3]]
+runner = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+
+[[agents.levels.3]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "medium"
+
+[[agents.levels.4]]
+runner = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+
+[[agents.levels.4]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "xhigh"
+
+# Optional keys. Uncomment one to change its default.
+# block_edits_in_live_test = true
+# live_edit_allowlist = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
+# clean_ignore = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
+# blocked_in_code = []
+# blocked_in_test = []
+# open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.
+# open_tasks_cmd = "<command>"
+# unmerged_cmd = "<command>"
+
+# Launch templates default to the Orca worker-start command (DEC-016).
+# Override one per runner with [runners.<name>] and launch = "...".
+"#;
+
+/// Marker files of each preset, relative to the repository root. A preset is
+/// detected when any of its markers exists.
+fn markers(preset: StackPreset) -> &'static [&'static str] {
+    match preset {
+        StackPreset::Python => &["pyproject.toml"],
+        StackPreset::Rust => &["Cargo.toml"],
+        StackPreset::Flutter => &["flutter_app/pubspec.yaml", "pubspec.yaml"],
+        StackPreset::Node => &["package.json"],
+    }
+}
+
+/// The presets whose marker files exist directly under `root`, in phase.toml order.
+pub fn detect_presets(root: &Path) -> Vec<StackPreset> {
+    StackPreset::ALL
+        .into_iter()
+        .filter(|preset| {
+            markers(*preset)
+                .iter()
+                .any(|marker| root.join(marker).is_file())
+        })
+        .collect()
+}
+
+/// The text of a new phase.toml for `presets`. It parses with
+/// `PhaseConfig::from_toml` once `live_check_cmd` is set to a command.
+pub fn render_config(presets: &[StackPreset]) -> String {
+    let names = presets
+        .iter()
+        .map(|preset| format!("\"{}\"", preset.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let presets_note = if presets.is_empty() {
+        "\n# No stack was detected at the repository root: add the presets your project uses."
+    } else {
+        ""
+    };
+    TEMPLATE
+        .replace("{presets}", &names)
+        .replace("{presets_note}", presets_note)
+}
 
 /// Runs `phase init`.
-pub fn run(_args: &InitArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    Err(not_implemented("init"))
+///
+/// The file goes to the root of the git checkout that contains `ctx.dir`, which
+/// is where config discovery looks. An existing phase.toml is left alone unless
+/// `--force` is given.
+pub fn run(args: &InitArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let repo = Repo::discover(&ctx.dir)?;
+    let path = repo.root().join(CONFIG_FILE_NAME);
+    let existed = path.exists();
+    if existed && !args.force {
+        return Err(PhaseError::invalid_args(format!(
+            "{} already exists and was left unchanged",
+            path.display()
+        ))
+        .with_hint("keep the file, or pass --force to overwrite it with the defaults")
+        .with_fix("phase init --force"));
+    }
+
+    let presets = detect_presets(repo.root());
+    write_atomic_str(&path, &render_config(&presets))?;
+
+    let names: Vec<&str> = presets.iter().map(|preset| preset.name()).collect();
+    let found = if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    };
+    let verb = if existed { "overwrote" } else { "wrote" };
+    let human = format!(
+        "{verb} {} with stack presets: {found}\nset live_check_cmd in phase.toml before phase start; it is empty",
+        path.display()
+    );
+    let data = json!({
+        "path": path.display().to_string(),
+        "presets": names,
+        "overwritten": existed,
+    });
+    Ok(Report::new("init", data, human).with_next(vec!["phase status".to_string()]))
 }
