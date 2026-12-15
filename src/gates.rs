@@ -9,8 +9,10 @@
 //!    ([`hookcheck::is_installed`]).
 //! 3. All phase-specific conditions for the current boundary must hold.
 //!
-//! Every unmet condition is collected and returned together in a single
-//! [`PhaseError::GateRefused`] error along with its fix command.
+//! An integrity mismatch returns [`PhaseError::IntegrityError`] (with fix
+//! `phase repair`). Every other unmet condition is collected and returned
+//! together in a single [`PhaseError::GateRefused`] error along with its fix
+//! command.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -162,8 +164,9 @@ pub const fn next_phase(current: PhaseKind) -> Option<PhaseKind> {
 /// next phase.
 ///
 /// Returns `Ok(next_phase)` when every prerequisite and boundary gate passes,
-/// or `Err(PhaseError::GateRefused { .. })` listing every unmet condition and
-/// its fix command.
+/// `Err(PhaseError::IntegrityError { .. })` when state/journal integrity fails
+/// (with fix `phase repair`), or `Err(PhaseError::GateRefused { .. })` listing
+/// every other unmet condition and its fix command.
 pub fn validate_advance<G, T>(
     state: &CycleState,
     config: &CompiledConfig,
@@ -206,7 +209,7 @@ where
     let mut blockers = Vec::new();
 
     // 1. Universal prerequisites: integrity hash chain and installed guard hooks (DEC-017).
-    check_integrity(git.common_dir(), &mut blockers);
+    check_integrity(git.common_dir())?;
     check_hooks(git.root(), config, &mut blockers);
 
     // 2. Phase-specific transition gates.
@@ -255,14 +258,18 @@ where
 }
 
 /// Checks `state.json` and `journal.jsonl` hash-chain integrity (DEC-017).
-fn check_integrity(common_dir: &Path, blockers: &mut Vec<GateBlocker>) {
+///
+/// Propagates [`PhaseError::IntegrityError`] directly (with `phase repair` as
+/// its fix) so tampered or corrupt state fails closed with `integrity_error`.
+fn check_integrity(common_dir: &Path) -> Result<(), PhaseError> {
     let store = StateStore::open(common_dir);
-    if let Err(err) = integrity::verify(&store) {
-        blockers.push(GateBlocker::new(
-            format!("state/journal integrity verification failed: {err}"),
-            "phase repair",
-        ));
-    }
+    integrity::verify(&store).map_err(|err| {
+        if err.fixes().iter().any(|fix| fix == "phase repair") {
+            err
+        } else {
+            err.with_fix("phase repair")
+        }
+    })
 }
 
 /// Checks that the phase guard hook is installed for Claude Code, and for

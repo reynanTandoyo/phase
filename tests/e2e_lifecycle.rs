@@ -1096,7 +1096,7 @@ fn hand_edited_state_refuses_advance_while_guard_fails_open() -> TestResult {
     let original_state = fs::read_to_string(store.state_path())?;
 
     // Case A: valid JSON hand-edited so the hash chain no longer matches.
-    // `gates::check_advance` catches `integrity::verify` and refuses with `gate_refused`
+    // `gates::check_advance` propagates `integrity::verify` as `integrity_error`
     // pointing to `phase repair`, while the guard never runs `integrity::verify`.
     let tampered = original_state.replace("\"CODE\"", "\"TEST\"");
     assert_ne!(tampered, original_state);
@@ -1104,11 +1104,11 @@ fn hand_edited_state_refuses_advance_while_guard_fails_open() -> TestResult {
 
     let (code, body) = env.phase_json(&["advance"])?;
     assert_eq!(code, EXIT_REFUSED, "{body}");
-    assert_eq!(body["error"]["code"], "gate_refused", "{body}");
+    assert_eq!(body["error"]["code"], "integrity_error", "{body}");
     let msg = body["error"]["message"].as_str().unwrap_or("");
     assert!(
-        msg.contains("integrity verification failed"),
-        "expected integrity failure message: {body}"
+        msg.contains("hash mismatch"),
+        "expected hash mismatch message: {body}"
     );
     let fixes = body["error"]["fixes"]
         .as_array()

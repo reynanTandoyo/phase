@@ -488,10 +488,44 @@ fn tampered_state_refuses_every_gate_with_phase_repair_fix() {
     )
     .unwrap();
 
-    let err = assert_gate_refused(
-        validate_advance(&tampered, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    let err = validate_advance(&tampered, &base_config(), &git, &FakeTodo::default()).unwrap_err();
+    assert_eq!(
+        err.code(),
+        "integrity_error",
+        "expected integrity_error, got {err:?}"
     );
-    assert!(err.to_string().contains("integrity"), "{err}");
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert!(err.to_string().contains("hash mismatch"), "{err}");
+    assert!(err.fixes().contains(&"phase repair".to_string()));
+}
+
+#[test]
+fn tampered_journal_refuses_with_integrity_error_and_phase_repair_fix() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: Some(make_stamp(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StampOutcome::Pass,
+        )),
+        ..CycleState::default()
+    });
+
+    // Tamper with journal.jsonl (valid JSON, broken hash chain).
+    let store = StateStore::open(git.common_dir());
+    let original = fs::read_to_string(store.journal_path()).unwrap();
+    let tampered = original.replace("\"test\"", "\"forged\"");
+    assert_ne!(tampered, original);
+    fs::write(store.journal_path(), tampered).unwrap();
+
+    let err = validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err();
+    assert_eq!(
+        err.code(),
+        "integrity_error",
+        "expected integrity_error, got {err:?}"
+    );
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert!(err.to_string().contains("hash mismatch"), "{err}");
     assert!(err.fixes().contains(&"phase repair".to_string()));
 }
 
