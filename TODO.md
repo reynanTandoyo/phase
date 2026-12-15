@@ -307,15 +307,17 @@
 - note (2026-12-15, phase-T-016-antigravity): done — Implemented deterministic transition gate validators (validate_advance and check_advance) for CODE, TEST, BUILD, and LIVE_TEST with integrity, hook, dispatch, and stamp freshness checks, plus integration tests in tests/gates_tests.rs.
 
 ### T-017 · Implement lifecycle CLI commands (start, advance, back, set, off, status, log)
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-017-claude
+- claimed: 2026-12-15T01:17+01:00
+- session: 50fb28f3-e410-4fbd-963c-02f4ff422c1e
 - priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-014
 - why: Expose the state machine to the orchestrator, with the owner's escape hatches behind the terminal check (DEC-008, DEC-015, DEC-017).
 - summary: Wire all phase inspection, transition, exclusion, override, and audit-log commands into the CLI.
 - final: lifecycle commands integrate gates, accepted config, owner check, todo adapter and journal across several modules
 - depends: T-016, T-005, T-034, T-035
-- files: src/cmd/lifecycle.rs, src/cmd/status.rs, src/state.rs, src/gates.rs, tests/lifecycle_tests.rs
+- files: src/cmd/lifecycle.rs, src/cmd/status.rs, src/state.rs, src/gates.rs, tests/lifecycle_tests.rs, tests/state_tests.rs, tests/gates_tests.rs
 - read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
 - steps:
   1. Create src/cmd/lifecycle.rs implementing start (--only/--exclude choose the scope, frozen for the cycle; runs accepted::accept_for_start first), advance (runs gates; entering LIVE_TEST records todo_cli::max_task_id(); entering DONE records outcome Clean or BugsFiled), back (--reason, returns to CODE and clears stamps), set <phase> --force --reason and off (both behind owner::require_owner), status, and log (--limit reading journal.jsonl).
@@ -326,10 +328,12 @@
 - accept: All lifecycle commands enforce gates, freeze scope and config at start, keep set and off owner-only, record journal entries, and pass the tests.
 - verify: cargo test --test lifecycle_tests
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-017-claude)
 
 ### T-018 · Implement phase run (test, build, live-check) with HEAD stamping and automatic build bounce-back
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-018-antigravity
+- claimed: 2026-12-15T01:17+01:00
 - priority: P1 · difficulty: 2 · type: feature · area: state-machine
 - milestone: T-014
 - why: Stamp test, build and live runs on HEAD so freshness follows DEC-019, bounce build failures to CODE, and record live outcomes for DEC-018.
