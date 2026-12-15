@@ -36,6 +36,7 @@ use serde_json::Value;
 use crate::cli::{Cli, Command};
 use crate::error::PhaseError;
 use crate::output;
+use crate::prereq;
 
 /// The global flags every command receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,12 +121,25 @@ fn execute(cli: &Cli) -> Result<(), PhaseError> {
         json: cli.json,
         dir: cli.dir.clone(),
     };
-    let outcome = route(&cli.command, &ctx)
+    let outcome = check_prerequisites_for(&cli.command, &ctx)
+        .and_then(|()| route(&cli.command, &ctx))
         .and_then(|report| emit(report, ctx.json).map_err(PhaseError::from));
     if let Err(error) = &outcome {
         report_error(ctx.json, cli.command.name(), error);
     }
     outcome
+}
+
+/// Refuses the command unless `todo` and `dossier` are ready in the repository
+/// (DEC-012). Version, help, completions and guard skip the check: guard must
+/// stay fast, and the others answer without touching the repository.
+fn check_prerequisites_for(command: &Command, ctx: &Ctx) -> Result<(), PhaseError> {
+    match command {
+        Command::Version(_) | Command::Help(_) | Command::Completions(_) | Command::Guard(_) => {
+            Ok(())
+        }
+        _ => prereq::check_prerequisites(&ctx.dir),
+    }
 }
 
 /// Sends the parsed command to its module.
