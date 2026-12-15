@@ -1,0 +1,31 @@
+---
+name: phase
+description: Run the phase delivery cycle (CODE -> TEST -> BUILD -> LIVE_TEST -> DONE) that gates agent work in this repository. Use when starting or advancing a cycle, dispatching task workers, running test, build or live checks, or acting on a phase refusal or a blocked tool call.
+---
+
+# phase
+
+`phase` enforces a five-state delivery cycle in this repository. Work moves
+through the states in order, and a gate that is not met refuses the next step.
+Run `phase status --json` first: its `next` field lists the exact commands to
+run, and every refusal lists the fixes in `error.fixes`.
+
+## When to use phase
+
+- Starting a delivery cycle, or checking which state the repository is in.
+- Dispatching task workers, or working as a worker inside a cycle.
+- Running the test, build or live-check steps, or moving to the next state.
+- Handling a refusal from `phase`, or a tool call blocked by the phase guard hook.
+
+## The five states
+
+| State | What happens | Leave with |
+| --- | --- | --- |
+| CODE | Write production code and tests. No test runners or builds. | `phase advance` once dispatched tasks are merged |
+| TEST | `phase run test`. Fix failures and re-run. | `phase advance` when green |
+| BUILD | `phase run build`. A build failure returns the cycle to CODE. | `phase advance` when it passes |
+| LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`. | `phase advance` to reach DONE |
+| DONE | The cycle is complete. | `phase start` opens the next cycle |
+
+The playbooks below are the complete reference: the orchestrator loop first,
+then the worker rules.
