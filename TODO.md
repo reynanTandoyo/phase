@@ -66,8 +66,8 @@
 - note (2026-12-15, phase-T-003-claude): done — Added PhaseError with 11 typed variants, machine codes, hints, fix commands and the 0/1/2/3 exit mapping, plus a minimal lib run() and main that prints the error and exits with its code.
 
 ### T-004 · Implement unified human and --json output envelope
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-004-claude
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-001
 - why: Let AI agents, the main users of phase, and people consume every command reliably, with the next commands always named (DEC-006, DEC-015).
@@ -80,7 +80,10 @@
   3. Add unit and integration tests in tests/output_tests.rs verifying success and error JSON shapes, including next and fixes.
 - accept: Human and JSON output modes serialize consistently with zero panics and passing tests.
 - verify: cargo test --test output_tests
+- commit: dbc52a1
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-004-claude): done — Added the shared output module: a JsonEnvelope with next steps and error fixes for --json, a human report that lists next commands, and integration tests for both shapes plus UTF-8 output.
 
 ### T-005 · Define complete clap derive CLI command tree and argument tests
 - status: open
@@ -91,7 +94,7 @@
 - summary: Define all subcommands and global flags in the command-line parser so every planned workflow command has a stable interface.
 - final: it defines the whole CLI surface and creates the dispatch plus one stub file per command under src/cmd/, which every later command task builds on
 - depends: T-004
-- files: src/cli.rs, src/cmd/, tests/cli_parse_tests.rs
+- files: src/cli.rs, src/cmd/, src/main.rs, tests/cli_parse_tests.rs
 - steps:
   1. Create src/cli.rs using clap derive with global --json and --dir flags and subcommands: init, status, start (--only, --exclude), run (test|build|live-check), advance, back (--reason), defer (<id> --reason), dispatch (<id> --runner), model (<id>), set (<phase> --force --reason), off, repair, config (accept|diff), guard, hooks (install|uninstall|status --harness), skill (install|uninstall --harness), agents (install|check), log (--limit), help ([topic]) with clap's built-in help subcommand disabled, completions (<shell>), and version.
   2. Replace the placeholder src/cmd/mod.rs: pub fn run() parses Cli and dispatches each subcommand to pub fn run(args, ctx) in its own file src/cmd/<name>.rs (init, status, lifecycle for start/advance/back/set/off/log, run, defer, dispatch for dispatch/model, repair, config, guard, hooks, skill, agents, help, completions, version); every stub returns a structured not-implemented PhaseError, except version, which prints the crate version.
@@ -109,8 +112,10 @@
 - note (2026-12-15, antigravity): added
 
 ### T-007 · Implement built-in stack presets (python, rust, flutter, node) and edit-tool lists
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-007-claude
+- claimed: 2026-12-15T01:01+01:00
+- session: 91e75f24-4fd4-441a-a6d6-e19b7f22f3f3
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-006
 - why: Avoid repeating boilerplate regexes in every repo's phase.toml (DEC-004) while keeping static checks available during CODE (DEC-020).
@@ -174,8 +179,10 @@
 - note (2026-12-15, antigravity): added
 
 ### T-011 · Implement git repo discovery, HEAD SHA, dirty status, and linked-worktree audit
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-011-claude
+- claimed: 2026-12-15T00:58+01:00
+- session: 467f5cc6-4381-4037-a120-270f0b3f205d
 - priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
 - why: Decide stamp freshness from the files changed since the stamp (DEC-019) and support parallel workers in linked worktrees (DEC-003, settles ASM-002).
@@ -194,8 +201,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-012 · Implement cross-platform OS file lock and atomic file writes
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-012-antigravity
 - priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
 - why: Prevent race conditions when multiple subagents or hooks access phase state concurrently (DEC-003).
@@ -209,7 +216,10 @@
   3. Add tests in tests/lock_atomic_tests.rs verifying exclusive contention returns LockBusy and atomic writes survive overwrites cleanly.
 - accept: OS locking and atomic replacement compile with zero unsafe panics and pass contention tests.
 - verify: cargo test --test lock_atomic_tests
+- commit: 841ae23
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-012-antigravity): done — Implemented cross-platform OS file locking (LockFileEx/flock) with jittered retry timeout and atomic sibling-temp-and-replace writes, plus integration tests.
 
 ### T-013 · Implement shared CycleState persistence and append-only audit journal in git common dir
 - status: open
@@ -238,8 +248,10 @@
 - note (2026-12-15, antigravity): added
 
 ### T-015 · Implement cross-platform shell command runner with process-tree cleanup
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-015-claude
+- claimed: 2026-12-15T00:58+01:00
+- session: 86c9b8d7-f289-4777-aec5-a90b02822ab8
 - priority: P1 · difficulty: 3 · type: feature · area: state-machine
 - milestone: T-014
 - why: Execute phase.toml commands (test_cmd, build_cmd, open_tasks_cmd, live_check_cmd) safely without leaving orphan processes (DEC-011).
@@ -324,8 +336,10 @@
 - note (2026-12-15, antigravity): added
 
 ### T-020 · Implement Claude Code and Antigravity PreToolUse JSON payload parser
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-020-claude
+- claimed: 2026-12-15T01:01+01:00
+- session: 6fbdae01-f43d-4a11-a4a7-5aedc0128da6
 - priority: P1 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-019
 - why: Let one guard engine enforce phase and protection rules across both AI harnesses, including subagent launches and edit contents (DEC-009, DEC-016, DEC-017).
@@ -531,8 +545,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-033 · Implement the todo CLI adapter (task level, status, finisher, open tasks, brief, highest ID)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-033-antigravity
 - priority: P1 · difficulty: 2 · type: feature · area: state-machine
 - milestone: T-014
 - why: Gates, defer and dispatch read tasks only through todo's public JSON commands, never TODO.md itself (DEC-012, DEC-016, DEC-018).
@@ -548,7 +562,10 @@
   4. Add tests in tests/todo_cli_tests.rs against a fake todo script that prints recorded JSON samples, covering each function, a missing task and malformed output.
 - accept: phase reads task level, status, finisher, open tasks, brief and the highest task ID through todo's JSON output with clear errors, and the tests pass.
 - verify: cargo test --test todo_cli_tests
+- commit: 64a10c3
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-033-antigravity): done — Implemented the todo CLI adapter in src/todo_cli.rs (task, open_tasks, brief, max_task_id) with recorded-JSON integration tests in tests/todo_cli_tests.rs.
 
 ### T-034 · Implement the owner-only terminal check for off, set --force, repair, config accept and hooks uninstall
 - status: open
