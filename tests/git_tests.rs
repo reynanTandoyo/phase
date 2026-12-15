@@ -610,3 +610,67 @@ fn unmerged_audit_works_when_run_from_a_linked_worktree() {
     assert_eq!(unmerged.len(), 1);
     assert_eq!(unmerged[0].branch.as_deref(), Some("feature-b"));
 }
+
+/// The query ASM-002 is about, as one command line for a shell to run.
+#[cfg(windows)]
+const COMMON_DIR_LINE: &str = "git rev-parse --path-format=absolute --git-common-dir";
+
+/// Canonical spelling of an existing path, so that every spelling of one folder compares equal.
+#[cfg(windows)]
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path)
+        .unwrap_or_else(|error| panic!("{} cannot be canonicalized: {error}", path.display()))
+}
+
+/// Canonical form of the first line a finished shell run printed, which must be the common dir.
+#[cfg(windows)]
+fn printed_common_dir(output: std::process::Output, label: &str) -> PathBuf {
+    assert!(
+        output.status.success(),
+        "{label} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    assert!(!printed.is_empty(), "{label} printed no common dir");
+    canonical(Path::new(&printed))
+}
+
+/// ASM-002: a linked worktree reports the same git common dir whichever shell runs git,
+/// and phase's own discovery agrees with it from both checkouts.
+#[cfg(windows)]
+#[test]
+fn linked_worktree_common_dir_is_the_same_in_every_shell() -> Result<(), phase::error::PhaseError> {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt", "wt");
+    let expected = canonical(&fx.main.join(".git"));
+
+    let direct = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    assert_eq!(printed_common_dir(direct, "git"), expected);
+
+    let cmd = Command::new("cmd.exe")
+        .args(["/D", "/S", "/C", COMMON_DIR_LINE])
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    assert_eq!(printed_common_dir(cmd, "cmd.exe"), expected);
+
+    match Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-Command", COMMON_DIR_LINE])
+        .current_dir(&wt)
+        .output()
+    {
+        Ok(output) => assert_eq!(printed_common_dir(output, "pwsh"), expected),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("note: pwsh is not on PATH, skipping the PowerShell variant");
+        }
+        Err(error) => panic!("cannot start pwsh: {error}"),
+    }
+
+    assert_eq!(canonical(Repo::discover(&wt)?.common_dir()), expected);
+    assert_eq!(canonical(Repo::discover(&fx.main)?.common_dir()), expected);
+    Ok(())
+}
