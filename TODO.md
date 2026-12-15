@@ -1224,8 +1224,9 @@
 - note (2026-12-15, phase-T-059-claude): done — test_stamp_is_fresh now matches blocked_in_test at the start of each command start (shell::command_starts, same rule as rules.rs), falling back to whole-text match when the command cannot be split. Added two BUILD tests for quoted and .exe-qualified release builds with and without a stamp. cargo fmt --check, cargo check --all-targets and clippy -D warnings pass; cargo test --test guard_cmd_tests not run (CODE phase) and is left for todo verify --wave / TEST.
 
 ### T-060 · Pluggable worker launcher: custom launch templates never need Orca (DEC-025)
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-060-antigravity
+- claimed: 2026-12-15T20:46+01:00
 - priority: P1 · difficulty: 3 · type: feature · area: config
 - milestone: T-055
 - why: phase dispatch runs orca agent installed before every launch and refuses without Orca, even when the runner has a custom launch template; users without Orca cannot dispatch (DEC-025).
