@@ -527,12 +527,14 @@
 - note (2026-12-15, phase-T-026-claude): done — phase agents install and check now manage the phase:begin/end block in AGENTS.md (replace in place, append when absent, refuse unpaired markers, check exits 1 on drift), and phase completions prints clap_complete scripts for PowerShell, Bash, Zsh, Fish and Elvish; tests written but not run (TEST phase).
 
 ### T-027 · [M8] End-to-end verification, docs & MusicDownloader integration
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · type: milestone · area: testing
 - goal: Full temp-repo lifecycle e2e suite, complete user/agent docs, release binary on PATH, and verified MusicDownloader onboarding
 - summary: Prove the whole delivery cycle end to end, document the tool, build the release binary, and verify it live on MusicDownloader.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): done — End-to-end suite, docs and the MusicDownloader example are done; remaining live checks continue in M9.
 
 ### T-028 · Write full end-to-end delivery lifecycle and linked-worktree integration test suite
 - status: done
@@ -580,9 +582,8 @@
 - note (2026-12-15, phase-T-029-claude): done — README.md now documents the tool as implemented, and AGENTS.md and CLAUDE.md give agents the build rules, house style and session-start commands.
 
 ### T-030 · Build release phase.exe, verify live hooks, dispatch and owner check, and write the MusicDownloader example config
-- status: claimed
+- status: done
 - owner: phase-T-030-antigravity
-- claimed: 2026-12-15T01:51+01:00
 - priority: P2 · difficulty: 3 · type: chore · area: hooks
 - milestone: T-027
 - why: Settle ASM-001, ASM-003 and ASM-004 live and make adopting phase in MusicDownloader a one-step drop-in.
@@ -598,7 +599,11 @@
   4. Build cargo build --release and verify phase.exe --version, cargo fmt --check, cargo clippy --all-targets -- -D warnings, and full cargo test pass.
 - accept: Release binary builds cleanly, the example config validates, live hook, dispatch and owner checks are verified and recorded in DOSSIER, and all checks pass.
 - verify: cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+- verified: 2026-12-15
+- commit: e8844b3
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-030-antigravity): done — Example config and hook compatibility tests are merged; release build and Claude Code live checks passed, and the Antigravity and real-dispatch live checks moved to T-047.
 
 ### T-031 · [M6] Mixed-model worker dispatch per todo level
 - status: done
@@ -898,3 +903,62 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-043-claude): done — status builds next from next_steps and the non-empty next flows into every state-changing answer and error; tests added but not yet run (TEST phase).
+
+### T-044 · [M9] Cycle 1 live-test follow-ups
+- status: open
+- owner: —
+- priority: P1 · area: testing
+- type: milestone
+- goal: Fix the problems the first live test of the release binary found and finish the live checks that need real Antigravity and Orca runs
+- summary: Bugs and open live checks found when the finished phase binary was first tried for real.
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-045 · Guard blocks the configured test_cmd and build_cmd even when no preset matches
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug · area: hooks
+- milestone: T-044
+- why: Live test: in a repo with no detected stack, phase init writes presets = [] and the guard then allows cargo test and cargo build --release in CODE, so nothing stops a premature test or build (DEC-009, DEC-020).
+- summary: Make the guard always block the repository's own test and build commands in the right phases, not only the commands known from presets.
+- files: src/config.rs, tests/config_tests.rs
+- steps:
+  1. In CompiledConfig::compile, add a regex that matches the configured test_cmd and build_cmd (regex::escape of the trimmed command, matched at a command start) to blocked_in_code, and build_cmd to blocked_in_test, when they are set.
+  2. Do not add live_check_cmd, and keep static checks (DEC-020) unaffected unless they equal test_cmd or build_cmd.
+  3. Add tests in tests/config_tests.rs: presets = [] with test_cmd = "cargo test" blocks cargo test in CODE; build_cmd is blocked in CODE and TEST; cargo check stays allowed.
+- accept: With no presets, the guard's compiled config still blocks the configured test and build commands in the right phases, and the tests pass.
+- verify: cargo test --test config_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-046 · Owner-only refusals and guard denials name the next step cleanly
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: bug · area: cli
+- milestone: T-044
+- why: Live test: owner_required errors carry the owner command only in hint, with empty fixes and next, and guard reasons repeat 'use:' (Instead: use: phase dispatch T-001), against DEC-015's exact-next-step contract.
+- summary: Make refusals of owner-only commands tell the agent exactly what to hand to the owner, and tidy the guard's refusal wording.
+- files: src/owner.rs, src/guard/protect.rs, tests/owner_tests.rs
+- steps:
+  1. In src/owner.rs, put the owner command into the error's fixes as well as its hint (for example: ask the owner to run in their terminal: phase off).
+  2. In src/guard/protect.rs, remove the duplicated 'use:' so a reason reads 'Instead: phase dispatch T-001'.
+  3. Update tests/owner_tests.rs to assert the fixes entry.
+- accept: owner_required errors list the owner command in fixes and next, guard reasons have no doubled wording, and the tests pass.
+- verify: cargo test --test owner_tests --test guard_protect_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-047 · Finish live checks: real phase dispatch through Orca, Antigravity hook deny and TTY
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: chore · area: testing
+- milestone: T-044
+- why: ASM-001, ASM-003 and ASM-004 are only partly settled: Antigravity hooks.json enforcement, phase dispatch end to end (claude-fable-5-2 high and gemini-4-neon xhigh never launched; the default launch template uses --worktree new-child, which assumes the Orca workspace is the repo), and Antigravity run_command having no TTY are unverified.
+- summary: Try phase for real inside Antigravity and through Orca to confirm the parts that could not be checked from Claude Code.
+- final: exploratory live checks inside Antigravity and Orca that settle open assumptions
+- files: docs/live-checks.md
+- read: DOSSIER/assumptions/ASM-001-antigravity-workspace-pretooluse-hooks-agents-hook.md, DOSSIER/assumptions/ASM-003-orca-worker-start-accepts-the-default-runner-model.md, DOSSIER/assumptions/ASM-004-agent-shell-tools-run-without-a-console-on-stdin-i.md
+- steps:
+  1. In a scratch repo with todo, dossier and phase set up and phase hooks install run, open Antigravity and confirm a PreToolUse deny (for example cargo test in CODE) and that phase off from run_command refuses with owner_required.
+  2. From an Orca-managed workspace of that repo, run phase dispatch for a level-4 task (claude-fable-5-2 high) and with --runner antigravity (gemini-4-neon xhigh), and check the worker starts with that model and effort.
+  3. Write the results to docs/live-checks.md and settle each assumption with dossier confirm or dossier refute.
+- accept: ASM-001, ASM-003 and ASM-004 are confirmed or refuted in DOSSIER with recorded evidence in docs/live-checks.md.
+- verify: dossier check
+- note (2026-12-15, claude-opus-5.5): added

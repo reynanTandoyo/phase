@@ -63,3 +63,6 @@
 {"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"ID"}
 {"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"TODO"}
 {"time":"2026-12-15T00:39:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"term","id":"GLOSSARY","event":"added","detail":"TTY"}
+{"time":"2026-12-15T02:09:35+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-001","event":"created","detail":"approved"}
+{"time":"2026-12-15T02:09:35+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-002","event":"created","detail":"approved"}
+{"time":"2026-12-15T02:09:35+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-003","event":"created","detail":"approved"}
