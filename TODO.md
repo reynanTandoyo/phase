@@ -1160,8 +1160,10 @@
 - note (2026-12-15, phase-T-056-claude): done — clean_cmd key, preset defaults (rust: cargo clean --profile dev, flutter: flutter clean), phase run clean in DONE/OFF only; tests added, not run (CODE phase). Note: accepted.rs classify() does not yet list clean_cmd changes (file outside brief).
 
 ### T-057 · phase finish removes merged worktrees and branches, then cleans (DEC-024)
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-057-claude
+- claimed: 2026-12-15T20:49+01:00
+- session: acb2556e-8aa9-4ff3-9b72-182af3888ad2
 - priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-055
 - why: Every cycle leaves one worktree and branch per dispatched worker; with Rust each holds its own target folder. Cleanup was manual every cycle.
