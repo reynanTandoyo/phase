@@ -9,7 +9,10 @@
 //!
 //! * `OFF` and `DONE`: everything is allowed.
 //! * `CODE`: a shell command matching `blocked_in_code` (test runners and
-//!   builds) is blocked. Edits are allowed.
+//!   builds) is blocked. So is a `todo` run that would run a task's verify
+//!   check (DEC-029): `todo verify`, and `todo done` without `--defer-verify`
+//!   or `--no-verify`; the deferred checks run in TEST through
+//!   `phase run test`. Edits are allowed.
 //! * `TEST`: a shell command matching `blocked_in_test` (release and app
 //!   builds) is blocked. Test runs and edits are allowed.
 //! * `BUILD`: a build matching `blocked_in_test` is blocked unless the test
@@ -101,6 +104,9 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     let Some(command) = judged_command(action) else {
         return Decision::Allow;
     };
+    if let Some(blocked) = todo_check_run(command) {
+        return blocked;
+    }
     match first_match(&config.blocked_in_code, command) {
         Some(pattern) => block(
             format!(
@@ -183,6 +189,63 @@ fn test_stamp_problem(state: &CycleState, test_stamp_fresh: bool) -> Option<&'st
         }
         Some(_) => None,
     }
+}
+
+/// The CODE block for a `todo` run that would run a task's verify check
+/// (DEC-029), or `None` when `command` starts no such run.
+///
+/// Every command start of `command` is judged; when the command cannot be split
+/// into command starts, the whole text is judged as one start. `todo verify`
+/// always runs a check, and `todo done` runs one unless it has
+/// `--defer-verify` or `--no-verify`.
+fn todo_check_run(command: &str) -> Option<Decision> {
+    let starts = shell::command_starts(command).unwrap_or_else(|| vec![command.to_string()]);
+    starts.iter().find_map(|start| {
+        let words: Vec<&str> = start
+            .split_whitespace()
+            .map(|word| word.trim_matches(['"', '\'']))
+            .collect();
+        let (program, args) = words.split_first()?;
+        if !shell::program_name(program).eq_ignore_ascii_case("todo") {
+            return None;
+        }
+        match todo_subcommand(args)? {
+            "verify" => Some(block(
+                format!(
+                    "CODE blocks test runs: `{command}` runs a task's verify command (DEC-029)"
+                ),
+                "the deferred task checks run in TEST: `phase run test` runs `todo verify --wave`",
+            )),
+            "done"
+                if !args
+                    .iter()
+                    .any(|word| *word == "--defer-verify" || *word == "--no-verify") =>
+            {
+                Some(block(
+                    format!(
+                        "CODE defers task checks to TEST: `{command}` would run the task's verify command (DEC-029)"
+                    ),
+                    "finish with `todo done <id> --commit HEAD --defer-verify --agent <agent> --note \"<result>\"` (todo 1.3.0: `--no-verify --force` instead of `--defer-verify`); `phase run test` runs the check in TEST",
+                ))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The subcommand of a `todo` run: the first word of `args` that does not start
+/// with `-`. The value word after `--file`, `--agent` and `--session` is
+/// skipped; the `--file=x` form has no separate value.
+fn todo_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if matches!(*word, "--file" | "--agent" | "--session") {
+            words.next();
+        } else if !word.starts_with('-') {
+            return Some(word);
+        }
+    }
+    None
 }
 
 /// The first of `patterns` that matches `command` where a command starts: at
