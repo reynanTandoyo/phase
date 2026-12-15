@@ -1154,6 +1154,7 @@
   4. Tests: tests/config_tests.rs (explicit clean_cmd wins; rust preset default; no preset gives none) and tests/run_tests.rs (refused in CODE, TEST, BUILD and LIVE_TEST; runs in DONE with a fake command; nothing configured).
 - accept: phase run clean runs the configured or preset clean command only in DONE or OFF, and the tests pass.
 - verify: cargo test --test config_tests --test run_tests
+- verified: 2026-12-15
 - commit: ab8d5d2
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1182,6 +1183,7 @@
   9. Document phase finish in src/assets/orchestrator.md (run it after DONE) and README.md, stating that only worktrees started by phase dispatch are ever removed.
 - accept: phase finish in DONE removes only merged, clean worktrees that phase dispatch started, with their branches and without force; every other worktree is left alone; the clean command runs; the tests pass.
 - verify: cargo test --test finish_tests
+- verified: 2026-12-15
 - commit: 8f60146
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1206,6 +1208,7 @@
   4. Tests in tests/cache_size_tests.rs: sizes summed across a repo and a linked worktree with fake files, warning above a small limit, 0 turns it off, no preset folders gives 0.
 - accept: phase status reports the build cache size and warns above the limit without blocking, and the tests pass.
 - verify: cargo test --test cache_size_tests
+- verified: 2026-12-15
 - commit: e330eb4
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1225,6 +1228,7 @@
   2. Add tests in tests/guard_cmd_tests.rs: in BUILD with a fresh passing test stamp, "cargo" build --release and cargo.exe build --release are allowed; with no stamp they are blocked.
 - accept: In BUILD, quoted or .exe-qualified build commands follow the stamp rule like plain ones, and the tests pass.
 - verify: cargo test --test guard_cmd_tests
+- verified: 2026-12-15
 - commit: 0834b89
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1249,6 +1253,7 @@
   5. README.md: a short section on custom launchers with an example template for a non-Orca setup.
 - accept: With a custom launch template, phase dispatch works without Orca on PATH, installed_check decides availability, the default Orca path is unchanged, and the tests pass.
 - verify: cargo test --test config_tests --test dispatch_tests
+- verified: 2026-12-15
 - commit: f9e9889
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1264,7 +1269,7 @@
 - summary: Only let the worktrees phase started hold up the end of a cycle.
 - final: gate change plus state matching
 - depends: T-057
-- files: src/gates.rs, tests/gates_tests.rs
+- files: src/gates.rs, tests/gates_tests.rs, tests/e2e_lifecycle.rs
 - read: DOSSIER/decisions/DEC-026-the-done-gate-only-checks-worktrees-started-by-pha.md, src/state.rs, src/git.rs
 - steps:
   1. In src/gates.rs, the built-in unmerged check (when unmerged_cmd is not set) keeps only unmerged linked worktrees whose path matches the worktree_path of a dispatch record in state (case-insensitive on Windows); those block DONE as today. List every other unmerged linked worktree as a non-blocking note in the gate report (not a blocker).
@@ -1273,6 +1278,7 @@
   4. Tests in tests/gates_tests.rs: an unmerged recorded worktree blocks DONE; an unmerged worktree not in any record does not block and appears as a note; unmerged_cmd still overrides.
 - accept: Only unmerged worktrees recorded by phase dispatch block DONE, others are reported as notes, and the tests pass.
 - verify: cargo test --test gates_tests
+- verified: 2026-12-15
 - commit: bec5c66
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1293,7 +1299,27 @@
   2. Add tests in tests/accepted_tests.rs for each of the three keys.
 - accept: A mid-cycle change to clean_cmd, installed_check or max_build_cache_gb is classified as described, and the tests pass.
 - verify: cargo test --test accepted_tests
+- verified: 2026-12-15
 - commit: aecf7c9
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-062-claude): done — classify() now reports clean_cmd changes as Loosening, runners.<name>.installed_check changes as Loosening, and max_build_cache_gb as Loosening when the effective limit rises (0 = off counts as no limit) or Stricter when it drops. Added unit tests for each key in tests/accepted_tests.rs plus two accept_for_start gate tests. cargo fmt, cargo check --all-targets, and cargo clippy --all-targets -- -D warnings pass; cargo test --test accepted_tests not run (CODE phase), for todo verify --wave.
+
+### T-063 · phase status reuses a recent build-cache size instead of walking every time
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: cli
+- milestone: T-055
+- why: LIVE_TEST of M11: phase status took about 2.2 s in the phase repo because it walks 4.3 GB of target folders across the main checkout and 7 worktrees on every call; status also runs at every session start and agents call it often.
+- summary: Keep phase status fast while still warning about large build caches.
+- final: cache file plus refresh flag and tests
+- files: src/cmd/status.rs, tests/cache_size_tests.rs
+- read: DOSSIER/decisions/DEC-024-phase-finish-cleans-up-after-done-merged-worktrees.md, src/atomic.rs
+- steps:
+  1. In src/cmd/status.rs store the computed build-cache result with the time it was measured in <git-common-dir>/phase/build-cache.json (written through src/atomic.rs; it is a cache, not state, so it is outside the hash chain).
+  2. phase status reuses the stored result when it is younger than 10 minutes and the set of checkout paths is unchanged; otherwise it walks again and rewrites the file. A missing or unreadable file means walk again. JSON data build_cache gains measured_at.
+  3. Add phase status --refresh-cache (or reuse an existing flag style) to force a new walk; keep the warning behaviour unchanged.
+  4. Tests in tests/cache_size_tests.rs: a second status within the window reuses the stored size (change a file size between calls and see the old number), --refresh-cache walks again, a new worktree path forces a walk.
+- accept: Repeated phase status calls within 10 minutes do not walk the build folders, the warning still works, and the tests pass.
+- verify: cargo test --test cache_size_tests
+- note (2026-12-15, claude-opus-5.5): added
