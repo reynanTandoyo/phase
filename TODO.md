@@ -18,12 +18,14 @@
 ## Tasks
 
 ### T-001 · [M1] Project bootstrap, error contract & CLI skeleton
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: cli
 - goal: Compilable Rust Edition 2024 crate with zero-panic clippy lints, typed 0/1/2/3 errors, JSON output envelope, and complete clap CLI tree
 - summary: Set up the Rust project, error and exit-code layer, JSON output formatter, and complete command-line parser.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): done — All tasks of this milestone are coded and merged; their tests run in the TEST phase.
 
 ### T-002 · Create Cargo.toml, .gitignore, and clippy.toml matching todo/dossier house style
 - status: done
@@ -107,12 +109,14 @@
 - note (2026-12-15, phase-T-005-claude): done — Defined the full phase command line with clap, a dispatch layer with one stub file per command (version works, the rest report not implemented), main now only maps the exit code, and parse tests cover every subcommand and exit code 2.
 
 ### T-006 · [M2] Repository configuration (phase.toml) & stack presets
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: config
 - goal: Declarative phase.toml discovery, validation, built-in python/rust/flutter/node presets, and phase init auto-detection
 - summary: Add repository configuration parsing, built-in language presets for blocked commands, and automatic initialization.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): done — All tasks of this milestone are coded and merged; their tests run in the TEST phase.
 
 ### T-007 · Implement built-in stack presets (python, rust, flutter, node) and edit-tool lists
 - status: done
@@ -181,12 +185,14 @@
 - note (2026-12-15, phase-T-009-claude): done — phase init now detects python, rust, flutter and node at the git root, writes a commented phase.toml with the DEC-016 agent levels and an empty live_check_cmd, and refuses to overwrite an existing file unless --force is given.
 
 ### T-010 · [M3] Git inspection, OS file lock, atomic state & audit journal
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: concurrency
 - goal: Concurrency-safe shared state in git common dir with OS locking, atomic writes, HEAD SHA tracking, and linked-worktree support
 - summary: Build the git helper layer, cross-platform file lock, atomic state persistence, and append-only audit journal shared across all worktrees.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): done — All tasks of this milestone are coded and merged; their tests run in the TEST phase.
 
 ### T-011 · Implement git repo discovery, HEAD SHA, dirty status, and linked-worktree audit
 - status: done
@@ -351,12 +357,14 @@
 - note (2026-12-15, antigravity): added
 
 ### T-019 · [M5] Fast phase guard PreToolUse hook engine
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: hooks
 - goal: Sub-10ms PreToolUse hook enforcing phase rules and protection rules across Claude Code and Antigravity without blocking unrelated repos
 - summary: Build the fast hook parser, phase-enforcement rule engine, and stdin/stdout guard command.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): done — All tasks of this milestone are coded and merged; their tests run in the TEST phase.
 
 ### T-020 · Implement Claude Code and Antigravity PreToolUse JSON payload parser
 - status: done
@@ -380,10 +388,8 @@
 - note (2026-12-15, phase-T-020-claude): done — Added the PreToolUse payload parser that turns Claude Code and Antigravity hook JSON into shell, file-edit, subagent or other actions, with case-insensitive field names and a never-failing fallback, plus 34 unit tests.
 
 ### T-021 · Implement per-phase guard decision engine for commands and source edits
-- status: claimed
+- status: done
 - owner: phase-T-021-claude
-- claimed: 2026-12-15T01:12+01:00
-- session: 38f2698d-db37-4cdc-896b-1b03df11dd8e
 - priority: P1 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-019
 - why: Block premature tests/builds and mid-live-test code edits before they run (DEC-009).
@@ -397,11 +403,14 @@
   4. Add exhaustive matrix tests in tests/guard_rules_tests.rs covering every phase x action combination.
 - accept: Guard rules match every phase invariant and pass exhaustive matrix tests.
 - verify: cargo test --test guard_rules_tests
+- commit: 9ea5503
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-021-claude): done — Added the per-phase guard decision engine: evaluate() blocks test runs in CODE, release builds in TEST, release builds in BUILD without a passing fresh test stamp, and LIVE_TEST source edits outside the allowlist, with an exhaustive phase-by-action matrix test.
 
 ### T-022 · Wire phase guard command reading stdin JSON and emitting harness refusal responses
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-022-claude
 - priority: P1 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-019
 - why: Provide the drop-in PreToolUse command invoked by Claude Code and Antigravity hooks, blocking in the harness-native way and never trapping sessions on its own errors (DEC-009).
@@ -415,7 +424,10 @@
   3. Add integration tests in tests/guard_cmd_tests.rs piping JSON into the compiled binary across all phases: deny JSON on blocks, exit 0 on allows, protection rules in OFF, edits to phase.toml ignored until accepted, and exit 0 fail-open for a broken config, corrupt state file and malformed stdin.
 - accept: phase guard blocks forbidden actions per phase with harness-native deny output, fails open on every internal error and outside active cycles, and passes integration tests.
 - verify: cargo test --test guard_cmd_tests
+- commit: 94c55e6
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-022-claude): done — phase guard now reads the tool call from stdin, applies the protection and per-phase rules against the frozen config, answers blocks with the harness deny JSON at exit 0, and fails open on any internal problem.
 
 ### T-023 · [M7] Harness installers (hooks, skill, agents) & shell completions
 - status: open
@@ -694,10 +706,8 @@
 - note (2026-12-15, phase-T-037-claude): done — Added hookcheck::is_installed for Claude Code and Antigravity PreToolUse hooks (nested and flat shapes, malformed JSON reported as a config error) and hookcheck::removes_guard, which flags Edit and Write changes that would drop the phase guard entry, with tests for both.
 
 ### T-038 · Add guard protection rules: owner-only commands, direct worker launches, phase.toml, state folder and hook configs
-- status: claimed
+- status: done
 - owner: phase-T-038-claude
-- claimed: 2026-12-15T01:11+01:00
-- session: 210ff708-46c7-4937-bc31-81633e8694b2
 - priority: P1 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-019
 - why: The guard turns away the obvious ways an agent could switch enforcement off or start a task worker without phase dispatch, before they run (DEC-015, DEC-016, DEC-017).
@@ -714,7 +724,10 @@
   5. Add table tests in tests/guard_protect_tests.rs for every rule, including allowed look-alikes (phase status, an Agent call without a task ID, an edit of another hook, phase.toml edits while OFF).
 - accept: Every protection rule denies its target actions with a clear reason, allows the look-alikes, and the tests pass.
 - verify: cargo test --test guard_protect_tests
+- commit: 4c959bb
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-038-claude): done — Added the guard protection rules that refuse owner-only phase commands, direct task worker launches, edits of phase.toml during a cycle, the .git/phase state folder and edits that remove the guard hook, with table tests for each rule and its look-alikes.
 
 ### T-039 · Implement phase defer for in-scope tasks that todo shows as blocked
 - status: open
