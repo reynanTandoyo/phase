@@ -235,12 +235,13 @@ where
                 err = err.with_fix("phase run test");
                 return Err(err);
             }
+            let noun = if checked == 1 { "check" } else { "checks" };
             (
                 json!({
                     "checked": checked,
                     "passed": passed,
                 }),
-                format!("{checked} deferred task checks passed"),
+                format!("{checked} deferred task {noun} passed"),
             )
         }
         VerifyWaveOutcome::Off => (
