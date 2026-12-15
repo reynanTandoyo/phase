@@ -905,13 +905,15 @@
 - note (2026-12-15, phase-T-043-claude): done — status builds next from next_steps and the non-empty next flows into every state-changing answer and error; tests added but not yet run (TEST phase).
 
 ### T-044 · [M9] Cycle 1 live-test follow-ups
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · area: testing
 - type: milestone
 - goal: Fix the problems the first live test of the release binary found and finish the live checks that need real Antigravity and Orca runs
 - summary: Bugs and open live checks found when the finished phase binary was first tried for real.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): done — M9 done: guard blocks configured commands without presets, owner refusals name the next step, Antigravity agents are really guarded (toolCall parser, strict deny, user-level hook), Neon level 4 defaults to high, and every assumption is settled.
 
 ### T-045 · Guard blocks the configured test_cmd and build_cmd even when no preset matches
 - status: done
@@ -969,6 +971,7 @@
   3. Write the results to docs/live-checks.md and settle each assumption with dossier confirm or dossier refute.
 - accept: ASM-001, ASM-003 and ASM-004 are confirmed or refuted in DOSSIER with recorded evidence in docs/live-checks.md.
 - verify: dossier check
+- verified: 2026-12-15
 - commit: 025a6e7
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -997,9 +1000,8 @@
 - note (2026-12-15, phase-T-048-antigravity): done — Updated guard parser for Antigravity toolCall payloads and strict decision deny output with tests.
 
 ### T-049 · Install the Antigravity guard in the user-level hooks file too (DEC-022)
-- status: claimed
+- status: done
 - owner: phase-T-049-antigravity
-- claimed: 2026-12-15T07:34+01:00
 - priority: P0 · difficulty: 3 · type: bug · area: hooks
 - milestone: T-044
 - why: Live check T-047: Orca starts each Antigravity worker with its own app-data folder, so worktrees are never trusted and .agents/hooks.json never loads; the guard is never called. A named phase group in ~/.gemini/config/hooks.json does load and blocked cargo test (DEC-022).
@@ -1016,19 +1018,21 @@
   6. Tests: tests/hookcheck_tests.rs (path resolution through an explicit path argument, installed/not installed/invalid JSON, named group next to an orca-status group), tests/hooks_tests.rs (install keeps an existing orca-status group untouched, is idempotent, uninstall removes only phase; every spawned phase process gets its own PHASE_ANTIGRAVITY_USER_HOOKS temp path), tests/gates_tests.rs (missing user-level hook blocks advance when [agents] uses antigravity, present passes). Any test that spawns phase hooks install or checks gates must set PHASE_ANTIGRAVITY_USER_HOOKS to a per-test temp file when it asserts on that file; never read or write the real home file in a test.
 - accept: phase hooks install writes a phase group into the user-level file next to other groups, status and gates check it, the guard refuses edits that remove it, no test touches the real home file, and the tests pass.
 - verify: cargo test --test hookcheck_tests --test hooks_tests --test gates_tests
+- verified: 2026-12-15
+- commit: 39a6e89
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-049-antigravity): done — Installed, checked, gated, and protected the user-level Antigravity phase hook group with isolated tests (DEC-022).
 
 ### T-050 · Level-4 Antigravity default effort is high (DEC-021)
-- status: claimed
+- status: done
 - owner: phase-T-050-claude
-- claimed: 2026-12-15T07:34+01:00
-- session: d498ff67-c550-4a7c-b1d2-ae0a47337944
 - priority: P1 · difficulty: 2 · type: bug · area: config
 - milestone: T-044
 - why: Live check T-047 (FND-005): Orca worker-start refuses gemini-4-neon xhigh, so every level-4 Antigravity dispatch fell back to Claude; DEC-021 sets the default to high, which launches.
 - summary: Make phase init write a level-4 Antigravity worker setting that Orca accepts.
 - final: one-line default plus its test table and two docs
-- files: src/cmd/init.rs, tests/dispatch_tests.rs, README.md, src/assets/orchestrator.md
+- files: src/cmd/init.rs, tests/dispatch_tests.rs, README.md, src/assets/orchestrator.md, tests/init_tests.rs
 - read: DOSSIER/decisions/DEC-021-level-4-antigravity-default-effort-becomes-high-wh.md
 - steps:
   1. In src/cmd/init.rs, change the level-4 antigravity default effort written by phase init from xhigh to high (DEC-021).
@@ -1036,4 +1040,8 @@
   3. In README.md and src/assets/orchestrator.md, change the level-4 antigravity effort to high and add one short sentence: Orca 1.4.310 worker-start refuses gemini-4-neon at xhigh (DEC-021).
 - accept: phase init writes gemini-4-neon high for level 4, docs say so, and the tests pass.
 - verify: cargo test --test dispatch_tests --test init_tests
+- verified: 2026-12-15
+- commit: b031ed9
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-050-claude): done — phase init now writes high as the level-4 Antigravity default effort, with tests and docs updated (DEC-021).
