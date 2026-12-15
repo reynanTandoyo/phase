@@ -80,3 +80,4 @@
 {"time":"2026-12-15T08:38:27+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-021","event":"superseded","detail":"by DEC-023"}
 {"time":"2026-12-15T08:38:27+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"supersede","id":"DEC-023","event":"changed","detail":"supersedes DEC-021"}
 {"time":"2026-12-15T08:59:19+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"confirm","id":"ASM-002","event":"confirmed","detail":"T-052 test linked_worktree_common_dir_is_the_same_in_every_shell: git, cmd.exe and pwsh from a linked worktree give the main .git as git-common-dir, equal to Repo::discover from both checkouts (phase run test, 715 passed, stamp 0b127e19)"}
+{"time":"2026-12-15T08:59:58+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-024","event":"created","detail":"proposed"}

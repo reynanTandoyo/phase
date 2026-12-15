@@ -1127,3 +1127,91 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-054-claude): done — command_starts in src/guard/shell.rs; rules match patterns at command starts, whole text when unsplittable. clippy/fmt clean; tests written but not run (CODE). Follow-ups: src/cmd/guard.rs test_stamp_is_fresh still pre-filters with whole-text blocked_in_test_match, so a quoted or .exe-qualified release build ("cargo" build --release, C:\x\cargo.exe build --release) is blocked in BUILD even with a fresh stamp; xargs/npx/uv run/python -m are handled but other runners (poetry exec, pnpm exec, find -exec) are not.
+
+### T-055 · [M11] End-of-cycle cleanup and build cache control
+- status: open
+- owner: —
+- priority: P1 · type: milestone · area: cli
+- goal: After DONE, phase removes merged worktrees and branches and cleans build output, and warns before build caches fill the disk (DEC-024)
+- why: Rust worktrees each keep their own target folder; cleanup was manual every cycle
+- summary: Keep the repository and the disk tidy after every cycle.
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-056 · clean_cmd with preset defaults and phase run clean (DEC-024)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: config
+- milestone: T-055
+- why: Build output (Rust target/debug was 2.2 GB in this repo) must be cleaned at the end of a cycle, never before LIVE_TEST.
+- summary: Give every repository one configured clean command, with sensible defaults per stack, that phase runs only when cleaning is safe.
+- final: config key, presets, run target and tests together
+- files: src/config.rs, src/presets.rs, src/cli.rs, src/cmd/run.rs, tests/config_tests.rs, tests/run_tests.rs
+- read: DOSSIER/decisions/DEC-024-phase-finish-cleans-up-after-done-merged-worktrees.md
+- steps:
+  1. In src/config.rs add the optional key clean_cmd (string). The effective clean command is clean_cmd when set and non-empty, else the default of the first preset in presets that has one, else none.
+  2. In src/presets.rs add a default clean command per preset: rust = cargo clean --profile dev (keeps the release build), flutter = flutter clean, python and node = none.
+  3. In src/cli.rs add RunTarget::Clean (phase run clean). In src/cmd/run.rs run the effective clean command through the existing runner only when the phase is DONE or OFF; in any other phase refuse with gate_refused, saying the LIVE_TEST binary must survive, and next phase status. No stamp is written; the journal records the run. With no effective clean command, report that nothing is configured (ok, exit 0) with next naming the clean_cmd key.
+  4. Tests: tests/config_tests.rs (explicit clean_cmd wins; rust preset default; no preset gives none) and tests/run_tests.rs (refused in CODE, TEST, BUILD and LIVE_TEST; runs in DONE with a fake command; nothing configured).
+- accept: phase run clean runs the configured or preset clean command only in DONE or OFF, and the tests pass.
+- verify: cargo test --test config_tests --test run_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-057 · phase finish removes merged worktrees and branches, then cleans (DEC-024)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: cli
+- milestone: T-055
+- why: Every cycle leaves one worktree and branch per dispatched worker; with Rust each holds its own target folder. Cleanup was manual every cycle.
+- summary: One command the orchestrator runs after DONE that safely removes merged worker checkouts and cleans build output.
+- final: new command with git and Orca removal paths
+- depends: T-056
+- files: src/cli.rs, src/cmd/finish.rs, src/cmd/mod.rs, tests/finish_tests.rs, src/assets/orchestrator.md, README.md
+- read: DOSSIER/decisions/DEC-024-phase-finish-cleans-up-after-done-merged-worktrees.md, src/git.rs, src/cmd/run.rs
+- steps:
+  1. Add phase finish [--dry-run] [--json] in src/cli.rs and src/cmd/finish.rs (wire it in src/cmd/mod.rs). Refuse unless the phase is DONE (gate_refused, next phase status).
+  2. Candidates: every linked worktree (git worktree list --porcelain) whose branch is fully merged into target_branch (git merge-base --is-ancestor <branch> <target>). Keep and list worktrees that are unmerged, have uncommitted changes (git status --porcelain, ignoring gitignored files) or are the main checkout.
+  3. Remove each candidate: when orca is on PATH and orca worktree show --worktree path:<path> --json succeeds, run orca worktree rm --worktree path:<path> --delete-branch --json; otherwise git worktree remove <path> then git branch -d <branch>. Never pass --force. Collect each result; one failure does not stop the others.
+  4. Then run the effective clean command (the same logic as phase run clean in DONE) unless --dry-run; report its outcome.
+  5. --dry-run lists what would be removed, kept (with the reason) and the clean command, and changes nothing.
+  6. Report: human list plus JSON data {removed, kept, clean} and next [phase start]. Exit 0 when every candidate was removed, 1 when any removal failed.
+  7. Tests in tests/finish_tests.rs with temp repos: merged worktree removed with its branch (git path, no orca on PATH), unmerged and dirty ones kept, refused outside DONE, --dry-run changes nothing, the clean command runs.
+  8. Document phase finish in src/assets/orchestrator.md (run it after DONE) and README.md.
+- accept: phase finish in DONE removes merged worktrees and their branches without force, keeps unmerged or dirty ones, runs the clean command, and the tests pass.
+- verify: cargo test --test finish_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-058 · phase status warns when build caches exceed max_build_cache_gb (DEC-024)
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: cli
+- milestone: T-055
+- why: Rust build caches grow per worktree and between cleans until the disk fills; a warning catches it during the cycle.
+- summary: Tell the agent and the owner when build output has grown too large, before the disk fills up.
+- final: config, presets and a filesystem walk in status
+- depends: T-056
+- files: src/config.rs, src/presets.rs, src/cmd/status.rs, tests/cache_size_tests.rs
+- read: DOSSIER/decisions/DEC-024-phase-finish-cleans-up-after-done-merged-worktrees.md
+- steps:
+  1. In src/config.rs add the optional key max_build_cache_gb (number, default 20; 0 turns the check off).
+  2. In src/presets.rs add the build-cache folders per preset: rust = target, flutter = build and .dart_tool, python and node = none.
+  3. In src/cmd/status.rs sum the sizes of those folders in the main checkout and every linked worktree (walk files, do not follow symlinks or junctions, skip unreadable entries). Show the total in the human report and in JSON data build_cache {bytes, limit_gb, over}. When over the limit, add a warning line and put phase finish (in DONE) or phase run clean (in OFF) first in next; never block anything.
+  4. Tests in tests/cache_size_tests.rs: sizes summed across a repo and a linked worktree with fake files, warning above a small limit, 0 turns it off, no preset folders gives 0.
+- accept: phase status reports the build cache size and warns above the limit without blocking, and the tests pass.
+- verify: cargo test --test cache_size_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-059 · BUILD stamp check judges the build command per command start
+- status: open
+- owner: —
+- priority: P3 · difficulty: 1 · type: bug · area: hooks
+- milestone: T-055
+- why: T-054 follow-up: test_stamp_is_fresh in src/cmd/guard.rs still pre-filters with the whole command text, so a quoted or .exe-qualified release build is blocked in BUILD even when the test stamp is fresh.
+- summary: Make the BUILD-phase check use the same command-start matching as the rest of the guard.
+- files: src/cmd/guard.rs, tests/guard_cmd_tests.rs
+- read: src/guard/shell.rs, src/guard/rules.rs
+- steps:
+  1. In src/cmd/guard.rs, make the pre-filter in test_stamp_is_fresh (and any other whole-text match on the command there) use crate::guard::shell::command_starts with the same start-of-command rule as src/guard/rules.rs, falling back to whole-text matching when it returns None.
+  2. Add tests in tests/guard_cmd_tests.rs: in BUILD with a fresh passing test stamp, "cargo" build --release and cargo.exe build --release are allowed; with no stamp they are blocked.
+- accept: In BUILD, quoted or .exe-qualified build commands follow the stamp rule like plain ones, and the tests pass.
+- verify: cargo test --test guard_cmd_tests
+- note (2026-12-15, claude-opus-5.5): added
