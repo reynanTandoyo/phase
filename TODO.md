@@ -1070,20 +1070,21 @@
   3. Canonicalize every result (std::fs::canonicalize) and assert all are equal to the canonicalized main repository .git folder, and equal to phase::git::Repo::discover(<worktree>)?.common_dir() canonicalized, and that Repo::discover from the main checkout gives the same common_dir.
 - accept: The test passes on Windows and shows one common dir for the main checkout and the linked worktree across git, cmd.exe and PowerShell.
 - verify: cargo test --test git_tests
+- verified: 2026-12-15
 - commit: e5b3b2c
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-052-claude): done — Added linked_worktree_common_dir_is_the_same_in_every_shell (#[cfg(windows)]) to tests/git_tests.rs: git, cmd.exe and pwsh (skipped if absent) must print the same canonical common dir as Repo::discover from the worktree and main checkout; clippy -D warnings passes, the test itself runs in TEST via phase run test
 
 ### T-053 · Level entries may omit effort; level-4 Antigravity default is gemini-4-neon-xhigh (DEC-023)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-053-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: config
 - milestone: T-051
 - why: Owner wants Neon XHigh at level 4. Orca accepts --model gemini-4-neon-xhigh only without --effort and runs it as gemini-4-neon at xhigh (DEC-023).
 - summary: Let a worker setting carry its effort in the model name, and use that to give level 4 the Neon XHigh model again.
 - final: optional effort ripples through config, dispatch launch, status and the default table
-- files: src/config.rs, src/cmd/dispatch.rs, src/cmd/status.rs, src/cmd/init.rs, tests/config_tests.rs, tests/dispatch_tests.rs, tests/init_tests.rs, README.md, src/assets/orchestrator.md
+- files: src/config.rs, src/cmd/dispatch.rs, src/cmd/status.rs, src/cmd/init.rs, tests/config_tests.rs, tests/dispatch_tests.rs, tests/init_tests.rs, README.md, src/assets/orchestrator.md, tests/accepted_tests.rs, tests/gates_tests.rs, tests/hook_compat_tests.rs, tests/select_tests.rs
 - read: DOSSIER/decisions/DEC-023-level-4-antigravity-default-is-gemini-4-neon-xhigh.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
 - steps:
   1. In src/config.rs make AgentSpec.effort an Option<Effort>: an [[agents.levels.N]] entry may leave out effort (DEC-023). Validation still rejects an empty model. Keep every existing entry with effort working unchanged.
@@ -1094,11 +1095,16 @@
   6. In README.md and src/assets/orchestrator.md: level 4 antigravity is gemini-4-neon-xhigh (no effort flag; Orca maps it to gemini-4-neon at xhigh), replacing the DEC-021 sentence with DEC-023.
 - accept: phase init writes gemini-4-neon-xhigh with no effort for level 4, its dispatch launches without --effort, entries with effort behave as before, and the tests pass.
 - verify: cargo test --test config_tests --test dispatch_tests --test init_tests
+- verified: 2026-12-15
+- commit: 46709fa
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-053-antigravity)
+- note (2026-12-15, phase-T-053-antigravity): done — Implemented optional AgentSpec.effort, effort-flag stripping on launch, level-4 Antigravity default gemini-4-neon-xhigh (DEC-023), tests, and docs; cargo check and clippy clean.
 
 ### T-054 · Guard matches test and build patterns only where a command starts
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-054-claude
 - priority: P1 · difficulty: 3 · type: bug · area: hooks
 - milestone: T-051
 - why: Dogfooding in CODE: the guard denied `todo add ... --verify "cargo test --test ..."` because blocked_in_code patterns match anywhere in the command line, even inside a quoted argument of another program. Agents cannot file tasks, write commit messages or grep for the test command during CODE.
@@ -1114,4 +1120,8 @@
   5. Tests: tests/guard_shell_tests.rs for command_starts (segments, wrappers, assignments, nested bash -c / cmd /c / pwsh -Command, $(...) in double quotes, single quotes stay literal, unbalanced quotes give None) and tests/guard_rules_tests.rs: still blocked in CODE: cargo test, cd x && cargo test, FOO=1 cargo test, bash -c 'cargo test', cmd /c "cargo test", pwsh -Command "cargo test", echo "$(cargo test)", ls | cargo test, an unbalanced-quote command that contains cargo test; now allowed in CODE: todo add --verify "cargo test --test x", git commit -m "needs cargo test", echo 'cargo test', grep -n "cargo test" README.md; cargo check stays allowed.
 - accept: Real test and build runs are still blocked in every form listed, mentions inside other programs' quoted arguments are allowed, unparseable commands fall back to strict matching, and the tests pass.
 - verify: cargo test --test guard_shell_tests --test guard_rules_tests --test guard_cmd_tests
+- verified: 2026-12-15
+- commit: df80c77
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-054-claude): done — command_starts in src/guard/shell.rs; rules match patterns at command starts, whole text when unsplittable. clippy/fmt clean; tests written but not run (CODE). Follow-ups: src/cmd/guard.rs test_stamp_is_fresh still pre-filters with whole-text blocked_in_test_match, so a quoted or .exe-qualified release build ("cargo" build --release, C:\x\cargo.exe build --release) is blocked in BUILD even with a fresh stamp; xargs/npx/uv run/python -m are handled but other runners (poetry exec, pnpm exec, find -exec) are not.
