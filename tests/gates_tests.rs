@@ -1,0 +1,978 @@
+//! Integration tests for deterministic transition gate validators in
+//! `phase::gates` (DEC-016, DEC-017, DEC-018, DEC-019).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner};
+use phase::error::{EXIT_REFUSED, PhaseError};
+use phase::gates::{GitInspector, TodoInspector, check_advance, next_phase, validate_advance};
+use phase::git::{Repo, UnmergedWorktree};
+use phase::state::{
+    CycleState, Deferral, DispatchRecord, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
+};
+use phase::todo_cli::TaskInfo;
+use serde_json::json;
+use tempfile::TempDir;
+
+// ---------------------------------------------------------------------------
+// Test fakes & helpers
+// ---------------------------------------------------------------------------
+
+struct FakeGit {
+    _tmp: TempDir,
+    root: PathBuf,
+    common_dir: PathBuf,
+    branch: Option<String>,
+    dirty: Vec<String>,
+    stale: BTreeMap<String, Vec<String>>,
+    unmerged: Vec<UnmergedWorktree>,
+}
+
+impl FakeGit {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        let common_dir = root.join(".git");
+        fs::create_dir_all(&common_dir).unwrap();
+        let fake = Self {
+            _tmp: tmp,
+            root,
+            common_dir,
+            branch: Some("main".to_string()),
+            dirty: Vec::new(),
+            stale: BTreeMap::new(),
+            unmerged: Vec::new(),
+        };
+        fake.install_claude_hook();
+        fake
+    }
+
+    fn install_claude_hook(&self) {
+        write_file(
+            &self.root,
+            ".claude/settings.json",
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#,
+        );
+    }
+
+    fn remove_claude_hook(&self) {
+        let _ = fs::remove_file(self.root.join(".claude/settings.json"));
+    }
+
+    fn install_antigravity_hook(&self) {
+        write_file(
+            &self.root,
+            ".agents/hooks.json",
+            r#"{"hooks":{"PreToolUse":[{"matcher":"*","command":"phase guard"}]}}"#,
+        );
+    }
+
+    fn persist_state(&self, state: &CycleState) -> CycleState {
+        let store = StateStore::open(&self.common_dir);
+        let desired = state.clone();
+        store
+            .mutate_locked_with_journal(
+                JournalEntry::new("test", "set", json!({"phase": state.phase.as_str()})),
+                |current| {
+                    *current = desired;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        store.read_unlocked().unwrap()
+    }
+}
+
+impl GitInspector for FakeGit {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn common_dir(&self) -> &Path {
+        &self.common_dir
+    }
+
+    fn current_branch(&self) -> Result<Option<String>, PhaseError> {
+        Ok(self.branch.clone())
+    }
+
+    fn dirty_paths(&self) -> Result<Vec<String>, PhaseError> {
+        Ok(self.dirty.clone())
+    }
+
+    fn stale_paths(
+        &self,
+        stamp_sha: &str,
+        _clean_ignore: &[String],
+    ) -> Result<Vec<String>, PhaseError> {
+        Ok(self.stale.get(stamp_sha).cloned().unwrap_or_default())
+    }
+
+    fn unmerged_worktree_branches(
+        &self,
+        _target: &str,
+    ) -> Result<Vec<UnmergedWorktree>, PhaseError> {
+        Ok(self.unmerged.clone())
+    }
+}
+
+#[derive(Default)]
+struct FakeTodo {
+    tasks: BTreeMap<String, TaskInfo>,
+    open: Vec<TaskInfo>,
+    finished: Vec<TaskInfo>,
+    max_id: u32,
+}
+
+impl FakeTodo {
+    fn with_task(mut self, task: TaskInfo) -> Self {
+        if matches!(task.status.as_str(), "open" | "claimed" | "blocked") {
+            self.open.push(task.clone());
+        }
+        self.tasks.insert(task.id.to_ascii_uppercase(), task);
+        self
+    }
+
+    fn with_finished_this_cycle(mut self, task: TaskInfo) -> Self {
+        self.finished.push(task.clone());
+        self.tasks.insert(task.id.to_ascii_uppercase(), task);
+        self
+    }
+
+    fn with_max_id(mut self, max_id: u32) -> Self {
+        self.max_id = max_id;
+        self
+    }
+}
+
+impl TodoInspector for FakeTodo {
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        self.tasks
+            .get(&id.to_ascii_uppercase())
+            .cloned()
+            .ok_or_else(|| PhaseError::gate_refused(format!("task {id} not found in todo")))
+    }
+
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        Ok(self.open.clone())
+    }
+
+    fn max_task_id(&self) -> Result<u32, PhaseError> {
+        Ok(self.max_id)
+    }
+
+    fn finished_this_cycle(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        Ok(self.finished.clone())
+    }
+}
+
+struct RealGitFixture {
+    _tmp: TempDir,
+    main: PathBuf,
+}
+
+impl RealGitFixture {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let main = tmp.path().join("main");
+        fs::create_dir_all(&main).unwrap();
+        run_git(&main, &["init", "-q", "-b", "main"]);
+        write_file(&main, "README.md", "readme\n");
+        write_file(&main, "TODO.md", "- [ ] T-001 initial\n");
+        write_file(&main, "src/lib.rs", "pub fn a() {}\n");
+        write_file(
+            &main,
+            ".claude/settings.json",
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#,
+        );
+        commit_all(&main, "initial");
+        Self { _tmp: tmp, main }
+    }
+
+    fn repo(&self) -> Repo {
+        Repo::discover(&self.main).unwrap()
+    }
+
+    fn write(&self, relative: &str, content: &str) {
+        write_file(&self.main, relative, content);
+    }
+
+    fn commit(&self, message: &str) -> String {
+        commit_all(&self.main, message)
+    }
+
+    fn persist_state(&self, state: &CycleState) -> CycleState {
+        let repo = self.repo();
+        let store = StateStore::from_repo(&repo);
+        let desired = state.clone();
+        store
+            .mutate_locked_with_journal(
+                JournalEntry::new("test", "set", json!({"phase": state.phase.as_str()})),
+                |current| {
+                    *current = desired;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        store.read_unlocked().unwrap()
+    }
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Phase Test",
+            "-c",
+            "user.email=phase@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn write_file(dir: &Path, relative: &str, content: &str) {
+    let path = dir.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn commit_all(dir: &Path, message: &str) -> String {
+    run_git(dir, &["add", "-A"]);
+    run_git(dir, &["commit", "-q", "-m", message]);
+    run_git(dir, &["rev-parse", "HEAD"])
+}
+
+fn base_config() -> CompiledConfig {
+    let raw = PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        ..PhaseConfig::default()
+    };
+    CompiledConfig::compile(raw).unwrap()
+}
+
+fn config_with_antigravity() -> CompiledConfig {
+    let mut raw = PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        ..PhaseConfig::default()
+    };
+    raw.agents.levels.insert(
+        "3".to_string(),
+        vec![
+            AgentSpec {
+                runner: Runner::Claude,
+                model: "claude-opus-5-5".to_string(),
+                effort: Effort::High,
+            },
+            AgentSpec {
+                runner: Runner::Antigravity,
+                model: "gemini-4-neon".to_string(),
+                effort: Effort::Medium,
+            },
+        ],
+    );
+    CompiledConfig::compile(raw).unwrap()
+}
+
+fn make_task(id: &str, status: &str, done_by: Option<&str>, milestone: Option<&str>) -> TaskInfo {
+    TaskInfo {
+        id: id.to_string(),
+        title: format!("Task {id}"),
+        status: status.to_string(),
+        owner: None,
+        done_by: done_by.map(str::to_string),
+        difficulty: Some(3),
+        milestone: milestone.map(str::to_string),
+    }
+}
+
+fn make_dispatch(task_id: &str, agent_name: &str) -> DispatchRecord {
+    DispatchRecord {
+        task_id: task_id.to_string(),
+        level: 3,
+        runner: "antigravity".to_string(),
+        model: "gemini-4-neon".to_string(),
+        effort: "medium".to_string(),
+        agent_name: agent_name.to_string(),
+        at: "2026-12-15T00:00:00Z".to_string(),
+        fallback_reason: None,
+    }
+}
+
+fn make_stamp(sha: &str, outcome: StampOutcome) -> Stamp {
+    Stamp {
+        sha: sha.to_string(),
+        at: "2026-12-15T00:00:00Z".to_string(),
+        command: "cargo test".to_string(),
+        exit_code: if outcome == StampOutcome::Pass { 0 } else { 1 },
+        outcome,
+    }
+}
+
+fn assert_gate_refused(err: PhaseError) -> PhaseError {
+    assert_eq!(
+        err.code(),
+        "gate_refused",
+        "expected gate_refused, got {err:?}"
+    );
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    err
+}
+
+// ---------------------------------------------------------------------------
+// Passing gates for all four phase boundaries
+// ---------------------------------------------------------------------------
+
+#[test]
+fn next_phase_maps_all_six_variants() {
+    assert_eq!(next_phase(PhaseKind::Off), None);
+    assert_eq!(next_phase(PhaseKind::Code), Some(PhaseKind::Test));
+    assert_eq!(next_phase(PhaseKind::Test), Some(PhaseKind::Build));
+    assert_eq!(next_phase(PhaseKind::Build), Some(PhaseKind::LiveTest));
+    assert_eq!(next_phase(PhaseKind::LiveTest), Some(PhaseKind::Done));
+    assert_eq!(next_phase(PhaseKind::Done), None);
+}
+
+#[test]
+fn code_to_test_passes_when_all_conditions_met() {
+    let mut git = FakeGit::new();
+    // Dirty files inside clean_ignore do not block CODE -> TEST.
+    git.dirty = vec!["TODO.md".to_string(), "DOSSIER/notes.md".to_string()];
+
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        dispatches: vec![make_dispatch("T-016", "phase-T-016-antigravity")],
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_task(make_task(
+        "T-016",
+        "done",
+        Some("phase-T-016-antigravity"),
+        None,
+    ));
+
+    let next = validate_advance(&state, &base_config(), &git, &todo).unwrap();
+    assert_eq!(next, PhaseKind::Test);
+}
+
+#[test]
+fn test_to_build_passes_with_fresh_passing_stamp() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: Some(make_stamp(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StampOutcome::Pass,
+        )),
+        ..CycleState::default()
+    });
+
+    let next = validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap();
+    assert_eq!(next, PhaseKind::Build);
+}
+
+#[test]
+fn build_to_live_test_passes_with_fresh_passing_stamp() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Build,
+        build_stamp: Some(make_stamp(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            StampOutcome::Pass,
+        )),
+        ..CycleState::default()
+    });
+
+    let next = validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap();
+    assert_eq!(next, PhaseKind::LiveTest);
+}
+
+#[test]
+fn live_test_to_done_passes_with_fresh_passing_stamp() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: Some(make_stamp(
+            "cccccccccccccccccccccccccccccccccccccccc",
+            StampOutcome::Pass,
+        )),
+        live_start_max_task_id: Some(40),
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_max_id(40);
+
+    let next = validate_advance(&state, &base_config(), &git, &todo).unwrap();
+    assert_eq!(next, PhaseKind::Done);
+}
+
+#[test]
+fn live_test_to_done_passes_with_failed_live_run_when_new_task_filed() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: Some(make_stamp(
+            "cccccccccccccccccccccccccccccccccccccccc",
+            StampOutcome::Fail,
+        )),
+        live_start_max_task_id: Some(40),
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_max_id(41);
+
+    let next = validate_advance(&state, &base_config(), &git, &todo).unwrap();
+    assert_eq!(next, PhaseKind::Done);
+}
+
+#[test]
+fn off_and_done_refuse_advance() {
+    let git = FakeGit::new();
+    let off = git.persist_state(&CycleState {
+        phase: PhaseKind::Off,
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&off, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.fixes().contains(&"phase start".to_string()));
+
+    let done = git.persist_state(&CycleState {
+        phase: PhaseKind::Done,
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&done, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.fixes().contains(&"phase start".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// Universal prerequisites: integrity & hooks (DEC-017)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tampered_state_refuses_every_gate_with_phase_repair_fix() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: Some(make_stamp(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StampOutcome::Pass,
+        )),
+        ..CycleState::default()
+    });
+
+    // Tamper with state.json directly without updating the journal hash chain.
+    let store = StateStore::open(git.common_dir());
+    let mut tampered = state.clone();
+    tampered.cycle_id = Some("forged-cycle".to_string());
+    fs::write(
+        store.state_path(),
+        serde_json::to_string_pretty(&tampered).unwrap(),
+    )
+    .unwrap();
+
+    let err = assert_gate_refused(
+        validate_advance(&tampered, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("integrity"), "{err}");
+    assert!(err.fixes().contains(&"phase repair".to_string()));
+}
+
+#[test]
+fn missing_claude_hook_refuses_with_hooks_install_fix() {
+    let git = FakeGit::new();
+    git.remove_claude_hook();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: Some(make_stamp(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StampOutcome::Pass,
+        )),
+        ..CycleState::default()
+    });
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("Claude Code"), "{err}");
+    assert!(err.fixes().contains(&"phase hooks install".to_string()));
+}
+
+#[test]
+fn missing_antigravity_hook_refuses_only_when_agents_lists_antigravity() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: Some(make_stamp(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StampOutcome::Pass,
+        )),
+        ..CycleState::default()
+    });
+
+    // Without antigravity in [agents], Claude hook alone is enough.
+    assert_eq!(
+        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap(),
+        PhaseKind::Build
+    );
+
+    // With antigravity in [agents], missing .agents/hooks.json refuses.
+    let ag_config = config_with_antigravity();
+    let err = assert_gate_refused(
+        validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("Antigravity"), "{err}");
+    assert!(err.fixes().contains(&"phase hooks install".to_string()));
+
+    // Installing the Antigravity hook makes the gate pass.
+    git.install_antigravity_hook();
+    assert_eq!(
+        validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap(),
+        PhaseKind::Build
+    );
+}
+
+// ---------------------------------------------------------------------------
+// CODE -> TEST refusal reasons
+// ---------------------------------------------------------------------------
+
+#[test]
+fn code_to_test_refuses_wrong_branch_and_detached_head() {
+    let mut git = FakeGit::new();
+    git.branch = Some("feature/x".to_string());
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("feature/x"), "{err}");
+    assert!(err.fixes().contains(&"git checkout main".to_string()));
+
+    git.branch = None;
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("detached"), "{err}");
+    assert!(err.fixes().contains(&"git checkout main".to_string()));
+}
+
+#[test]
+fn code_to_test_refuses_dirty_tree_outside_clean_ignore() {
+    let mut git = FakeGit::new();
+    git.dirty = vec!["TODO.md".to_string(), "src/gates.rs".to_string()];
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("src/gates.rs"), "{err}");
+    assert!(!err.to_string().contains("TODO.md"), "{err}");
+}
+
+#[test]
+fn code_to_test_refuses_unmerged_worktree_branch() {
+    let mut git = FakeGit::new();
+    git.unmerged = vec![UnmergedWorktree {
+        path: PathBuf::from("/wt/t-016"),
+        branch: Some("reynan/t-016".to_string()),
+        head: "deadbeef12345678".to_string(),
+    }];
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("reynan/t-016"), "{err}");
+    assert!(err.fixes().contains(&"git merge reynan/t-016".to_string()));
+}
+
+#[test]
+fn code_to_test_honors_custom_unmerged_cmd_and_open_tasks_cmd() {
+    let mut git = FakeGit::new();
+    // Built-in checks would fail if consulted, proving custom commands override them.
+    git.unmerged = vec![UnmergedWorktree {
+        path: PathBuf::from("/wt/ignored"),
+        branch: Some("ignored".to_string()),
+        head: "deadbeef12345678".to_string(),
+    }];
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_task(make_task("T-099", "open", None, None));
+
+    let passing_cfg = CompiledConfig::compile(PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        unmerged_cmd: Some("exit 0".to_string()),
+        open_tasks_cmd: Some("exit 0".to_string()),
+        ..PhaseConfig::default()
+    })
+    .unwrap();
+    assert_eq!(
+        validate_advance(&state, &passing_cfg, &git, &todo).unwrap(),
+        PhaseKind::Test
+    );
+
+    let failing_cfg = CompiledConfig::compile(PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        unmerged_cmd: Some("echo feature/unmerged".to_string()),
+        open_tasks_cmd: Some("exit 1".to_string()),
+        ..PhaseConfig::default()
+    })
+    .unwrap();
+    let blockers = check_advance(&state, &failing_cfg, &git, &todo).unwrap();
+    assert_eq!(
+        blockers.len(),
+        2,
+        "expected both custom cmds to fail: {blockers:?}"
+    );
+    assert!(blockers.iter().any(|b| b.reason.contains("unmerged_cmd")));
+    assert!(blockers.iter().any(|b| b.reason.contains("open_tasks_cmd")));
+}
+
+#[test]
+fn code_to_test_refuses_open_claimed_or_blocked_task_unless_deferred_or_out_of_scope() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        scope_only: vec!["M4".to_string()],
+        scope_exclude: vec!["T-020".to_string()],
+        deferred: vec![Deferral {
+            task_id: "T-019".to_string(),
+            reason: "waiting on external API".to_string(),
+            at: "2026-12-15T00:00:00Z".to_string(),
+            by: Some("orchestrator".to_string()),
+        }],
+        ..CycleState::default()
+    });
+
+    // T-019 is deferred, T-020 is excluded, T-099 is outside M4 -> all ignored!
+    let all_ignored = FakeTodo::default()
+        .with_task(make_task("T-019", "blocked", None, Some("M4")))
+        .with_task(make_task("T-020", "open", None, Some("M4")))
+        .with_task(make_task("T-099", "claimed", None, Some("M5")));
+    assert_eq!(
+        validate_advance(&state, &base_config(), &git, &all_ignored).unwrap(),
+        PhaseKind::Test
+    );
+
+    // Adding an active in-scope task refuses.
+    let with_active = all_ignored.with_task(make_task("T-018", "open", None, Some("M4")));
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &with_active).unwrap_err(),
+    );
+    assert!(err.to_string().contains("T-018"), "{err}");
+    assert!(!err.to_string().contains("T-019"), "{err}");
+    assert!(!err.to_string().contains("T-020"), "{err}");
+    assert!(!err.to_string().contains("T-099"), "{err}");
+}
+
+#[test]
+fn code_to_test_refuses_undispatched_and_wrongly_finished_tasks() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        scope_only: vec!["T-016".to_string(), "T-017".to_string()],
+        dispatches: vec![make_dispatch("T-016", "phase-T-016-antigravity")],
+        ..CycleState::default()
+    });
+
+    // T-016 was dispatched to phase-T-016-antigravity, but finished by rogue-agent.
+    // T-017 was finished without any DispatchRecord.
+    let todo = FakeTodo::default()
+        .with_task(make_task("T-016", "done", Some("rogue-agent"), None))
+        .with_task(make_task("T-017", "done", Some("rogue-agent"), None));
+
+    let err =
+        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let msg = err.to_string();
+    assert!(
+        msg.contains("T-016") && msg.contains("rogue-agent"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("T-017") && msg.contains("without a phase dispatch record"),
+        "{msg}"
+    );
+    assert!(err.fixes().contains(&"phase dispatch T-016".to_string()));
+    assert!(err.fixes().contains(&"phase dispatch T-017".to_string()));
+
+    // Turning agents.enforce off skips dispatch enforcement.
+    let mut relaxed = PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        ..PhaseConfig::default()
+    };
+    relaxed.agents.enforce = false;
+    let relaxed = CompiledConfig::compile(relaxed).unwrap();
+    assert_eq!(
+        validate_advance(&state, &relaxed, &git, &todo).unwrap(),
+        PhaseKind::Test
+    );
+}
+
+#[test]
+fn code_to_test_refuses_undispatched_task_reported_via_finished_this_cycle() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_finished_this_cycle(make_task(
+        "T-030",
+        "done",
+        Some("manual-agent"),
+        None,
+    ));
+
+    let err =
+        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    assert!(err.to_string().contains("T-030"), "{err}");
+    assert!(err.fixes().contains(&"phase dispatch T-030".to_string()));
+}
+
+#[test]
+fn code_to_test_refuses_dispatched_task_with_missing_done_by() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        dispatches: vec![make_dispatch("T-016", "phase-T-016-antigravity")],
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_task(make_task("T-016", "done", None, None));
+
+    let err =
+        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    assert!(
+        err.to_string().contains("without a recorded agent"),
+        "{err}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// TEST -> BUILD and BUILD -> LIVE_TEST with real git repo (DEC-019)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_and_build_gates_refuse_missing_and_failed_stamps() {
+    let git = FakeGit::new();
+
+    let no_test = git.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: None,
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&no_test, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.fixes().contains(&"phase run test".to_string()));
+
+    let failed_test = git.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: Some(make_stamp(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StampOutcome::Fail,
+        )),
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&failed_test, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("failed"), "{err}");
+    assert!(err.fixes().contains(&"phase run test".to_string()));
+
+    let no_build = git.persist_state(&CycleState {
+        phase: PhaseKind::Build,
+        build_stamp: None,
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&no_build, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.fixes().contains(&"phase run build".to_string()));
+
+    let failed_build = git.persist_state(&CycleState {
+        phase: PhaseKind::Build,
+        build_stamp: Some(make_stamp(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            StampOutcome::Fail,
+        )),
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&failed_build, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("failed"), "{err}");
+    assert!(err.fixes().contains(&"phase run build".to_string()));
+}
+
+#[test]
+fn stamp_stays_fresh_after_todo_commit_and_becomes_stale_after_source_commit() {
+    let fixture = RealGitFixture::new();
+    let repo = fixture.repo();
+    let stamp_sha = repo.head_sha().unwrap();
+
+    // Commit ONLY TODO.md (which is in default clean_ignore).
+    fixture.write("TODO.md", "- [x] T-001 done\n");
+    let _todo_sha = fixture.commit("chore: update TODO.md");
+
+    let state = fixture.persist_state(&CycleState {
+        phase: PhaseKind::Test,
+        test_stamp: Some(make_stamp(&stamp_sha, StampOutcome::Pass)),
+        ..CycleState::default()
+    });
+    assert_eq!(
+        validate_advance(&state, &base_config(), &repo, &FakeTodo::default()).unwrap(),
+        PhaseKind::Build
+    );
+
+    // Now commit a real source change: stamp must become stale.
+    fixture.write("src/lib.rs", "pub fn a() -> u32 { 42 }\n");
+    let _src_sha = fixture.commit("feat: change source");
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &repo, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("stale"), "{err}");
+    assert!(err.to_string().contains("src/lib.rs"), "{err}");
+    assert!(err.fixes().contains(&"phase run test".to_string()));
+
+    // Same freshness rule applies to BUILD -> LIVE_TEST.
+    let build_state = fixture.persist_state(&CycleState {
+        phase: PhaseKind::Build,
+        build_stamp: Some(make_stamp(&stamp_sha, StampOutcome::Pass)),
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&build_state, &base_config(), &repo, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("stale"), "{err}");
+    assert!(err.fixes().contains(&"phase run build".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// LIVE_TEST -> DONE refusal reasons (DEC-018)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn live_test_to_done_refuses_missing_or_stale_stamp() {
+    let mut git = FakeGit::new();
+    let no_stamp = git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: None,
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&no_stamp, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.fixes().contains(&"phase run live-check".to_string()));
+
+    let sha = "dddddddddddddddddddddddddddddddddddddddd";
+    git.stale
+        .insert(sha.to_string(), vec!["src/main.rs".to_string()]);
+    let stale = git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: Some(make_stamp(sha, StampOutcome::Pass)),
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&stale, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(err.to_string().contains("stale"), "{err}");
+    assert!(err.fixes().contains(&"phase run live-check".to_string()));
+}
+
+#[test]
+fn live_test_to_done_refuses_failed_live_run_without_new_todo_task() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: Some(make_stamp(
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            StampOutcome::Fail,
+        )),
+        live_start_max_task_id: Some(40),
+        ..CycleState::default()
+    });
+
+    // max_task_id == baseline -> refused.
+    let todo = FakeTodo::default().with_max_id(40);
+    let err =
+        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    assert!(err.to_string().contains("no new todo task"), "{err}");
+    assert!(
+        err.fixes().iter().any(|fix| fix.starts_with("todo add")),
+        "{:?}",
+        err.fixes()
+    );
+
+    // Missing live_start_max_task_id baseline -> also fails closed.
+    let no_baseline = git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: Some(make_stamp(
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            StampOutcome::Fail,
+        )),
+        live_start_max_task_id: None,
+        ..CycleState::default()
+    });
+    let err = assert_gate_refused(
+        validate_advance(&no_baseline, &base_config(), &git, &todo).unwrap_err(),
+    );
+    assert!(err.to_string().contains("live_start_max_task_id"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// Multi-blocker aggregation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn validate_advance_collects_every_unmet_condition_and_fix_together() {
+    let mut git = FakeGit::new();
+    git.remove_claude_hook();
+    git.branch = Some("wip".to_string());
+    git.dirty = vec!["src/gates.rs".to_string()];
+
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_task(make_task("T-050", "open", None, None));
+
+    let err =
+        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let msg = err.to_string();
+    assert!(msg.contains("Claude Code"), "{msg}");
+    assert!(msg.contains("wip"), "{msg}");
+    assert!(msg.contains("src/gates.rs"), "{msg}");
+    assert!(msg.contains("T-050"), "{msg}");
+    assert!(err.fixes().contains(&"phase hooks install".to_string()));
+    assert!(err.fixes().contains(&"git checkout main".to_string()));
+    assert!(err.fixes().contains(&"git status".to_string()));
+    assert!(err.fixes().contains(&"phase dispatch T-050".to_string()));
+}
