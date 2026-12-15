@@ -26,10 +26,9 @@ live_check_cmd = "cargo run -- --help"
 live_edit_allowlist = ["README.md"]
 "#;
 
-/// A config that blocks nothing: no presets and no extra patterns.
+/// A config that blocks nothing: no presets, no extra patterns and no configured
+/// test or build command (a configured one is always blocked in CODE).
 const LOOSE_TOML: &str = r#"
-test_cmd = "cargo test"
-build_cmd = "cargo build --release"
 live_check_cmd = "cargo run -- --help"
 live_edit_allowlist = ["README.md"]
 "#;
