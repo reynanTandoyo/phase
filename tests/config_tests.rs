@@ -393,6 +393,157 @@ fn preset_names_are_case_sensitive() {
     assert!(message.contains("Rust"), "{message}");
 }
 
+// ------------------------------------------------- configured test and build
+
+#[test]
+fn test_cmd_is_blocked_in_code_without_any_preset() {
+    let config = ok(&format!(
+        "{MINIMAL}presets = []\ntest_cmd = \"cargo test\"\n"
+    ));
+    assert!(config.blocked_in_code_match("cargo test").is_some());
+    assert!(
+        config
+            .blocked_in_code_match("cargo test --all-targets")
+            .is_some()
+    );
+    assert!(config.blocked_in_code_match("cargo  test").is_some());
+    assert!(
+        config
+            .blocked_in_code_match("cargo check --all-targets")
+            .is_none()
+    );
+    assert!(config.blocked_in_test.is_empty());
+    assert!(
+        config.blocked_in_test_match("cargo test").is_none(),
+        "test runs stay allowed in TEST"
+    );
+}
+
+#[test]
+fn build_cmd_is_blocked_in_code_and_test_without_any_preset() {
+    let config = ok(&format!(
+        "{MINIMAL}presets = []\nbuild_cmd = \"cargo build --release\"\n"
+    ));
+    assert!(
+        config
+            .blocked_in_code_match("cargo build --release")
+            .is_some()
+    );
+    assert!(
+        config
+            .blocked_in_test_match("cargo build --release")
+            .is_some()
+    );
+    assert!(
+        config
+            .blocked_in_code_match("cargo check --all-targets")
+            .is_none()
+    );
+    assert!(
+        config
+            .blocked_in_test_match("cargo check --all-targets")
+            .is_none()
+    );
+    assert!(config.blocked_in_test_match("cargo test").is_none());
+}
+
+#[test]
+fn configured_commands_match_whole_words_only() {
+    let config = ok(&format!("{MINIMAL}test_cmd = \"cargo test\"\n"));
+    assert!(config.blocked_in_code_match("cargo testing").is_none());
+    assert!(config.blocked_in_code_match("mycargo test").is_none());
+}
+
+#[test]
+fn configured_command_is_matched_literally() {
+    let config = ok(&format!(
+        "{MINIMAL}test_cmd = \"./scripts/run.sh --fast (all)\"\n"
+    ));
+    assert!(
+        config
+            .blocked_in_code_match("./scripts/run.sh --fast (all)")
+            .is_some()
+    );
+    assert!(
+        config
+            .blocked_in_code_match("./scripts/runXsh --fast (all)")
+            .is_none(),
+        "the dot is a literal dot"
+    );
+    assert!(
+        config
+            .blocked_in_code_match("./scripts/run.sh --fast all")
+            .is_none(),
+        "the parentheses are literal parentheses"
+    );
+}
+
+#[test]
+fn configured_commands_follow_the_preset_patterns() {
+    let config = ok(&format!(
+        "{MINIMAL}presets = [\"rust\"]\ntest_cmd = \"cargo test --workspace\"\nbuild_cmd = \"cargo build --release\"\n"
+    ));
+    let preset_code = StackPreset::Rust.blocked_in_code();
+    let preset_test = StackPreset::Rust.blocked_in_test();
+    assert_eq!(
+        config.blocked_in_code.len(),
+        preset_code.len() + 2,
+        "{:?}",
+        patterns(&config.blocked_in_code)
+    );
+    assert_eq!(
+        config.blocked_in_test.len(),
+        preset_test.len() + 1,
+        "{:?}",
+        patterns(&config.blocked_in_test)
+    );
+    assert_eq!(
+        patterns(&config.blocked_in_code[..preset_code.len()]),
+        preset_code
+    );
+    assert_eq!(
+        patterns(&config.blocked_in_test[..preset_test.len()]),
+        preset_test
+    );
+    assert!(
+        config
+            .blocked_in_code_match("cargo test --workspace")
+            .is_some()
+    );
+    assert!(
+        config
+            .blocked_in_code_match("cargo build --release")
+            .is_some()
+    );
+}
+
+#[test]
+fn blank_test_and_build_commands_add_no_pattern() {
+    let config = ok(&format!("{MINIMAL}test_cmd = \"  \"\nbuild_cmd = \"\"\n"));
+    assert!(config.blocked_in_code.is_empty());
+    assert!(config.blocked_in_test.is_empty());
+    assert!(
+        config
+            .blocked_in_code_match("cargo check --all-targets")
+            .is_none()
+    );
+}
+
+#[test]
+fn live_check_cmd_is_not_blocked() {
+    let config = ok("live_check_cmd = \"cargo run -- --help\"\ntest_cmd = \"cargo test\"\n");
+    assert!(
+        config
+            .blocked_in_code_match("cargo run -- --help")
+            .is_none()
+    );
+    assert!(
+        config
+            .blocked_in_test_match("cargo run -- --help")
+            .is_none()
+    );
+}
+
 // ------------------------------------------------------------- bad regexes
 
 #[test]

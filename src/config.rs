@@ -338,9 +338,11 @@ impl PhaseConfig {
 pub struct CompiledConfig {
     /// The configuration as written; compare these to diff two configs.
     pub raw: PhaseConfig,
-    /// Preset patterns followed by custom patterns, without duplicates.
+    /// Preset patterns, then custom patterns, then the pattern of `test_cmd` and
+    /// `build_cmd`, without duplicates.
     pub blocked_in_code: Vec<Regex>,
-    /// Preset patterns followed by custom patterns, without duplicates.
+    /// Preset patterns, then custom patterns, then the pattern of `build_cmd`,
+    /// without duplicates.
     pub blocked_in_test: Vec<Regex>,
     /// The allowed workers keyed by level 1 to 4.
     pub agent_levels: BTreeMap<u8, Vec<AgentSpec>>,
@@ -378,10 +380,17 @@ impl CompiledConfig {
                 presets.push(preset);
             }
         }
+        // The configured test and build commands are blocked too, whether or not
+        // a preset matches: `test_cmd` in CODE, `build_cmd` in CODE and TEST.
+        let mut custom_code = raw.blocked_in_code.clone();
+        custom_code.extend(command_pattern(raw.test_cmd.as_deref()));
+        custom_code.extend(command_pattern(raw.build_cmd.as_deref()));
+        let mut custom_test = raw.blocked_in_test.clone();
+        custom_test.extend(command_pattern(raw.build_cmd.as_deref()));
         let blocked_in_code = merge_patterns(
             src,
             "blocked_in_code",
-            &raw.blocked_in_code,
+            &custom_code,
             presets
                 .iter()
                 .map(|preset| preset.compile_blocked_in_code())
@@ -390,7 +399,7 @@ impl CompiledConfig {
         let blocked_in_test = merge_patterns(
             src,
             "blocked_in_test",
-            &raw.blocked_in_test,
+            &custom_test,
             presets
                 .iter()
                 .map(|preset| preset.compile_blocked_in_test())
@@ -577,6 +586,28 @@ fn parse(src: &Source<'_>) -> Result<PhaseConfig, PhaseError> {
                 src.origin
             ))
     })
+}
+
+/// The CODE or TEST pattern for a configured command such as `test_cmd`.
+///
+/// The words of the command are escaped and joined with `\s+`, so any run of
+/// whitespace between them matches. The pattern is anchored the way the preset
+/// patterns are (DEC-020): it starts at a word boundary when the command starts
+/// with a word character, and otherwise at the start of the text or after a
+/// shell separator; it ends before whitespace, a shell separator or the end of
+/// the text. Returns `None` for a blank command, which would match everything.
+fn command_pattern(command: Option<&str>) -> Option<String> {
+    let command = command?.trim();
+    let words: Vec<String> = command.split_whitespace().map(regex::escape).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let start = if command.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        r"\b"
+    } else {
+        r"(?:^|[\s;&|(])"
+    };
+    Some(format!(r"{start}{}(?:[\s;&|):]|$)", words.join(r"\s+")))
 }
 
 /// Preset regexes first, then the custom ones; a pattern that is already there is skipped.
