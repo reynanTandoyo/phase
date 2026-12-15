@@ -1,1 +1,408 @@
-//! Placeholder, filled by T-005.
+//! The whole `phase` command line, defined with clap derive.
+//!
+//! This module only describes the surface: names, flags and their types.
+//! Behaviour lives in `src/cmd/`. Clap's built-in `help` subcommand is
+//! disabled because `phase help [topic]` prints the orchestrator and worker
+//! playbooks; `--help` on any command still works.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap_complete::aot::Shell;
+
+/// Enforces the CODE -> TEST -> BUILD -> LIVE_TEST -> DONE delivery cycle.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+#[command(
+    name = "phase",
+    version,
+    disable_help_subcommand = true,
+    propagate_version = true
+)]
+pub struct Cli {
+    /// Print one JSON envelope instead of the human report.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Repository directory to operate on.
+    #[arg(long, global = true, value_name = "PATH", default_value = ".")]
+    pub dir: PathBuf,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Every `phase` subcommand.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Create a phase.toml for this repository.
+    Init(InitArgs),
+    /// Show the phase, stamps, gate blockers and in-scope tasks.
+    Status(StatusArgs),
+    /// Start a delivery cycle and freeze its scope.
+    Start(StartArgs),
+    /// Run the configured test, build or live-check command.
+    Run(RunArgs),
+    /// Move to the next phase when its gates pass.
+    Advance(AdvanceArgs),
+    /// Return to CODE and clear the stamps.
+    Back(BackArgs),
+    /// Move an in-scope task that is blocked out of the cycle.
+    Defer(DeferArgs),
+    /// Start the worker for a task with the model and effort its level requires.
+    Dispatch(DispatchArgs),
+    /// Print the model and effort for a task.
+    Model(ModelArgs),
+    /// Force the phase (owner only).
+    Set(SetArgs),
+    /// Pause enforcement (owner only).
+    Off(OffArgs),
+    /// Repair the state and journal (owner only).
+    Repair(RepairArgs),
+    /// Accept or compare phase.toml changes.
+    Config(ConfigArgs),
+    /// Hook entry point: read a tool call on stdin and allow or deny it.
+    Guard(GuardArgs),
+    /// Install, remove or check the agent hooks.
+    Hooks(HooksArgs),
+    /// Install or remove the phase skill.
+    Skill(SkillArgs),
+    /// Install or check the phase block in AGENTS.md.
+    Agents(AgentsArgs),
+    /// Show the audit journal.
+    Log(LogArgs),
+    /// Print a playbook, such as `orchestrator` or `worker`.
+    Help(HelpArgs),
+    /// Print a shell completion script.
+    Completions(CompletionsArgs),
+    /// Print the phase version.
+    Version(VersionArgs),
+}
+
+impl Command {
+    /// The command name used in the JSON envelope, for example `status` or
+    /// `hooks install`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Init(_) => "init",
+            Self::Status(_) => "status",
+            Self::Start(_) => "start",
+            Self::Run(args) => match args.target {
+                RunTarget::Test => "run test",
+                RunTarget::Build => "run build",
+                RunTarget::LiveCheck => "run live-check",
+            },
+            Self::Advance(_) => "advance",
+            Self::Back(_) => "back",
+            Self::Defer(_) => "defer",
+            Self::Dispatch(_) => "dispatch",
+            Self::Model(_) => "model",
+            Self::Set(_) => "set",
+            Self::Off(_) => "off",
+            Self::Repair(_) => "repair",
+            Self::Config(args) => match args.action {
+                ConfigAction::Accept(_) => "config accept",
+                ConfigAction::Diff(_) => "config diff",
+            },
+            Self::Guard(_) => "guard",
+            Self::Hooks(args) => match args.action {
+                HooksAction::Install(_) => "hooks install",
+                HooksAction::Uninstall(_) => "hooks uninstall",
+                HooksAction::Status(_) => "hooks status",
+            },
+            Self::Skill(args) => match args.action {
+                SkillAction::Install(_) => "skill install",
+                SkillAction::Uninstall(_) => "skill uninstall",
+            },
+            Self::Agents(args) => match args.action {
+                AgentsAction::Install(_) => "agents install",
+                AgentsAction::Check(_) => "agents check",
+            },
+            Self::Log(_) => "log",
+            Self::Help(_) => "help",
+            Self::Completions(_) => "completions",
+            Self::Version(_) => "version",
+        }
+    }
+}
+
+/// Arguments of `phase init`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct InitArgs {
+    /// Overwrite an existing phase.toml.
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// Arguments of `phase status`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct StatusArgs {}
+
+/// Arguments of `phase start`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct StartArgs {
+    /// Only these task IDs are in scope for the cycle (repeat or separate with commas).
+    #[arg(long, value_name = "ID", value_delimiter = ',')]
+    pub only: Vec<String>,
+
+    /// These task IDs are left out of the cycle (repeat or separate with commas).
+    #[arg(long, value_name = "ID", value_delimiter = ',')]
+    pub exclude: Vec<String>,
+}
+
+/// Arguments of `phase run`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct RunArgs {
+    /// What to run.
+    #[command(subcommand)]
+    pub target: RunTarget,
+}
+
+/// The command `phase run` executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum RunTarget {
+    /// Run test_cmd and stamp HEAD on success.
+    Test,
+    /// Run build_cmd and stamp HEAD on success.
+    Build,
+    /// Run live_check_cmd and record the outcome.
+    LiveCheck,
+}
+
+/// Arguments of `phase advance`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct AdvanceArgs {}
+
+/// Arguments of `phase back`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct BackArgs {
+    /// Why the cycle goes back to CODE.
+    #[arg(long)]
+    pub reason: Option<String>,
+}
+
+/// Arguments of `phase defer`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct DeferArgs {
+    /// The task ID to defer.
+    pub id: String,
+
+    /// Why the task is deferred.
+    #[arg(long)]
+    pub reason: String,
+}
+
+/// The worker runners `phase dispatch` can launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Runner {
+    /// Claude Code.
+    Claude,
+    /// Antigravity.
+    Antigravity,
+}
+
+/// Arguments of `phase dispatch`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct DispatchArgs {
+    /// The task ID to start a worker for.
+    pub id: String,
+
+    /// Use this runner instead of the least-used one, if the task's level allows it.
+    #[arg(long, value_enum)]
+    pub runner: Option<Runner>,
+}
+
+/// Arguments of `phase model`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ModelArgs {
+    /// The task ID to look up.
+    pub id: String,
+}
+
+/// The five delivery phases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PhaseName {
+    /// Write code and tests.
+    Code,
+    /// Run the tests.
+    Test,
+    /// Build the project.
+    Build,
+    /// Check the running project.
+    #[value(name = "live-test", alias = "live_test")]
+    LiveTest,
+    /// The cycle is finished.
+    Done,
+}
+
+/// Arguments of `phase set`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct SetArgs {
+    /// The phase to switch to.
+    #[arg(value_enum, ignore_case = true)]
+    pub phase: PhaseName,
+
+    /// Override the gates.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Why the phase is forced.
+    #[arg(long)]
+    pub reason: Option<String>,
+}
+
+/// Arguments of `phase off`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct OffArgs {}
+
+/// Arguments of `phase repair`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct RepairArgs {}
+
+/// Arguments of `phase config`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ConfigArgs {
+    /// What to do with phase.toml.
+    #[command(subcommand)]
+    pub action: ConfigAction,
+}
+
+/// The `phase config` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ConfigAction {
+    /// Accept the working phase.toml (owner only).
+    Accept(ConfigAcceptArgs),
+    /// Show how phase.toml differs from the accepted copy.
+    Diff(ConfigDiffArgs),
+}
+
+/// Arguments of `phase config accept`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ConfigAcceptArgs {}
+
+/// Arguments of `phase config diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ConfigDiffArgs {}
+
+/// Arguments of `phase guard`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct GuardArgs {
+    /// The harness that calls the hook, which decides the shape of a denial.
+    #[arg(long, value_enum, default_value = "claude")]
+    pub harness: GuardHarness,
+}
+
+/// The agent harnesses that call `phase guard`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum GuardHarness {
+    /// Claude Code.
+    Claude,
+    /// Antigravity.
+    Antigravity,
+}
+
+/// The agent harnesses the installers can target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Harness {
+    /// Claude Code.
+    Claude,
+    /// Antigravity.
+    Antigravity,
+    /// Both harnesses.
+    All,
+}
+
+/// The `--harness` flag shared by the hooks and skill actions.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct HarnessArgs {
+    /// Which harness to act on.
+    #[arg(long, value_enum, default_value = "all")]
+    pub harness: Harness,
+}
+
+/// Arguments of `phase hooks`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct HooksArgs {
+    /// What to do with the hooks.
+    #[command(subcommand)]
+    pub action: HooksAction,
+}
+
+/// The `phase hooks` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum HooksAction {
+    /// Add the phase hooks to the harness config.
+    Install(HarnessArgs),
+    /// Remove the phase hooks (owner only).
+    Uninstall(HarnessArgs),
+    /// Report whether the phase hooks are installed.
+    Status(HarnessArgs),
+}
+
+/// Arguments of `phase skill`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct SkillArgs {
+    /// What to do with the skill.
+    #[command(subcommand)]
+    pub action: SkillAction,
+}
+
+/// The `phase skill` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum SkillAction {
+    /// Write the phase skill into the harness skill directory.
+    Install(HarnessArgs),
+    /// Remove the phase skill.
+    Uninstall(HarnessArgs),
+}
+
+/// Arguments of `phase agents`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct AgentsArgs {
+    /// What to do with AGENTS.md.
+    #[command(subcommand)]
+    pub action: AgentsAction,
+}
+
+/// The `phase agents` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AgentsAction {
+    /// Write or update the phase block in AGENTS.md.
+    Install(AgentsInstallArgs),
+    /// Report whether the phase block in AGENTS.md is current.
+    Check(AgentsCheckArgs),
+}
+
+/// Arguments of `phase agents install`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct AgentsInstallArgs {}
+
+/// Arguments of `phase agents check`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct AgentsCheckArgs {}
+
+/// Arguments of `phase log`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct LogArgs {
+    /// Show at most this many of the newest entries.
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    pub limit: usize,
+}
+
+/// Arguments of `phase help`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct HelpArgs {
+    /// The playbook to print, such as `orchestrator` or `worker`.
+    pub topic: Option<String>,
+}
+
+/// Arguments of `phase completions`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct CompletionsArgs {
+    /// The shell to generate completions for.
+    #[arg(value_enum)]
+    pub shell: Shell,
+}
+
+/// Arguments of `phase version`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct VersionArgs {}
