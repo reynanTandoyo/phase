@@ -25,8 +25,10 @@ use crate::todo_cli::TaskInfo;
 /// - `BUILD`: gate blocker fixes (if any), `phase run build` (unless a passing
 ///   build stamp is already recorded with no blockers), then `phase advance`.
 /// - `LIVE_TEST`: when no live stamp is recorded yet, `phase run live-check`,
-///   `todo add` for each failure, and `phase advance`; when a live stamp exists,
-///   any gate blocker fixes followed by `phase advance`.
+///   `todo add` and `dossier found --task <id>` for each failure (DEC-027), and
+///   `phase advance`; when a live stamp exists, any gate blocker fixes (plus
+///   `todo add` and `dossier found --task <id>` after a failed live-check with
+///   blockers) followed by `phase advance`.
 /// - `DONE`: `phase start`.
 pub fn next_steps(
     state: &CycleState,
@@ -108,11 +110,13 @@ pub fn next_steps(
                 None => {
                     push_unique(&mut commands, &mut seen, "phase run live-check");
                     push_unique(&mut commands, &mut seen, "todo add");
+                    push_unique(&mut commands, &mut seen, "dossier found --task <id>");
                     push_unique(&mut commands, &mut seen, "phase advance");
                 }
                 Some(stamp) if stamp.outcome == StampOutcome::Fail => {
                     if !gate_blockers.is_empty() {
                         push_unique(&mut commands, &mut seen, "todo add");
+                        push_unique(&mut commands, &mut seen, "dossier found --task <id>");
                     }
                     push_unique(&mut commands, &mut seen, "phase advance");
                 }

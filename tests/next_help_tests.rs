@@ -148,14 +148,19 @@ fn next_field_in_json_for_every_phase() {
     state.build_stamp = Some(stamp(StampOutcome::Pass));
     assert_eq!(json_next_for(&state, &[], &[]), vec!["phase advance"]);
 
-    // LIVE_TEST without live stamp -> phase run live-check, todo add, phase advance
+    // LIVE_TEST without live stamp -> phase run live-check, todo add, dossier found, phase advance
     state.phase = PhaseKind::LiveTest;
     assert_eq!(
         json_next_for(&state, &[], &[]),
-        vec!["phase run live-check", "todo add", "phase advance"]
+        vec![
+            "phase run live-check",
+            "todo add",
+            "dossier found --task <id>",
+            "phase advance"
+        ]
     );
 
-    // LIVE_TEST with failing live stamp and blocker -> blocker fix, todo add, phase advance
+    // LIVE_TEST with failing live stamp and blocker -> blocker fix, todo add, dossier found, phase advance
     state.live_stamp = Some(stamp(StampOutcome::Fail));
     let live_blocker = GateBlocker::new(
         "live check failed and no new todo task was filed",
@@ -166,6 +171,7 @@ fn next_field_in_json_for_every_phase() {
         vec![
             "todo add --title \"<bug>\" --level 2",
             "todo add",
+            "dossier found --task <id>",
             "phase advance"
         ]
     );
@@ -278,6 +284,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase dispatch"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase defer"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase repair"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("dossier found"));
 
     // `phase help worker` prints embedded worker playbook (case-insensitive)
     let worker = help::run(
@@ -292,6 +299,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     assert!(WORKER_PLAYBOOK.lines().count() < 80);
     assert!(WORKER_PLAYBOOK.contains("phase-<id>-<runner>"));
     assert!(WORKER_PLAYBOOK.contains("LIVE_TEST"));
+    assert!(WORKER_PLAYBOOK.contains("dossier found"));
 
     // Unknown topic returns InvalidArgs with fix
     let err = help::run(

@@ -28,7 +28,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 ### LIVE_TEST
 - Run live verification through `phase run live-check`.
 - Do NOT edit source code in `LIVE_TEST` (only paths in `live_edit_allowlist`, such as `TODO.md` and `DOSSIER/`, may be edited).
-- File every failure as a new task with `todo add` instead of fixing it in place.
+- File every failure as a new task with `todo add` instead of fixing it in place, then record the same bug with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The `DONE` gate refuses until every task filed during `LIVE_TEST` has a linked finding (DEC-027).
 
 ## Protected Files and Commands
 

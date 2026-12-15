@@ -9,7 +9,7 @@ CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 - **CODE**: finish the in-scope tasks and merge every branch into the target branch. Test runners and builds are blocked.
 - **TEST**: run the unit tests and fix until green. A pass is stamped with the exact git `HEAD` SHA.
 - **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
-- **LIVE_TEST**: run the project for real without editing source code, and file bugs in the task tracker instead of fixing them.
+- **LIVE_TEST**: run the project for real without editing source code. File every bug with `todo add` and record it as a linked dossier finding with `dossier found --task <id>`; the `LIVE_TEST -> DONE` gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027).
 - **DONE**: the cycle is complete. `phase start` opens the next one.
 
 State is shared across all linked git worktrees, so parallel agents see the same phase. A fast `PreToolUse` hook (`phase guard`) for Claude Code and Antigravity blocks out-of-phase commands and edits before they run. The gates behind `phase advance` do not depend on the hook: they check stamps, merged branches, open tasks and dispatch records.
@@ -107,7 +107,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 | CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...). | Test runners and builds (`blocked_in_code`). |
 | TEST | `phase run test`, fixing code. | Release and app builds (`blocked_in_test`). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
-| LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add`. |
+| LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
 | DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
 
 ### Cleaning up after DONE
