@@ -1129,13 +1129,15 @@
 - note (2026-12-15, phase-T-054-claude): done — command_starts in src/guard/shell.rs; rules match patterns at command starts, whole text when unsplittable. clippy/fmt clean; tests written but not run (CODE). Follow-ups: src/cmd/guard.rs test_stamp_is_fresh still pre-filters with whole-text blocked_in_test_match, so a quoted or .exe-qualified release build ("cargo" build --release, C:\x\cargo.exe build --release) is blocked in BUILD even with a fresh stamp; xargs/npx/uv run/python -m are handled but other runners (poetry exec, pnpm exec, find -exec) are not.
 
 ### T-055 · [M11] End-of-cycle cleanup and build cache control
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: cli
 - goal: After DONE, phase removes merged worktrees and branches and cleans build output, and warns before build caches fill the disk (DEC-024)
 - why: Rust worktrees each keep their own target folder; cleanup was manual every cycle
 - summary: Keep the repository and the disk tidy after every cycle.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): done
 
 ### T-056 · clean_cmd with preset defaults and phase run clean (DEC-024)
 - status: done
@@ -1306,8 +1308,8 @@
 - note (2026-12-15, phase-T-062-claude): done — classify() now reports clean_cmd changes as Loosening, runners.<name>.installed_check changes as Loosening, and max_build_cache_gb as Loosening when the effective limit rises (0 = off counts as no limit) or Stricter when it drops. Added unit tests for each key in tests/accepted_tests.rs plus two accept_for_start gate tests. cargo fmt, cargo check --all-targets, and cargo clippy --all-targets -- -D warnings pass; cargo test --test accepted_tests not run (CODE phase), for todo verify --wave.
 
 ### T-063 · phase status reuses a recent build-cache size instead of walking every time
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-063-claude
 - priority: P1 · difficulty: 2 · type: bug · area: cli
 - milestone: T-055
 - why: LIVE_TEST of M11: phase status took about 2.2 s in the phase repo because it walks 4.3 GB of target folders across the main checkout and 7 worktrees on every call; status also runs at every session start and agents call it often.
@@ -1322,4 +1324,7 @@
   4. Tests in tests/cache_size_tests.rs: a second status within the window reuses the stored size (change a file size between calls and see the old number), --refresh-cache walks again, a new worktree path forces a walk.
 - accept: Repeated phase status calls within 10 minutes do not walk the build folders, the warning still works, and the tests pass.
 - verify: cargo test --test cache_size_tests
+- commit: 636ec68
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-063-claude): done — status caches the build-cache size in <common-dir>/phase/build-cache.json (10 min, keyed on checkout paths + top-level folder mtimes); build_cache.measured_at added; run_in_with(refresh) + PHASE_REFRESH_CACHE env force a walk. CLI flag --refresh-cache not added: StatusArgs lives in src/cli.rs, outside the allowed files. Tests added, not run (CODE phase).
