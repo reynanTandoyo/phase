@@ -1475,10 +1475,8 @@
 - note (2026-12-16, phase-T-070-claude): done — Guard blocks todo verify and todo done without --defer-verify/--no-verify in CODE; tests added in guard_rules_tests and guard_cmd_tests; fmt and clippy clean, tests run in TEST
 
 ### T-071 · Guard splits PowerShell commands with PowerShell quoting, so quoted test commands stop blocking (DEC-029)
-- status: claimed
+- status: done
 - owner: phase-T-071-claude
-- claimed: 2026-12-16T00:12+01:00
-- session: 486bf935-b6c6-4466-bdcd-03d058a80f26
 - priority: P1 · difficulty: 3 · type: bug · area: guard
 - milestone: T-069
 - why: GitHub issue #1, point 4: todo add --verify lines naming a test runner were refused in CODE; from PowerShell, backticks in quoted text were read as POSIX command substitutions.
@@ -1497,7 +1495,11 @@
   7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
 - accept: With the PowerShell tool, quoted and here-string text that names a test runner no longer blocks in CODE, while real test runs from PowerShell still do; Bash behaviour is unchanged; clippy is clean.
 - verify: cargo test --test guard_shell_tests --test guard_rules_tests
+- commit: c6918c2
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-16, phase-T-071-claude): forced done without verify
+- note (2026-12-16, phase-T-071-claude): done — shell::Dialect and command_starts_in split PowerShell quoting (backtick escape, '' and doubled quotes, here-strings, block comments, call operator); rules pick the dialect from the shell tool name in first_match and the todo check; tests added in guard_shell_tests and guard_rules_tests; fmt and clippy clean, tests run in TEST
 
 ### T-072 · phase run test runs the deferred task checks with todo verify --wave (DEC-029)
 - status: done
