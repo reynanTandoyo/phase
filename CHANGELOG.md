@@ -8,6 +8,7 @@ Fixes #1: task verify checks now run in TEST instead of CODE (DEC-029).
 - Guard: split PowerShell commands with PowerShell quoting so backticks are treated as escapes rather than POSIX command substitutions.
 - `phase run test`: after `test_cmd` passes, run `todo verify --wave` so every deferred task check runs once in TEST, keeping TEST open while any check fails.
 - Worker brief, gate fix, and playbooks: close CODE tasks with `--defer-verify` when the installed `todo` supports it (or `--no-verify --force` on todo 1.3.0), and report CODE check failures with `todo stuck`.
+- Guard: in LIVE_TEST, edits to files outside the repository and its linked worktrees are no longer blocked, so agents can keep notes and helper scripts elsewhere while live-testing.
 
 ## 0.2.0 (2026-12-15)
 

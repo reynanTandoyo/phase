@@ -22,7 +22,7 @@ run, and every refusal lists the fixes in `error.fixes`.
 | State | What happens | Leave with |
 | --- | --- | --- |
 | CODE | Write production code and tests. No test runners or builds. | `phase advance` once dispatched tasks are merged |
-| TEST | `phase run test`. Fix failures and re-run. | `phase advance` when green |
+| TEST | `phase run test` (runs tests and `todo verify --wave`). Fix failures and re-run. | `phase advance` when green |
 | BUILD | `phase run build`. A build failure returns the cycle to CODE. | `phase advance` when it passes |
 | LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |
@@ -42,9 +42,10 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started).
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`.
+   - If you close a task by hand in `CODE`, use the deferred form (`todo done <id> --commit HEAD --defer-verify --agent <agent>`, or `--no-verify --force` on todo 1.3.0); never run `todo verify` in `CODE`.
    - Wait for workers to finish, merge every worker branch into the target branch, then run `phase advance`.
 5. In `TEST`:
-   - Run `phase run test`. Fix failures and re-run until green, then run `phase advance`.
+   - Run `phase run test`. After `test_cmd` passes, it also runs `todo verify --wave` for deferred task checks. Fix failures and re-run until green; if a task is given back as stuck, fix it, unblock it with `todo unblock <id>`, finish it again, then run `phase run test` again. When green, run `phase advance`.
 6. In `BUILD`:
    - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, run `phase advance`.
 7. In `LIVE_TEST`:
@@ -92,7 +93,8 @@ Follow the rules for the active phase and report back to your orchestrator.
 - Your work order gives you a task ID (for example `T-012`) and an exact todo agent name `phase-<id>-<runner>`.
 - Pass `--agent phase-<id>-<runner>` on every `todo` command (`todo claim`, `todo brief`, `todo done`, `todo stuck`).
 - Transition gates verify that every finished in-scope task has a dispatch record and was closed under its assigned todo agent name.
-- Change only the files listed in your brief, commit them on your branch, and run `todo done <id> --commit HEAD --agent phase-<id>-<runner>`.
+- Change only the files listed in your brief, commit them on your branch, and finish with `todo done <id> --commit HEAD --defer-verify --agent phase-<id>-<runner>` (or `todo done <id> --commit HEAD --no-verify --force --agent phase-<id>-<runner>` on todo 1.3.0).
+- Your task's verify check runs in `TEST` (`phase run test` runs `todo verify --wave`): in `CODE` never run `todo done` without that flag and never run `todo verify`. If a check fails during `CODE`, report it with `todo stuck` and do not debug it.
 
 ## Rules Per Phase
 

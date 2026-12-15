@@ -1561,13 +1561,15 @@
 - note (2026-12-16, phase-T-073-antigravity): done — Added TodoCli::supports_defer_verify, updated dispatch work order, gate fix, playbooks, docs, changelog, and tests; cargo fmt and clippy clean.
 
 ### T-074 · [M14] Follow-ups from the M13 live test
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: The bugs found by hand while live-testing M13 are fixed: the LIVE_TEST guard leaves files outside the repository alone, and the deferred-check report reads correctly.
 - why: DEC-027: every bug found in LIVE_TEST is filed and fixed in the next cycle.
 - summary: Two small problems seen while checking the M13 work for real, fixed before the next release.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — Both LIVE_TEST follow-ups of M13 are fixed and live-checked
 
 ### T-075 · LIVE_TEST guard leaves edits to files outside the repository and its worktrees alone
 - status: done
@@ -1589,6 +1591,7 @@
   7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --defer-verify --agent <your agent> --note "<result>"`, or `--no-verify --force` instead of `--defer-verify` on todo 1.3.0 (DEC-029). Never run `cargo test` or `todo verify` in CODE.
 - accept: In LIVE_TEST an edit to a file outside the repository and all its worktrees is allowed, while edits to source files in the main checkout or any linked worktree are still denied; clippy is clean.
 - verify: cargo test --test guard_cmd_tests --test guard_rules_tests
+- verified: 2026-12-16
 - commit: 352e247
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -1611,6 +1614,7 @@
   4. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --defer-verify --agent <your agent> --note "<result>"`, or `--no-verify --force` instead of `--defer-verify` on todo 1.3.0 (DEC-029). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase run test prints '1 deferred task check passed' for one check and 'N deferred task checks passed' otherwise; clippy is clean.
 - verify: cargo test --test run_tests
+- verified: 2026-12-16
 - commit: 10900f7
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
