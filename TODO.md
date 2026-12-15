@@ -1138,10 +1138,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-056 · clean_cmd with preset defaults and phase run clean (DEC-024)
-- status: claimed
+- status: done
 - owner: phase-T-056-claude
-- claimed: 2026-12-15T09:21+01:00
-- session: cb4e6404-f93f-42ec-ba90-8d8183f1f075
 - priority: P1 · difficulty: 2 · type: feature · area: config
 - milestone: T-055
 - why: Build output (Rust target/debug was 2.2 GB in this repo) must be cleaned at the end of a cycle, never before LIVE_TEST.
@@ -1156,7 +1154,10 @@
   4. Tests: tests/config_tests.rs (explicit clean_cmd wins; rust preset default; no preset gives none) and tests/run_tests.rs (refused in CODE, TEST, BUILD and LIVE_TEST; runs in DONE with a fake command; nothing configured).
 - accept: phase run clean runs the configured or preset clean command only in DONE or OFF, and the tests pass.
 - verify: cargo test --test config_tests --test run_tests
+- commit: ab8d5d2
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-056-claude): done — clean_cmd key, preset defaults (rust: cargo clean --profile dev, flutter: flutter clean), phase run clean in DONE/OFF only; tests added, not run (CODE phase). Note: accepted.rs classify() does not yet list clean_cmd changes (file outside brief).
 
 ### T-057 · phase finish removes merged worktrees and branches, then cleans (DEC-024)
 - status: open
@@ -1204,10 +1205,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-059 · BUILD stamp check judges the build command per command start
-- status: claimed
+- status: done
 - owner: phase-T-059-claude
-- claimed: 2026-12-15T09:21+01:00
-- session: 389e0790-6805-4c27-b898-f8e9413dee58
 - priority: P3 · difficulty: 1 · type: bug · area: hooks
 - milestone: T-055
 - why: T-054 follow-up: test_stamp_is_fresh in src/cmd/guard.rs still pre-filters with the whole command text, so a quoted or .exe-qualified release build is blocked in BUILD even when the test stamp is fresh.
@@ -1219,7 +1218,10 @@
   2. Add tests in tests/guard_cmd_tests.rs: in BUILD with a fresh passing test stamp, "cargo" build --release and cargo.exe build --release are allowed; with no stamp they are blocked.
 - accept: In BUILD, quoted or .exe-qualified build commands follow the stamp rule like plain ones, and the tests pass.
 - verify: cargo test --test guard_cmd_tests
+- commit: 0834b89
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-059-claude): done — test_stamp_is_fresh now matches blocked_in_test at the start of each command start (shell::command_starts, same rule as rules.rs), falling back to whole-text match when the command cannot be split. Added two BUILD tests for quoted and .exe-qualified release builds with and without a stamp. cargo fmt --check, cargo check --all-targets and clippy -D warnings pass; cargo test --test guard_cmd_tests not run (CODE phase) and is left for todo verify --wave / TEST.
 
 ### T-060 · Pluggable worker launcher: custom launch templates never need Orca (DEC-025)
 - status: open
@@ -1260,4 +1262,21 @@
   4. Tests in tests/gates_tests.rs: an unmerged recorded worktree blocks DONE; an unmerged worktree not in any record does not block and appears as a note; unmerged_cmd still overrides.
 - accept: Only unmerged worktrees recorded by phase dispatch block DONE, others are reported as notes, and the tests pass.
 - verify: cargo test --test gates_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-062 · Config freeze classifies clean_cmd, installed_check and max_build_cache_gb
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: bug · area: config
+- milestone: T-055
+- why: T-056, T-058 and T-060 add phase.toml keys that classify() in src/accepted.rs does not know, so a mid-cycle change to them is not reported or gated (DEC-017).
+- summary: Make the per-cycle config freeze treat the new cleanup and launcher settings like the other commands.
+- depends: T-058,T-060
+- files: src/accepted.rs, tests/accepted_tests.rs
+- read: DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md, src/config.rs
+- steps:
+  1. In classify() in src/accepted.rs add: any change to clean_cmd is Loosening (it runs a command); any change to a runner's installed_check is Loosening; raising max_build_cache_gb or setting it to 0 is Loosening, lowering it is Stricter.
+  2. Add tests in tests/accepted_tests.rs for each of the three keys.
+- accept: A mid-cycle change to clean_cmd, installed_check or max_build_cache_gb is classified as described, and the tests pass.
+- verify: cargo test --test accepted_tests
 - note (2026-12-15, claude-opus-5.5): added
