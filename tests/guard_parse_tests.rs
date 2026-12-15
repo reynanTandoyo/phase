@@ -284,6 +284,76 @@ fn antigravity_edit_file_uses_target_file_and_replace_fields() {
 }
 
 #[test]
+fn antigravity_edit_file_accepts_target_and_replacement() {
+    let action = parse(json!({
+        "tool_name": "edit_file",
+        "tool_input": {
+            "TargetFile": "C:\\repo\\src\\lib.rs",
+            "Target": "old text",
+            "Replacement": "new text"
+        }
+    }));
+    assert_eq!(
+        action,
+        HookAction::FileEdit {
+            tool: s("edit_file"),
+            path: s("C:\\repo\\src\\lib.rs"),
+            edit: EditContent::Replace {
+                old: s("old text"),
+                new: s("new text")
+            }
+        }
+    );
+}
+
+#[test]
+fn target_replacement_accept_case_variants_and_keep_target_file_as_path() {
+    for (old_key, new_key) in [("target", "replacement"), ("TARGET", "Replacement")] {
+        let action = parse(json!({
+            "tool_name": "edit_file",
+            "tool_input": {"TargetFile": "a.rs", old_key: "x", new_key: "y"}
+        }));
+        assert_eq!(
+            action,
+            HookAction::FileEdit {
+                tool: s("edit_file"),
+                path: s("a.rs"),
+                edit: EditContent::Replace {
+                    old: s("x"),
+                    new: s("y")
+                }
+            },
+            "keys {old_key}/{new_key}"
+        );
+    }
+}
+
+#[test]
+fn target_replacement_work_inside_chunks() {
+    let action = parse(json!({
+        "tool_name": "multi_replace_file_content",
+        "tool_input": {
+            "TargetFile": "a.rs",
+            "ReplacementChunks": [
+                {"Target": "a", "Replacement": "b"},
+                {"Target": "c", "Replacement": "d"}
+            ]
+        }
+    }));
+    assert_eq!(
+        action,
+        HookAction::FileEdit {
+            tool: s("multi_replace_file_content"),
+            path: s("a.rs"),
+            edit: EditContent::Replace {
+                old: s("a\nc"),
+                new: s("b\nd")
+            }
+        }
+    );
+}
+
+#[test]
 fn antigravity_edit_file_accepts_snake_case_old_new() {
     let action = parse(json!({
         "tool_name": "edit_file",

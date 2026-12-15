@@ -125,6 +125,7 @@ const OLD_KEYS: &[&str] = &[
     "oldtext",
     "oldcontent",
     "targetcontent",
+    "target",
 ];
 const NEW_KEYS: &[&str] = &[
     "newstring",
@@ -132,6 +133,7 @@ const NEW_KEYS: &[&str] = &[
     "newtext",
     "newcontent",
     "replacementcontent",
+    "replacement",
 ];
 const CONTENT_KEYS: &[&str] = &[
     "content",
