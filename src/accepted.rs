@@ -1,1 +1,424 @@
-//! Placeholder, filled by T-035.
+//! Frozen accepted `phase.toml` per cycle and change classification (DEC-017).
+//!
+//! At `phase start`, the repository's `phase.toml` is copied as raw bytes to
+//! `<git-common-dir>/phase/config.accepted.toml`. Every command and the guard
+//! read only this accepted copy during a cycle, so editing, deleting, or
+//! branch-switching `phase.toml` cannot weaken the rules mid-cycle.
+//!
+//! Between cycles, `accept_for_start` compares the accepted copy against the
+//! working `phase.toml` and classifies every difference as `Stricter`,
+//! `Neutral`, or `Loosening`. Stricter and neutral changes are accepted
+//! automatically; any loosening change refuses with `GateRefused` until the
+//! owner runs `phase config accept` in an interactive terminal.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::atomic;
+use crate::config::{self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, PhaseConfig};
+use crate::error::PhaseError;
+use crate::git::Repo;
+
+/// File name of the frozen accepted configuration inside `<git-common-dir>/phase/`.
+pub const ACCEPTED_CONFIG_FILE: &str = "config.accepted.toml";
+
+/// Owner command printed when loosening changes require manual acceptance.
+pub const OWNER_ACCEPT_COMMAND: &str = "phase config accept";
+
+/// Classification of a single configuration change under DEC-017.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    /// Tightens enforcement; accepted automatically at the next `phase start`.
+    Stricter,
+    /// Does not weaken enforcement; accepted automatically at the next `phase start`.
+    Neutral,
+    /// Weakens or alters a gate or agent rule; requires owner `phase config accept`.
+    Loosening,
+}
+
+impl ChangeKind {
+    /// Lowercase label for human-readable output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stricter => "stricter",
+            Self::Neutral => "neutral",
+            Self::Loosening => "loosening",
+        }
+    }
+}
+
+/// One classified difference between an accepted and a working `phase.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    /// Configuration key that changed (for example `presets`, `test_cmd`, `agents.levels.2`).
+    pub key: String,
+    /// Whether the change is stricter, neutral, or loosening.
+    pub kind: ChangeKind,
+    /// Short human-readable description of the change.
+    pub summary: String,
+}
+
+/// Result of accepting `phase.toml` (at `phase start` or `phase config accept`).
+#[derive(Debug, Clone)]
+pub struct AcceptOutcome {
+    /// True when no accepted copy existed before this call.
+    pub first_accept: bool,
+    /// True when `config.accepted.toml` was written or updated.
+    pub updated: bool,
+    /// Classified changes between the previous accepted copy and the new one.
+    pub changes: Vec<Change>,
+    /// The compiled accepted configuration now in force.
+    pub config: CompiledConfig,
+}
+
+/// Result of comparing the working `phase.toml` against `config.accepted.toml`.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffReport {
+    /// True when `config.accepted.toml` exists.
+    pub has_accepted: bool,
+    /// True when a working `phase.toml` was found in the repository.
+    pub has_working: bool,
+    /// True when any classified change is `Loosening`.
+    pub has_loosening: bool,
+    /// Classified changes from accepted to working (empty when either side is absent).
+    pub changes: Vec<Change>,
+}
+
+/// Path to `<git-common-dir>/phase/config.accepted.toml`.
+pub fn accepted_path(repo: &Repo) -> PathBuf {
+    repo.phase_dir().join(ACCEPTED_CONFIG_FILE)
+}
+
+/// Loads and compiles `<git-common-dir>/phase/config.accepted.toml`, or returns
+/// `Ok(None)` when no accepted copy exists yet.
+pub fn load_accepted(repo: &Repo) -> Result<Option<CompiledConfig>, PhaseError> {
+    let path = accepted_path(repo);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    config::load_config(&path).map(Some)
+}
+
+/// Reads the working `phase.toml` as raw bytes and compiles it.
+pub fn load_working_bytes(repo: &Repo) -> Result<(Vec<u8>, CompiledConfig), PhaseError> {
+    let Some(path) = config::discover_config(repo.root())? else {
+        return Err(
+            PhaseError::config_error("no phase.toml found in repository")
+                .with_hint("run `phase init` to create phase.toml"),
+        );
+    };
+    let bytes = fs::read(&path).map_err(|error| {
+        PhaseError::config_error(format!("cannot read {}: {error}", path.display()))
+    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        PhaseError::config_error(format!("{} is not valid UTF-8: {error}", path.display()))
+    })?;
+    let compiled = CompiledConfig::from_toml(text, &path.display().to_string())?;
+    Ok((bytes, compiled))
+}
+
+/// Atomically writes `bytes` to `<git-common-dir>/phase/config.accepted.toml`.
+pub fn write_accepted_bytes(repo: &Repo, bytes: &[u8]) -> Result<(), PhaseError> {
+    atomic::write_atomic(accepted_path(repo), bytes)
+}
+
+/// Classifies every difference between `old` (accepted) and `new` (working)
+/// according to DEC-017.
+pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
+    let mut changes = Vec::new();
+
+    // Presets: added = Stricter, removed = Loosening.
+    classify_set_diff(
+        &mut changes,
+        "presets",
+        &old.presets,
+        &new.presets,
+        ChangeKind::Stricter,
+        ChangeKind::Loosening,
+        "added preset",
+        "removed preset",
+    );
+
+    // target_branch: Neutral.
+    if old.target_branch != new.target_branch {
+        changes.push(Change {
+            key: "target_branch".to_string(),
+            kind: ChangeKind::Neutral,
+            summary: format!(
+                "changed from `{}` to `{}`",
+                old.target_branch, new.target_branch
+            ),
+        });
+    }
+
+    // Commands: any change to test_cmd, build_cmd, live_check_cmd,
+    // open_tasks_cmd, or unmerged_cmd is Loosening.
+    if old.test_cmd != new.test_cmd {
+        changes.push(Change {
+            key: "test_cmd".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format_opt_change(&old.test_cmd, &new.test_cmd),
+        });
+    }
+    if old.build_cmd != new.build_cmd {
+        changes.push(Change {
+            key: "build_cmd".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format_opt_change(&old.build_cmd, &new.build_cmd),
+        });
+    }
+    if old.live_check_cmd != new.live_check_cmd {
+        changes.push(Change {
+            key: "live_check_cmd".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format!(
+                "changed from `{}` to `{}`",
+                old.live_check_cmd, new.live_check_cmd
+            ),
+        });
+    }
+    if old.open_tasks_cmd != new.open_tasks_cmd {
+        changes.push(Change {
+            key: "open_tasks_cmd".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format_opt_change(&old.open_tasks_cmd, &new.open_tasks_cmd),
+        });
+    }
+    if old.unmerged_cmd != new.unmerged_cmd {
+        changes.push(Change {
+            key: "unmerged_cmd".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format_opt_change(&old.unmerged_cmd, &new.unmerged_cmd),
+        });
+    }
+
+    // Blocked patterns: added = Stricter, removed = Loosening.
+    classify_set_diff(
+        &mut changes,
+        "blocked_in_code",
+        &old.blocked_in_code,
+        &new.blocked_in_code,
+        ChangeKind::Stricter,
+        ChangeKind::Loosening,
+        "added pattern",
+        "removed pattern",
+    );
+    classify_set_diff(
+        &mut changes,
+        "blocked_in_test",
+        &old.blocked_in_test,
+        &new.blocked_in_test,
+        ChangeKind::Stricter,
+        ChangeKind::Loosening,
+        "added pattern",
+        "removed pattern",
+    );
+
+    // block_edits_in_live_test: turned on = Stricter, turned off = Loosening.
+    if old.block_edits_in_live_test != new.block_edits_in_live_test {
+        let (kind, summary) = if new.block_edits_in_live_test {
+            (ChangeKind::Stricter, "turned on".to_string())
+        } else {
+            (ChangeKind::Loosening, "turned off".to_string())
+        };
+        changes.push(Change {
+            key: "block_edits_in_live_test".to_string(),
+            kind,
+            summary,
+        });
+    }
+
+    // Allowlist and clean_ignore: removed = Stricter, added = Loosening.
+    classify_set_diff(
+        &mut changes,
+        "live_edit_allowlist",
+        &old.live_edit_allowlist,
+        &new.live_edit_allowlist,
+        ChangeKind::Loosening,
+        ChangeKind::Stricter,
+        "added allowlist entry",
+        "removed allowlist entry",
+    );
+    classify_set_diff(
+        &mut changes,
+        "clean_ignore",
+        &old.clean_ignore,
+        &new.clean_ignore,
+        ChangeKind::Loosening,
+        ChangeKind::Stricter,
+        "added ignore entry",
+        "removed ignore entry",
+    );
+
+    // [agents]: enforce turned on = Stricter, turned off = Loosening;
+    // any [agents.levels] entry change = Loosening.
+    if old.agents.enforce != new.agents.enforce {
+        let (kind, summary) = if new.agents.enforce {
+            (ChangeKind::Stricter, "turned on".to_string())
+        } else {
+            (ChangeKind::Loosening, "turned off".to_string())
+        };
+        changes.push(Change {
+            key: "agents.enforce".to_string(),
+            kind,
+            summary,
+        });
+    }
+    let level_keys: BTreeSet<&str> = old
+        .agents
+        .levels
+        .keys()
+        .chain(new.agents.levels.keys())
+        .map(String::as_str)
+        .collect();
+    for level in level_keys {
+        if old.agents.levels.get(level) != new.agents.levels.get(level) {
+            changes.push(Change {
+                key: format!("agents.levels.{level}"),
+                kind: ChangeKind::Loosening,
+                summary: format!("changed allowed agents for level {level}"),
+            });
+        }
+    }
+
+    // [runners.<name>].launch: Neutral.
+    let runner_names: BTreeSet<&str> = old
+        .runners
+        .keys()
+        .chain(new.runners.keys())
+        .map(String::as_str)
+        .collect();
+    for name in runner_names {
+        let old_launch = old
+            .runners
+            .get(name)
+            .map_or(DEFAULT_LAUNCH_TEMPLATE, |r| r.launch.as_str());
+        let new_launch = new
+            .runners
+            .get(name)
+            .map_or(DEFAULT_LAUNCH_TEMPLATE, |r| r.launch.as_str());
+        if old_launch != new_launch {
+            changes.push(Change {
+                key: format!("runners.{name}.launch"),
+                kind: ChangeKind::Neutral,
+                summary: format!("changed launch template for `{name}`"),
+            });
+        }
+    }
+
+    changes
+}
+
+/// Accepts `phase.toml` at `phase start` time:
+/// - No accepted copy yet: writes it and reports `first_accept = true`.
+/// - Only `Stricter` or `Neutral` changes: writes it and reports them.
+/// - Any `Loosening` change: refuses with `GateRefused` listing each loosening
+///   key and pointing to `phase config accept`.
+pub fn accept_for_start(repo: &Repo) -> Result<AcceptOutcome, PhaseError> {
+    let (bytes, working) = load_working_bytes(repo)?;
+    let Some(accepted) = load_accepted(repo)? else {
+        write_accepted_bytes(repo, &bytes)?;
+        return Ok(AcceptOutcome {
+            first_accept: true,
+            updated: true,
+            changes: Vec::new(),
+            config: working,
+        });
+    };
+
+    let changes = classify(&accepted.raw, &working.raw);
+    if changes.is_empty() {
+        return Ok(AcceptOutcome {
+            first_accept: false,
+            updated: false,
+            changes,
+            config: accepted,
+        });
+    }
+
+    let loosening_keys: Vec<&str> = changes
+        .iter()
+        .filter(|c| c.kind == ChangeKind::Loosening)
+        .map(|c| c.key.as_str())
+        .collect();
+    if !loosening_keys.is_empty() {
+        return Err(PhaseError::gate_refused(format!(
+            "phase.toml has loosening changes that require owner acceptance: {}",
+            loosening_keys.join(", ")
+        ))
+        .with_hint(OWNER_ACCEPT_COMMAND)
+        .with_fix(OWNER_ACCEPT_COMMAND));
+    }
+
+    write_accepted_bytes(repo, &bytes)?;
+    Ok(AcceptOutcome {
+        first_accept: false,
+        updated: true,
+        changes,
+        config: working,
+    })
+}
+
+/// Compares the working `phase.toml` against `<git-common-dir>/phase/config.accepted.toml`.
+pub fn diff_working(repo: &Repo) -> Result<DiffReport, PhaseError> {
+    let accepted = load_accepted(repo)?;
+    let working = config::load_discovered(repo.root())?;
+
+    let has_accepted = accepted.is_some();
+    let has_working = working.is_some();
+    let changes = match (accepted, working) {
+        (Some(acc), Some(work)) => classify(&acc.raw, &work.raw),
+        _ => Vec::new(),
+    };
+    let has_loosening = changes.iter().any(|c| c.kind == ChangeKind::Loosening);
+
+    Ok(DiffReport {
+        has_accepted,
+        has_working,
+        has_loosening,
+        changes,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_set_diff(
+    out: &mut Vec<Change>,
+    key: &str,
+    old: &[String],
+    new: &[String],
+    added_kind: ChangeKind,
+    removed_kind: ChangeKind,
+    added_verb: &str,
+    removed_verb: &str,
+) {
+    let old_set: BTreeSet<&str> = old.iter().map(String::as_str).collect();
+    let new_set: BTreeSet<&str> = new.iter().map(String::as_str).collect();
+
+    for item in new_set.difference(&old_set) {
+        out.push(Change {
+            key: key.to_string(),
+            kind: added_kind,
+            summary: format!("{added_verb} `{item}`"),
+        });
+    }
+    for item in old_set.difference(&new_set) {
+        out.push(Change {
+            key: key.to_string(),
+            kind: removed_kind,
+            summary: format!("{removed_verb} `{item}`"),
+        });
+    }
+}
+
+fn format_opt_change(old: &Option<String>, new: &Option<String>) -> String {
+    match (old, new) {
+        (None, Some(n)) => format!("set to `{n}`"),
+        (Some(o), None) => format!("removed `{o}`"),
+        (Some(o), Some(n)) => format!("changed from `{o}` to `{n}`"),
+        (None, None) => "unchanged".to_string(),
+    }
+}
