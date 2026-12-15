@@ -222,7 +222,7 @@ fn agents_defaults_follow_dec_016() {
         config.agents_for_level(4).to_vec(),
         vec![
             agent(Runner::Claude, "claude-fable-5-2", Effort::High),
-            agent(Runner::Antigravity, "gemini-4-neon", Effort::Xhigh),
+            agent(Runner::Antigravity, "gemini-4-neon", Effort::High),
         ]
     );
     assert!(
