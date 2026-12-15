@@ -1138,8 +1138,10 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-056 · clean_cmd with preset defaults and phase run clean (DEC-024)
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-056-claude
+- claimed: 2026-12-15T09:21+01:00
+- session: cb4e6404-f93f-42ec-ba90-8d8183f1f075
 - priority: P1 · difficulty: 2 · type: feature · area: config
 - milestone: T-055
 - why: Build output (Rust target/debug was 2.2 GB in this repo) must be cleaned at the end of a cycle, never before LIVE_TEST.
@@ -1202,8 +1204,10 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-059 · BUILD stamp check judges the build command per command start
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-059-claude
+- claimed: 2026-12-15T09:21+01:00
+- session: 389e0790-6805-4c27-b898-f8e9413dee58
 - priority: P3 · difficulty: 1 · type: bug · area: hooks
 - milestone: T-055
 - why: T-054 follow-up: test_stamp_is_fresh in src/cmd/guard.rs still pre-filters with the whole command text, so a quoted or .exe-qualified release build is blocked in BUILD even when the test stamp is fresh.
