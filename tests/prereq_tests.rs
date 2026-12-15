@@ -1,15 +1,19 @@
 //! Integration tests for the DEC-012 prerequisite check.
 //!
-//! Each test runs the real `phase` binary with `PATH` set to one directory
-//! that holds only the fake `todo` and `dossier` executables, so the check
-//! spawns them by bare name exactly as it does in production. Bare names only
-//! resolve to executables on Windows, so each fake is a tiny program compiled
-//! with `rustc` into that directory. The fakes answer `where --json` with a
-//! fixed result chosen by the test.
+//! Each test runs the real `phase` binary with `PATH` set to the fake `todo`
+//! and `dossier` directory followed by the directory of the real `git`. The
+//! check spawns the fakes by bare name exactly as it does in production. Bare
+//! names only resolve to executables on Windows, so each fake is a tiny program
+//! compiled with `rustc` into that directory. The fakes answer `where --json`
+//! with a fixed result chosen by the test. `git` stays reachable because
+//! `phase status` runs git once the check passes.
 
+use std::env;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::process::{Command as Process, Output, Stdio};
 
 use serde_json::Value;
@@ -41,19 +45,33 @@ impl Answer {
     }
 }
 
-/// A repository directory plus the `PATH` directory holding the fake tools.
+/// The directory of the `git` found on the real `PATH`.
+fn git_dir() -> Result<PathBuf, Box<dyn Error>> {
+    let path = env::var_os("PATH").ok_or("PATH is not set")?;
+    let exe = format!("git{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&path)
+        .find(|dir| dir.join(&exe).is_file())
+        .ok_or_else(|| "git is not on the real PATH".into())
+}
+
+/// A repository directory plus the `PATH` the test runs `phase` with: the
+/// fake tools first, then the directory of the real `git`.
 struct Sandbox {
     repo: TempDir,
     bin: TempDir,
+    path: OsString,
 }
 
 impl Sandbox {
     /// Builds a sandbox where each tool is either on `PATH` with the given
     /// answer, or missing when `None`.
     fn new(todo: Option<Answer>, dossier: Option<Answer>) -> Result<Self, Box<dyn Error>> {
+        let bin = TempDir::new()?;
+        let path = env::join_paths([bin.path().to_path_buf(), git_dir()?])?;
         let sandbox = Self {
             repo: TempDir::new()?,
-            bin: TempDir::new()?,
+            bin,
+            path,
         };
         if let Some(answer) = todo {
             sandbox.install("todo", answer)?;
@@ -91,12 +109,12 @@ impl Sandbox {
         Ok(())
     }
 
-    /// Runs `phase --json --dir <repo> <args>` with `PATH` set to the fake tools only.
+    /// Runs `phase --json --dir <repo> <args>` with the sandbox `PATH`.
     fn phase(&self, args: &[&str]) -> io::Result<Output> {
         self.phase_with_json(true, args)
     }
 
-    /// Runs `phase [--json] --dir <repo> <args>` with `PATH` set to the fake tools only.
+    /// Runs `phase [--json] --dir <repo> <args>` with the sandbox `PATH`.
     fn phase_with_json(&self, json: bool, args: &[&str]) -> io::Result<Output> {
         let mut command = Process::new(env!("CARGO_BIN_EXE_phase"));
         if json {
@@ -106,7 +124,7 @@ impl Sandbox {
             .arg("--dir")
             .arg(self.repo.path())
             .args(args)
-            .env("PATH", self.bin.path())
+            .env("PATH", &self.path)
             .stdin(Stdio::null())
             .output()
     }
