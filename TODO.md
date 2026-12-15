@@ -136,10 +136,8 @@
 - note (2026-12-15, phase-T-007-claude): done — Added the built-in python, rust, flutter and node presets, which block test runners and builds during CODE while leaving static checks allowed, plus the edit-tool and live-test allowlists, with tests that compile every pattern and check what each preset blocks.
 
 ### T-008 · Implement phase.toml schema, repo-root discovery, preset merging, and validation
-- status: claimed
+- status: done
 - owner: phase-T-008-claude
-- claimed: 2026-12-15T01:05+01:00
-- session: 84a6ff9c-b09c-4f96-bdc1-19c7ff280ed1
 - priority: P1 · difficulty: 2 · type: feature · area: config
 - milestone: T-006
 - why: Give every repository a clean declarative config file (DEC-004) with the worker mapping (DEC-016), a required live check (DEC-018) and clear exit-code-2 errors on bad values.
@@ -156,11 +154,14 @@
   5. Add tests in tests/config_tests.rs covering valid configs, preset merging, clean_ignore default and override, [agents] parsing and every invalid value, missing file (None), unknown fields, and bad regex errors.
 - accept: Config discovery, preset merging, and validation pass all tests with exit code 2 on malformed configs.
 - verify: cargo test --test config_tests
+- commit: dc4d675
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-008-claude): done — Added the phase.toml schema with discovery up to the git root, preset and custom regex merging, the [agents] levels and runner launch templates, and exit-code-2 errors with line and pattern details for every invalid value.
 
 ### T-009 · Implement phase init auto-detecting project stacks and writing phase.toml
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-009-claude
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-006
 - why: Make setting up phase in any new or existing software repository take one command.
@@ -174,7 +175,10 @@
   3. Wire init into CLI dispatch and add tests in tests/init_tests.rs covering multi-stack detection (e.g. Python+Rust+Flutter), the [agents] defaults, --force, and existing-file refusal.
 - accept: phase init generates valid, parseable phase.toml files matching detected stacks and passes integration tests.
 - verify: cargo test --test init_tests
+- commit: bb787e8
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-009-claude): done — phase init now detects python, rust, flutter and node at the git root, writes a commented phase.toml with the DEC-016 agent levels and an empty live_check_cmd, and refuses to overwrite an existing file unless --force is given.
 
 ### T-010 · [M3] Git inspection, OS file lock, atomic state & audit journal
 - status: open
@@ -279,8 +283,8 @@
 - note (2026-12-15, phase-T-015-claude): done — Added runner::run_shell/capture: commands run via cmd /D /S /C (CREATE_NO_WINDOW, Job Object kill-on-close) or /bin/sh -c (own process group, killed after exit), return RunOutcome with lossy stdout/stderr, and can echo live; 17 tests in tests/runner_tests.rs await the TEST phase.
 
 ### T-016 · Implement deterministic transition gate validators for all four phase boundaries
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-016-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: state-machine
 - milestone: T-014
 - why: Make it impossible to advance while tasks are open or undispatched, worktrees are unmerged, stamps are stale, the state was tampered with or the guard hook is missing (DEC-016, DEC-017, DEC-018, DEC-019).
@@ -297,7 +301,10 @@
   5. Add tests in tests/gates_tests.rs covering every passing gate and every refusal reason: undispatched or wrongly finished task, deferred task ignored, stale stamp after a source commit, fresh stamp after a TODO.md commit, tampered state, missing hook, failed live run with and without a new task.
 - accept: Every gate transition passes only when all invariants hold and returns actionable GateRefused diagnostics otherwise.
 - verify: cargo test --test gates_tests
+- commit: ca74617
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-016-antigravity): done — Implemented deterministic transition gate validators (validate_advance and check_advance) for CODE, TEST, BUILD, and LIVE_TEST with integrity, hook, dispatch, and stamp freshness checks, plus integration tests in tests/gates_tests.rs.
 
 ### T-017 · Implement lifecycle CLI commands (start, advance, back, set, off, status, log)
 - status: open
@@ -308,13 +315,14 @@
 - summary: Wire all phase inspection, transition, exclusion, override, and audit-log commands into the CLI.
 - final: lifecycle commands integrate gates, accepted config, owner check, todo adapter and journal across several modules
 - depends: T-016, T-005, T-034, T-035
-- files: src/cmd/lifecycle.rs, src/cmd/status.rs, tests/lifecycle_tests.rs
+- files: src/cmd/lifecycle.rs, src/cmd/status.rs, src/state.rs, src/gates.rs, tests/lifecycle_tests.rs
 - read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
 - steps:
   1. Create src/cmd/lifecycle.rs implementing start (--only/--exclude choose the scope, frozen for the cycle; runs accepted::accept_for_start first), advance (runs gates; entering LIVE_TEST records todo_cli::max_task_id(); entering DONE records outcome Clean or BugsFiled), back (--reason, returns to CODE and clears stamps), set <phase> --force --reason and off (both behind owner::require_owner), status, and log (--limit reading journal.jsonl).
-  2. status shows phase, stamp freshness, gate blockers with fix commands, in-scope tasks with level and dispatch record, deferred tasks with reasons, and accepted-config differences (accepted::classify against the working phase.toml).
-  3. Ensure every mutating command acquires the OS lock and appends a journal entry.
-  4. Wire commands in src/cmd/mod.rs and add tests in tests/lifecycle_tests.rs for human and --json output, scope freezing, and set/off refusing with OwnerRequired under piped stdin.
+  2. At start, record in CycleState a new field open_at_start: the IDs of every in-scope task that todo reports open, claimed or blocked at that moment; in src/gates.rs check_dispatched_completions, add those IDs to the tasks it looks up, so a task finished during the cycle without phase dispatch is refused even when the scope is all tasks (DEC-016 gap found in T-016).
+  3. status shows phase, stamp freshness, gate blockers with fix commands, in-scope tasks with level and dispatch record, deferred tasks with reasons, and accepted-config differences (accepted::classify against the working phase.toml).
+  4. Ensure every mutating command acquires the OS lock and appends a journal entry through StateStore::mutate_locked_with_journal.
+  5. Add tests in tests/lifecycle_tests.rs for human and --json output, scope freezing, open_at_start recording, the dispatch gate seeing an undispatched task finished in an all-tasks scope, and set/off refusing with OwnerRequired under piped stdin.
 - accept: All lifecycle commands enforce gates, freeze scope and config at start, keep set and off owner-only, record journal entries, and pass the tests.
 - verify: cargo test --test lifecycle_tests
 - note (2026-12-15, antigravity): added
@@ -368,8 +376,10 @@
 - note (2026-12-15, phase-T-020-claude): done — Added the PreToolUse payload parser that turns Claude Code and Antigravity hook JSON into shell, file-edit, subagent or other actions, with case-insensitive field names and a never-failing fallback, plus 34 unit tests.
 
 ### T-021 · Implement per-phase guard decision engine for commands and source edits
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-021-claude
+- claimed: 2026-12-15T01:12+01:00
+- session: 38f2698d-db37-4cdc-896b-1b03df11dd8e
 - priority: P1 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-019
 - why: Block premature tests/builds and mid-live-test code edits before they run (DEC-009).
@@ -412,8 +422,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-024 · Implement phase hooks install/uninstall/status for Claude Code and Antigravity
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-024-claude
 - priority: P2 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-023
 - why: Make wiring deterministic hooks into any repo a single safe command alongside todo and dossier (DEC-007).
@@ -428,7 +438,10 @@
   4. Add tests in tests/hooks_tests.rs verifying idempotent install, preservation of pre-existing todo/dossier hooks, uninstall refusing under piped stdin, and status.
 - accept: phase hooks install/uninstall is idempotent, preserves existing todo and dossier hooks, and passes all tests.
 - verify: cargo test --test hooks_tests
+- commit: 16a67a2
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-024-claude): done — phase hooks install, uninstall and status now merge phase-managed guard and status hooks into Claude Code and Antigravity configs without touching other hooks, with uninstall owner-only.
 
 ### T-025 · Implement phase skill install/uninstall with embedded delivery-workflow SKILL.md
 - status: open
@@ -538,10 +551,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-032 · Refuse every command unless todo and dossier are initialized
-- status: claimed
+- status: done
 - owner: phase-T-032-claude
-- claimed: 2026-12-15T01:08+01:00
-- session: cccccbe5-cab4-400f-9ab1-43364e4ce36e
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-006
 - why: phase only works in repositories that also use todo and dossier (DEC-012).
@@ -556,7 +567,10 @@
   4. Add tests in tests/prereq_tests.rs with fake `todo` and `dossier` scripts first on PATH: both ready passes, each missing one gives exit 2 with its hint, guard and version skip the check.
 - accept: Every phase command except version, help, completions and guard refuses with exit 2 and the fix command when todo or dossier is not initialized, and the tests pass.
 - verify: cargo test --test prereq_tests
+- commit: a12f279
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-032-claude): done — phase now refuses every command except version, help, completions and guard unless todo and dossier report ready, with the install hint or init fix for each tool that is not.
 
 ### T-033 · Implement the todo CLI adapter (task level, status, finisher, open tasks, brief, highest ID)
 - status: done
@@ -604,8 +618,8 @@
 - note (2026-12-15, phase-T-034-claude): done — Added require_owner, which refuses with OwnerRequired (exit 1, hint = owner command) unless stdin and stderr are terminals and the owner types yes-<action>, plus unit and piped-stdin tests.
 
 ### T-035 · Freeze the accepted phase.toml per cycle, classify changes as stricter or loosening, and add phase config accept|diff
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-035-antigravity
 - priority: P1 · difficulty: 2 · type: feature · area: config
 - milestone: T-006
 - why: Agents must not weaken the rules by editing phase.toml, while stricter changes need no owner (DEC-017).
@@ -622,12 +636,14 @@
   5. Add tests in tests/accepted_tests.rs for every change kind, first accept, refusal on loosening, and that editing or deleting phase.toml leaves the accepted copy in force.
 - accept: phase uses only the accepted copy, accepts stricter or neutral changes at start, refuses loosening changes until the owner accepts them, and the tests pass.
 - verify: cargo test --test accepted_tests
+- commit: 46d80b7
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-035-antigravity): done — Implemented frozen config.accepted.toml storage, DEC-017 stricter/neutral/loosening change classification, accept_for_start, phase config accept|diff commands, and integration tests.
 
 ### T-036 · Hash-chain the journal and state, and add phase repair
-- status: claimed
+- status: done
 - owner: phase-T-036-antigravity
-- claimed: 2026-12-15T01:06+01:00
 - priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
 - why: Hand edits of the state or journal must stop every gate until the owner repairs them, while the guard keeps failing open (DEC-017, DEC-009).
@@ -644,9 +660,12 @@
   5. Add tests in tests/integrity_tests.rs: an untouched chain verifies; editing state.json, or editing, deleting or reordering a journal line, is detected; repair restores verification and is journaled.
 - accept: Any hand edit of state.json or journal.jsonl is detected by verify, phase repair restores a valid chain under owner confirmation, and the tests pass.
 - verify: cargo test --test integrity_tests
+- commit: 64f7a5f
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-036-antigravity): forced claim (files held by T-005)
 - note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-036-antigravity)
+- note (2026-12-15, phase-T-036-antigravity): done — Implemented SHA-256 hash-chained state and journal integrity verification, locked journaled mutation, owner-only phase repair, and integration tests.
 
 ### T-037 · Detect whether the phase guard hook is installed, and whether an edit would remove it
 - status: done
@@ -671,8 +690,10 @@
 - note (2026-12-15, phase-T-037-claude): done — Added hookcheck::is_installed for Claude Code and Antigravity PreToolUse hooks (nested and flat shapes, malformed JSON reported as a config error) and hookcheck::removes_guard, which flags Edit and Write changes that would drop the phase guard entry, with tests for both.
 
 ### T-038 · Add guard protection rules: owner-only commands, direct worker launches, phase.toml, state folder and hook configs
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-038-claude
+- claimed: 2026-12-15T01:11+01:00
+- session: 210ff708-46c7-4937-bc31-81633e8694b2
 - priority: P1 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-019
 - why: The guard turns away the obvious ways an agent could switch enforcement off or start a task worker without phase dispatch, before they run (DEC-015, DEC-016, DEC-017).
@@ -731,8 +752,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-041 · Implement worker selection per level: candidates, least-used runner, --runner and fallback order
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-041-claude
 - priority: P1 · difficulty: 1 · type: feature · area: dispatch
 - milestone: T-031
 - why: Each task must get a model and effort that fit its level, spread across Claude and Antigravity workers (DEC-016).
@@ -746,7 +767,10 @@
   3. Add tests in tests/select_tests.rs with the DEC-016 defaults: level 1 gives only claude haiku xhigh; levels 2 to 4 alternate claude and antigravity as usage grows; --runner honoured; --runner outside the list refused; level 5 refused.
 - accept: select returns the DEC-016 candidates in balanced order with correct refusals, and the tests pass.
 - verify: cargo test --test select_tests
+- commit: 2609718
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-041-claude): done — Added select(), which orders a level's allowed workers for a task: a --runner choice first, then least-used runner with phase.toml ties, with level 5, missing-level, no-worker and outside-runner refusals; tests cover the DEC-016 defaults, alternation, --runner and every refusal.
 
 ### T-042 · Implement phase dispatch and phase model: start the task worker through Orca with the selected model and effort
 - status: open
