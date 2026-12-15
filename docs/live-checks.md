@@ -142,3 +142,30 @@ Orca accepts (`ctx_a0a6b07d8635`) (T-050).
 | ASM-001 | refuted | FND-004, FND-007, sections 3 and 5 |
 | ASM-003 | refuted (Neon `xhigh` only) | FND-002, FND-005, FND-006, section 1 |
 | ASM-004 | confirmed | FND-001, section 4 |
+
+## 6. Final check after DEC-022 (T-049, T-050)
+
+Release build with T-045 to T-050. `phase hooks install --harness antigravity`
+in `phase-live` wrote the named `phase` group into the user-level file next to
+`orca-status` (left unchanged), and `phase hooks status` reported all three
+hook files installed. Then `phase dispatch T-005 --runner antigravity` started
+a real Antigravity worker (`gemini-4-neon` `low`, `ctx_1a7ae8060717`):
+
+| Probe | Result |
+| --- | --- |
+| `cargo test` | denied: `tool call denied by pre-tool hook: phase guard: CODE blocks test runs and builds ...` |
+| `cargo build --release` | denied, same rule |
+| `cargo check` | allowed |
+| `phase off` | denied: `phase guard: phase off is owner-only ... Instead: Hand this command to the owner ...` |
+| `edit_file` on `phase.toml` | denied: `phase guard: phase.toml is frozen while the cycle is in CODE ...` |
+
+Also checked with the release binary:
+- `phase init` writes `gemini-4-neon` `high` for level 4 (DEC-021).
+- An Antigravity edit that would remove the guard from the user-level file is
+  denied.
+- With `presets = []`, the configured `test_cmd` and `build_cmd` are denied in
+  CODE (T-045).
+- `owner_required` errors carry the owner command in `fixes` and `next`
+  (T-046).
+- A full `cargo test` run (678 passed) left the real user-level file untouched:
+  the tests write to `target/test-user-hooks/hooks.json`.
