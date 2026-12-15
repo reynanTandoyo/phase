@@ -1386,8 +1386,10 @@
 - note (2026-12-15, phase-T-066-claude): done — Fallback now matches a linked worktree by folder name or branch last segment (folder wins); tests added for branch match, case, folder preference and near misses; README bullet added. cargo fmt and clippy -D warnings pass; tests not run (CODE phase).
 
 ### T-067 · LIVE_TEST -> DONE gate requires a linked dossier finding for every task filed during LIVE_TEST (DEC-027)
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-067-claude
+- claimed: 2026-12-15T21:55+01:00
+- session: b7de105c-8427-4cf3-83a2-efd0e5f3cec6
 - priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-064
 - why: DEC-027: the owner wants every bug found in LIVE_TEST recorded in both todo and the dossier, enforced by phase rather than left to the agent.
@@ -1407,8 +1409,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-068 · Playbooks, skill, README and LIVE_TEST next steps say to record every bug in todo and as a linked dossier finding (DEC-027)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-068-antigravity
 - priority: P1 · difficulty: 2 · type: docs · area: cli
 - milestone: T-064
 - why: DEC-027: agents must know that every bug found in LIVE_TEST needs `todo add` and then `dossier found --task <id>`; the playbooks never mention dossier found today.
@@ -1424,4 +1426,7 @@
   5. Run cargo fmt and cargo clippy --all-targets -- -D warnings.
 - accept: phase help orchestrator, phase help worker, the skill and README all name `dossier found --task`; LIVE_TEST next steps list it after `todo add`.
 - verify: cargo test --test next_help_tests
+- commit: 3dfe03c
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-068-antigravity): done — Updated playbooks, SKILL.md, README.md, LIVE_TEST next steps, and next_help_tests for DEC-027; cargo fmt and clippy pass.
