@@ -1,0 +1,2 @@
+[env]
+PHASE_ANTIGRAVITY_USER_HOOKS = { value = "target/test-user-hooks/hooks.json", relative = true }

@@ -17,14 +17,20 @@
 //! The `PreToolUse` list is read only under `hooks`. A top-level `PreToolUse`
 //! key is not read, so it can never count as an installed guard.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::error::PhaseError;
 use crate::guard::parse::EditContent;
+
+/// Environment variable that overrides the user-level Antigravity hooks file path.
+pub const ANTIGRAVITY_USER_HOOKS_ENV: &str = "PHASE_ANTIGRAVITY_USER_HOOKS";
+/// Top-level named group key phase writes in the user-level Antigravity hooks file (DEC-022).
+pub const ANTIGRAVITY_USER_GROUP: &str = "phase";
 
 /// Claude Code config files that can hold hooks, relative to the repository root.
 const CLAUDE_FILES: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
@@ -91,6 +97,115 @@ pub fn is_installed(repo_root: &Path, harness: Harness) -> Result<bool, PhaseErr
     }
 }
 
+/// Returns the user-level Antigravity hooks file path (DEC-022).
+///
+/// Uses `PHASE_ANTIGRAVITY_USER_HOOKS` when set and non-empty (as a full file
+/// path), otherwise `USERPROFILE` (then `HOME`) joined with
+/// `.gemini/config/hooks.json`, or `None` if none of those variables are set.
+#[must_use]
+pub fn antigravity_user_hooks_path() -> Option<PathBuf> {
+    resolve_antigravity_user_hooks_path(
+        std::env::var_os(ANTIGRAVITY_USER_HOOKS_ENV).as_deref(),
+        std::env::var_os("USERPROFILE").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// Resolves the user-level Antigravity hooks file path from explicit
+/// environment values (`PHASE_ANTIGRAVITY_USER_HOOKS`, `USERPROFILE`, `HOME`).
+#[must_use]
+pub fn resolve_antigravity_user_hooks_path(
+    override_env: Option<&OsStr>,
+    userprofile: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(path) = non_empty_os(override_env) {
+        return Some(PathBuf::from(path));
+    }
+    let home_dir = non_empty_os(userprofile).or_else(|| non_empty_os(home))?;
+    Some(
+        PathBuf::from(home_dir)
+            .join(".gemini")
+            .join("config")
+            .join("hooks.json"),
+    )
+}
+
+fn non_empty_os(value: Option<&OsStr>) -> Option<&OsStr> {
+    value.filter(|v| !v.is_empty() && v.to_str().is_none_or(|s| !s.trim().is_empty()))
+}
+
+/// Is the phase guard hook installed in the user-level Antigravity hooks file
+/// at `path` (DEC-022)?
+///
+/// Antigravity reads every top-level key of that file as a named hook group
+/// (for example, Orca keeps `"orca-status"` there). Returns `Ok(true)` when
+/// `path` is a JSON object whose top-level key `"phase"` holds
+/// `{"PreToolUse": [...]}` with an entry (nested `hooks[]` or flat `command`)
+/// that runs `phase guard`. A missing file returns `Ok(false)`. Invalid JSON
+/// returns a `ConfigError`.
+pub fn is_user_level_installed(path: &Path) -> Result<bool, PhaseError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let root = serde_json::from_str::<Value>(&text).map_err(|error| {
+        PhaseError::config_error(format!("{} is not valid JSON: {error}", path.display()))
+            .with_hint("Fix the JSON syntax in the file so the phase guard hook can be read.")
+    })?;
+    Ok(has_user_level_guard(&root))
+}
+
+/// Does `root` hold a top-level `"phase"` group with a `PreToolUse` entry
+/// running `phase guard`?
+fn has_user_level_guard(root: &Value) -> bool {
+    let entries = root
+        .as_object()
+        .and_then(|obj| obj.get(ANTIGRAVITY_USER_GROUP))
+        .and_then(|group| group.get("PreToolUse"))
+        .and_then(Value::as_array);
+    pre_tool_use_commands_from_array(entries)
+        .into_iter()
+        .any(runs_phase_guard)
+}
+
+/// Would this edit remove the `"phase"` group or its `phase guard` command from
+/// the user-level Antigravity hooks file (DEC-022)?
+///
+/// Returns `false` when `current_text` does not currently have the user-level
+/// guard. Fails closed (`true`) on an empty or missing `Replace::old`, on
+/// `EditContent::Unknown`, or when the edited text is no longer valid JSON
+/// containing the `"phase"` group with a `phase guard` `PreToolUse` entry.
+#[must_use]
+pub fn removes_user_level_guard(current_text: &str, edit: &EditContent) -> bool {
+    let currently_installed = match serde_json::from_str::<Value>(current_text) {
+        Ok(root) => has_user_level_guard(&root),
+        Err(_) => text_mentions_phase_guard(current_text),
+    };
+    if !currently_installed {
+        return false;
+    }
+    match edit {
+        EditContent::Replace { old, new } => {
+            if old.is_empty() || !current_text.contains(old.as_str()) {
+                return true;
+            }
+            let first_only = current_text.replacen(old.as_str(), new, 1);
+            let every = current_text.replace(old.as_str(), new);
+            !text_has_user_level_guard(&first_only) || !text_has_user_level_guard(&every)
+        }
+        EditContent::Write { content } => !text_has_user_level_guard(content),
+        EditContent::Unknown => true,
+    }
+}
+
+fn text_has_user_level_guard(text: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .map(|root| has_user_level_guard(&root))
+        .unwrap_or(false)
+}
+
 /// Would this edit remove the phase guard from a harness config file?
 ///
 /// `path` is the file the edit targets, as the harness reports it; both `/` and
@@ -141,6 +256,12 @@ fn pre_tool_use_commands(root: &Value) -> Vec<&str> {
         .get("hooks")
         .and_then(|hooks| hooks.get("PreToolUse"))
         .and_then(Value::as_array);
+    pre_tool_use_commands_from_array(entries)
+}
+
+/// Extracts every command from a `PreToolUse` array, accepting both nested
+/// `hooks[]` and flat `command` entries.
+fn pre_tool_use_commands_from_array(entries: Option<&Vec<Value>>) -> Vec<&str> {
     let mut commands = Vec::new();
     for entry in entries.into_iter().flatten() {
         if let Some(command) = entry.get("command").and_then(Value::as_str) {

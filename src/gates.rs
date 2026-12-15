@@ -273,7 +273,8 @@ fn check_integrity(common_dir: &Path) -> Result<(), PhaseError> {
 }
 
 /// Checks that the phase guard hook is installed for Claude Code, and for
-/// Antigravity whenever `[agents]` lists an Antigravity worker (DEC-017).
+/// Antigravity (both workspace and user-level, DEC-022) whenever `[agents]`
+/// lists an Antigravity worker (DEC-017).
 fn check_hooks(repo_root: &Path, config: &CompiledConfig, blockers: &mut Vec<GateBlocker>) {
     check_one_hook(
         repo_root,
@@ -288,6 +289,33 @@ fn check_hooks(repo_root: &Path, config: &CompiledConfig, blockers: &mut Vec<Gat
             "Antigravity (.agents/hooks.json)",
             blockers,
         );
+        check_antigravity_user_hook(blockers);
+    }
+}
+
+fn check_antigravity_user_hook(blockers: &mut Vec<GateBlocker>) {
+    const LABEL: &str = "Antigravity (user-level ~/.gemini/config/hooks.json)";
+    let Some(path) = hookcheck::antigravity_user_hooks_path() else {
+        blockers.push(GateBlocker::new(
+            format!("phase guard hook is not installed for {LABEL}"),
+            "phase hooks install",
+        ));
+        return;
+    };
+    match hookcheck::is_user_level_installed(&path) {
+        Ok(true) => {}
+        Ok(false) => {
+            blockers.push(GateBlocker::new(
+                format!("phase guard hook is not installed for {LABEL}"),
+                "phase hooks install",
+            ));
+        }
+        Err(err) => {
+            blockers.push(GateBlocker::new(
+                format!("phase guard hook check failed for {LABEL}: {err}"),
+                "phase hooks install",
+            ));
+        }
     }
 }
 

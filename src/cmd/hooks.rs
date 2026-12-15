@@ -56,6 +56,8 @@ const CLAUDE_GUARD_COMMAND: &str = "phase guard";
 const ANTIGRAVITY_GUARD_COMMAND: &str = "phase guard --harness antigravity";
 /// The hook command that shows the cycle status when a session starts.
 const STATUS_COMMAND: &str = "phase status";
+/// Timeout (seconds) for the user-level Antigravity guard hook command (DEC-022).
+const USER_LEVEL_HOOK_TIMEOUT: u64 = 30;
 
 /// Runs `phase hooks`.
 pub fn run(args: &HooksArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
@@ -104,6 +106,18 @@ fn repo_root(ctx: &Ctx) -> Result<PathBuf, PhaseError> {
     Ok(Repo::discover(&ctx.dir)?.root().to_path_buf())
 }
 
+/// Resolves the user-level Antigravity hooks file path or returns a clear config error.
+fn antigravity_user_hooks_path() -> Result<PathBuf, PhaseError> {
+    hookcheck::antigravity_user_hooks_path().ok_or_else(|| {
+        PhaseError::config_error(
+            "cannot locate user-level Antigravity hooks file: none of PHASE_ANTIGRAVITY_USER_HOOKS, USERPROFILE, or HOME is set",
+        )
+        .with_hint(
+            "Set USERPROFILE or HOME (or PHASE_ANTIGRAVITY_USER_HOOKS) and run the command again.",
+        )
+    })
+}
+
 /// `phase hooks install`.
 fn install(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let root = repo_root(ctx)?;
@@ -132,6 +146,31 @@ fn install(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
             "changed": changed,
             "installed": true,
         }));
+
+        if harness == Harness::Antigravity {
+            let user_path = antigravity_user_hooks_path()?;
+            let user_file = user_path.to_string_lossy().into_owned();
+            let mut user_config = read_config(&user_path, &user_file)?;
+            let user_changed = add_user_level_group(&mut user_config, &user_file)?;
+            if user_changed {
+                write_config(&user_path, &user_config)?;
+            }
+            lines.push(format!(
+                "{} (user-level): {} ({user_file})",
+                display_name(harness),
+                if user_changed {
+                    "phase hooks installed"
+                } else {
+                    "phase hooks already installed, no change"
+                }
+            ));
+            data.push(json!({
+                "harness": flag_value(harness),
+                "file": user_file,
+                "changed": user_changed,
+                "installed": true,
+            }));
+        }
     }
     Ok(Report::new(
         "hooks install",
@@ -175,6 +214,27 @@ fn uninstall(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
             "changed": changed,
             "installed": false,
         }));
+
+        if harness == Harness::Antigravity {
+            let user_path = antigravity_user_hooks_path()?;
+            let user_file = user_path.to_string_lossy().into_owned();
+            let user_changed = uninstall_user_level_at(&user_path)?;
+            lines.push(format!(
+                "{} (user-level): {} ({user_file})",
+                display_name(harness),
+                if user_changed {
+                    "phase hooks removed"
+                } else {
+                    "no phase hooks to remove"
+                }
+            ));
+            data.push(json!({
+                "harness": flag_value(harness),
+                "file": user_file,
+                "changed": user_changed,
+                "installed": false,
+            }));
+        }
     }
     Ok(Report::new(
         "hooks uninstall",
@@ -204,18 +264,47 @@ fn status(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
             },
             if managed { "present" } else { "absent" },
         ));
-        if !installed {
-            next.push(format!(
-                "phase hooks install --harness {}",
-                flag_value(harness)
-            ));
-        }
+        let mut needs_install = !installed;
         data.push(json!({
             "harness": flag_value(harness),
             "file": file,
             "installed": installed,
             "managed": managed,
         }));
+
+        if harness == Harness::Antigravity {
+            let user_path = antigravity_user_hooks_path()?;
+            let user_file = user_path.to_string_lossy().into_owned();
+            let user_installed = hookcheck::is_user_level_installed(&user_path)?;
+            let user_managed = has_user_level_group(&user_path, &user_file)?;
+            lines.push(format!(
+                "{} (user-level): guard {} (group `{}` {} in {user_file})",
+                display_name(harness),
+                if user_installed {
+                    "installed"
+                } else {
+                    "not installed"
+                },
+                hookcheck::ANTIGRAVITY_USER_GROUP,
+                if user_managed { "present" } else { "absent" },
+            ));
+            if !user_installed {
+                needs_install = true;
+            }
+            data.push(json!({
+                "harness": flag_value(harness),
+                "file": user_file,
+                "installed": user_installed,
+                "managed": user_managed,
+            }));
+        }
+
+        if needs_install {
+            next.push(format!(
+                "phase hooks install --harness {}",
+                flag_value(harness)
+            ));
+        }
     }
     Ok(Report::new(
         "hooks status",
@@ -440,6 +529,73 @@ fn remove_managed_entries(config: &mut Value, file: &str) -> Result<bool, PhaseE
     Ok(removed)
 }
 
+/// The named `"phase"` group phase writes into the user-level Antigravity hooks
+/// file (DEC-022): `PreToolUse` only, no `SessionStart`.
+fn desired_user_level_group() -> Value {
+    json!({
+        PRE_TOOL_USE: [{
+            "matcher": ANTIGRAVITY_MATCHER,
+            "hooks": [{
+                "type": "command",
+                "command": ANTIGRAVITY_GUARD_COMMAND,
+                "timeout": USER_LEVEL_HOOK_TIMEOUT,
+            }],
+        }],
+    })
+}
+
+/// Does the user-level Antigravity hooks file at `path` contain the top-level
+/// `"phase"` group? A missing file returns `Ok(false)`.
+fn has_user_level_group(path: &Path, file: &str) -> Result<bool, PhaseError> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let config = read_config(path, file)?;
+    Ok(config
+        .as_object()
+        .is_some_and(|root| root.contains_key(hookcheck::ANTIGRAVITY_USER_GROUP)))
+}
+
+/// Sets the top-level `"phase"` group in the user-level Antigravity hooks
+/// object, leaving every other top-level key untouched. Returns whether
+/// anything changed.
+fn add_user_level_group(config: &mut Value, file: &str) -> Result<bool, PhaseError> {
+    let Some(root) = config.as_object_mut() else {
+        return Err(shape_error(file, "is not a JSON object"));
+    };
+    let desired = desired_user_level_group();
+    if root.get(hookcheck::ANTIGRAVITY_USER_GROUP) == Some(&desired) {
+        return Ok(false);
+    }
+    root.insert(hookcheck::ANTIGRAVITY_USER_GROUP.to_string(), desired);
+    Ok(true)
+}
+
+/// Removes only the top-level `"phase"` group from the user-level Antigravity
+/// hooks file at `path`, leaving the file on disk (even if it becomes `{}`).
+/// Returns `Ok(true)` if the `"phase"` group was present and removed.
+pub fn uninstall_user_level_at(path: &Path) -> Result<bool, PhaseError> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let file = path.to_string_lossy().into_owned();
+    let mut user_config = read_config(path, &file)?;
+    let removed = remove_user_level_group(&mut user_config, &file)?;
+    if removed {
+        write_config(path, &user_config)?;
+    }
+    Ok(removed)
+}
+
+/// Removes only the top-level `"phase"` group from the user-level Antigravity
+/// hooks object, leaving every other key intact. Returns whether it was present.
+fn remove_user_level_group(config: &mut Value, file: &str) -> Result<bool, PhaseError> {
+    let Some(root) = config.as_object_mut() else {
+        return Err(shape_error(file, "is not a JSON object"));
+    };
+    Ok(root.remove(hookcheck::ANTIGRAVITY_USER_GROUP).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,5 +731,48 @@ mod tests {
             read_config(&dir.path().join("missing.json"), FILE).unwrap(),
             json!({})
         );
+    }
+
+    #[test]
+    fn user_level_group_install_keeps_other_groups_and_is_idempotent() {
+        let orca_status = json!({
+            "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "orca status"}]}]
+        });
+        let mut config = json!({ "orca-status": orca_status });
+        assert!(add_user_level_group(&mut config, "hooks.json").unwrap());
+        assert_eq!(config["orca-status"], orca_status);
+        let phase_group = &config["phase"];
+        assert!(phase_group.get("SessionStart").is_none());
+        let pre = &phase_group["PreToolUse"][0];
+        assert_eq!(pre["matcher"], ANTIGRAVITY_MATCHER);
+        assert_eq!(
+            pre["hooks"][0]["command"],
+            "phase guard --harness antigravity"
+        );
+        assert_eq!(pre["hooks"][0]["timeout"], 30);
+
+        // Idempotent on second call.
+        let once = config.clone();
+        assert!(!add_user_level_group(&mut config, "hooks.json").unwrap());
+        assert_eq!(config, once);
+
+        // Satisfies hookcheck::is_user_level_installed.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        write_config(&path, &config).unwrap();
+        assert!(hookcheck::is_user_level_installed(&path).unwrap());
+
+        // Uninstall removes only "phase", keeping "orca-status".
+        assert!(remove_user_level_group(&mut config, "hooks.json").unwrap());
+        assert_eq!(config, json!({ "orca-status": orca_status }));
+        assert!(!remove_user_level_group(&mut config, "hooks.json").unwrap());
+    }
+
+    #[test]
+    fn user_level_group_remove_leaves_empty_object() {
+        let mut config = json!({});
+        assert!(add_user_level_group(&mut config, "hooks.json").unwrap());
+        assert!(remove_user_level_group(&mut config, "hooks.json").unwrap());
+        assert_eq!(config, json!({}));
     }
 }

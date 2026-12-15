@@ -2,14 +2,17 @@
 //! `phase::gates` (DEC-016, DEC-017, DEC-018, DEC-019).
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 
 use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::gates::{GitInspector, TodoInspector, check_advance, next_phase, validate_advance};
 use phase::git::{Repo, UnmergedWorktree};
+use phase::hookcheck::ANTIGRAVITY_USER_HOOKS_ENV;
 use phase::state::{
     CycleState, Deferral, DispatchRecord, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
 };
@@ -549,8 +552,63 @@ fn missing_claude_hook_refuses_with_hooks_install_fix() {
     assert!(err.fixes().contains(&"phase hooks install".to_string()));
 }
 
+/// Serializes tests that override `PHASE_ANTIGRAVITY_USER_HOOKS` in-process and
+/// restores the previous value on drop so no test ever reads the real home file.
+struct UserHooksEnvGuard {
+    _lock: MutexGuard<'static, ()>,
+    _tmp: TempDir,
+    path: PathBuf,
+    previous: Option<OsString>,
+}
+
+impl UserHooksEnvGuard {
+    fn new() -> Self {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("hooks.json");
+        let previous = std::env::var_os(ANTIGRAVITY_USER_HOOKS_ENV);
+        // SAFETY: Serialized by `LOCK`; only Antigravity gate tests in this binary read this env var.
+        unsafe {
+            std::env::set_var(ANTIGRAVITY_USER_HOOKS_ENV, &path);
+        }
+        Self {
+            _lock: lock,
+            _tmp: tmp,
+            path,
+            previous,
+        }
+    }
+
+    fn install_user_level_hook(&self) {
+        let content = json!({
+            "orca-status": {},
+            "phase": {
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [{"type": "command", "command": "phase guard --harness antigravity", "timeout": 30}]
+                }]
+            }
+        });
+        fs::write(&self.path, content.to_string()).unwrap();
+    }
+}
+
+impl Drop for UserHooksEnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: Serialized by `LOCK` (still held until after `drop`).
+        unsafe {
+            match &self.previous {
+                Some(val) => std::env::set_var(ANTIGRAVITY_USER_HOOKS_ENV, val),
+                None => std::env::remove_var(ANTIGRAVITY_USER_HOOKS_ENV),
+            }
+        }
+    }
+}
+
 #[test]
 fn missing_antigravity_hook_refuses_only_when_agents_lists_antigravity() {
+    let user_hooks = UserHooksEnvGuard::new();
     let git = FakeGit::new();
     let state = git.persist_state(&CycleState {
         phase: PhaseKind::Test,
@@ -567,7 +625,7 @@ fn missing_antigravity_hook_refuses_only_when_agents_lists_antigravity() {
         PhaseKind::Build
     );
 
-    // With antigravity in [agents], missing .agents/hooks.json refuses.
+    // With antigravity in [agents], missing .agents/hooks.json and user-level hooks refuses.
     let ag_config = config_with_antigravity();
     let err = assert_gate_refused(
         validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap_err(),
@@ -575,8 +633,21 @@ fn missing_antigravity_hook_refuses_only_when_agents_lists_antigravity() {
     assert!(err.to_string().contains("Antigravity"), "{err}");
     assert!(err.fixes().contains(&"phase hooks install".to_string()));
 
-    // Installing the Antigravity hook makes the gate pass.
+    // Installing only the workspace hook still refuses until the user-level hook is installed.
     git.install_antigravity_hook();
+    let err = assert_gate_refused(
+        validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap_err(),
+    );
+    assert!(
+        err.to_string().contains(
+            "phase guard hook is not installed for Antigravity (user-level ~/.gemini/config/hooks.json)"
+        ),
+        "{err}"
+    );
+    assert!(err.fixes().contains(&"phase hooks install".to_string()));
+
+    // Installing the user-level Antigravity hook makes the gate pass.
+    user_hooks.install_user_level_hook();
     assert_eq!(
         validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap(),
         PhaseKind::Build
