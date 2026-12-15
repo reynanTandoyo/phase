@@ -1328,3 +1328,33 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-063-claude): done — status caches the build-cache size in <common-dir>/phase/build-cache.json (10 min, keyed on checkout paths + top-level folder mtimes); build_cache.measured_at added; run_in_with(refresh) + PHASE_REFRESH_CACHE env force a walk. CLI flag --refresh-cache not added: StatusArgs lives in src/cli.rs, outside the allowed files. Tests added, not run (CODE phase).
+
+### T-064 · [M12] v0.2 release readiness
+- status: open
+- owner: —
+- priority: P1 · type: milestone · area: cli
+- goal: The known dispatch gaps from the M11 live check are closed, so v0.2.0 can be tagged
+- why: Two dispatch bugs were seen during the M11 LIVE_TEST and never filed
+- summary: Close the last known dispatch gaps before tagging v0.2.0.
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-065 · phase dispatch falls back past a missing Orca and respects todo dependencies
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: cli
+- milestone: T-064
+- why: M11 LIVE_TEST: with Orca off PATH and a level mixing a default-template runner with a custom-launcher runner, phase dispatch refused with prereq_missing instead of trying the custom runner (DEC-025). Separately, the gate list and phase status suggest `phase dispatch <id>` for every open in-scope task, even one whose todo dependencies are still open, and phase dispatch then starts a worker that cannot claim it.
+- summary: Dispatch keeps working without Orca when another launcher is configured, and never suggests or starts a task that still waits for another one.
+- final: dispatch fallback plus dependency-aware gate hints and tests
+- files: src/cmd/dispatch.rs, src/todo_cli.rs, src/gates.rs, tests/dispatch_tests.rs, tests/gates_tests.rs, tests/todo_cli_tests.rs, tests/defer_tests.rs, tests/lifecycle_tests.rs, tests/next_help_tests.rs
+- read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/decisions/DEC-025-pluggable-worker-launcher-orca-is-the-default-not.md, src/error.rs
+- steps:
+  1. In src/cmd/dispatch.rs `dispatch`: when `orca agent installed` fails (Orca not on PATH, or a non-zero exit) and at least one candidate uses a custom launch template, do not return the error. Record the Orca error as the failed-attempt reason of every default-template candidate and go on to the custom-launcher candidates. When every candidate uses the default template, keep today's error unchanged (prereq_missing or command_failed).
+  2. In src/todo_cli.rs read the `depends` list (array of task IDs, may be absent) from `todo list --json` and `todo show --json`. Add `waiting_on: Vec<String>` to TaskInfo: the dependencies that are not finished. From `todo list --json` (which lists only open, claimed and blocked entries) a dependency is unfinished when its ID appears in that same list, milestones included, before the work-task filter. From `todo show --json` use `dependencies[].satisfied == false` (ID in `dependencies[].id`).
+  3. In src/gates.rs (open in-scope task blocker): when the open task has a non-empty `waiting_on`, say `in-scope task T-x (title) is still open; it waits for T-y[, T-z]` and use `todo show T-y` (first unfinished dependency) as the fix instead of `phase dispatch T-x`.
+  4. In src/cmd/dispatch.rs `check_dispatchable`: refuse an open task with a non-empty `waiting_on` with a gate_refused error naming the unfinished dependencies, hint `dispatch it after its dependencies are done`, fix `todo show <first dependency>`.
+  5. Update every TaskInfo literal in the listed test files for the new field. Add tests: mixed launchers without Orca dispatch to the custom runner and list the default runner as a failed attempt; all-default launchers without Orca keep the old error; the gate fix and dispatch refusal for a task waiting on an open dependency; and the todo_cli parsing of `depends` and `dependencies[].satisfied`.
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+- accept: Without Orca, a level with a custom-launcher runner still dispatches; a task waiting on an open dependency is neither suggested for dispatch nor dispatched; clippy is clean.
+- verify: cargo test --test dispatch_tests --test gates_tests --test todo_cli_tests
+- note (2026-12-15, claude-opus-5.5): added
