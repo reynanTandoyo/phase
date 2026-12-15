@@ -1274,10 +1274,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-062 · Config freeze classifies clean_cmd, installed_check and max_build_cache_gb
-- status: claimed
+- status: done
 - owner: phase-T-062-claude
-- claimed: 2026-12-15T20:52+01:00
-- session: a2bf8e63-f014-4149-a55c-468c2f64cb5a
 - priority: P2 · difficulty: 1 · type: bug · area: config
 - milestone: T-055
 - why: T-056, T-058 and T-060 add phase.toml keys that classify() in src/accepted.rs does not know, so a mid-cycle change to them is not reported or gated (DEC-017).
@@ -1290,4 +1288,7 @@
   2. Add tests in tests/accepted_tests.rs for each of the three keys.
 - accept: A mid-cycle change to clean_cmd, installed_check or max_build_cache_gb is classified as described, and the tests pass.
 - verify: cargo test --test accepted_tests
+- commit: aecf7c9
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-062-claude): done — classify() now reports clean_cmd changes as Loosening, runners.<name>.installed_check changes as Loosening, and max_build_cache_gb as Loosening when the effective limit rises (0 = off counts as no limit) or Stricter when it drops. Added unit tests for each key in tests/accepted_tests.rs plus two accept_for_start gate tests. cargo fmt, cargo check --all-targets, and cargo clippy --all-targets -- -D warnings pass; cargo test --test accepted_tests not run (CODE phase), for todo verify --wave.
