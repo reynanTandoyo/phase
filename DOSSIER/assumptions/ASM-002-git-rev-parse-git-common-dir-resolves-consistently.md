@@ -8,12 +8,14 @@
 - via: reyna - gemini 4 neon high
 - approved: 2026-12-15T00:05:08+01:00 by reyna
 - valid-from: 2026-12-15T00:05:08+01:00
-- state: open
+- state: confirmed
 - tags: git,worktrees,windows,locking
 - topic: concurrency
 - settle-by: Windows linked-worktree integration test in M3 (src/git.rs + src/lock.rs).
+- confirmed: 2026-12-15T08:59:19+01:00 by reyna
 - history: 2026-12-15T00:05:08+01:00 reyna via reyna - gemini 4 neon high: created
 - history: 2026-12-15T00:05:08+01:00 reyna via reyna - gemini 4 neon high: approved
+- history: 2026-12-15T08:59:19+01:00 reyna via reyna - claude opus 5.5: confirmed — T-052 test linked_worktree_common_dir_is_the_same_in_every_shell: git, cmd.exe and pwsh from a linked worktree give the main .git as git-common-dir, equal to Repo::discover from both checkouts (phase run test, 715 passed, stamp 0b127e19)
 
 ## Assumption
 
@@ -22,3 +24,7 @@ git rev-parse --git-common-dir resolves consistently across Windows PowerShell, 
 ## Reason
 
 Windows path separators and MSYS path translation can occasionally differ between shells.
+
+## Confirmation
+
+T-052 test linked_worktree_common_dir_is_the_same_in_every_shell: git, cmd.exe and pwsh from a linked worktree give the main .git as git-common-dir, equal to Repo::discover from both checkouts (phase run test, 715 passed, stamp 0b127e19)

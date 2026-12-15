@@ -1047,13 +1047,15 @@
 - note (2026-12-15, phase-T-050-claude): done — phase init now writes high as the level-4 Antigravity default effort, with tests and docs updated (DEC-021).
 
 ### T-051 · [M10] phase runs its own repository
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: testing
 - goal: The phase repository is driven by phase itself: every cycle is enforced by the installed guard, dispatch and gates, and the last open assumption is settled
 - why: First real use of phase.exe on a live repository
 - summary: Dogfood phase on its own code.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): done — phase now runs its own repository: the first enforced cycle reached DONE clean, and ASM-002, the last open assumption, is confirmed.
 
 ### T-052 · Windows linked-worktree test settles git-common-dir across shells (ASM-002)
 - status: done
