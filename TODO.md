@@ -1526,8 +1526,8 @@
 - note (2026-12-16, phase-T-072-antigravity): done — Added TodoCli::verify_wave, integrated deferred wave verification into phase run test via WaveVerifier, and added unit/integration/e2e test coverage; cargo fmt and clippy clean.
 
 ### T-073 · Worker brief, gate fix and playbooks close CODE tasks with the check deferred (DEC-029)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-073-antigravity
 - priority: P1 · difficulty: 2 · type: bug · area: docs
 - milestone: T-069
 - why: GitHub issue #1: the brief said never run tests in CODE and then told workers to finish with a command that runs them.
@@ -1546,4 +1546,8 @@
   7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
 - accept: A dispatched work order finishes with the --defer-verify form when todo supports it and with --no-verify --force otherwise, and says to report failing checks with todo stuck; the gate fix, playbooks, README and CHANGELOG match; clippy is clean.
 - verify: cargo test --test dispatch_tests --test gates_tests --test next_help_tests --test skill_tests
+- commit: 2767a57
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-16, phase-T-073-antigravity): forced done without verify
+- note (2026-12-16, phase-T-073-antigravity): done — Added TodoCli::supports_defer_verify, updated dispatch work order, gate fix, playbooks, docs, changelog, and tests; cargo fmt and clippy clean.
