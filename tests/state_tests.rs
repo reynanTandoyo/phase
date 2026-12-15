@@ -72,6 +72,7 @@ fn round_trip_full_cycle_state() {
         started_at: Some("2026-12-15T00:00:00Z".to_string()),
         scope_only: vec!["T-010".to_string()],
         scope_exclude: vec!["T-099".to_string()],
+        open_at_start: vec!["T-010".to_string()],
         deferred: vec![Deferral {
             task_id: "T-014".to_string(),
             reason: "blocked on external API".to_string(),

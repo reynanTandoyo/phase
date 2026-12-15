@@ -1,0 +1,1061 @@
+//! Integration tests for the lifecycle commands (`start`, `advance`, `back`,
+//! `set`, `off`, `log`) and `phase status` (T-017; DEC-008, DEC-015, DEC-016,
+//! DEC-017, DEC-018).
+//!
+//! Every test runs against a real temporary git checkout and a fake todo
+//! tracker ([`FakeTodo`]), so no `todo` binary is needed. The owner-only
+//! refusals run in a child copy of this test binary whose stdin is a pipe.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use phase::accepted;
+use phase::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
+use phase::cmd::Report;
+use phase::cmd::lifecycle::{Lifecycle, run_in};
+use phase::cmd::status;
+use phase::config::{CompiledConfig, PhaseConfig};
+use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
+use phase::gates::{TodoInspector, check_advance};
+use phase::git::Repo;
+use phase::integrity;
+use phase::output;
+use phase::state::{
+    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, PhaseKind, Stamp,
+    StampOutcome, StateStore,
+};
+use phase::todo_cli::TaskInfo;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const PHASE_TOML: &str = "live_check_cmd = \"echo ok\"\n";
+
+const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#;
+
+/// A git checkout on `main` with a committed phase.toml and the Claude guard hook.
+struct Fixture {
+    _tmp: TempDir,
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        write_file(&root, "phase.toml", PHASE_TOML);
+        write_file(&root, ".claude/settings.json", CLAUDE_HOOK);
+        write_file(&root, "TODO.md", "# tasks\n");
+        write_file(&root, "src/lib.rs", "pub fn a() {}\n");
+        commit_all(&root, "initial");
+        Self { _tmp: tmp, root }
+    }
+
+    fn repo(&self) -> Repo {
+        Repo::discover(&self.root).unwrap()
+    }
+
+    fn store(&self) -> StateStore {
+        StateStore::from_repo(&self.repo())
+    }
+
+    fn state(&self) -> CycleState {
+        self.store().read_unlocked().unwrap()
+    }
+
+    fn journal(&self) -> Vec<JournalEntry> {
+        self.store().read_journal().unwrap()
+    }
+
+    /// Changes the state through the journaled path so integrity still verifies.
+    fn edit_state(&self, edit: impl FnOnce(&mut CycleState)) {
+        self.store()
+            .mutate_locked_with_journal(JournalEntry::new("test", "edit", json!({})), |state| {
+                edit(state);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn head(&self) -> String {
+        git(&self.root, &["rev-parse", "HEAD"])
+    }
+
+    fn write(&self, relative: &str, content: &str) {
+        write_file(&self.root, relative, content);
+    }
+
+    fn commit(&self, message: &str) -> String {
+        commit_all(&self.root, message)
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Phase Test",
+            "-c",
+            "user.email=phase@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn write_file(dir: &Path, relative: &str, content: &str) {
+    let path = dir.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn commit_all(dir: &Path, message: &str) -> String {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", message]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// A todo tracker whose tasks a test can change mid-cycle.
+#[derive(Default)]
+struct FakeTodo {
+    tasks: RefCell<BTreeMap<String, TaskInfo>>,
+    max_id: Cell<u32>,
+}
+
+impl FakeTodo {
+    fn with(tasks: &[TaskInfo]) -> Self {
+        let todo = Self::default();
+        for task in tasks {
+            todo.tasks
+                .borrow_mut()
+                .insert(task.id.to_ascii_uppercase(), task.clone());
+        }
+        todo
+    }
+
+    fn finish(&self, id: &str, done_by: &str) {
+        let mut tasks = self.tasks.borrow_mut();
+        let task = tasks.get_mut(&id.to_ascii_uppercase()).unwrap();
+        task.status = "done".to_string();
+        task.done_by = Some(done_by.to_string());
+    }
+}
+
+impl TodoInspector for FakeTodo {
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        self.tasks
+            .borrow()
+            .get(&id.to_ascii_uppercase())
+            .cloned()
+            .ok_or_else(|| PhaseError::gate_refused(format!("task {id} not found in todo")))
+    }
+
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        Ok(self
+            .tasks
+            .borrow()
+            .values()
+            .filter(|task| matches!(task.status.as_str(), "open" | "claimed" | "blocked"))
+            .cloned()
+            .collect())
+    }
+
+    fn max_task_id(&self) -> Result<u32, PhaseError> {
+        Ok(self.max_id.get())
+    }
+}
+
+fn task(id: &str, status: &str, level: u8) -> TaskInfo {
+    TaskInfo {
+        id: id.to_string(),
+        title: format!("Task {id}"),
+        status: status.to_string(),
+        owner: None,
+        done_by: None,
+        difficulty: Some(level),
+        milestone: None,
+    }
+}
+
+fn dispatch(task_id: &str, agent_name: &str) -> DispatchRecord {
+    DispatchRecord {
+        task_id: task_id.to_string(),
+        level: 2,
+        runner: "claude".to_string(),
+        model: "claude-sonnet-5-5".to_string(),
+        effort: "high".to_string(),
+        agent_name: agent_name.to_string(),
+        at: "2026-12-15T00:00:00Z".to_string(),
+        fallback_reason: None,
+    }
+}
+
+fn stamp(sha: &str, outcome: StampOutcome) -> Stamp {
+    Stamp {
+        sha: sha.to_string(),
+        at: "2026-12-15T00:00:00Z".to_string(),
+        command: "cargo test".to_string(),
+        exit_code: if outcome == StampOutcome::Pass { 0 } else { 1 },
+        outcome,
+    }
+}
+
+fn ids(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_string()).collect()
+}
+
+fn start(
+    fx: &Fixture,
+    todo: &FakeTodo,
+    only: &[&str],
+    exclude: &[&str],
+) -> Result<Report, PhaseError> {
+    let args = StartArgs {
+        only: ids(only),
+        exclude: ids(exclude),
+    };
+    run_in(&Lifecycle::Start(&args), &fx.repo(), todo)
+}
+
+fn advance(fx: &Fixture, todo: &FakeTodo) -> Result<Report, PhaseError> {
+    run_in(&Lifecycle::Advance(&AdvanceArgs {}), &fx.repo(), todo)
+}
+
+fn back(fx: &Fixture, reason: Option<&str>) -> Result<Report, PhaseError> {
+    let args = BackArgs {
+        reason: reason.map(str::to_string),
+    };
+    run_in(&Lifecycle::Back(&args), &fx.repo(), &FakeTodo::default())
+}
+
+fn log(fx: &Fixture, limit: usize) -> Result<Report, PhaseError> {
+    run_in(
+        &Lifecycle::Log(&LogArgs { limit }),
+        &fx.repo(),
+        &FakeTodo::default(),
+    )
+}
+
+/// The `--json` envelope the binary prints for a successful report.
+fn json_envelope(report: &Report) -> Value {
+    let mut buf: Vec<u8> = Vec::new();
+    output::write_ok(
+        &mut buf,
+        true,
+        &report.command,
+        report.data.clone(),
+        &report.human,
+        &report.next,
+    )
+    .unwrap();
+    serde_json::from_slice(&buf).unwrap()
+}
+
+/// The human text the binary prints for a successful report.
+fn human_output(report: &Report) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    output::write_ok(
+        &mut buf,
+        false,
+        &report.command,
+        report.data.clone(),
+        &report.human,
+        &report.next,
+    )
+    .unwrap();
+    String::from_utf8(buf).unwrap()
+}
+
+fn assert_refused(err: &PhaseError, code: &str) {
+    assert_eq!(err.code(), code, "unexpected error: {err:?}");
+}
+
+fn base_config() -> CompiledConfig {
+    CompiledConfig::compile(PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        ..PhaseConfig::default()
+    })
+    .unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// start: scope freezing, open_at_start, accepted config
+// ---------------------------------------------------------------------------
+
+#[test]
+fn start_freezes_scope_and_records_open_at_start() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", 2),
+        task("T-002", "claimed", 3),
+        task("T-003", "blocked", 1),
+        task("T-004", "done", 2),
+        task("T-005", "open", 2),
+    ]);
+
+    let report = start(&fx, &todo, &[], &["T-005"]).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.phase, PhaseKind::Code);
+    assert!(state.cycle_id.is_some());
+    assert!(state.started_at.is_some());
+    assert!(state.scope_only.is_empty());
+    assert_eq!(state.scope_exclude, ids(&["T-005"]));
+    assert_eq!(state.open_at_start, ids(&["T-001", "T-002", "T-003"]));
+
+    assert_eq!(report.command, "start");
+    assert_eq!(report.data["phase"], "CODE");
+    assert_eq!(report.data["scope"]["exclude"], json!(["T-005"]));
+    assert_eq!(
+        report.data["open_at_start"],
+        json!(["T-001", "T-002", "T-003"])
+    );
+
+    let journal = fx.journal();
+    let last = journal.last().unwrap();
+    assert_eq!(last.action, "start");
+    assert_eq!(last.agent, "orchestrator");
+    assert_eq!(
+        last.details["open_at_start"],
+        json!(["T-001", "T-002", "T-003"])
+    );
+    assert!(last.hash.is_some());
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn start_with_only_records_only_matching_open_tasks() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", 2),
+        task("T-002", "claimed", 3),
+        task("T-003", "done", 1),
+    ]);
+
+    start(&fx, &todo, &["t-002", "T-003", "T-002"], &[]).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.scope_only, ids(&["t-002", "T-003"]));
+    assert_eq!(state.open_at_start, ids(&["T-002"]));
+}
+
+#[test]
+fn start_refuses_an_only_id_todo_does_not_know() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+
+    let err = start(&fx, &todo, &["T-999"], &[]).unwrap_err();
+    assert_refused(&err, "invalid_args");
+    assert_eq!(err.exit_code(), EXIT_USAGE);
+    assert!(err.to_string().contains("T-999"), "{err}");
+    assert_eq!(fx.state().phase, PhaseKind::Off);
+    assert!(fx.journal().is_empty());
+}
+
+#[test]
+fn start_refuses_an_id_in_both_only_and_exclude() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+
+    let err = start(&fx, &todo, &["T-001"], &["t-001"]).unwrap_err();
+    assert_refused(&err, "invalid_args");
+    assert_eq!(fx.state().phase, PhaseKind::Off);
+}
+
+#[test]
+fn scope_stays_frozen_while_the_cycle_is_active() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2), task("T-002", "open", 2)]);
+    start(&fx, &todo, &["T-001"], &[]).unwrap();
+    let before = fx.state();
+    let journal_len = fx.journal().len();
+
+    for phase in [
+        PhaseKind::Code,
+        PhaseKind::Test,
+        PhaseKind::Build,
+        PhaseKind::LiveTest,
+    ] {
+        fx.edit_state(|state| state.phase = phase);
+        let err = start(&fx, &todo, &["T-002"], &[]).unwrap_err();
+        assert_refused(&err, "gate_refused");
+        assert_eq!(err.exit_code(), EXIT_REFUSED);
+        assert!(err.to_string().contains("already active"), "{err}");
+        assert_eq!(fx.state().scope_only, before.scope_only);
+    }
+    // Only the test's own edits were journaled; the refused starts wrote nothing.
+    assert_eq!(fx.journal().len(), journal_len + 4);
+}
+
+#[test]
+fn start_after_done_begins_a_fresh_cycle() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &["T-001"], &[]).unwrap();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Done;
+        state.outcome = Some(CycleOutcome::Clean);
+        state.test_stamp = Some(stamp(&"a".repeat(40), StampOutcome::Pass));
+    });
+
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.phase, PhaseKind::Code);
+    assert!(state.scope_only.is_empty());
+    assert!(state.test_stamp.is_none());
+    assert!(state.outcome.is_none());
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn start_accepts_phase_toml_the_first_time() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+
+    let report = start(&fx, &todo, &[], &[]).unwrap();
+
+    assert_eq!(report.data["config"]["first_accept"], true);
+    let accepted_copy = fs::read_to_string(accepted::accepted_path(&fx.repo())).unwrap();
+    assert_eq!(accepted_copy, PHASE_TOML);
+}
+
+#[test]
+fn start_refuses_a_loosening_config_change_until_the_owner_accepts_it() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    fx.edit_state(|state| state.phase = PhaseKind::Done);
+    fx.write("phase.toml", "live_check_cmd = \"echo weaker\"\n");
+    fx.commit("loosen live check");
+
+    let err = start(&fx, &todo, &[], &[]).unwrap_err();
+    assert_refused(&err, "gate_refused");
+    assert!(err.fixes().iter().any(|fix| fix == "phase config accept"));
+    assert_eq!(fx.state().phase, PhaseKind::Done);
+}
+
+// ---------------------------------------------------------------------------
+// advance: gates, open_at_start dispatch check, LIVE_TEST and DONE records
+// ---------------------------------------------------------------------------
+
+#[test]
+fn advance_from_code_to_test_when_every_task_was_dispatched() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    fx.edit_state(|state| {
+        state
+            .dispatches
+            .push(dispatch("T-001", "phase-T-001-claude"))
+    });
+    todo.finish("T-001", "phase-T-001-claude");
+
+    let report = advance(&fx, &todo).unwrap();
+
+    assert_eq!(report.data["from"], "CODE");
+    assert_eq!(report.data["to"], "TEST");
+    assert_eq!(fx.state().phase, PhaseKind::Test);
+    let last = fx.journal().last().cloned().unwrap();
+    assert_eq!(last.action, "advance");
+    assert_eq!(last.details["to"], "TEST");
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn dispatch_gate_refuses_an_undispatched_task_finished_in_an_all_tasks_scope() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    assert!(fx.state().scope_only.is_empty());
+    assert_eq!(fx.state().open_at_start, ids(&["T-001"]));
+
+    // Finished outside `phase dispatch`; the fake reports no per-cycle
+    // completions, so only open_at_start lets the gate see it.
+    todo.finish("T-001", "rogue-agent");
+
+    let err = advance(&fx, &todo).unwrap_err();
+    assert_refused(&err, "gate_refused");
+    let message = err.to_string();
+    assert!(message.contains("T-001"), "{message}");
+    assert!(
+        message.contains("without a phase dispatch record"),
+        "{message}"
+    );
+    assert!(err.fixes().iter().any(|fix| fix == "phase dispatch T-001"));
+    assert_eq!(fx.state().phase, PhaseKind::Code);
+}
+
+#[test]
+fn gates_look_up_open_at_start_tasks() {
+    let fx = Fixture::new();
+    let repo = fx.repo();
+    let mut finished = task("T-007", "done", 2);
+    finished.done_by = Some("rogue-agent".to_string());
+    let todo = FakeTodo::with(&[finished]);
+
+    let without = CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    };
+    let blockers = check_advance(&without, &base_config(), &repo, &todo).unwrap();
+    assert!(
+        !blockers.iter().any(|b| b.reason.contains("T-007")),
+        "{blockers:?}"
+    );
+
+    let with = CycleState {
+        phase: PhaseKind::Code,
+        open_at_start: ids(&["T-007"]),
+        ..CycleState::default()
+    };
+    let blockers = check_advance(&with, &base_config(), &repo, &todo).unwrap();
+    let blocker = blockers
+        .iter()
+        .find(|b| b.reason.contains("T-007"))
+        .unwrap_or_else(|| panic!("no T-007 blocker in {blockers:?}"));
+    assert!(blocker.reason.contains("without a phase dispatch record"));
+    assert_eq!(blocker.fix, "phase dispatch T-007");
+}
+
+#[test]
+fn advance_is_refused_without_an_active_cycle() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+
+    let err = advance(&fx, &todo).unwrap_err();
+    assert_refused(&err, "gate_refused");
+    assert_eq!(err.fixes(), ["phase start".to_string()]);
+
+    start(&fx, &todo, &[], &[]).unwrap();
+    fx.edit_state(|state| state.phase = PhaseKind::Done);
+    let err = advance(&fx, &todo).unwrap_err();
+    assert_refused(&err, "gate_refused");
+    assert_eq!(err.fixes(), ["phase start".to_string()]);
+}
+
+#[test]
+fn advance_refuses_without_a_test_stamp() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    fx.edit_state(|state| state.phase = PhaseKind::Test);
+    let journal_len = fx.journal().len();
+
+    let err = advance(&fx, &todo).unwrap_err();
+    assert_refused(&err, "gate_refused");
+    assert!(err.fixes().iter().any(|fix| fix == "phase run test"));
+    assert_eq!(fx.state().phase, PhaseKind::Test);
+    assert_eq!(fx.journal().len(), journal_len);
+}
+
+#[test]
+fn entering_live_test_records_the_highest_task_id() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    todo.max_id.set(12);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Build;
+        state.test_stamp = Some(stamp(&head, StampOutcome::Pass));
+        state.build_stamp = Some(stamp(&head, StampOutcome::Pass));
+    });
+
+    let report = advance(&fx, &todo).unwrap();
+
+    assert_eq!(report.data["to"], "LIVE_TEST");
+    assert_eq!(report.data["live_start_max_task_id"], 12);
+    let state = fx.state();
+    assert_eq!(state.phase, PhaseKind::LiveTest);
+    assert_eq!(state.live_start_max_task_id, Some(12));
+}
+
+#[test]
+fn entering_done_after_a_passing_live_run_records_clean() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::LiveTest;
+        state.live_start_max_task_id = Some(3);
+        state.live_stamp = Some(stamp(&head, StampOutcome::Pass));
+    });
+
+    let report = advance(&fx, &todo).unwrap();
+
+    assert_eq!(report.data["to"], "DONE");
+    assert_eq!(report.data["outcome"], "clean");
+    assert_eq!(fx.state().outcome, Some(CycleOutcome::Clean));
+}
+
+#[test]
+fn entering_done_after_a_failed_live_run_with_a_new_task_records_bugs_filed() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::LiveTest;
+        state.live_start_max_task_id = Some(3);
+        state.live_stamp = Some(stamp(&head, StampOutcome::Fail));
+    });
+
+    // No bug filed yet: refused.
+    todo.max_id.set(3);
+    let err = advance(&fx, &todo).unwrap_err();
+    assert_refused(&err, "gate_refused");
+
+    todo.max_id.set(4);
+    let report = advance(&fx, &todo).unwrap();
+    assert_eq!(report.data["outcome"], "bugs_filed");
+    let state = fx.state();
+    assert_eq!(state.phase, PhaseKind::Done);
+    assert_eq!(state.outcome, Some(CycleOutcome::BugsFiled));
+}
+
+// ---------------------------------------------------------------------------
+// back
+// ---------------------------------------------------------------------------
+
+#[test]
+fn back_returns_to_code_and_clears_the_stamps() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Build;
+        state.test_stamp = Some(stamp(&head, StampOutcome::Pass));
+        state.build_stamp = Some(stamp(&head, StampOutcome::Fail));
+        state
+            .dispatches
+            .push(dispatch("T-001", "phase-T-001-claude"));
+    });
+
+    let report = back(&fx, Some("  build broke  ")).unwrap();
+
+    assert_eq!(report.data["from"], "BUILD");
+    assert_eq!(report.data["to"], "CODE");
+    assert_eq!(report.data["reason"], "build broke");
+    assert_eq!(report.data["cleared"], json!(["test", "build"]));
+    let state = fx.state();
+    assert_eq!(state.phase, PhaseKind::Code);
+    assert!(state.test_stamp.is_none());
+    assert!(state.build_stamp.is_none());
+    assert!(state.live_stamp.is_none());
+    assert_eq!(state.dispatches.len(), 1, "dispatch records survive back");
+    let last = fx.journal().last().cloned().unwrap();
+    assert_eq!(last.action, "back");
+    assert_eq!(last.details["reason"], "build broke");
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn back_is_refused_outside_test_build_and_live_test() {
+    let fx = Fixture::new();
+    let err = back(&fx, None).unwrap_err();
+    assert_refused(&err, "gate_refused");
+
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+    let err = back(&fx, Some("nothing to undo")).unwrap_err();
+    assert_refused(&err, "gate_refused");
+
+    fx.edit_state(|state| state.phase = PhaseKind::Done);
+    let err = back(&fx, None).unwrap_err();
+    assert_refused(&err, "gate_refused");
+    assert_eq!(err.fixes(), ["phase start".to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// log
+// ---------------------------------------------------------------------------
+
+#[test]
+fn log_shows_the_newest_entries_up_to_the_limit() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    advance(&fx, &todo).unwrap();
+
+    let report = log(&fx, 1).unwrap();
+    assert_eq!(report.data["total"], 2);
+    assert_eq!(report.data["integrity_ok"], true);
+    let entries = report.data["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["action"], "advance");
+    assert!(report.human.contains("advance"), "{}", report.human);
+    assert!(!report.human.contains("  start  "), "{}", report.human);
+
+    let all = log(&fx, 20).unwrap();
+    let actions: Vec<&str> = all.data["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["start", "advance"]);
+}
+
+#[test]
+fn log_of_an_empty_journal_says_so() {
+    let fx = Fixture::new();
+    let report = log(&fx, 20).unwrap();
+    assert_eq!(report.data["total"], 0);
+    assert!(report.human.contains("The journal is empty."));
+}
+
+// ---------------------------------------------------------------------------
+// status: human and --json output
+// ---------------------------------------------------------------------------
+
+#[test]
+fn status_reports_tasks_dispatches_deferrals_and_blockers_in_json() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", 2),
+        task("T-002", "blocked", 3),
+        task("T-003", "open", 1),
+    ]);
+    start(&fx, &todo, &[], &["T-003"]).unwrap();
+    fx.edit_state(|state| {
+        state
+            .dispatches
+            .push(dispatch("T-001", "phase-T-001-claude"));
+        state.deferred.push(Deferral {
+            task_id: "T-002".to_string(),
+            reason: "waits on the owner".to_string(),
+            at: "2026-12-15T00:00:00Z".to_string(),
+            by: Some("orchestrator".to_string()),
+        });
+    });
+
+    let report = status::run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["command"], "status");
+    assert!(envelope["error"].is_null());
+    let data = &envelope["data"];
+    assert_eq!(data["phase"], "CODE");
+    assert_eq!(data["scope"]["exclude"], json!(["T-003"]));
+    assert_eq!(data["open_at_start"], json!(["T-001", "T-002"]));
+
+    let tasks = data["tasks"].as_array().unwrap();
+    let task_ids: Vec<&str> = tasks.iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(task_ids, ["T-001", "T-002"]);
+    assert_eq!(tasks[0]["level"], 2);
+    assert_eq!(tasks[0]["dispatch"]["agent_name"], "phase-T-001-claude");
+    assert_eq!(tasks[0]["deferred"], false);
+    assert_eq!(tasks[1]["level"], 3);
+    assert!(tasks[1]["dispatch"].is_null());
+    assert_eq!(tasks[1]["deferred"], true);
+
+    assert_eq!(data["deferred"][0]["task_id"], "T-002");
+    assert_eq!(data["deferred"][0]["reason"], "waits on the owner");
+
+    assert_eq!(data["gates"]["checked"], true);
+    assert_eq!(data["gates"]["next_phase"], "TEST");
+    assert_eq!(data["gates"]["can_advance"], false);
+    let blockers = data["gates"]["blockers"].as_array().unwrap();
+    assert!(
+        blockers
+            .iter()
+            .any(|b| b["reason"].as_str().unwrap().contains("T-001")
+                && b["fix"].as_str().is_some_and(|fix| !fix.is_empty())),
+        "{blockers:?}"
+    );
+    assert!(
+        !blockers
+            .iter()
+            .any(|b| b["reason"].as_str().unwrap().contains("T-002")),
+        "a deferred task must not block: {blockers:?}"
+    );
+    let next = envelope["next"].as_array().unwrap();
+    assert!(!next.is_empty());
+
+    assert_eq!(data["config"]["source"], "accepted");
+    assert_eq!(data["config"]["has_loosening"], false);
+    assert_eq!(data["integrity"]["ok"], true);
+    assert!(data["stamps"]["test"].is_null());
+}
+
+#[test]
+fn status_human_output_names_phase_tasks_and_deferrals() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2), task("T-002", "blocked", 3)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    fx.edit_state(|state| {
+        state
+            .dispatches
+            .push(dispatch("T-001", "phase-T-001-claude"));
+        state.deferred.push(Deferral {
+            task_id: "T-002".to_string(),
+            reason: "waits on the owner".to_string(),
+            at: "2026-12-15T00:00:00Z".to_string(),
+            by: None,
+        });
+    });
+
+    let report = status::run_in(&fx.repo(), &todo).unwrap();
+    let text = human_output(&report);
+
+    assert!(text.starts_with("Phase: CODE"), "{text}");
+    assert!(text.contains("Scope: all tasks"), "{text}");
+    assert!(text.contains("test: none"), "{text}");
+    assert!(text.contains("Gates (CODE -> TEST)"), "{text}");
+    assert!(text.contains("fix: "), "{text}");
+    assert!(text.contains("T-001 [open] level 2"), "{text}");
+    assert!(text.contains("phase-T-001-claude"), "{text}");
+    assert!(text.contains("T-002 [blocked] level 3"), "{text}");
+    assert!(text.contains("T-002: waits on the owner"), "{text}");
+    assert!(
+        text.contains("Config: phase.toml matches the accepted copy"),
+        "{text}"
+    );
+    assert!(text.contains("Integrity: ok"), "{text}");
+    assert!(text.contains("Next:"), "{text}");
+}
+
+#[test]
+fn status_shows_stale_stamps_and_config_differences() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    let old_head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Test;
+        state.test_stamp = Some(stamp(&old_head, StampOutcome::Pass));
+    });
+
+    let fresh = status::collect(&fx.repo(), &todo).unwrap();
+    assert!(fresh.stamps.test.as_ref().unwrap().fresh);
+    assert!(fresh.gates.can_advance, "{:?}", fresh.gates);
+
+    fx.write("src/lib.rs", "pub fn a() {}\npub fn b() {}\n");
+    fx.commit("source change");
+    fx.write(
+        "phase.toml",
+        "live_check_cmd = \"echo changed\"\nblocked_in_code = [\"^make\"]\n",
+    );
+
+    let report = status::run_in(&fx.repo(), &todo).unwrap();
+    let data = &report.data;
+    assert_eq!(data["stamps"]["test"]["fresh"], false);
+    let stale: Vec<&str> = data["stamps"]["test"]["stale_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    assert!(stale.contains(&"src/lib.rs"), "{stale:?}");
+    assert_eq!(data["gates"]["can_advance"], false);
+
+    assert_eq!(data["config"]["has_accepted"], true);
+    assert_eq!(data["config"]["has_working"], true);
+    assert_eq!(data["config"]["has_loosening"], true);
+    let kinds: Vec<(&str, &str)> = data["config"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["key"].as_str().unwrap(), c["kind"].as_str().unwrap()))
+        .collect();
+    assert!(
+        kinds.contains(&("live_check_cmd", "loosening")),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&("blocked_in_code", "stricter")),
+        "{kinds:?}"
+    );
+    assert!(report.human.contains("stale: "), "{}", report.human);
+    assert!(
+        report.human.contains("phase config accept"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn status_without_a_cycle_points_to_start() {
+    let fx = Fixture::new();
+    let report = status::run_in(&fx.repo(), &FakeTodo::default()).unwrap();
+    assert_eq!(report.data["phase"], "OFF");
+    assert_eq!(report.data["gates"]["checked"], false);
+    assert_eq!(report.data["config"]["source"], "working");
+    assert_eq!(report.next, ["phase start".to_string()]);
+    assert!(report.human.starts_with("Phase: OFF"), "{}", report.human);
+}
+
+#[test]
+fn start_report_prints_human_and_json() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    let report = start(&fx, &todo, &[], &["T-009"]).unwrap();
+
+    let text = human_output(&report);
+    assert!(text.contains("Started cycle"), "{text}");
+    assert!(text.contains("Scope: all tasks; excluding T-009"), "{text}");
+    assert!(text.contains("T-001"), "{text}");
+
+    let envelope = json_envelope(&report);
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["command"], "start");
+    assert_eq!(envelope["data"]["phase"], "CODE");
+    assert_eq!(envelope["next"], json!(["phase status"]));
+}
+
+// ---------------------------------------------------------------------------
+// set and off: owner only
+// ---------------------------------------------------------------------------
+
+#[test]
+fn set_without_force_or_reason_is_invalid() {
+    let fx = Fixture::new();
+    let no_force = SetArgs {
+        phase: PhaseName::Done,
+        force: false,
+        reason: Some("ship".to_string()),
+    };
+    let err = run_in(&Lifecycle::Set(&no_force), &fx.repo(), &FakeTodo::default()).unwrap_err();
+    assert_refused(&err, "invalid_args");
+    assert!(
+        err.fixes()[0].starts_with("phase set done --force"),
+        "{err:?}"
+    );
+
+    let no_reason = SetArgs {
+        phase: PhaseName::Done,
+        force: true,
+        reason: Some("   ".to_string()),
+    };
+    let err = run_in(
+        &Lifecycle::Set(&no_reason),
+        &fx.repo(),
+        &FakeTodo::default(),
+    )
+    .unwrap_err();
+    assert_refused(&err, "invalid_args");
+    assert_eq!(fx.state().phase, PhaseKind::Off);
+}
+
+const CHILD_ENV: &str = "PHASE_LIFECYCLE_OWNER_CHILD";
+const CHILD_REPO_ENV: &str = "PHASE_LIFECYCLE_OWNER_REPO";
+
+/// Runs only in the child process: tries `set` or `off` and prints the outcome.
+#[test]
+fn owner_probe_child() {
+    let Some(action) = std::env::var_os(CHILD_ENV) else {
+        return;
+    };
+    let repo_dir = PathBuf::from(std::env::var_os(CHILD_REPO_ENV).unwrap());
+    let repo = Repo::discover(&repo_dir).unwrap();
+    let todo = FakeTodo::default();
+    let set_args = SetArgs {
+        phase: PhaseName::Done,
+        force: true,
+        reason: Some("skip the gates".to_string()),
+    };
+    let result = match action.to_str().unwrap() {
+        "set" => run_in(&Lifecycle::Set(&set_args), &repo, &todo),
+        "off" => run_in(&Lifecycle::Off(&OffArgs {}), &repo, &todo),
+        other => panic!("unknown probe action {other}"),
+    };
+    match result {
+        Ok(_) => println!("OWNER_OUTCOME=ok"),
+        Err(error) => {
+            println!("OWNER_OUTCOME=err");
+            println!("OWNER_CODE={}", error.code());
+            println!("OWNER_EXIT={}", error.exit_code());
+            println!("OWNER_HINT={}", error.hint().unwrap_or(""));
+        }
+    }
+}
+
+/// Runs the probe for `action` in a child with piped stdin and stderr.
+fn probe_owner_action(action: &str, repo: &Path) -> String {
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new(exe)
+        .args([
+            "--exact",
+            "owner_probe_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ENV, action)
+        .env(CHILD_REPO_ENV, repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "probe child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn probe_value<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+}
+
+#[test]
+fn set_and_off_refuse_with_owner_required_under_piped_stdin() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+    let before = fx.state();
+    let journal_len = fx.journal().len();
+
+    let set_out = probe_owner_action("set", &fx.root);
+    assert_eq!(
+        probe_value(&set_out, "OWNER_OUTCOME"),
+        Some("err"),
+        "{set_out}"
+    );
+    assert_eq!(probe_value(&set_out, "OWNER_CODE"), Some("owner_required"));
+    assert_eq!(probe_value(&set_out, "OWNER_EXIT"), Some("1"));
+    assert_eq!(
+        probe_value(&set_out, "OWNER_HINT"),
+        Some("phase set done --force --reason \"skip the gates\"")
+    );
+
+    let off_out = probe_owner_action("off", &fx.root);
+    assert_eq!(
+        probe_value(&off_out, "OWNER_OUTCOME"),
+        Some("err"),
+        "{off_out}"
+    );
+    assert_eq!(probe_value(&off_out, "OWNER_CODE"), Some("owner_required"));
+    assert_eq!(probe_value(&off_out, "OWNER_EXIT"), Some("1"));
+    assert_eq!(probe_value(&off_out, "OWNER_HINT"), Some("phase off"));
+
+    assert_eq!(fx.state(), before);
+    assert_eq!(fx.journal().len(), journal_len);
+}

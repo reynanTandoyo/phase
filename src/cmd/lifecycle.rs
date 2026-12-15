@@ -1,9 +1,40 @@
-//! Stub for the lifecycle commands `start`, `advance`, `back`, `set`, `off`
-//! and `log`. Filled in by the lifecycle task (T-016).
+//! The lifecycle commands `start`, `advance`, `back`, `set`, `off` and `log`
+//! (DEC-008, DEC-015, DEC-016, DEC-017, DEC-018).
+//!
+//! `start`, `advance` and `back` are open to the orchestrating agent; `set`
+//! and `off` bypass the gates and are owner-only ([`owner::require_owner`]).
+//! Every state change goes through [`StateStore::mutate_locked_with_journal`],
+//! so it holds the OS lock and extends the journal's hash chain.
+//!
+//! [`run`] talks to the real `todo` CLI; [`run_in`] takes any
+//! [`TodoInspector`] so tests can supply a fake task tracker.
 
-use crate::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, SetArgs, StartArgs};
-use crate::cmd::{Ctx, Report, not_implemented};
+use std::collections::BTreeSet;
+
+use chrono::Utc;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::accepted::{self, AcceptOutcome, Change};
+use crate::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
+use crate::cmd::{Ctx, Report};
+use crate::config::CompiledConfig;
 use crate::error::PhaseError;
+use crate::gates::{self, TodoInspector};
+use crate::git::Repo;
+use crate::integrity;
+use crate::owner;
+use crate::state::{CycleOutcome, CycleState, JournalEntry, PhaseKind, StampOutcome, StateStore};
+use crate::todo_cli::TodoCli;
+
+/// Journal actor for the commands the orchestrating agent runs.
+pub const ORCHESTRATOR_ACTOR: &str = "orchestrator";
+
+/// Journal actor for the owner-only commands.
+pub const OWNER_ACTOR: &str = "owner";
+
+/// The command the owner runs to pause enforcement.
+pub const OFF_OWNER_COMMAND: &str = "phase off";
 
 /// One lifecycle command with its parsed arguments.
 #[derive(Debug, Clone, Copy)]
@@ -22,15 +53,807 @@ pub enum Lifecycle<'a> {
     Log(&'a LogArgs),
 }
 
-/// Runs one lifecycle command.
-pub fn run(command: &Lifecycle<'_>, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    let name = match command {
-        Lifecycle::Start(_) => "start",
-        Lifecycle::Advance(_) => "advance",
-        Lifecycle::Back(_) => "back",
-        Lifecycle::Set(_) => "set",
-        Lifecycle::Off(_) => "off",
-        Lifecycle::Log(_) => "log",
+/// Runs one lifecycle command in the repository at `ctx.dir`, reading tasks
+/// from the `todo` CLI.
+pub fn run(command: &Lifecycle<'_>, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let repo = Repo::discover(&ctx.dir)?;
+    let todo = TodoCli::default().with_cwd(repo.root());
+    run_in(command, &repo, &todo)
+}
+
+/// Runs one lifecycle command in `repo`, reading tasks from `todo`.
+pub fn run_in<T>(command: &Lifecycle<'_>, repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    match command {
+        Lifecycle::Start(args) => start(args, repo, todo),
+        Lifecycle::Advance(_) => advance(repo, todo),
+        Lifecycle::Back(args) => back(args, repo),
+        Lifecycle::Set(args) => set(args, repo, todo),
+        Lifecycle::Off(_) => off(repo),
+        Lifecycle::Log(args) => log(args, repo),
+    }
+}
+
+/// The [`PhaseKind`] a `phase set` argument names.
+pub const fn phase_kind(name: PhaseName) -> PhaseKind {
+    match name {
+        PhaseName::Code => PhaseKind::Code,
+        PhaseName::Test => PhaseKind::Test,
+        PhaseName::Build => PhaseKind::Build,
+        PhaseName::LiveTest => PhaseKind::LiveTest,
+        PhaseName::Done => PhaseKind::Done,
+    }
+}
+
+/// True while a cycle is running: CODE, TEST, BUILD or LIVE_TEST.
+pub const fn is_active(phase: PhaseKind) -> bool {
+    matches!(
+        phase,
+        PhaseKind::Code | PhaseKind::Test | PhaseKind::Build | PhaseKind::LiveTest
+    )
+}
+
+// ---------------------------------------------------------------------------
+// start
+// ---------------------------------------------------------------------------
+
+/// What `phase start` records and prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StartData {
+    /// Always `CODE`.
+    pub phase: PhaseKind,
+    /// The new cycle's identifier.
+    pub cycle_id: String,
+    /// RFC 3339 UTC time the cycle started.
+    pub started_at: String,
+    /// The frozen scope.
+    pub scope: ScopeData,
+    /// In-scope tasks todo reported open, claimed or blocked at start.
+    pub open_at_start: Vec<String>,
+    /// What happened to phase.toml at start.
+    pub config: ConfigAcceptData,
+}
+
+/// The `--only` and `--exclude` lists frozen for the cycle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScopeData {
+    /// Only these task or milestone IDs are in scope; empty means all tasks.
+    pub only: Vec<String>,
+    /// These task or milestone IDs are left out.
+    pub exclude: Vec<String>,
+}
+
+/// How `phase start` accepted phase.toml (DEC-017).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigAcceptData {
+    /// No accepted copy existed before this start.
+    pub first_accept: bool,
+    /// The accepted copy was written or replaced.
+    pub updated: bool,
+    /// The stricter or neutral changes accepted with this start.
+    pub changes: Vec<Change>,
+}
+
+impl From<&AcceptOutcome> for ConfigAcceptData {
+    fn from(outcome: &AcceptOutcome) -> Self {
+        Self {
+            first_accept: outcome.first_accept,
+            updated: outcome.updated,
+            changes: outcome.changes.clone(),
+        }
+    }
+}
+
+fn start<T>(args: &StartArgs, repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let only = normalize_ids("--only", &args.only)?;
+    let exclude = normalize_ids("--exclude", &args.exclude)?;
+    if let Some(both) = only
+        .iter()
+        .find(|id| exclude.iter().any(|other| other.eq_ignore_ascii_case(id)))
+    {
+        return Err(PhaseError::invalid_args(format!(
+            "{both} is listed in both --only and --exclude"
+        ))
+        .with_hint("name each task in --only or in --exclude, not in both"));
+    }
+
+    let store = StateStore::from_repo(repo);
+    refuse_active_cycle(&store.read_unlocked()?)?;
+    integrity::verify(&store)?;
+    for id in &only {
+        check_task_exists(todo, id)?;
+    }
+
+    let accept = accepted::accept_for_start(repo)?;
+
+    let scope_probe = CycleState {
+        scope_only: only.clone(),
+        scope_exclude: exclude.clone(),
+        ..CycleState::default()
     };
-    Err(not_implemented(name))
+    let mut open_at_start: Vec<String> = Vec::new();
+    for task in todo.open_tasks()? {
+        if gates::is_in_scope(&task, &scope_probe)
+            && !open_at_start
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(&task.id))
+        {
+            open_at_start.push(task.id);
+        }
+    }
+
+    let now = Utc::now();
+    let data = StartData {
+        phase: PhaseKind::Code,
+        cycle_id: format!("cycle-{}", now.format("%Y%m%dT%H%M%SZ")),
+        started_at: now.to_rfc3339(),
+        scope: ScopeData {
+            only: only.clone(),
+            exclude: exclude.clone(),
+        },
+        open_at_start: open_at_start.clone(),
+        config: ConfigAcceptData::from(&accept),
+    };
+
+    let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "start", to_value(&data)?);
+    let cycle_id = data.cycle_id.clone();
+    let started_at = data.started_at.clone();
+    store.mutate_locked_with_journal(entry, |state| {
+        // Re-checked under the lock: another start may have won the race.
+        refuse_active_cycle(state)?;
+        *state = CycleState {
+            phase: PhaseKind::Code,
+            cycle_id: Some(cycle_id),
+            started_at: Some(started_at),
+            scope_only: only,
+            scope_exclude: exclude,
+            open_at_start,
+            ..CycleState::default()
+        };
+        Ok(())
+    })?;
+
+    let human = render_start(&data);
+    Ok(Report::new("start", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
+}
+
+/// Trims, drops duplicates (ignoring case) and rejects empty IDs.
+fn normalize_ids(flag: &str, ids: &[String]) -> Result<Vec<String>, PhaseError> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in ids {
+        let id = raw.trim();
+        if id.is_empty() {
+            return Err(PhaseError::invalid_args(format!(
+                "{flag} needs a task or milestone ID, got an empty value"
+            )));
+        }
+        if !out.iter().any(|seen| seen.eq_ignore_ascii_case(id)) {
+            out.push(id.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses while a cycle is active: its scope and config stay frozen until DONE.
+fn refuse_active_cycle(state: &CycleState) -> Result<(), PhaseError> {
+    if is_active(state.phase) {
+        return Err(PhaseError::gate_refused(format!(
+            "a cycle is already active in {}; its scope and accepted phase.toml stay frozen until it reaches DONE",
+            state.phase
+        ))
+        .with_hint("finish the cycle with `phase advance`, or the owner stops it with `phase off`")
+        .with_fix("phase status"));
+    }
+    Ok(())
+}
+
+/// An `--only` entry must name a task or milestone todo knows, so a typo
+/// cannot leave the cycle with an empty scope.
+fn check_task_exists<T>(todo: &T, id: &str) -> Result<(), PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    match todo.task(id) {
+        Ok(_) => Ok(()),
+        Err(PhaseError::GateRefused { .. }) => Err(PhaseError::invalid_args(format!(
+            "--only {id} is not a task or milestone in todo"
+        ))
+        .with_hint("check the ID with `todo list`")
+        .with_fix(format!("todo show {id}"))),
+        Err(other) => Err(other),
+    }
+}
+
+fn render_start(data: &StartData) -> String {
+    let mut lines = vec![format!(
+        "Started cycle {} in {}.",
+        data.cycle_id, data.phase
+    )];
+    lines.push(format!(
+        "Scope: {}",
+        scope_text(&data.scope.only, &data.scope.exclude)
+    ));
+    if data.open_at_start.is_empty() {
+        lines.push("Open in-scope tasks: none".to_owned());
+    } else {
+        lines.push(format!(
+            "Open in-scope tasks ({}): {}",
+            data.open_at_start.len(),
+            data.open_at_start.join(", ")
+        ));
+    }
+    let config = &data.config;
+    if config.first_accept {
+        lines.push("Config: accepted phase.toml for the first time.".to_owned());
+    } else if config.changes.is_empty() {
+        lines.push("Config: accepted phase.toml is unchanged.".to_owned());
+    } else {
+        lines.push(format!(
+            "Config: accepted {} stricter or neutral change(s):",
+            config.changes.len()
+        ));
+        for change in &config.changes {
+            lines.push(format!(
+                "  [{}] {}: {}",
+                change.kind.as_str(),
+                change.key,
+                change.summary
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The human form of a cycle scope.
+pub fn scope_text(only: &[String], exclude: &[String]) -> String {
+    let base = if only.is_empty() {
+        "all tasks".to_owned()
+    } else {
+        format!("only {}", only.join(", "))
+    };
+    if exclude.is_empty() {
+        base
+    } else {
+        format!("{base}; excluding {}", exclude.join(", "))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// advance
+// ---------------------------------------------------------------------------
+
+/// What `phase advance` records and prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdvanceData {
+    /// The phase the cycle left.
+    pub from: PhaseKind,
+    /// The phase the cycle entered.
+    pub to: PhaseKind,
+    /// The highest todo task ID when LIVE_TEST began (set on entering LIVE_TEST).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_start_max_task_id: Option<u32>,
+    /// How the cycle ended (set on entering DONE).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<CycleOutcome>,
+}
+
+fn advance<T>(repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let store = StateStore::from_repo(repo);
+    let state = store.read_unlocked()?;
+    refuse_without_cycle(state.phase)?;
+    let config = cycle_config(repo)?;
+
+    let to = gates::validate_advance(&state, &config, repo, todo)?;
+    let live_start_max_task_id = if to == PhaseKind::LiveTest {
+        Some(todo.max_task_id()?)
+    } else {
+        None
+    };
+    let outcome = if to == PhaseKind::Done {
+        live_outcome(&state)
+    } else {
+        None
+    };
+
+    let data = AdvanceData {
+        from: state.phase,
+        to,
+        live_start_max_task_id,
+        outcome,
+    };
+    let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "advance", to_value(&data)?);
+    let checked_head = state.journal_head.clone();
+    store.mutate_locked_with_journal(entry, |current| {
+        // The gates ran without the lock; refuse if anything moved since.
+        if current.phase != data.from || current.journal_head != checked_head {
+            return Err(PhaseError::gate_refused(format!(
+                "the phase state changed while the gates were checked (now {}); nothing was advanced",
+                current.phase
+            ))
+            .with_fix("phase advance"));
+        }
+        current.phase = to;
+        if let Some(max) = live_start_max_task_id {
+            current.live_start_max_task_id = Some(max);
+        }
+        if let Some(outcome) = outcome {
+            current.outcome = Some(outcome);
+        }
+        Ok(())
+    })?;
+
+    let mut human = format!("Advanced {} -> {}.", data.from, data.to);
+    if let Some(max) = data.live_start_max_task_id {
+        human.push_str(&format!(
+            "\nRecorded T-{max:03} as the highest todo task at the start of LIVE_TEST."
+        ));
+    }
+    if let Some(outcome) = data.outcome {
+        human.push_str(&format!("\nCycle outcome: {outcome}."));
+    }
+    Ok(Report::new("advance", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
+}
+
+/// Refuses `advance` when no cycle is running.
+fn refuse_without_cycle(phase: PhaseKind) -> Result<(), PhaseError> {
+    match phase {
+        PhaseKind::Off => Err(
+            PhaseError::gate_refused("no active cycle; the phase is OFF")
+                .with_hint("start a cycle first")
+                .with_fix("phase start"),
+        ),
+        PhaseKind::Done => Err(PhaseError::gate_refused(
+            "the cycle is already DONE; there is no phase after DONE",
+        )
+        .with_hint("start the next cycle")
+        .with_fix("phase start")),
+        _ => Ok(()),
+    }
+}
+
+/// The accepted phase.toml frozen at `phase start` (DEC-017).
+fn cycle_config(repo: &Repo) -> Result<CompiledConfig, PhaseError> {
+    accepted::load_accepted(repo)?.ok_or_else(|| {
+        PhaseError::config_error("no accepted phase.toml; the cycle has no frozen config")
+            .with_hint("the owner stops this cycle with `phase off`, then run `phase start`")
+            .with_fix("phase start")
+    })
+}
+
+/// The DONE outcome the live stamp implies (DEC-018).
+fn live_outcome(state: &CycleState) -> Option<CycleOutcome> {
+    state.live_stamp.as_ref().map(|stamp| match stamp.outcome {
+        StampOutcome::Pass => CycleOutcome::Clean,
+        StampOutcome::Fail => CycleOutcome::BugsFiled,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// back
+// ---------------------------------------------------------------------------
+
+/// What `phase back` records and prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackData {
+    /// The phase the cycle left.
+    pub from: PhaseKind,
+    /// Always `CODE`.
+    pub to: PhaseKind,
+    /// Why the cycle went back, when given.
+    pub reason: Option<String>,
+    /// The stamps that were cleared.
+    pub cleared: Vec<String>,
+}
+
+fn back(args: &BackArgs, repo: &Repo) -> Result<Report, PhaseError> {
+    let reason = clean_reason(args.reason.as_deref());
+    let store = StateStore::from_repo(repo);
+    let state = store.read_unlocked()?;
+    refuse_back_from(state.phase)?;
+
+    let data = BackData {
+        from: state.phase,
+        to: PhaseKind::Code,
+        reason,
+        cleared: present_stamps(&state),
+    };
+    let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "back", to_value(&data)?);
+    store.mutate_locked_with_journal(entry, |current| {
+        if current.phase != data.from {
+            refuse_back_from(current.phase)?;
+        }
+        current.phase = PhaseKind::Code;
+        clear_stamps(current);
+        Ok(())
+    })?;
+
+    let mut human = format!("Back from {} to CODE.", data.from);
+    if let Some(reason) = &data.reason {
+        human.push_str(&format!("\nReason: {reason}"));
+    }
+    if data.cleared.is_empty() {
+        human.push_str("\nNo stamps to clear.");
+    } else {
+        human.push_str(&format!("\nCleared stamps: {}", data.cleared.join(", ")));
+    }
+    Ok(Report::new("back", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
+}
+
+/// `back` is for TEST, BUILD and LIVE_TEST.
+fn refuse_back_from(phase: PhaseKind) -> Result<(), PhaseError> {
+    match phase {
+        PhaseKind::Test | PhaseKind::Build | PhaseKind::LiveTest => Ok(()),
+        PhaseKind::Code => {
+            Err(PhaseError::gate_refused("the cycle is already in CODE").with_fix("phase status"))
+        }
+        PhaseKind::Off => Err(
+            PhaseError::gate_refused("no active cycle; the phase is OFF").with_fix("phase start"),
+        ),
+        PhaseKind::Done => Err(PhaseError::gate_refused(
+            "the cycle is DONE and cannot go back; start a new cycle instead",
+        )
+        .with_fix("phase start")),
+    }
+}
+
+/// The names of the stamps set in `state`.
+fn present_stamps(state: &CycleState) -> Vec<String> {
+    [
+        ("test", state.test_stamp.is_some()),
+        ("build", state.build_stamp.is_some()),
+        ("live-check", state.live_stamp.is_some()),
+    ]
+    .into_iter()
+    .filter(|(_, present)| *present)
+    .map(|(name, _)| name.to_owned())
+    .collect()
+}
+
+/// Clears every stamp and what depends on them.
+fn clear_stamps(state: &mut CycleState) {
+    state.test_stamp = None;
+    state.build_stamp = None;
+    state.live_stamp = None;
+    state.live_start_max_task_id = None;
+    state.outcome = None;
+}
+
+/// A trimmed, non-empty reason.
+fn clean_reason(reason: Option<&str>) -> Option<String> {
+    reason
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+// ---------------------------------------------------------------------------
+// set (owner only)
+// ---------------------------------------------------------------------------
+
+/// What `phase set` records and prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SetData {
+    /// The phase before the override.
+    pub from: PhaseKind,
+    /// The forced phase.
+    pub to: PhaseKind,
+    /// The owner's reason.
+    pub reason: String,
+    /// Always true: the gates were skipped.
+    pub forced: bool,
+    /// The highest todo task ID recorded on entering LIVE_TEST.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_start_max_task_id: Option<u32>,
+    /// The outcome recorded on entering DONE, when a live stamp exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<CycleOutcome>,
+}
+
+/// The exact command the owner runs for `args`.
+pub fn set_owner_command(args: &SetArgs) -> String {
+    let phase = match args.phase {
+        PhaseName::Code => "code",
+        PhaseName::Test => "test",
+        PhaseName::Build => "build",
+        PhaseName::LiveTest => "live-test",
+        PhaseName::Done => "done",
+    };
+    let reason = clean_reason(args.reason.as_deref())
+        .map_or_else(|| "<why>".to_owned(), |text| text.replace('"', "'"));
+    format!("phase set {phase} --force --reason \"{reason}\"")
+}
+
+fn set<T>(args: &SetArgs, repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let owner_command = set_owner_command(args);
+    if !args.force {
+        return Err(
+            PhaseError::invalid_args("phase set skips the gates and needs --force")
+                .with_hint("to move forward through the gates, run `phase advance`")
+                .with_fix(owner_command),
+        );
+    }
+    let Some(reason) = clean_reason(args.reason.as_deref()) else {
+        return Err(
+            PhaseError::invalid_args("phase set needs --reason <why>").with_fix(owner_command)
+        );
+    };
+    owner::require_owner("set", &owner_command)?;
+
+    let to = phase_kind(args.phase);
+    let store = StateStore::from_repo(repo);
+    let state = store.read_unlocked()?;
+    let live_start_max_task_id = if to == PhaseKind::LiveTest && state.phase != PhaseKind::LiveTest
+    {
+        Some(todo.max_task_id()?)
+    } else {
+        None
+    };
+    let outcome = if to == PhaseKind::Done {
+        live_outcome(&state)
+    } else {
+        None
+    };
+
+    let data = SetData {
+        from: state.phase,
+        to,
+        reason,
+        forced: true,
+        live_start_max_task_id,
+        outcome,
+    };
+    let entry = JournalEntry::new(OWNER_ACTOR, "set", to_value(&data)?);
+    store.mutate_locked_with_journal(entry, |current| {
+        current.phase = to;
+        if to == PhaseKind::Code {
+            clear_stamps(current);
+        }
+        if let Some(max) = live_start_max_task_id {
+            current.live_start_max_task_id = Some(max);
+        }
+        if to == PhaseKind::Done {
+            current.outcome = outcome;
+        }
+        Ok(())
+    })?;
+
+    let human = format!(
+        "Forced {} -> {} (owner override).\nReason: {}",
+        data.from, data.to, data.reason
+    );
+    Ok(Report::new("set", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
+}
+
+// ---------------------------------------------------------------------------
+// off (owner only)
+// ---------------------------------------------------------------------------
+
+/// What `phase off` records and prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OffData {
+    /// The phase before enforcement was paused.
+    pub from: PhaseKind,
+    /// Always `OFF`.
+    pub to: PhaseKind,
+    /// False when enforcement was already off and nothing changed.
+    pub changed: bool,
+}
+
+fn off(repo: &Repo) -> Result<Report, PhaseError> {
+    owner::require_owner("off", OFF_OWNER_COMMAND)?;
+    let store = StateStore::from_repo(repo);
+    let state = store.read_unlocked()?;
+    if state.phase == PhaseKind::Off {
+        let data = OffData {
+            from: PhaseKind::Off,
+            to: PhaseKind::Off,
+            changed: false,
+        };
+        return Ok(Report::new(
+            "off",
+            to_value(&data)?,
+            "Enforcement is already off.",
+        ));
+    }
+
+    let data = OffData {
+        from: state.phase,
+        to: PhaseKind::Off,
+        changed: true,
+    };
+    let entry = JournalEntry::new(OWNER_ACTOR, "off", to_value(&data)?);
+    store.mutate_locked_with_journal(entry, |current| {
+        current.phase = PhaseKind::Off;
+        Ok(())
+    })?;
+
+    let human = format!("Enforcement is off (was {}).", data.from);
+    Ok(Report::new("off", to_value(&data)?, human).with_next(vec!["phase start".to_owned()]))
+}
+
+// ---------------------------------------------------------------------------
+// log
+// ---------------------------------------------------------------------------
+
+/// What `phase log` prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogData {
+    /// Number of entries in the journal.
+    pub total: usize,
+    /// The `--limit` that was applied.
+    pub limit: usize,
+    /// The newest entries, oldest first.
+    pub entries: Vec<JournalEntry>,
+    /// Whether state and journal verify against the hash chain.
+    pub integrity_ok: bool,
+    /// Every integrity mismatch found.
+    pub mismatches: Vec<String>,
+}
+
+fn log(args: &LogArgs, repo: &Repo) -> Result<Report, PhaseError> {
+    let store = StateStore::from_repo(repo);
+    let mut entries = store.read_journal()?;
+    let mismatches = integrity::diagnose(&store)?;
+    let total = entries.len();
+    let entries = entries.split_off(total.saturating_sub(args.limit));
+
+    let data = LogData {
+        total,
+        limit: args.limit,
+        integrity_ok: mismatches.is_empty(),
+        mismatches,
+        entries,
+    };
+    let human = render_log(&data);
+    let mut report = Report::new("log", to_value(&data)?, human);
+    if !data.integrity_ok {
+        report = report.with_next(vec!["phase repair".to_owned()]);
+    }
+    Ok(report)
+}
+
+fn render_log(data: &LogData) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if data.entries.is_empty() {
+        lines.push("The journal is empty.".to_owned());
+    } else {
+        lines.push(format!(
+            "Journal: newest {} of {} entries",
+            data.entries.len(),
+            data.total
+        ));
+        for entry in &data.entries {
+            let mut line = format!("  {}  {}  {}", entry.at, entry.agent, entry.action);
+            let details = details_text(&entry.details);
+            if !details.is_empty() {
+                line.push_str("  ");
+                line.push_str(&details);
+            }
+            lines.push(line);
+        }
+    }
+    if data.integrity_ok {
+        lines.push("Integrity: ok".to_owned());
+    } else {
+        lines.push(format!(
+            "Integrity: {} mismatch(es); the owner runs `phase repair`:",
+            data.mismatches.len()
+        ));
+        for mismatch in &data.mismatches {
+            lines.push(format!("  - {mismatch}"));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Compact one-line JSON of a journal payload; empty for null or `{}`.
+fn details_text(details: &Value) -> String {
+    match details {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        other => other.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+/// Serializes report or journal data.
+fn to_value<S: Serialize>(data: &S) -> Result<Value, PhaseError> {
+    serde_json::to_value(data)
+        .map_err(|err| PhaseError::command_failed(format!("cannot encode the report: {err}")))
+}
+
+/// The unique fix commands of a list, in order.
+pub fn unique(commands: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    commands
+        .into_iter()
+        .filter(|command| seen.insert(command.clone()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn phase_names_map_to_phase_kinds() {
+        assert_eq!(phase_kind(PhaseName::Code), PhaseKind::Code);
+        assert_eq!(phase_kind(PhaseName::Test), PhaseKind::Test);
+        assert_eq!(phase_kind(PhaseName::Build), PhaseKind::Build);
+        assert_eq!(phase_kind(PhaseName::LiveTest), PhaseKind::LiveTest);
+        assert_eq!(phase_kind(PhaseName::Done), PhaseKind::Done);
+    }
+
+    #[test]
+    fn ids_are_trimmed_and_deduplicated_ignoring_case() {
+        let ids = vec![" T-001 ".to_owned(), "t-001".to_owned(), "T-002".to_owned()];
+        assert_eq!(
+            normalize_ids("--only", &ids).ok(),
+            Some(vec!["T-001".to_owned(), "T-002".to_owned()])
+        );
+        let empty = vec!["  ".to_owned()];
+        assert_eq!(
+            normalize_ids("--only", &empty).err().map(|err| err.code()),
+            Some("invalid_args")
+        );
+    }
+
+    #[test]
+    fn owner_command_for_set_quotes_the_reason() {
+        let args = SetArgs {
+            phase: PhaseName::LiveTest,
+            force: true,
+            reason: Some("ship \"now\"".to_owned()),
+        };
+        assert_eq!(
+            set_owner_command(&args),
+            "phase set live-test --force --reason \"ship 'now'\""
+        );
+        let bare = SetArgs {
+            phase: PhaseName::Code,
+            force: false,
+            reason: None,
+        };
+        assert_eq!(
+            set_owner_command(&bare),
+            "phase set code --force --reason \"<why>\""
+        );
+    }
+
+    #[test]
+    fn scope_text_names_only_and_exclude() {
+        assert_eq!(scope_text(&[], &[]), "all tasks");
+        assert_eq!(
+            scope_text(&["T-1".to_owned()], &["T-2".to_owned()]),
+            "only T-1; excluding T-2"
+        );
+    }
+
+    #[test]
+    fn details_text_skips_empty_payloads() {
+        assert_eq!(details_text(&Value::Null), "");
+        assert_eq!(details_text(&json!({})), "");
+        assert_eq!(details_text(&json!({"a": 1})), "{\"a\":1}");
+    }
+
+    #[test]
+    fn unique_keeps_first_occurrence_order() {
+        let out = unique(vec!["b".to_owned(), "a".to_owned(), "b".to_owned()]);
+        assert_eq!(out, vec!["b".to_owned(), "a".to_owned()]);
+    }
 }
