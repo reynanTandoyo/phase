@@ -242,6 +242,8 @@ fn main() {
 /// - `orca agent installed --json`: reports both `claude` and `antigravity`
 /// - `orca orchestration worker-start ...`: appends tab-separated args to
 ///   `FAKE_ORCA_LOG` and returns `{"ok":true,"result":{"dispatch_id":"disp-e2e"}}`
+///   plus, when `FAKE_ORCA_WORKTREE_DIR` is set, the receipt's `worktreePath`
+///   (`<dir>/<--name>`) and `branch` (`feat/<--name>`), as real Orca names them
 const FAKE_ORCA_SRC: &str = r#"
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -257,7 +259,21 @@ fn main() {
             let _ = writeln!(file, "{}", args.join("\t"));
         }
     }
-    println!("{{\"ok\":true,\"result\":{{\"dispatch_id\":\"disp-e2e\"}}}}");
+    let name = args
+        .iter()
+        .position(|arg| arg == "--name")
+        .and_then(|index| args.get(index + 1))
+        .cloned();
+    match (std::env::var("FAKE_ORCA_WORKTREE_DIR"), name) {
+        (Ok(dir), Some(name)) => {
+            let path = std::path::Path::new(&dir).join(&name);
+            let path = path.to_string_lossy().replace('\\', "/");
+            println!(
+                "{{\"ok\":true,\"result\":{{\"dispatch_id\":\"disp-e2e\",\"worktreePath\":\"{path}\",\"branch\":\"feat/{name}\"}}}}"
+            );
+        }
+        _ => println!("{{\"ok\":true,\"result\":{{\"dispatch_id\":\"disp-e2e\"}}}}"),
+    }
 }
 "#;
 
@@ -433,6 +449,7 @@ impl E2eEnv {
             .env("FAKE_DOSSIER_READY", &self.dossier_ready)
             .env("FAKE_TODO_TASKS", &self.todo_tasks)
             .env("FAKE_ORCA_LOG", &self.orca_log)
+            .env("FAKE_ORCA_WORKTREE_DIR", &self.worktrees_dir)
             .env("FAKE_SCRIPT_DIR", &self.state_dir)
             .arg("--dir")
             .arg(dir);
