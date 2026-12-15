@@ -212,6 +212,7 @@ Orca is the default launcher, not a requirement. When a runner sets a custom `[r
 - If `installed_check` is set, `phase dispatch` runs it first (exit 0 means installed; any other exit code records a failed attempt and falls back to the next candidate).
 - If `installed_check` is unset, the runner counts as installed.
 - `orca_dispatch_id` is optional and stays unset when a custom launcher's output contains no dispatch ID.
+- phase records the worker's worktree from a JSON receipt the launcher prints (`worktreePath` and `branch`). Without a receipt, it records a linked worktree whose folder name or branch's last `/` segment is `{id_lower}` (for example `git worktree add ../wt-{id_lower} -b feat/{id_lower}`); the folder name wins when both match. Only recorded worktrees are removed by `phase finish`.
 
 Example non-Orca setup running `claude` directly:
 

@@ -521,6 +521,102 @@ fn a_custom_launch_template_from_the_accepted_config_is_used() {
 }
 
 // ---------------------------------------------------------------------------
+// Worktree recording without a receipt
+// ---------------------------------------------------------------------------
+
+/// Adds a linked worktree beside the checkout on a new `branch`, the way a
+/// custom launcher's `git worktree add -b` does.
+fn add_worktree(fx: &Fixture, folder: &str, branch: &str) -> PathBuf {
+    let path = fx._tmp.path().join(folder);
+    git(
+        &fx.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            path.to_str().unwrap(),
+        ],
+    );
+    path
+}
+
+/// The worktree path (canonicalized) and branch the only dispatch recorded.
+fn recorded_worktree(fx: &Fixture) -> (Option<PathBuf>, Option<String>) {
+    let state = fx.state();
+    let record = &state.dispatches[0];
+    (
+        record
+            .worktree_path
+            .as_deref()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        record.branch.clone(),
+    )
+}
+
+#[test]
+fn a_custom_launchers_worktree_is_recorded_by_its_branch_last_segment() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let worktree = add_worktree(&fx, "wt-t-001", "feat/t-001");
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let (path, branch) = recorded_worktree(&fx);
+    assert_eq!(path, Some(fs::canonicalize(&worktree).unwrap()));
+    assert_eq!(branch.as_deref(), Some("feat/t-001"));
+}
+
+#[test]
+fn the_branch_segment_match_ignores_case() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let worktree = add_worktree(&fx, "wt-upper", "feat/T-001");
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let (path, branch) = recorded_worktree(&fx);
+    assert_eq!(path, Some(fs::canonicalize(&worktree).unwrap()));
+    assert_eq!(branch.as_deref(), Some("feat/T-001"));
+}
+
+#[test]
+fn a_folder_name_match_wins_over_a_branch_match() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    add_worktree(&fx, "wt-by-branch", "feat/t-001");
+    let by_folder = add_worktree(&fx, "t-001", "feat/other");
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let (path, branch) = recorded_worktree(&fx);
+    assert_eq!(path, Some(fs::canonicalize(&by_folder).unwrap()));
+    assert_eq!(branch.as_deref(), Some("feat/other"));
+}
+
+#[test]
+fn near_miss_worktree_names_are_not_recorded() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    add_worktree(&fx, "wt-longer", "feat/t-0011");
+    add_worktree(&fx, "wt-prefixed", "feat/xt-001");
+    add_worktree(&fx, "wt-nested", "feat/t-001/extra");
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    assert_eq!(recorded_worktree(&fx), (None, None));
+}
+
+// ---------------------------------------------------------------------------
 // Balancing and fallback
 // ---------------------------------------------------------------------------
 

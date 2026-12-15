@@ -539,10 +539,13 @@ fn launch(
 
 /// Finds the linked worktree a launch started the worker in (DEC-024), as
 /// `(path, branch)`. The launch's JSON receipt wins when it names a worktree
-/// path; otherwise the linked worktree whose folder name is the task's
-/// `id_lower` (the default template passes `--name {id_lower}`) is used. The
-/// branch comes from the receipt or from `git worktree list`. The main
-/// checkout is never recorded; both stay empty when nothing matches.
+/// path. Without a receipt, the linked worktree whose folder name is the
+/// task's `id_lower` (the default template passes `--name {id_lower}`) is used,
+/// or else the one whose branch's last `/` segment is `id_lower` (a custom
+/// launcher's `git worktree add -b feat/{id_lower}`). The folder match wins
+/// when both exist. The branch comes from the receipt or from `git worktree
+/// list`. The main checkout is never recorded; both stay empty when nothing
+/// matches.
 fn locate_worktree(
     repo: &Repo,
     receipt: Option<&Value>,
@@ -572,22 +575,25 @@ fn locate_worktree(
     }
 
     let id_lower = task_id.to_ascii_lowercase();
-    linked
-        .iter()
-        .find(|worktree| {
-            !is_main(&worktree.path)
-                && worktree
-                    .path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&id_lower))
-        })
-        .map_or((None, None), |worktree| {
-            (
-                Some(worktree.path.display().to_string()),
-                worktree.branch.clone(),
+    let is_id = |name: Option<&str>| name.is_some_and(|name| name.eq_ignore_ascii_case(&id_lower));
+    let by_folder = linked.iter().find(|worktree| {
+        !is_main(&worktree.path) && is_id(worktree.path.file_name().and_then(|name| name.to_str()))
+    });
+    let by_branch = linked.iter().find(|worktree| {
+        !is_main(&worktree.path)
+            && is_id(
+                worktree
+                    .branch
+                    .as_deref()
+                    .and_then(|branch| branch.rsplit('/').next()),
             )
-        })
+    });
+    by_folder.or(by_branch).map_or((None, None), |worktree| {
+        (
+            Some(worktree.path.display().to_string()),
+            worktree.branch.clone(),
+        )
+    })
 }
 
 /// The worktree path and branch a launch receipt names: a `worktreePath` or
