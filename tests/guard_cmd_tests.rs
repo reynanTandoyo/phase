@@ -437,23 +437,29 @@ fn claude_is_the_default_harness() {
 #[test]
 fn antigravity_gets_a_deny_on_stdout_with_exit_zero() {
     let dir = cycle(PhaseKind::Code);
+    // The documented Antigravity hook contract (FND-004): toolCall.name/args in,
+    // exactly {"decision":"deny","reason":...} out.
     let payload = json!({
-        "tool_name": "run_command",
-        "tool_input": { "CommandLine": "cargo test" },
+        "conversationId": "c",
+        "workspacePaths": [text(dir.path())],
+        "hookEventName": "PreToolUse",
         "cwd": text(dir.path()),
+        "toolCall": {
+            "id": "t1",
+            "name": "run_command",
+            "args": { "CommandLine": "cargo test", "Cwd": text(dir.path()) },
+        },
+        "stepIdx": 3,
     })
     .to_string();
     let output = guard_with(&["--harness", "antigravity"], &payload);
     let answer: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("stdout is not JSON ({error}): {}", describe(&output)));
-    assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(answer["decision"], "block", "{answer}");
+    let object = answer.as_object().unwrap();
+    assert_eq!(object.len(), 2, "{answer}");
+    assert_eq!(answer["decision"], "deny", "{answer}");
     let reason = answer["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("CODE"), "{answer}");
-    assert_eq!(
-        answer["hookSpecificOutput"]["permissionDecisionReason"], answer["reason"],
-        "{answer}"
-    );
 }
 
 #[test]
