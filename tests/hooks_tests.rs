@@ -1,10 +1,12 @@
 //! Integration tests for `phase hooks install|uninstall|status` (DEC-007),
 //! run through the real binary against temporary git repositories.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 
 use phase::hookcheck::{Harness, is_installed};
 use serde_json::{Value, json};
@@ -12,6 +14,51 @@ use tempfile::TempDir;
 
 const CLAUDE_FILE: &str = ".claude/settings.json";
 const ANTIGRAVITY_FILE: &str = ".agents/hooks.json";
+
+/// Source of a fake tool that answers `where --json` as installed and initialized.
+const FAKE_TOOL_SRC: &str = r#"fn main() { println!("{{\"ok\": true}}"); }"#;
+
+/// A directory holding fake `todo` and `dossier` programs, built once per test
+/// binary. Bare names only resolve to executables on Windows, so the fake is a
+/// tiny program compiled with `rustc`.
+fn fake_tools_dir() -> &'static Path {
+    static DIR: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
+    let (_, path) = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("fake_tool.rs");
+        fs::write(&source, FAKE_TOOL_SRC).unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(format!("todo{}", std::env::consts::EXE_SUFFIX));
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let output = Command::new(rustc)
+            .arg("--edition=2021")
+            .arg("-o")
+            .arg(&exe)
+            .arg(&source)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "rustc could not build the fake tool: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let copy = bin.join(format!("dossier{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(&exe, copy).unwrap();
+        (dir, bin)
+    });
+    path
+}
+
+/// `PATH` with the fake tools first and the real `PATH` after them, so git stays reachable.
+fn path_with_fakes() -> OsString {
+    let mut entries = vec![fake_tools_dir().to_path_buf()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(entries).unwrap()
+}
 
 /// A fresh git repository.
 fn repo() -> TempDir {
@@ -33,6 +80,7 @@ fn phase(dir: &Path, args: &[&str]) -> Output {
         .arg("--dir")
         .arg(dir)
         .args(args)
+        .env("PATH", path_with_fakes())
         .stdin(Stdio::null())
         .output()
         .unwrap()
@@ -45,6 +93,7 @@ fn phase_with_stdin(dir: &Path, args: &[&str], input: &str) -> Output {
         .arg("--dir")
         .arg(dir)
         .args(args)
+        .env("PATH", path_with_fakes())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -239,7 +288,7 @@ fn uninstall_refuses_when_stdin_is_piped() {
     let antigravity = read(dir.path(), ANTIGRAVITY_FILE);
 
     // Even a piped confirmation word must not count: only a terminal does.
-    let output = phase_with_stdin(dir.path(), &["hooks", "uninstall"], "yes-hooks uninstall\n");
+    let output = phase_with_stdin(dir.path(), &["hooks", "uninstall"], "yes-hooks-uninstall\n");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let reply = envelope(&output);
     assert_eq!(reply["ok"], false);
