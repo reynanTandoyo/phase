@@ -138,8 +138,13 @@ pub struct InitArgs {
 }
 
 /// Arguments of `phase status`.
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct StatusArgs {}
+#[derive(Debug, Clone, PartialEq, Eq, Default, Args)]
+pub struct StatusArgs {
+    /// Measure the build-cache folders again instead of reusing a measurement
+    /// younger than 10 minutes.
+    #[arg(long)]
+    pub refresh_cache: bool,
+}
 
 /// Arguments of `phase start`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]

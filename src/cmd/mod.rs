@@ -194,7 +194,7 @@ fn with_status_next(report: Result<Report, PhaseError>, ctx: &Ctx) -> Result<Rep
     let mut report = report?;
     if report.next.is_empty()
         && !report.silent
-        && let Ok(status) = status::run(&StatusArgs {}, ctx)
+        && let Ok(status) = status::run(&StatusArgs::default(), ctx)
     {
         report.next = status.next;
     }

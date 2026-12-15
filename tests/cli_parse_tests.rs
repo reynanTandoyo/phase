@@ -174,6 +174,16 @@ fn init_force_flag() -> TestResult {
 }
 
 #[test]
+fn status_refresh_cache_flag() -> TestResult {
+    assert!(matches!(command(&["status"])?, Command::Status(a) if !a.refresh_cache));
+    assert!(matches!(
+        command(&["status", "--refresh-cache"])?,
+        Command::Status(a) if a.refresh_cache
+    ));
+    Ok(())
+}
+
+#[test]
 fn start_scope_flags_take_commas_and_repeats() -> TestResult {
     let Command::Start(none) = command(&["start"])? else {
         return Err("not start".into());

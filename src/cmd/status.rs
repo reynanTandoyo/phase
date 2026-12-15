@@ -201,12 +201,13 @@ pub struct IntegrityStatus {
 /// Runs `phase status` in the repository at `ctx.dir`, reading tasks from the
 /// `todo` CLI.
 ///
-/// Setting the environment variable [`REFRESH_CACHE_ENV`] to anything but an
-/// empty value or `0` forces a new build-cache walk (see [`run_in_with`]).
-pub fn run(_args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+/// `--refresh-cache`, or the environment variable [`REFRESH_CACHE_ENV`] set to
+/// anything but an empty value or `0`, forces a new build-cache walk.
+pub fn run(args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let todo = TodoCli::default().with_cwd(repo.root());
-    let refresh = std::env::var_os(REFRESH_CACHE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
+    let refresh = args.refresh_cache
+        || std::env::var_os(REFRESH_CACHE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
     run_in_with(&repo, &todo, refresh)
 }
 
