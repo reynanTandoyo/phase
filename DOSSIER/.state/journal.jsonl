@@ -66,3 +66,13 @@
 {"time":"2026-12-15T02:09:35+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-001","event":"created","detail":"approved"}
 {"time":"2026-12-15T02:09:35+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-002","event":"created","detail":"approved"}
 {"time":"2026-12-15T02:09:35+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-003","event":"created","detail":"approved"}
+{"time":"2026-12-15T06:34:22+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-004","event":"created","detail":"approved"}
+{"time":"2026-12-15T06:34:22+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-005","event":"created","detail":"approved"}
+{"time":"2026-12-15T06:34:22+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-006","event":"created","detail":"approved"}
+{"time":"2026-12-15T06:43:01+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"propose","id":"DEC-021","event":"created","detail":"proposed"}
+{"time":"2026-12-15T07:32:53+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"accept","id":"DEC-021","event":"accepted","detail":""}
+{"time":"2026-12-15T07:32:53+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"refute","id":"ASM-001","event":"refuted","detail":""}
+{"time":"2026-12-15T07:32:53+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"refute","id":"ASM-003","event":"refuted","detail":""}
+{"time":"2026-12-15T07:32:53+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"confirm","id":"ASM-004","event":"confirmed","detail":"live check T-047 (FND-001, docs/live-checks.md): phase off refuses with owner_required from the Claude Code Bash and PowerShell tools and from Antigravity run_command"}
+{"time":"2026-12-15T07:33:09+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"add","id":"DEC-022","event":"created","detail":"approved"}
+{"time":"2026-12-15T07:34:57+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-007","event":"created","detail":"approved"}

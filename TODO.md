@@ -914,40 +914,48 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-045 · Guard blocks the configured test_cmd and build_cmd even when no preset matches
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-045-claude
 - priority: P1 · difficulty: 1 · type: bug · area: hooks
 - milestone: T-044
 - why: Live test: in a repo with no detected stack, phase init writes presets = [] and the guard then allows cargo test and cargo build --release in CODE, so nothing stops a premature test or build (DEC-009, DEC-020).
 - summary: Make the guard always block the repository's own test and build commands in the right phases, not only the commands known from presets.
-- files: src/config.rs, tests/config_tests.rs
+- files: src/config.rs, tests/config_tests.rs, tests/guard_cmd_tests.rs
 - steps:
   1. In CompiledConfig::compile, add a regex that matches the configured test_cmd and build_cmd (regex::escape of the trimmed command, matched at a command start) to blocked_in_code, and build_cmd to blocked_in_test, when they are set.
   2. Do not add live_check_cmd, and keep static checks (DEC-020) unaffected unless they equal test_cmd or build_cmd.
   3. Add tests in tests/config_tests.rs: presets = [] with test_cmd = "cargo test" blocks cargo test in CODE; build_cmd is blocked in CODE and TEST; cargo check stays allowed.
 - accept: With no presets, the guard's compiled config still blocks the configured test and build commands in the right phases, and the tests pass.
 - verify: cargo test --test config_tests
+- verified: 2026-12-15
+- commit: c5a3224
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-045-claude): done — Configured test_cmd and build_cmd are now blocked by the guard in CODE (and build_cmd in TEST) even with no preset, with tests in tests/config_tests.rs.
 
 ### T-046 · Owner-only refusals and guard denials name the next step cleanly
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-046-claude
 - priority: P2 · difficulty: 1 · type: bug · area: cli
 - milestone: T-044
 - why: Live test: owner_required errors carry the owner command only in hint, with empty fixes and next, and guard reasons repeat 'use:' (Instead: use: phase dispatch T-001), against DEC-015's exact-next-step contract.
 - summary: Make refusals of owner-only commands tell the agent exactly what to hand to the owner, and tidy the guard's refusal wording.
-- files: src/owner.rs, src/guard/protect.rs, tests/owner_tests.rs
+- files: src/owner.rs, src/guard/protect.rs, tests/owner_tests.rs, tests/guard_protect_tests.rs
 - steps:
   1. In src/owner.rs, put the owner command into the error's fixes as well as its hint (for example: ask the owner to run in their terminal: phase off).
   2. In src/guard/protect.rs, remove the duplicated 'use:' so a reason reads 'Instead: phase dispatch T-001'.
   3. Update tests/owner_tests.rs to assert the fixes entry.
 - accept: owner_required errors list the owner command in fixes and next, guard reasons have no doubled wording, and the tests pass.
 - verify: cargo test --test owner_tests --test guard_protect_tests
+- verified: 2026-12-15
+- commit: 14d0681
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-046-claude): done — Owner-only refusals carry the owner command as hint and fix, and the guard direct-launch hint no longer repeats 'use:'; check, clippy and fmt pass, tests not run (CODE phase).
 
 ### T-047 · Finish live checks: real phase dispatch through Orca, Antigravity hook deny and TTY
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · difficulty: 3 · type: chore · area: testing
 - milestone: T-044
 - why: ASM-001, ASM-003 and ASM-004 are only partly settled: Antigravity hooks.json enforcement, phase dispatch end to end (claude-fable-5-2 high and gemini-4-neon xhigh never launched; the default launch template uses --worktree new-child, which assumes the Orca workspace is the repo), and Antigravity run_command having no TTY are unverified.
@@ -961,4 +969,71 @@
   3. Write the results to docs/live-checks.md and settle each assumption with dossier confirm or dossier refute.
 - accept: ASM-001, ASM-003 and ASM-004 are confirmed or refuted in DOSSIER with recorded evidence in docs/live-checks.md.
 - verify: dossier check
+- commit: 025a6e7
+- by: Reynan Henry Tandoyo
+- note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): done — Live checks done: real phase dispatch through Orca works (Fable high, Neon medium/low/high), Orca refuses Neon xhigh (DEC-021), and Antigravity only loads user-level hooks (DEC-022); ASM-001 and ASM-003 refuted, ASM-004 confirmed.
+
+### T-048 · Guard reads Antigravity's toolCall payload and answers with decision deny
+- status: done
+- owner: phase-T-048-antigravity
+- priority: P0 · difficulty: 2 · type: bug · area: hooks
+- milestone: T-044
+- why: Live check T-047: an Antigravity worker ran cargo test, cargo build --release and edited phase.toml in CODE. Antigravity sends {toolCall:{name,args}} and only honors {decision: deny}; phase guard expected tool_name/tool_input, failed open on every call and answered decision block (refutes ASM-001).
+- summary: Make the guard actually block Antigravity agents by reading the payload Antigravity really sends and answering in the form it accepts.
+- final: two source files and two test files: parser plus harness output
+- files: src/guard/parse.rs, src/cmd/guard.rs, tests/guard_parse_tests.rs, tests/hook_compat_tests.rs, tests/guard_cmd_tests.rs
+- steps:
+  1. In src/guard/parse.rs, when the root object has a toolCall object (key matched like the others, so toolCall, tool_call and ToolCall are the same), take the tool name from its name field and the tool input from its args field (an object, or a JSON string holding one); keep the root cwd. Keep the existing tool_name/tool_input shape working for Claude Code. Update the module doc comment: the Antigravity shape is no longer an assumption, it is the documented contract.
+  2. In src/cmd/guard.rs, make the Antigravity denial exactly {"decision":"deny","reason":"<denial text>"} with no other keys (Antigravity parses hook stdout strictly; deny, not block). Claude Code output stays unchanged. Update the doc comment on denial and the unit tests in that file.
+  3. Add tests in tests/guard_parse_tests.rs for the documented payloads: {"conversationId":"c","workspacePaths":["C:/w"],"hookEventName":"PreToolUse","cwd":"C:/w","toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"cargo test","Cwd":"C:/w"}},"stepIdx":3} parses as a ShellCommand "cargo test" with cwd C:/w, and an edit_file / write_to_file / replace_file_content call with TargetFile and content fields parses as a FileEdit with that path.
+  4. Update tests/hook_compat_tests.rs so its Antigravity cases send the toolCall shape and assert the stdout JSON is exactly {"decision":"deny","reason":...} for a blocked command in CODE.
+- accept: The documented Antigravity payload for cargo test in CODE is denied with stdout exactly {decision: deny, reason: ...}; Claude Code behaviour is unchanged; the tests pass.
+- verify: cargo test --test guard_parse_tests --test hook_compat_tests --test guard_cmd_tests
+- verified: 2026-12-15
+- commit: befcfe1
+- by: Reynan Henry Tandoyo
+- note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-048-antigravity): done — Updated guard parser for Antigravity toolCall payloads and strict decision deny output with tests.
+
+### T-049 · Install the Antigravity guard in the user-level hooks file too (DEC-022)
+- status: claimed
+- owner: phase-T-049-antigravity
+- claimed: 2026-12-15T07:34+01:00
+- priority: P0 · difficulty: 3 · type: bug · area: hooks
+- milestone: T-044
+- why: Live check T-047: Orca starts each Antigravity worker with its own app-data folder, so worktrees are never trusted and .agents/hooks.json never loads; the guard is never called. A named phase group in ~/.gemini/config/hooks.json does load and blocked cargo test (DEC-022).
+- summary: Make Antigravity workers really guarded by also installing phase's hook in the user-level Antigravity hooks file, and make the gates and guard require and protect it.
+- final: hook install, gate and guard must change together for DEC-022
+- files: src/hookcheck.rs, src/cmd/hooks.rs, src/gates.rs, src/guard/protect.rs, .cargo/config.toml, tests/hookcheck_tests.rs, tests/hooks_tests.rs, tests/gates_tests.rs
+- read: DOSSIER/decisions/DEC-022-antigravity-guard-is-also-installed-in-the-user-lev.md, DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md, docs/live-checks.md
+- steps:
+  1. In src/hookcheck.rs add pub fn antigravity_user_hooks_path() -> Option<PathBuf>: the PHASE_ANTIGRAVITY_USER_HOOKS environment variable when set and non-empty (a full file path), else USERPROFILE (then HOME) joined with .gemini/config/hooks.json, else None. Add pub fn is_user_level_installed(path: &Path) -> Result<bool, PhaseError>: true when the file is a JSON object whose top-level key "phase" holds {"PreToolUse": [...]} with an entry (nested hooks[] or flat command) that runs phase guard; a missing file is false; invalid JSON is a ConfigError. Antigravity reads every top-level key of that file as a named hook group (Orca keeps its own group "orca-status" there).
+  2. In src/cmd/hooks.rs, for the antigravity harness: install also writes the named group "phase" = {"PreToolUse": [{"matcher": <same matcher as .agents/hooks.json>, "hooks": [{"type": "command", "command": "phase guard --harness antigravity", "timeout": 30}]}]} into the user-level file (create parent folders; write through src/atomic.rs; keep every other top-level key byte-for-byte as JSON values; idempotent: report changed=false when already equal). No SessionStart entry in the user-level file. uninstall removes only the "phase" key (leave the file, even if it becomes {}). status reports the user-level file and whether it is installed as a second entry for antigravity. Report each file in the JSON data like the existing entries; refuse with a clear error when antigravity_user_hooks_path() is None.
+  3. In src/gates.rs check_hooks: when config_uses_antigravity, also require is_user_level_installed(antigravity_user_hooks_path) with the blocker "phase guard hook is not installed for Antigravity (user-level ~/.gemini/config/hooks.json)" and fix "phase hooks install".
+  4. In src/guard/protect.rs: an edit-tool change to the user-level hooks file (compare absolute paths case-insensitively on Windows) that removes the phase group or its phase guard command is denied like the workspace hook files, with the same hint.
+  5. Create .cargo/config.toml with [env] PHASE_ANTIGRAVITY_USER_HOOKS = { value = "target/test-user-hooks/hooks.json", relative = true } so no cargo-run test can ever write the real home file.
+  6. Tests: tests/hookcheck_tests.rs (path resolution through an explicit path argument, installed/not installed/invalid JSON, named group next to an orca-status group), tests/hooks_tests.rs (install keeps an existing orca-status group untouched, is idempotent, uninstall removes only phase; every spawned phase process gets its own PHASE_ANTIGRAVITY_USER_HOOKS temp path), tests/gates_tests.rs (missing user-level hook blocks advance when [agents] uses antigravity, present passes). Any test that spawns phase hooks install or checks gates must set PHASE_ANTIGRAVITY_USER_HOOKS to a per-test temp file when it asserts on that file; never read or write the real home file in a test.
+- accept: phase hooks install writes a phase group into the user-level file next to other groups, status and gates check it, the guard refuses edits that remove it, no test touches the real home file, and the tests pass.
+- verify: cargo test --test hookcheck_tests --test hooks_tests --test gates_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-050 · Level-4 Antigravity default effort is high (DEC-021)
+- status: claimed
+- owner: phase-T-050-claude
+- claimed: 2026-12-15T07:34+01:00
+- session: d498ff67-c550-4a7c-b1d2-ae0a47337944
+- priority: P1 · difficulty: 2 · type: bug · area: config
+- milestone: T-044
+- why: Live check T-047 (FND-005): Orca worker-start refuses gemini-4-neon xhigh, so every level-4 Antigravity dispatch fell back to Claude; DEC-021 sets the default to high, which launches.
+- summary: Make phase init write a level-4 Antigravity worker setting that Orca accepts.
+- final: one-line default plus its test table and two docs
+- files: src/cmd/init.rs, tests/dispatch_tests.rs, README.md, src/assets/orchestrator.md
+- read: DOSSIER/decisions/DEC-021-level-4-antigravity-default-effort-becomes-high-wh.md
+- steps:
+  1. In src/cmd/init.rs, change the level-4 antigravity default effort written by phase init from xhigh to high (DEC-021).
+  2. In tests/dispatch_tests.rs, update the default-pair table (level 4 antigravity gemini-4-neon) to high, and any other assertion on the level-4 antigravity default; leave Haiku xhigh and every test fixture that sets its own efforts alone.
+  3. In README.md and src/assets/orchestrator.md, change the level-4 antigravity effort to high and add one short sentence: Orca 1.4.310 worker-start refuses gemini-4-neon at xhigh (DEC-021).
+- accept: phase init writes gemini-4-neon high for level 4, docs say so, and the tests pass.
+- verify: cargo test --test dispatch_tests --test init_tests
 - note (2026-12-15, claude-opus-5.5): added

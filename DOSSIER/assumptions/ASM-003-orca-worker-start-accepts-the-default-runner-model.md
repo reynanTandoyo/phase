@@ -8,12 +8,15 @@
 - via: reyna - claude opus 5.5
 - approved: 2026-12-15T00:37:36+01:00 by reyna
 - valid-from: 2026-12-15T00:37:36+01:00
-- state: open
+- state: wrong
 - tags: orca,antigravity,claude,dispatch,effort
 - topic: hooks
 - settle-by: Live phase dispatch smoke test of every default level and runner during M6.
+- refuted: 2026-12-15T07:32:53+01:00 by reyna
+- valid-until: 2026-12-15T07:32:53+01:00
 - history: 2026-12-15T00:37:36+01:00 reyna via reyna - claude opus 5.5: created
 - history: 2026-12-15T00:37:36+01:00 reyna via reyna - claude opus 5.5: approved
+- history: 2026-12-15T07:32:53+01:00 reyna via reyna - claude opus 5.5: refuted
 
 ## Assumption
 
@@ -26,3 +29,7 @@ orca agent models lists gemini-4-neon for antigravity and claude-haiku-5-5, clau
 ## Affects
 
 phase dispatch defaults in phase init
+
+## Confirmation
+
+live check T-047 (FND-005, FND-006): Orca 1.4.310 worker-start rejects gemini-4-neon xhigh; claude-fable-5-2 high, neon high and the cycle 1 pairs launch
