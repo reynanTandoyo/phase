@@ -642,7 +642,7 @@ fn agents_tables_are_parsed_per_level() {
         [AgentSpec {
             runner: Runner::Claude,
             model: "claude-haiku-5-5".to_string(),
-            effort: Effort::Xhigh,
+            effort: Some(Effort::Xhigh),
         }]
     );
     let level_two = config.agents_for_level(2);
@@ -650,8 +650,8 @@ fn agents_tables_are_parsed_per_level() {
     assert_eq!(level_two[0].runner, Runner::Claude);
     assert_eq!(level_two[1].runner, Runner::Antigravity);
     assert_eq!(level_two[1].model, "gemini-4-neon");
-    assert_eq!(level_two[1].effort, Effort::Low);
-    assert_eq!(config.agents_for_level(4)[0].effort, Effort::Max);
+    assert_eq!(level_two[1].effort, Some(Effort::Low));
+    assert_eq!(config.agents_for_level(4)[0].effort, Some(Effort::Max));
 }
 
 #[test]
@@ -677,7 +677,7 @@ live_check_cmd = "x"
     assert!(config.agents_enforced(), "enforce defaults to true");
     let level = config.agents_for_level(3);
     assert_eq!(level.len(), 2);
-    assert_eq!(level[1].effort, Effort::Medium);
+    assert_eq!(level[1].effort, Some(Effort::Medium));
 }
 
 #[test]
@@ -689,7 +689,7 @@ fn every_effort_and_runner_name_is_accepted() {
             );
             let config = ok(&text);
             let spec = &config.agents_for_level(1)[0];
-            assert_eq!((spec.runner, spec.effort), (runner, effort));
+            assert_eq!((spec.runner, spec.effort), (runner, Some(effort)));
         }
     }
     assert_eq!(
@@ -771,14 +771,35 @@ fn empty_model_is_a_config_error() {
 }
 
 #[test]
-fn agent_entry_needs_runner_model_and_effort() {
-    for missing in ["runner", "model", "effort"] {
+fn agent_entry_needs_runner_and_model() {
+    for missing in ["runner", "model"] {
         let mut lines = vec!["runner = \"claude\"", "model = \"m\"", "effort = \"high\""];
         lines.retain(|line| !line.starts_with(missing));
         let text = format!("{MINIMAL}[[agents.levels.1]]\n{}\n", lines.join("\n"));
         let message = failure(&text);
         assert!(message.contains(missing), "{message}");
     }
+}
+
+#[test]
+fn agent_entry_may_omit_effort() {
+    let text = format!(
+        "{MINIMAL}[[agents.levels.4]]\nrunner = \"antigravity\"\nmodel = \"gemini-4-neon-xhigh\"\n"
+    );
+    let config = ok(&text);
+    assert_eq!(
+        config.agents_for_level(4),
+        [AgentSpec {
+            runner: Runner::Antigravity,
+            model: "gemini-4-neon-xhigh".to_string(),
+            effort: None,
+        }]
+    );
+
+    let empty_model =
+        format!("{MINIMAL}[[agents.levels.4]]\nrunner = \"antigravity\"\nmodel = \"\"\n");
+    let message = failure(&empty_model);
+    assert!(message.contains("empty model"), "{message}");
 }
 
 #[test]

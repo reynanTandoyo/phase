@@ -20,7 +20,7 @@ fn spec(runner: Runner, model: &str, effort: Effort) -> AgentSpec {
     AgentSpec {
         runner,
         model: model.to_owned(),
-        effort,
+        effort: Some(effort),
     }
 }
 

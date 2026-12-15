@@ -371,31 +371,55 @@ fn journal_actions(fx: &Fixture) -> Vec<String> {
 
 #[test]
 fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
-    let cases: [(u8, CliRunner, &str, &str, &str); 7] = [
-        (1, CliRunner::Claude, "claude", "claude-haiku-5-5", "xhigh"),
-        (2, CliRunner::Claude, "claude", "claude-sonnet-5-5", "high"),
+    let cases: [(u8, CliRunner, &str, &str, Option<&str>); 7] = [
+        (
+            1,
+            CliRunner::Claude,
+            "claude",
+            "claude-haiku-5-5",
+            Some("xhigh"),
+        ),
+        (
+            2,
+            CliRunner::Claude,
+            "claude",
+            "claude-sonnet-5-5",
+            Some("high"),
+        ),
         (
             2,
             CliRunner::Antigravity,
             "antigravity",
             "gemini-4-neon",
-            "low",
+            Some("low"),
         ),
-        (3, CliRunner::Claude, "claude", "claude-opus-5-5", "high"),
+        (
+            3,
+            CliRunner::Claude,
+            "claude",
+            "claude-opus-5-5",
+            Some("high"),
+        ),
         (
             3,
             CliRunner::Antigravity,
             "antigravity",
             "gemini-4-neon",
-            "medium",
+            Some("medium"),
         ),
-        (4, CliRunner::Claude, "claude", "claude-fable-5-2", "high"),
+        (
+            4,
+            CliRunner::Claude,
+            "claude",
+            "claude-fable-5-2",
+            Some("high"),
+        ),
         (
             4,
             CliRunner::Antigravity,
             "antigravity",
-            "gemini-4-neon",
-            "high",
+            "gemini-4-neon-xhigh",
+            None,
         ),
     ];
     for (level, runner, agent, model_id, effort) in cases {
@@ -413,12 +437,32 @@ fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
             call.starts_with("orchestration worker-start"),
             "level {level} {agent}: {call}"
         );
-        assert!(
-            call.contains(&format!(
-                "--agent {agent} --model {model_id} --effort {effort}"
-            )),
-            "level {level} {agent}: {call}"
-        );
+        match effort {
+            Some(effort) => {
+                assert!(
+                    call.contains(&format!(
+                        "--agent {agent} --model {model_id} --effort {effort}"
+                    )),
+                    "level {level} {agent}: {call}"
+                );
+                assert_eq!(report.data["record"]["effort"], effort);
+            }
+            None => {
+                assert!(
+                    call.contains(&format!("--agent {agent} --model {model_id} --spec-file")),
+                    "level {level} {agent}: {call}"
+                );
+                assert!(!call.contains("--effort"), "level {level} {agent}: {call}");
+                assert_eq!(report.data["record"]["effort"], "default");
+                assert!(
+                    report
+                        .human
+                        .contains(&format!("{model_id} (model default effort)")),
+                    "{}",
+                    report.human
+                );
+            }
+        }
         assert!(call.contains("--spec-file "), "{call}");
         assert!(call.contains("T-007.md"), "{call}");
         assert!(call.contains("T-007: Task T-007"), "{call}");
@@ -428,7 +472,6 @@ fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
 
         assert_eq!(report.data["record"]["runner"], agent);
         assert_eq!(report.data["record"]["model"], model_id);
-        assert_eq!(report.data["record"]["effort"], effort);
         assert_eq!(report.data["record"]["level"], level);
     }
 }
@@ -619,7 +662,10 @@ fn when_every_runner_fails_dispatch_refuses_listing_each_error() {
     assert_refused(&error, "no worker could be started for T-004");
     let message = error.to_string();
     assert!(message.contains("claude claude-fable-5-2"), "{message}");
-    assert!(message.contains("antigravity gemini-4-neon"), "{message}");
+    assert!(
+        message.contains("antigravity gemini-4-neon-xhigh"),
+        "{message}"
+    );
     assert!(message.contains("launch failed for claude"), "{message}");
     assert!(
         message.contains("launch failed for antigravity"),
@@ -1009,4 +1055,13 @@ fn model_data_serializes_as_json() {
         assert!(keys.contains(&key), "{keys:?}");
     }
     assert!(matches!(report.data["usage"], Value::Object(_)));
+    assert_eq!(report.data["fallbacks"][0]["model"], "gemini-4-neon-xhigh");
+    assert_eq!(report.data["fallbacks"][0]["effort"], "default");
+    assert!(
+        report
+            .human
+            .contains("gemini-4-neon-xhigh (model default effort)"),
+        "{}",
+        report.human
+    );
 }

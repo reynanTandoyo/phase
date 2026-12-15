@@ -64,7 +64,7 @@ fn names(config: &PhaseConfig) -> Vec<&str> {
     config.presets.iter().map(String::as_str).collect()
 }
 
-fn agent(runner: Runner, model: &str, effort: Effort) -> AgentSpec {
+fn agent(runner: Runner, model: &str, effort: Option<Effort>) -> AgentSpec {
     AgentSpec {
         runner,
         model: model.to_string(),
@@ -195,34 +195,42 @@ fn agents_defaults_follow_dec_016() {
     let checkout = git_checkout();
     init(checkout.path(), false).expect("init should succeed");
 
-    let config =
-        CompiledConfig::from_toml(&with_live_check(&written(checkout.path())), "phase.toml")
-            .expect("written config should compile");
+    let text = written(checkout.path());
+    assert!(
+        text.contains("DEC-023"),
+        "expected DEC-023 comment above level-4 antigravity entry:\n{text}"
+    );
+    let config = CompiledConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("written config should compile");
 
     assert!(config.agents_enforced());
     assert_eq!(
         config.agents_for_level(1).to_vec(),
-        vec![agent(Runner::Claude, "claude-haiku-5-5", Effort::Xhigh)]
+        vec![agent(
+            Runner::Claude,
+            "claude-haiku-5-5",
+            Some(Effort::Xhigh)
+        )]
     );
     assert_eq!(
         config.agents_for_level(2).to_vec(),
         vec![
-            agent(Runner::Claude, "claude-sonnet-5-5", Effort::High),
-            agent(Runner::Antigravity, "gemini-4-neon", Effort::Low),
+            agent(Runner::Claude, "claude-sonnet-5-5", Some(Effort::High)),
+            agent(Runner::Antigravity, "gemini-4-neon", Some(Effort::Low)),
         ]
     );
     assert_eq!(
         config.agents_for_level(3).to_vec(),
         vec![
-            agent(Runner::Claude, "claude-opus-5-5", Effort::High),
-            agent(Runner::Antigravity, "gemini-4-neon", Effort::Medium),
+            agent(Runner::Claude, "claude-opus-5-5", Some(Effort::High)),
+            agent(Runner::Antigravity, "gemini-4-neon", Some(Effort::Medium)),
         ]
     );
     assert_eq!(
         config.agents_for_level(4).to_vec(),
         vec![
-            agent(Runner::Claude, "claude-fable-5-2", Effort::High),
-            agent(Runner::Antigravity, "gemini-4-neon", Effort::High),
+            agent(Runner::Claude, "claude-fable-5-2", Some(Effort::High)),
+            agent(Runner::Antigravity, "gemini-4-neon-xhigh", None),
         ]
     );
     assert!(

@@ -98,7 +98,7 @@ fn level_one_gives_only_claude_haiku_xhigh() {
     assert_eq!(order.len(), 1);
     assert_eq!(order[0].runner, Runner::Claude);
     assert_eq!(order[0].model, "claude-haiku-5-5");
-    assert_eq!(order[0].effort, Effort::Xhigh);
+    assert_eq!(order[0].effort, Some(Effort::Xhigh));
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn level_three_second_pick_is_antigravity_gemini_medium() {
 
     assert_eq!(order[0].runner, Runner::Antigravity);
     assert_eq!(order[0].model, "gemini-4-neon");
-    assert_eq!(order[0].effort, Effort::Medium);
+    assert_eq!(order[0].effort, Some(Effort::Medium));
     assert_eq!(runners(&order), [Runner::Antigravity, Runner::Claude]);
 }
 
@@ -180,12 +180,12 @@ fn ties_keep_phase_toml_order_not_runner_order() {
         AgentSpec {
             runner: Runner::Antigravity,
             model: "gemini-4-neon".to_string(),
-            effort: Effort::Low,
+            effort: Some(Effort::Low),
         },
         AgentSpec {
             runner: Runner::Claude,
             model: "claude-sonnet-5-5".to_string(),
-            effort: Effort::High,
+            effort: Some(Effort::High),
         },
     ];
     let order =

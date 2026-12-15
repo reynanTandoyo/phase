@@ -112,7 +112,8 @@ impl fmt::Display for Effort {
     }
 }
 
-/// One allowed worker for a todo level: the runner, the exact model id and the effort.
+/// One allowed worker for a todo level: the runner, the exact model id and an
+/// optional effort (DEC-016, DEC-023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSpec {
@@ -120,8 +121,10 @@ pub struct AgentSpec {
     pub runner: Runner,
     /// The exact model id passed to `--model`, such as `claude-sonnet-5-5`.
     pub model: String,
-    /// The reasoning effort passed to `--effort`.
-    pub effort: Effort,
+    /// The reasoning effort passed to `--effort`, or `None` to omit `--effort`
+    /// and use the model's default effort (DEC-023).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 /// The `[agents]` table (DEC-016).

@@ -178,9 +178,9 @@ Every preset also blocks `dev check` and `dev build` in CODE.
 | 3 | `claude` | `claude-opus-5-5` | `high` |
 | 3 | `antigravity` | `gemini-4-neon` | `medium` |
 | 4 | `claude` | `claude-fable-5-2` | `high` |
-| 4 | `antigravity` | `gemini-4-neon` | `high` |
+| 4 | `antigravity` | `gemini-4-neon-xhigh` | *(no effort flag)* |
 
-Level 5 tasks are never dispatched: split them in `todo` first. `effort` is one of `low`, `medium`, `high`, `xhigh`, `max`. Orca 1.4.310 worker-start refuses `gemini-4-neon` at `xhigh` (DEC-021), so level 4 defaults to `high`.
+Level 5 tasks are never dispatched: split them in `todo` first. `effort` is optional and, when set, is one of `low`, `medium`, `high`, `xhigh`, `max`; omitting `effort` launches without `--effort` and records `"default"`. Level 4 Antigravity defaults to `gemini-4-neon-xhigh` with no effort flag; Orca maps it to `gemini-4-neon` at `xhigh` (DEC-023).
 
 `phase dispatch <id>` reads the task's level from `todo`, picks the least-used runner of that level in the current cycle (ties alternate, so both harnesses get work) or the `--runner` you give if the level allows it, writes the work order, and starts the worker with the launch template. The worker's todo agent name is fixed as `phase-<id>-<runner>`. If a runner is not installed or its launch fails, `phase dispatch` falls back to the level's other worker and journals why. With `enforce = true`, `phase advance` refuses while a task finished in the cycle has no dispatch record, or was finished under a different todo agent name. The guard also denies direct worker launches that name a task ID and points to `phase dispatch`.
 

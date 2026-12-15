@@ -1,6 +1,7 @@
 //! `phase init`: detects the project stacks at the repository root and writes
-//! a commented phase.toml (DEC-004). The `[agents]` defaults follow DEC-016,
-//! and `live_check_cmd` is left empty until the owner sets it (DEC-018).
+//! a commented phase.toml (DEC-004). The `[agents]` defaults follow DEC-016
+//! and DEC-023, and `live_check_cmd` is left empty until the owner sets it
+//! (DEC-018).
 
 use std::path::Path;
 
@@ -71,10 +72,10 @@ runner = "claude"
 model = "claude-fable-5-2"
 effort = "high"
 
+# agy models lists effort tiers as model IDs; Orca refuses --effort with gemini-4-neon-xhigh (DEC-023).
 [[agents.levels.4]]
 runner = "antigravity"
-model = "gemini-4-neon"
-effort = "high"
+model = "gemini-4-neon-xhigh"
 
 # Optional keys. Uncomment one to change its default.
 # block_edits_in_live_test = true
