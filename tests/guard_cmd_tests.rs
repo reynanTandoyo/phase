@@ -237,6 +237,16 @@ fn code_allows_static_checks_and_edits() {
 }
 
 #[test]
+fn code_denies_todo_done_unless_the_check_is_deferred() {
+    let dir = cycle(PhaseKind::Code);
+    let output = guard(&bash(dir.path(), "todo done T-1"));
+    let reason = denied_reason(&output);
+    assert!(reason.contains("DEC-029"), "{reason}");
+    assert!(reason.contains("--defer-verify"), "{reason}");
+    assert_allowed(&guard(&bash(dir.path(), "todo done T-1 --defer-verify")));
+}
+
+#[test]
 fn test_phase_allows_tests_and_denies_a_release_build() {
     let dir = cycle(PhaseKind::Test);
     assert_allowed(&guard(&bash(dir.path(), "cargo test")));

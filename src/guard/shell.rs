@@ -501,7 +501,7 @@ fn is_assignment(raw: &str) -> bool {
 
 /// The file name of a program word without its directory and without a
 /// `.exe`, `.cmd`, `.bat` or `.com` suffix.
-fn program_name(word: &str) -> &str {
+pub(crate) fn program_name(word: &str) -> &str {
     let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
     for suffix in [".exe", ".cmd", ".bat", ".com"] {
         let Some(cut) = name.len().checked_sub(suffix.len()) else {

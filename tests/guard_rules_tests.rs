@@ -832,3 +832,72 @@ fn off_and_done_allow_every_action_even_without_a_stamp() {
         }
     }
 }
+
+// ---- todo runs that would run a task's verify check (DEC-029) ----
+
+const TODO_CHECK_RUNS: &[&str] = &[
+    "todo done T-1 --commit HEAD --agent a",
+    "todo.exe done T-1",
+    "cd x && todo done T-1",
+    "TODO_AGENT=a todo done T-1",
+    "todo --agent a done T-1",
+    "todo verify T-1",
+    "todo verify --wave --agent a",
+    "bash -c 'todo done T-1'",
+];
+
+const TODO_RUNS_WITHOUT_A_CHECK: &[&str] = &[
+    "todo done T-1 --commit HEAD --defer-verify --agent a",
+    "todo done T-1 --no-verify --force --agent a",
+    "todo add --title \"x\" --verify \"cargo test\"",
+    "todo stuck T-1 --note \"todo done failed\"",
+    "git commit -m \"todo done later\"",
+    "todo show T-1",
+];
+
+fn decide_in(command: &str, phase: PhaseKind) -> Decision {
+    decide(&shell(command), phase, &CycleState::default(), false)
+}
+
+#[test]
+fn code_blocks_todo_runs_that_would_run_a_verify_check() {
+    for command in TODO_CHECK_RUNS {
+        assert!(code_blocks(command), "CODE should block `{command}`");
+    }
+}
+
+#[test]
+fn code_allows_todo_runs_that_defer_or_skip_the_check() {
+    for command in TODO_RUNS_WITHOUT_A_CHECK {
+        assert!(!code_blocks(command), "CODE should allow `{command}`");
+    }
+}
+
+#[test]
+fn test_and_done_allow_every_todo_run() {
+    for phase in [PhaseKind::Test, PhaseKind::Done] {
+        for command in TODO_CHECK_RUNS.iter().chain(TODO_RUNS_WITHOUT_A_CHECK) {
+            assert!(
+                !blocked(&decide_in(command, phase)),
+                "{phase} should allow `{command}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn todo_check_blocks_name_dec_029_and_the_deferred_finish() {
+    let Decision::Block { reason, hint } = decide_in("todo done T-1", PhaseKind::Code) else {
+        panic!("CODE should block `todo done T-1`");
+    };
+    assert!(reason.contains("DEC-029"), "{reason}");
+    assert!(reason.contains("`todo done T-1`"), "{reason}");
+    assert!(hint.contains("--defer-verify"), "{hint}");
+    assert!(hint.contains("--no-verify --force"), "{hint}");
+
+    let Decision::Block { reason, hint } = decide_in("todo verify T-1", PhaseKind::Code) else {
+        panic!("CODE should block `todo verify T-1`");
+    };
+    assert!(reason.contains("DEC-029"), "{reason}");
+    assert!(hint.contains("todo verify --wave"), "{hint}");
+}
