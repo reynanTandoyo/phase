@@ -1,0 +1,605 @@
+//! Tests for the clap command tree: every subcommand parses, arguments land in
+//! the right fields, invalid input is rejected, and the binary maps parse
+//! errors to exit code 2 and not-yet-implemented commands to exit code 1.
+
+use std::error::Error;
+use std::path::PathBuf;
+use std::process::{Command as Process, Output};
+
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
+use clap_complete::aot::Shell;
+use phase::cli::{
+    AgentsAction, Cli, Command, ConfigAction, Harness, HooksAction, PhaseName, RunTarget, Runner,
+    SkillAction,
+};
+use serde_json::Value;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// Every subcommand path with the arguments that make it valid, and the name
+/// `Command::name` reports for it.
+const VALID: &[(&[&str], &str)] = &[
+    (&["init"], "init"),
+    (&["status"], "status"),
+    (&["start"], "start"),
+    (&["run", "test"], "run test"),
+    (&["run", "build"], "run build"),
+    (&["run", "live-check"], "run live-check"),
+    (&["advance"], "advance"),
+    (&["back"], "back"),
+    (&["defer", "T-001", "--reason", "blocked"], "defer"),
+    (&["dispatch", "T-001"], "dispatch"),
+    (&["model", "T-001"], "model"),
+    (&["set", "code"], "set"),
+    (&["off"], "off"),
+    (&["repair"], "repair"),
+    (&["config", "accept"], "config accept"),
+    (&["config", "diff"], "config diff"),
+    (&["guard"], "guard"),
+    (&["hooks", "install"], "hooks install"),
+    (&["hooks", "uninstall"], "hooks uninstall"),
+    (&["hooks", "status"], "hooks status"),
+    (&["skill", "install"], "skill install"),
+    (&["skill", "uninstall"], "skill uninstall"),
+    (&["agents", "install"], "agents install"),
+    (&["agents", "check"], "agents check"),
+    (&["log"], "log"),
+    (&["help"], "help"),
+    (&["completions", "bash"], "completions"),
+    (&["version"], "version"),
+];
+
+fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+    Cli::try_parse_from(std::iter::once("phase").chain(args.iter().copied()))
+}
+
+fn command(args: &[&str]) -> Result<Command, Box<dyn Error>> {
+    Ok(parse(args)?.command)
+}
+
+fn phase(args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    Ok(Process::new(env!("CARGO_BIN_EXE_phase"))
+        .args(args)
+        .output()?)
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+// ---------------------------------------------------------------- the tree
+
+#[test]
+fn clap_accepts_the_command_definition() {
+    Cli::command().debug_assert();
+}
+
+#[test]
+fn every_subcommand_parses_to_its_own_variant() -> TestResult {
+    for (args, name) in VALID {
+        let parsed = command(args)?;
+        assert_eq!(parsed.name(), *name, "arguments {args:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_top_level_subcommand_is_covered() {
+    let expected = [
+        "init",
+        "status",
+        "start",
+        "run",
+        "advance",
+        "back",
+        "defer",
+        "dispatch",
+        "model",
+        "set",
+        "off",
+        "repair",
+        "config",
+        "guard",
+        "hooks",
+        "skill",
+        "agents",
+        "log",
+        "help",
+        "completions",
+        "version",
+    ];
+    let cli = Cli::command();
+    let mut actual: Vec<&str> = cli.get_subcommands().map(clap::Command::get_name).collect();
+    actual.sort_unstable();
+    let mut expected = expected.to_vec();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn help_subcommand_is_ours_not_clap_built_in() -> TestResult {
+    let cli = Cli::command();
+    let help = cli
+        .find_subcommand("help")
+        .ok_or("no help subcommand defined")?;
+    let about = help
+        .get_about()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert!(about.contains("playbook"), "about was {about:?}");
+    assert!(help.get_arguments().any(|arg| arg.get_id() == "topic"));
+    Ok(())
+}
+
+// ------------------------------------------------------------ global flags
+
+#[test]
+fn global_flags_default_to_text_output_in_the_current_directory() -> TestResult {
+    let cli = parse(&["status"])?;
+    assert!(!cli.json);
+    assert_eq!(cli.dir, PathBuf::from("."));
+    Ok(())
+}
+
+#[test]
+fn global_flags_work_before_and_after_the_subcommand() -> TestResult {
+    let before = parse(&["--json", "--dir", "repo", "status"])?;
+    assert!(before.json);
+    assert_eq!(before.dir, PathBuf::from("repo"));
+
+    let after = parse(&["status", "--json", "--dir", "repo"])?;
+    assert!(after.json);
+    assert_eq!(after.dir, PathBuf::from("repo"));
+
+    let nested = parse(&["hooks", "status", "--json", "--dir", "repo"])?;
+    assert!(nested.json);
+    assert_eq!(nested.dir, PathBuf::from("repo"));
+    Ok(())
+}
+
+// ----------------------------------------------------------- command args
+
+#[test]
+fn init_force_flag() -> TestResult {
+    assert!(matches!(command(&["init"])?, Command::Init(a) if !a.force));
+    assert!(matches!(command(&["init", "--force"])?, Command::Init(a) if a.force));
+    Ok(())
+}
+
+#[test]
+fn start_scope_flags_take_commas_and_repeats() -> TestResult {
+    let Command::Start(none) = command(&["start"])? else {
+        return Err("not start".into());
+    };
+    assert!(none.only.is_empty() && none.exclude.is_empty());
+
+    let Command::Start(only) = command(&["start", "--only", "T-001,T-002", "--only", "T-003"])?
+    else {
+        return Err("not start".into());
+    };
+    assert_eq!(only.only, ["T-001", "T-002", "T-003"]);
+
+    let Command::Start(exclude) = command(&["start", "--exclude", "T-009"])? else {
+        return Err("not start".into());
+    };
+    assert_eq!(exclude.exclude, ["T-009"]);
+    Ok(())
+}
+
+#[test]
+fn run_takes_test_build_or_live_check() -> TestResult {
+    assert!(matches!(command(&["run", "test"])?, Command::Run(a) if a.target == RunTarget::Test));
+    assert!(matches!(command(&["run", "build"])?, Command::Run(a) if a.target == RunTarget::Build));
+    assert!(
+        matches!(command(&["run", "live-check"])?, Command::Run(a) if a.target == RunTarget::LiveCheck)
+    );
+    Ok(())
+}
+
+#[test]
+fn back_reason_is_optional() -> TestResult {
+    assert!(matches!(command(&["back"])?, Command::Back(a) if a.reason.is_none()));
+    assert!(
+        matches!(command(&["back", "--reason", "tests broke"])?, Command::Back(a) if a.reason.as_deref() == Some("tests broke"))
+    );
+    Ok(())
+}
+
+#[test]
+fn defer_needs_an_id_and_a_reason() -> TestResult {
+    let Command::Defer(args) = command(&["defer", "T-007", "--reason", "waits on T-006"])? else {
+        return Err("not defer".into());
+    };
+    assert_eq!(args.id, "T-007");
+    assert_eq!(args.reason, "waits on T-006");
+    Ok(())
+}
+
+#[test]
+fn dispatch_runner_is_optional_and_checked() -> TestResult {
+    assert!(
+        matches!(command(&["dispatch", "T-001"])?, Command::Dispatch(a) if a.id == "T-001" && a.runner.is_none())
+    );
+    assert!(
+        matches!(command(&["dispatch", "T-001", "--runner", "claude"])?, Command::Dispatch(a) if a.runner == Some(Runner::Claude))
+    );
+    assert!(
+        matches!(command(&["dispatch", "T-001", "--runner", "antigravity"])?, Command::Dispatch(a) if a.runner == Some(Runner::Antigravity))
+    );
+    Ok(())
+}
+
+#[test]
+fn model_takes_a_task_id() -> TestResult {
+    assert!(matches!(command(&["model", "T-042"])?, Command::Model(a) if a.id == "T-042"));
+    Ok(())
+}
+
+#[test]
+fn set_takes_a_phase_and_force_and_reason() -> TestResult {
+    let phases = [
+        ("code", PhaseName::Code),
+        ("test", PhaseName::Test),
+        ("build", PhaseName::Build),
+        ("live-test", PhaseName::LiveTest),
+        ("live_test", PhaseName::LiveTest),
+        ("LIVE_TEST", PhaseName::LiveTest),
+        ("done", PhaseName::Done),
+    ];
+    for (text, expected) in phases {
+        let Command::Set(args) = command(&["set", text])? else {
+            return Err("not set".into());
+        };
+        assert_eq!(args.phase, expected, "phase {text}");
+        assert!(!args.force);
+        assert!(args.reason.is_none());
+    }
+
+    let Command::Set(forced) = command(&["set", "build", "--force", "--reason", "skip tests"])?
+    else {
+        return Err("not set".into());
+    };
+    assert_eq!(forced.phase, PhaseName::Build);
+    assert!(forced.force);
+    assert_eq!(forced.reason.as_deref(), Some("skip tests"));
+    Ok(())
+}
+
+#[test]
+fn config_has_accept_and_diff() -> TestResult {
+    assert!(
+        matches!(command(&["config", "accept"])?, Command::Config(a) if matches!(a.action, ConfigAction::Accept(_)))
+    );
+    assert!(
+        matches!(command(&["config", "diff"])?, Command::Config(a) if matches!(a.action, ConfigAction::Diff(_)))
+    );
+    Ok(())
+}
+
+#[test]
+fn hooks_actions_take_a_harness_that_defaults_to_all() -> TestResult {
+    let Command::Hooks(install) = command(&["hooks", "install"])? else {
+        return Err("not hooks".into());
+    };
+    assert!(matches!(&install.action, HooksAction::Install(h) if h.harness == Harness::All));
+
+    let Command::Hooks(uninstall) = command(&["hooks", "uninstall", "--harness", "claude"])? else {
+        return Err("not hooks".into());
+    };
+    assert!(matches!(&uninstall.action, HooksAction::Uninstall(h) if h.harness == Harness::Claude));
+
+    let Command::Hooks(status) = command(&["hooks", "status", "--harness", "antigravity"])? else {
+        return Err("not hooks".into());
+    };
+    assert!(matches!(&status.action, HooksAction::Status(h) if h.harness == Harness::Antigravity));
+    Ok(())
+}
+
+#[test]
+fn skill_actions_take_a_harness() -> TestResult {
+    let Command::Skill(install) = command(&["skill", "install", "--harness", "all"])? else {
+        return Err("not skill".into());
+    };
+    assert!(matches!(&install.action, SkillAction::Install(h) if h.harness == Harness::All));
+
+    let Command::Skill(uninstall) = command(&["skill", "uninstall", "--harness", "claude"])? else {
+        return Err("not skill".into());
+    };
+    assert!(matches!(&uninstall.action, SkillAction::Uninstall(h) if h.harness == Harness::Claude));
+    Ok(())
+}
+
+#[test]
+fn agents_has_install_and_check() -> TestResult {
+    assert!(
+        matches!(command(&["agents", "install"])?, Command::Agents(a) if matches!(a.action, AgentsAction::Install(_)))
+    );
+    assert!(
+        matches!(command(&["agents", "check"])?, Command::Agents(a) if matches!(a.action, AgentsAction::Check(_)))
+    );
+    Ok(())
+}
+
+#[test]
+fn log_limit_defaults_to_twenty() -> TestResult {
+    assert!(matches!(command(&["log"])?, Command::Log(a) if a.limit == 20));
+    assert!(matches!(command(&["log", "--limit", "5"])?, Command::Log(a) if a.limit == 5));
+    Ok(())
+}
+
+#[test]
+fn help_topic_is_optional() -> TestResult {
+    assert!(matches!(command(&["help"])?, Command::Help(a) if a.topic.is_none()));
+    assert!(
+        matches!(command(&["help", "orchestrator"])?, Command::Help(a) if a.topic.as_deref() == Some("orchestrator"))
+    );
+    Ok(())
+}
+
+#[test]
+fn completions_takes_a_shell() -> TestResult {
+    let shells = [
+        ("bash", Shell::Bash),
+        ("zsh", Shell::Zsh),
+        ("fish", Shell::Fish),
+        ("powershell", Shell::PowerShell),
+        ("elvish", Shell::Elvish),
+    ];
+    for (text, expected) in shells {
+        assert!(
+            matches!(command(&["completions", text])?, Command::Completions(a) if a.shell == expected),
+            "shell {text}"
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------- invalid input
+
+#[test]
+fn invalid_arguments_are_rejected_by_the_parser() {
+    let invalid: &[&[&str]] = &[
+        &[],
+        &["bogus"],
+        &["status", "--bogus"],
+        &["run"],
+        &["run", "deploy"],
+        &["defer"],
+        &["defer", "T-001"],
+        &["defer", "--reason", "x"],
+        &["dispatch"],
+        &["dispatch", "T-001", "--runner", "gemini"],
+        &["dispatch", "T-001", "--runner"],
+        &["model"],
+        &["set"],
+        &["set", "finished"],
+        &["config"],
+        &["config", "merge"],
+        &["hooks"],
+        &["hooks", "install", "--harness", "vim"],
+        &["skill"],
+        &["skill", "status"],
+        &["agents"],
+        &["agents", "remove"],
+        &["log", "--limit", "many"],
+        &["log", "--limit", "-1"],
+        &["completions"],
+        &["completions", "tcsh"],
+        &["start", "--only"],
+        &["status", "extra"],
+        &["--dir"],
+    ];
+    for args in invalid {
+        let error = parse(args).err();
+        assert!(error.is_some(), "arguments {args:?} should not parse");
+    }
+}
+
+#[test]
+fn clap_help_subcommand_form_is_not_built_in() {
+    // With the built-in help subcommand disabled, `help run` is our help with a
+    // topic, so it parses instead of printing clap's help for `run`.
+    assert!(matches!(
+        command(&["help", "run"]),
+        Ok(Command::Help(args)) if args.topic.as_deref() == Some("run")
+    ));
+}
+
+#[test]
+fn help_and_version_flags_are_display_requests() {
+    for flag in ["--help", "-h", "--version", "-V"] {
+        let error = parse(&[flag]).err();
+        assert!(
+            matches!(
+                error.as_ref().map(clap::Error::kind),
+                Some(ErrorKind::DisplayHelp | ErrorKind::DisplayVersion)
+            ),
+            "flag {flag}"
+        );
+    }
+}
+
+// ------------------------------------------------------------- the binary
+
+#[test]
+fn every_subcommand_answers_help_with_exit_zero() -> TestResult {
+    for (args, name) in VALID {
+        // `--help` follows the subcommand path only (no positional values).
+        let path: Vec<&str> = args
+            .iter()
+            .copied()
+            .take_while(|arg| !arg.starts_with('-') && !arg.starts_with("T-"))
+            .collect();
+        let mut full = path.clone();
+        full.push("--help");
+        let output = phase(&full)?;
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        assert!(stdout(&output).contains("Usage:"), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn top_level_help_lists_every_subcommand() -> TestResult {
+    let output = phase(&["--help"])?;
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    for name in [
+        "init",
+        "status",
+        "start",
+        "run",
+        "advance",
+        "back",
+        "defer",
+        "dispatch",
+        "model",
+        "set",
+        "off",
+        "repair",
+        "config",
+        "guard",
+        "hooks",
+        "skill",
+        "agents",
+        "log",
+        "help",
+        "completions",
+        "version",
+    ] {
+        assert!(
+            text.lines().any(|line| line.trim_start().starts_with(name)),
+            "help does not list {name}:\n{text}"
+        );
+    }
+    assert!(text.contains("--json"));
+    assert!(text.contains("--dir"));
+    Ok(())
+}
+
+#[test]
+fn invalid_arguments_exit_with_code_two() -> TestResult {
+    let cases: &[&[&str]] = &[
+        &[],
+        &["bogus"],
+        &["status", "--bogus"],
+        &["run", "deploy"],
+        &["defer", "T-001"],
+        &["dispatch", "T-001", "--runner", "gemini"],
+        &["set", "finished"],
+        &["hooks", "install", "--harness", "vim"],
+        &["log", "--limit", "many"],
+        &["completions", "tcsh"],
+    ];
+    for args in cases {
+        let output = phase(args)?;
+        assert_eq!(output.status.code(), Some(2), "arguments {args:?}");
+        assert!(stdout(&output).is_empty(), "arguments {args:?}");
+        let err = stderr(&output);
+        assert!(err.starts_with("error[invalid_args]:"), "{args:?}: {err}");
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_arguments_with_json_print_one_error_envelope_on_stdout() -> TestResult {
+    let output = phase(&["--json", "bogus"])?;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: Value = serde_json::from_str(&text)?;
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["data"], Value::Null);
+    assert_eq!(value["error"]["code"], "invalid_args");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("bogus"))
+    );
+    Ok(())
+}
+
+#[test]
+fn version_prints_the_crate_version() -> TestResult {
+    let output = phase(&["version"])?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout(&output).trim(),
+        format!("phase {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(stderr(&output).is_empty());
+    Ok(())
+}
+
+#[test]
+fn version_with_json_prints_one_success_envelope() -> TestResult {
+    let output = phase(&["version", "--json"])?;
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: Value = serde_json::from_str(&text)?;
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["command"], "version");
+    assert_eq!(value["data"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(value["error"], Value::Null);
+    assert!(stderr(&output).is_empty());
+    Ok(())
+}
+
+#[test]
+fn version_flag_prints_and_exits_zero() -> TestResult {
+    let output = phase(&["--version"])?;
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).contains(env!("CARGO_PKG_VERSION")));
+    Ok(())
+}
+
+#[test]
+fn unimplemented_commands_exit_one_with_a_single_human_error_on_stderr() -> TestResult {
+    let output = phase(&["status"])?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    let err = stderr(&output);
+    assert_eq!(err.matches("error[command_failed]").count(), 1, "{err}");
+    assert!(err.contains("status is not implemented yet"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn unimplemented_commands_with_json_print_one_error_envelope_on_stdout() -> TestResult {
+    let output = phase(&["run", "test", "--json"])?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: Value = serde_json::from_str(&text)?;
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["command"], "run test");
+    assert_eq!(value["error"]["code"], "command_failed");
+    assert_eq!(value["error"]["message"], "run is not implemented yet");
+    Ok(())
+}
+
+#[test]
+fn every_subcommand_except_version_is_a_not_implemented_stub() -> TestResult {
+    for (args, name) in VALID {
+        if *name == "version" {
+            continue;
+        }
+        let output = phase(args)?;
+        assert_eq!(output.status.code(), Some(1), "{name}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("is not implemented yet"),
+            "{name}: {}",
+            stderr(&output)
+        );
+        assert!(stdout(&output).is_empty(), "{name}");
+    }
+    Ok(())
+}
