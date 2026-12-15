@@ -166,7 +166,7 @@
 - why: Make setting up phase in any new or existing software repository take one command.
 - summary: Add the init command that inspects repository markers and generates a ready-to-edit phase.toml file.
 - depends: T-008, T-005
-- files: src/cmd/init.rs, src/cmd/mod.rs, tests/init_tests.rs
+- files: src/cmd/init.rs, tests/init_tests.rs
 - read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/decisions/DEC-018-live-test-ends-with-a-recorded-live-run-a-failed-r.md
 - steps:
   1. Create src/cmd/mod.rs and src/cmd/init.rs detecting presets from pyproject.toml (python), Cargo.toml (rust), flutter_app/pubspec.yaml or pubspec.yaml (flutter), and package.json (node).
@@ -308,7 +308,7 @@
 - summary: Wire all phase inspection, transition, exclusion, override, and audit-log commands into the CLI.
 - final: lifecycle commands integrate gates, accepted config, owner check, todo adapter and journal across several modules
 - depends: T-016, T-005, T-034, T-035
-- files: src/cmd/lifecycle.rs, src/cmd/mod.rs, tests/lifecycle_tests.rs
+- files: src/cmd/lifecycle.rs, src/cmd/status.rs, tests/lifecycle_tests.rs
 - read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
 - steps:
   1. Create src/cmd/lifecycle.rs implementing start (--only/--exclude choose the scope, frozen for the cycle; runs accepted::accept_for_start first), advance (runs gates; entering LIVE_TEST records todo_cli::max_task_id(); entering DONE records outcome Clean or BugsFiled), back (--reason, returns to CODE and clears stamps), set <phase> --force --reason and off (both behind owner::require_owner), status, and log (--limit reading journal.jsonl).
@@ -328,7 +328,7 @@
 - summary: Execute the repository's configured test, build, or live-check command, stamp the current commit on success, and automatically bounce build failures back to CODE.
 - final: stamping, freshness and the automatic BUILD to CODE bounce-back must stay consistent with the state and runner modules
 - depends: T-016, T-005
-- files: src/cmd/run.rs, src/cmd/mod.rs, tests/run_tests.rs
+- files: src/cmd/run.rs, tests/run_tests.rs
 - read: DOSSIER/decisions/DEC-018-live-test-ends-with-a-recorded-live-run-a-failed-r.md, DOSSIER/decisions/DEC-019-five-state-cycle-with-head-stamps-that-stay-fresh.md
 - steps:
   1. Create src/cmd/run.rs implementing run test (only in TEST; stamps test_stamp with HEAD SHA and outcome on exit 0; leaves TEST open on failure), run build (only in BUILD with a fresh passing test_stamp; stamps build_stamp on exit 0; on non-zero exit returns to CODE and clears stamps), and run live-check (only in LIVE_TEST with a fresh build_stamp; stamps live_stamp with outcome Pass or Fail on any exit code; on Fail the next step is to file each failure with todo add).
@@ -394,7 +394,7 @@
 - summary: Connect stdin parsing and rule evaluation to the phase guard CLI command with fast startup and clear refusal messages.
 - final: harness-native deny output, fail-open on every internal error and the sub-10ms budget need care and thorough integration tests
 - depends: T-021, T-005, T-035, T-038
-- files: src/cmd/guard.rs, src/cmd/mod.rs, tests/guard_cmd_tests.rs
+- files: src/cmd/guard.rs, tests/guard_cmd_tests.rs
 - steps:
   1. Create src/cmd/guard.rs reading stdin, loading the accepted config (accepted::load_accepted, never the working phase.toml) and unlocked state, running protect::evaluate_protect then rules::evaluate, and on Block emitting the harness-native refusal per DEC-009: for Claude Code exit 0 with hookSpecificOutput permissionDecision deny JSON and the reason (never exit 1, which Claude Code treats as non-blocking); for Antigravity its documented blocking response. Allow is exit 0 with no output.
   2. Fail open (exit 0 plus a one-line stderr warning) when there is no accepted config, or on any internal error: invalid config, unreadable or corrupt state, git errors, or malformed stdin. Protection rules still run in OFF and DONE; per-phase rules do not. The guard must never return DEC-006 exit codes 1, 2 or 3 and never runs the prerequisite or integrity checks.
@@ -420,7 +420,7 @@
 - summary: Safely install, inspect, and remove phase guard and status hooks in Claude Code and Antigravity config files without disturbing existing hooks.
 - final: merging into existing hook configs idempotently without disturbing todo, dossier or user hooks, in two harness formats, needs care
 - depends: T-005, T-012, T-034, T-037
-- files: src/cmd/hooks.rs, src/cmd/mod.rs, tests/hooks_tests.rs
+- files: src/cmd/hooks.rs, tests/hooks_tests.rs
 - steps:
   1. Create src/cmd/hooks.rs supporting install, uninstall and status with --harness claude|antigravity|all; uninstall runs owner::require_owner; status reuses hookcheck::is_installed.
   2. For Claude Code (.claude/settings.json, committed so worker worktrees get it): merge _managed_by='phase' entries into PreToolUse (Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Agent|Task -> phase guard) and SessionStart (phase status) preserving all existing todo/dossier/user hooks.
@@ -538,8 +538,10 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-032 · Refuse every command unless todo and dossier are initialized
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-032-claude
+- claimed: 2026-12-15T01:08+01:00
+- session: cccccbe5-cab4-400f-9ab1-43364e4ce36e
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-006
 - why: phase only works in repositories that also use todo and dossier (DEC-012).
@@ -610,7 +612,7 @@
 - summary: Keep a frozen copy of the rules for each cycle, accept stricter rule changes automatically at the next cycle, and require the owner for any change that loosens the rules.
 - final: classifying config changes as stricter or loosening needs judgment for each key, beyond the written table
 - depends: T-008, T-012, T-034
-- files: src/accepted.rs, src/cmd/config.rs, src/cmd/mod.rs, tests/accepted_tests.rs
+- files: src/accepted.rs, src/cmd/config.rs, tests/accepted_tests.rs
 - read: DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
 - steps:
   1. Create src/accepted.rs storing the accepted copy at <git-common-dir>/phase/config.accepted.toml with atomic writes, with load_accepted() returning the compiled accepted config or None.
@@ -697,7 +699,7 @@
 - why: The orchestrator needs a way past a task that waits on a person without being able to empty the cycle scope (DEC-015).
 - summary: Let the orchestrator move a task that is blocked on a person out of the current cycle, with a reason that is recorded and shown in the cycle summary.
 - depends: T-017, T-033
-- files: src/cmd/defer.rs, src/cmd/mod.rs, tests/defer_tests.rs
+- files: src/cmd/defer.rs, tests/defer_tests.rs
 - read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md
 - steps:
   1. Create src/cmd/defer.rs implementing `phase defer <id> --reason <text>`, allowed only in CODE and TEST, only for in-scope tasks whose todo status is blocked (todo_cli::task); refuse other tasks with GateRefused and the hint to block the task in todo first when it waits on a person.
@@ -716,7 +718,7 @@
 - summary: Make every phase answer tell the agent what to run next, and add short built-in playbooks for the orchestrator and for workers.
 - final: the next-step rules and the two playbooks are prose plus logic that needs judgment about what agents need
 - depends: T-016, T-017, T-018
-- files: src/next.rs, src/cmd/help.rs, src/assets/orchestrator.md, src/assets/worker.md, src/cmd/mod.rs, tests/next_help_tests.rs
+- files: src/next.rs, src/cmd/help.rs, src/assets/orchestrator.md, src/assets/worker.md, tests/next_help_tests.rs
 - read: DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
 - steps:
   1. Create src/next.rs with next_steps(state, config, gate_result, ready_tasks) -> Vec<String>: CODE with ready in-scope tasks -> `phase dispatch <id>` for each; CODE with none left -> `phase advance`; TEST -> `phase run test` then `phase advance`; BUILD -> `phase run build` then `phase advance`; LIVE_TEST -> `phase run live-check`, `todo add` for each failure, `phase advance`; DONE -> `phase start`.
@@ -755,7 +757,7 @@
 - summary: Start the worker for a task through Orca with the right model and reasoning level, fall back to the other agent tool if one is unavailable, and record the dispatch so the cycle can check it later.
 - final: dispatch joins todo, Orca, state and fallback handling, and the Orca launch arguments are still an open assumption (ASM-003)
 - depends: T-041, T-033, T-013, T-015, T-017
-- files: src/cmd/dispatch.rs, src/cmd/mod.rs, tests/dispatch_tests.rs
+- files: src/cmd/dispatch.rs, tests/dispatch_tests.rs
 - read: DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md, DOSSIER/assumptions/ASM-003-orca-worker-start-accepts-the-default-runner-model.md
 - steps:
   1. Implement `phase dispatch <id> [--runner claude|antigravity]` in src/cmd/dispatch.rs, allowed in CODE and TEST for in-scope tasks that are open and not deferred; read the level with todo_cli::task, then call select() with this cycle's usage counts from the dispatch records.
