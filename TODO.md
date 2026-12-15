@@ -1447,8 +1447,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-070 · Guard refuses todo done without a deferred check, and todo verify, in CODE (DEC-029)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-070-claude
 - priority: P1 · difficulty: 3 · type: bug · area: guard
 - milestone: T-069
 - why: GitHub issue #1: todo done runs the task's tests, and the guard let it through in CODE because it only matched test-runner patterns.
@@ -1468,7 +1468,11 @@
   9. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
 - accept: In CODE phase guard denies todo verify and a todo done with neither --defer-verify nor --no-verify, with a hint naming the right command; the deferred forms and other todo commands stay allowed; other phases are unchanged; clippy is clean.
 - verify: cargo test --test guard_rules_tests --test guard_cmd_tests
+- commit: 96a1902
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-16, phase-T-070-claude): forced done without verify
+- note (2026-12-16, phase-T-070-claude): done — Guard blocks todo verify and todo done without --defer-verify/--no-verify in CODE; tests added in guard_rules_tests and guard_cmd_tests; fmt and clippy clean, tests run in TEST
 
 ### T-071 · Guard splits PowerShell commands with PowerShell quoting, so quoted test commands stop blocking (DEC-029)
 - status: open
@@ -1494,8 +1498,9 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-072 · phase run test runs the deferred task checks with todo verify --wave (DEC-029)
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-072-antigravity
+- claimed: 2026-12-16T00:05+01:00
 - priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-069
 - why: GitHub issue #1: when CODE defers each task's own check, something must still run it; TEST is the phase where tests run.
