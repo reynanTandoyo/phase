@@ -1,0 +1,1012 @@
+//! Integration tests for `phase dispatch` and `phase model` (T-042; DEC-016,
+//! ASM-003).
+//!
+//! Every test runs against a real temporary git checkout with a cycle started
+//! through `phase start`, a fake todo tracker ([`FakeTodo`]) and a fake `orca`
+//! script placed first on `PATH` ([`FakeOrca`]). The script records every
+//! argument list it receives, answers `orca agent installed --json` from a
+//! file the test controls, and fails the launch of any runner the test marks.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use phase::cli::{DispatchArgs, ModelArgs, Runner as CliRunner, StartArgs};
+use phase::cmd::Report;
+use phase::cmd::dispatch::{Dispatch, DispatchTodo, agent_name, brief_path, run_in};
+use phase::cmd::init::render_config;
+use phase::cmd::lifecycle::{self, Lifecycle};
+use phase::config::Runner;
+use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
+use phase::gates::TodoInspector;
+use phase::git::Repo;
+use phase::integrity;
+use phase::runner::RunOptions;
+use phase::state::{CycleState, Deferral, JournalEntry, PhaseKind, StateStore};
+use phase::todo_cli::TaskInfo;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#;
+
+const BOTH_INSTALLED: &str = r#"{"ok":true,"result":{"agents":[{"id":"claude","name":"Claude"},{"id":"antigravity","name":"Antigravity"}]}}"#;
+
+/// The DEC-016 defaults from `phase init`, with a live check so start accepts it.
+fn default_phase_toml() -> String {
+    render_config(&[]).replace("live_check_cmd = \"\"", "live_check_cmd = \"echo ok\"")
+}
+
+/// A git checkout on `main` with a committed phase.toml and the Claude guard hook.
+struct Fixture {
+    _tmp: TempDir,
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_config(&default_phase_toml())
+    }
+
+    fn with_config(phase_toml: &str) -> Self {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        write_file(&root, "phase.toml", phase_toml);
+        write_file(&root, ".claude/settings.json", CLAUDE_HOOK);
+        write_file(&root, "TODO.md", "# tasks\n");
+        write_file(&root, "src/lib.rs", "pub fn a() {}\n");
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "initial"]);
+        Self { _tmp: tmp, root }
+    }
+
+    fn repo(&self) -> Repo {
+        Repo::discover(&self.root).unwrap()
+    }
+
+    fn store(&self) -> StateStore {
+        StateStore::from_repo(&self.repo())
+    }
+
+    fn state(&self) -> CycleState {
+        self.store().read_unlocked().unwrap()
+    }
+
+    fn journal(&self) -> Vec<JournalEntry> {
+        self.store().read_journal().unwrap()
+    }
+
+    /// Changes the state through the journaled path so integrity still verifies.
+    fn edit_state(&self, edit: impl FnOnce(&mut CycleState)) {
+        self.store()
+            .mutate_locked_with_journal(JournalEntry::new("test", "edit", json!({})), |state| {
+                edit(state);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Starts a cycle through `phase start` with an optional `--only` scope.
+    fn start(&self, todo: &FakeTodo, only: &[&str]) {
+        let args = StartArgs {
+            only: only.iter().map(|id| (*id).to_string()).collect(),
+            exclude: Vec::new(),
+        };
+        lifecycle::run_in(&Lifecycle::Start(&args), &self.repo(), todo).unwrap();
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Phase Test",
+            "-c",
+            "user.email=phase@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn write_file(dir: &Path, relative: &str, content: &str) {
+    let path = dir.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+/// A todo tracker with fixed tasks and briefs.
+#[derive(Default)]
+struct FakeTodo {
+    tasks: RefCell<BTreeMap<String, TaskInfo>>,
+}
+
+impl FakeTodo {
+    fn with(tasks: &[TaskInfo]) -> Self {
+        let todo = Self::default();
+        for task in tasks {
+            todo.tasks
+                .borrow_mut()
+                .insert(task.id.to_ascii_uppercase(), task.clone());
+        }
+        todo
+    }
+
+    fn lookup(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        self.tasks
+            .borrow()
+            .get(&id.to_ascii_uppercase())
+            .cloned()
+            .ok_or_else(|| PhaseError::gate_refused(format!("task {id} not found in todo")))
+    }
+}
+
+impl TodoInspector for FakeTodo {
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        self.lookup(id)
+    }
+
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        Ok(self
+            .tasks
+            .borrow()
+            .values()
+            .filter(|task| matches!(task.status.as_str(), "open" | "claimed" | "blocked"))
+            .cloned()
+            .collect())
+    }
+
+    fn max_task_id(&self) -> Result<u32, PhaseError> {
+        Ok(0)
+    }
+}
+
+impl DispatchTodo for FakeTodo {
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        self.lookup(id)
+    }
+
+    fn brief(&self, id: &str) -> Result<String, PhaseError> {
+        let task = self.lookup(id)?;
+        Ok(format!(
+            "{} · {}\nFiles you may change (files):\n- src/{}.rs\n",
+            task.id,
+            task.title,
+            task.id.to_ascii_lowercase()
+        ))
+    }
+}
+
+fn task(id: &str, status: &str, level: Option<u8>) -> TaskInfo {
+    TaskInfo {
+        id: id.to_string(),
+        title: format!("Task {id}"),
+        status: status.to_string(),
+        owner: None,
+        done_by: None,
+        difficulty: level,
+        milestone: None,
+    }
+}
+
+/// A fake `orca` first on `PATH` that records its arguments.
+struct FakeOrca {
+    _tmp: TempDir,
+    dir: PathBuf,
+    log: PathBuf,
+}
+
+impl FakeOrca {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("orca.log");
+        let orca = Self {
+            _tmp: tmp,
+            dir,
+            log,
+        };
+        orca.write_script();
+        orca.set_installed(BOTH_INSTALLED);
+        orca
+    }
+
+    #[cfg(windows)]
+    fn write_script(&self) {
+        let dir = self.dir.display();
+        let log = self.log.display();
+        let lines = [
+            "@echo off".to_string(),
+            format!(">>\"{log}\" echo %*"),
+            "if /I \"%~1\"==\"agent\" (".to_string(),
+            format!("  type \"{dir}\\installed.json\""),
+            "  exit /b 0".to_string(),
+            ")".to_string(),
+            "set \"AGENT=\"".to_string(),
+            ":loop".to_string(),
+            "if \"%~1\"==\"\" goto done".to_string(),
+            "if \"%~1\"==\"--agent\" set \"AGENT=%~2\"".to_string(),
+            "shift".to_string(),
+            "goto loop".to_string(),
+            ":done".to_string(),
+            format!("if exist \"{dir}\\fail-%AGENT%\" ("),
+            "  >&2 echo launch failed for %AGENT%".to_string(),
+            "  exit /b 1".to_string(),
+            ")".to_string(),
+            "echo {\"ok\":true,\"result\":{\"dispatchId\":\"ctx_fake_%AGENT%\"}}".to_string(),
+            "exit /b 0".to_string(),
+        ];
+        fs::write(self.dir.join("orca.cmd"), lines.join("\r\n") + "\r\n").unwrap();
+    }
+
+    #[cfg(not(windows))]
+    fn write_script(&self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = self.dir.display();
+        let log = self.log.display();
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> '{log}'\n\
+             if [ \"$1\" = agent ]; then cat '{dir}/installed.json'; exit 0; fi\n\
+             agent=\n\
+             while [ $# -gt 0 ]; do\n\
+             \x20 if [ \"$1\" = --agent ]; then agent=$2; fi\n\
+             \x20 shift\n\
+             done\n\
+             if [ -f '{dir}/fail-'\"$agent\" ]; then echo \"launch failed for $agent\" >&2; exit 1; fi\n\
+             printf '{{\"ok\":true,\"result\":{{\"dispatchId\":\"ctx_fake_%s\"}}}}\\n' \"$agent\"\n"
+        );
+        let path = self.dir.join("orca");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// What `orca agent installed --json` prints.
+    fn set_installed(&self, json: &str) {
+        fs::write(self.dir.join("installed.json"), format!("{json}\n")).unwrap();
+    }
+
+    /// Makes every launch of `runner` exit 1.
+    fn fail(&self, runner: &str) {
+        fs::write(self.dir.join(format!("fail-{runner}")), "").unwrap();
+    }
+
+    /// Every argument list the fake received, one per call.
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    /// The calls that launched a worker.
+    fn launches(&self) -> Vec<String> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.contains("worker-start"))
+            .collect()
+    }
+
+    /// Run options with this fake first on `PATH`.
+    fn options(&self) -> RunOptions {
+        let mut paths = vec![self.dir.clone()];
+        if let Some(path) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&path));
+        }
+        let joined: OsString = std::env::join_paths(paths).unwrap();
+        RunOptions::new().env("PATH", joined)
+    }
+}
+
+fn dispatch(
+    fx: &Fixture,
+    todo: &FakeTodo,
+    orca: &FakeOrca,
+    id: &str,
+    runner: Option<CliRunner>,
+) -> Result<Report, PhaseError> {
+    let args = DispatchArgs {
+        id: id.to_string(),
+        runner,
+    };
+    run_in(
+        &Dispatch::Dispatch(&args),
+        &fx.repo(),
+        todo,
+        &orca.options(),
+    )
+}
+
+fn model(fx: &Fixture, todo: &FakeTodo, orca: &FakeOrca, id: &str) -> Result<Report, PhaseError> {
+    let args = ModelArgs { id: id.to_string() };
+    run_in(&Dispatch::Model(&args), &fx.repo(), todo, &orca.options())
+}
+
+fn refusal(result: Result<Report, PhaseError>) -> PhaseError {
+    match result {
+        Ok(report) => panic!("expected a refusal, got {}", report.human),
+        Err(error) => error,
+    }
+}
+
+fn assert_refused(error: &PhaseError, needle: &str) {
+    assert_eq!(error.code(), "gate_refused", "{error}");
+    assert_eq!(error.exit_code(), EXIT_REFUSED);
+    assert!(error.to_string().contains(needle), "{error}");
+}
+
+fn journal_actions(fx: &Fixture) -> Vec<String> {
+    fx.journal().into_iter().map(|entry| entry.action).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Launch arguments per level
+// ---------------------------------------------------------------------------
+
+#[test]
+fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
+    let cases: [(u8, CliRunner, &str, &str, &str); 7] = [
+        (1, CliRunner::Claude, "claude", "claude-haiku-5-5", "xhigh"),
+        (2, CliRunner::Claude, "claude", "claude-sonnet-5-5", "high"),
+        (
+            2,
+            CliRunner::Antigravity,
+            "antigravity",
+            "gemini-4-neon",
+            "low",
+        ),
+        (3, CliRunner::Claude, "claude", "claude-opus-5-5", "high"),
+        (
+            3,
+            CliRunner::Antigravity,
+            "antigravity",
+            "gemini-4-neon",
+            "medium",
+        ),
+        (4, CliRunner::Claude, "claude", "claude-fable-5-2", "high"),
+        (
+            4,
+            CliRunner::Antigravity,
+            "antigravity",
+            "gemini-4-neon",
+            "xhigh",
+        ),
+    ];
+    for (level, runner, agent, model_id, effort) in cases {
+        let fx = Fixture::new();
+        let orca = FakeOrca::new();
+        let todo = FakeTodo::with(&[task("T-007", "open", Some(level))]);
+        fx.start(&todo, &[]);
+
+        let report = dispatch(&fx, &todo, &orca, "T-007", Some(runner)).unwrap();
+
+        let launches = orca.launches();
+        assert_eq!(launches.len(), 1, "level {level} {agent}: {launches:?}");
+        let call = &launches[0];
+        assert!(
+            call.starts_with("orchestration worker-start"),
+            "level {level} {agent}: {call}"
+        );
+        assert!(
+            call.contains(&format!(
+                "--agent {agent} --model {model_id} --effort {effort}"
+            )),
+            "level {level} {agent}: {call}"
+        );
+        assert!(call.contains("--spec-file "), "{call}");
+        assert!(call.contains("T-007.md"), "{call}");
+        assert!(call.contains("T-007: Task T-007"), "{call}");
+        assert!(call.contains("--worktree new-child"), "{call}");
+        assert!(call.contains("--name t-007"), "{call}");
+        assert!(call.trim_end().ends_with("--json"), "{call}");
+
+        assert_eq!(report.data["record"]["runner"], agent);
+        assert_eq!(report.data["record"]["model"], model_id);
+        assert_eq!(report.data["record"]["effort"], effort);
+        assert_eq!(report.data["record"]["level"], level);
+    }
+}
+
+#[test]
+fn orca_installed_is_checked_before_the_launch() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let calls = orca.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].starts_with("agent installed"), "{calls:?}");
+    assert!(
+        calls[1].starts_with("orchestration worker-start"),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_custom_launch_template_from_the_accepted_config_is_used() {
+    let config = format!(
+        "{}\n[runners.claude]\nlaunch = \"orca orchestration worker-start --agent {{runner}} --model {{model}} --effort {{effort}} --spec-file {{brief}} --name custom-{{id_lower}}\"\n",
+        default_phase_toml()
+    );
+    let fx = Fixture::with_config(&config);
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+
+    let report = dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let launches = orca.launches();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains("--name custom-t-001"), "{launches:?}");
+    assert!(!launches[0].contains("new-child"), "{launches:?}");
+    assert!(
+        report.data["launch"]
+            .as_str()
+            .unwrap()
+            .contains("--name custom-t-001")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Balancing and fallback
+// ---------------------------------------------------------------------------
+
+#[test]
+fn two_dispatches_of_one_level_are_balanced_across_runners() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(3)),
+        task("T-002", "open", Some(3)),
+    ]);
+    fx.start(&todo, &[]);
+
+    let first = dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+    let second = dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+
+    assert_eq!(first.data["record"]["runner"], "claude");
+    assert_eq!(second.data["record"]["runner"], "antigravity");
+    let launches = orca.launches();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    assert!(
+        launches[0].contains("--agent claude --model claude-opus-5-5 --effort high"),
+        "{launches:?}"
+    );
+    assert!(
+        launches[1].contains("--agent antigravity --model gemini-4-neon --effort medium"),
+        "{launches:?}"
+    );
+
+    let runners: Vec<String> = fx
+        .state()
+        .dispatches
+        .iter()
+        .map(|record| record.runner.clone())
+        .collect();
+    assert_eq!(runners, vec!["claude", "antigravity"]);
+}
+
+#[test]
+fn a_failed_launch_falls_back_to_the_next_runner_and_is_journaled() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    orca.fail("claude");
+    let todo = FakeTodo::with(&[task("T-003", "open", Some(3))]);
+    fx.start(&todo, &[]);
+
+    let report = dispatch(&fx, &todo, &orca, "T-003", None).unwrap();
+
+    let launches = orca.launches();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    assert!(launches[0].contains("--agent claude"), "{launches:?}");
+    assert!(launches[1].contains("--agent antigravity"), "{launches:?}");
+
+    let state = fx.state();
+    assert_eq!(state.dispatches.len(), 1);
+    let record = &state.dispatches[0];
+    assert_eq!(record.runner, "antigravity");
+    assert_eq!(record.agent_name, "phase-T-003-antigravity");
+    let reason = record.fallback_reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("claude"), "{reason}");
+    assert!(reason.contains("launch failed for claude"), "{reason}");
+
+    let failed = report.data["failed_attempts"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["runner"], "claude");
+
+    let journal = fx.journal();
+    let fallback = journal
+        .iter()
+        .find(|entry| entry.action == "dispatch_fallback")
+        .expect("a dispatch_fallback entry");
+    assert_eq!(fallback.details["runner"], "claude");
+    assert_eq!(fallback.details["next_runner"], "antigravity");
+    assert!(
+        fallback.details["error"]
+            .as_str()
+            .unwrap()
+            .contains("launch failed for claude")
+    );
+    let actions = journal_actions(&fx);
+    let fallback_at = actions.iter().position(|a| a == "dispatch_fallback");
+    let dispatch_at = actions.iter().position(|a| a == "dispatch");
+    assert!(fallback_at < dispatch_at, "{actions:?}");
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn a_runner_orca_does_not_list_falls_back_without_a_launch() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    orca.set_installed(r#"{"ok":true,"result":{"agents":[{"id":"claude","name":"Claude"}]}}"#);
+    let todo = FakeTodo::with(&[task("T-002", "open", Some(2))]);
+    fx.start(&todo, &[]);
+
+    let report = dispatch(&fx, &todo, &orca, "T-002", Some(CliRunner::Antigravity)).unwrap();
+
+    assert_eq!(report.data["record"]["runner"], "claude");
+    let launches = orca.launches();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains("--agent claude"), "{launches:?}");
+    let reason = fx.state().dispatches[0]
+        .fallback_reason
+        .clone()
+        .unwrap_or_default();
+    assert!(reason.contains("antigravity"), "{reason}");
+    assert!(reason.contains("orca agent installed"), "{reason}");
+    assert!(journal_actions(&fx).contains(&"dispatch_fallback".to_string()));
+}
+
+#[test]
+fn installed_runners_in_text_form_are_understood() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    orca.set_installed("claude               Claude\nantigravity          Antigravity");
+    let todo = FakeTodo::with(&[task("T-002", "open", Some(2))]);
+    fx.start(&todo, &[]);
+
+    let report = dispatch(&fx, &todo, &orca, "T-002", Some(CliRunner::Antigravity)).unwrap();
+
+    assert_eq!(report.data["record"]["runner"], "antigravity");
+    assert!(
+        report.data["failed_attempts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn when_every_runner_fails_dispatch_refuses_listing_each_error() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    orca.fail("claude");
+    orca.fail("antigravity");
+    let todo = FakeTodo::with(&[task("T-004", "open", Some(4))]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-004", None));
+
+    assert_refused(&error, "no worker could be started for T-004");
+    let message = error.to_string();
+    assert!(message.contains("claude claude-fable-5-2"), "{message}");
+    assert!(message.contains("antigravity gemini-4-neon"), "{message}");
+    assert!(message.contains("launch failed for claude"), "{message}");
+    assert!(
+        message.contains("launch failed for antigravity"),
+        "{message}"
+    );
+    assert!(fx.state().dispatches.is_empty());
+    let fallbacks = journal_actions(&fx)
+        .into_iter()
+        .filter(|action| action == "dispatch_fallback")
+        .count();
+    assert_eq!(fallbacks, 2);
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn without_orca_dispatch_refuses_with_an_install_hint() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let empty = TempDir::new().unwrap();
+    let args = DispatchArgs {
+        id: "T-001".to_string(),
+        runner: None,
+    };
+    let options = RunOptions::new().env("PATH", empty.path().as_os_str());
+
+    let error = refusal(run_in(
+        &Dispatch::Dispatch(&args),
+        &fx.repo(),
+        &todo,
+        &options,
+    ));
+
+    assert_eq!(error.code(), "prereq_missing", "{error}");
+    assert_eq!(error.exit_code(), EXIT_USAGE);
+    assert!(error.to_string().contains("Orca"), "{error}");
+    assert!(error.hint().unwrap_or_default().contains("install Orca"));
+    assert!(fx.state().dispatches.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Refusals
+// ---------------------------------------------------------------------------
+
+#[test]
+fn level_5_is_refused_without_calling_orca() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-005", "open", Some(5))]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-005", None));
+
+    assert_refused(&error, "must be split");
+    assert_eq!(error.hint(), Some("todo split T-005"));
+    assert!(orca.calls().is_empty(), "{:?}", orca.calls());
+    assert!(fx.state().dispatches.is_empty());
+}
+
+#[test]
+fn a_task_without_a_level_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-006", "open", None)]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-006", None));
+
+    assert_refused(&error, "no todo difficulty level");
+    assert!(orca.calls().is_empty());
+}
+
+#[test]
+fn a_deferred_task_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-008", "open", Some(2))]);
+    fx.start(&todo, &[]);
+    fx.edit_state(|state| {
+        state.deferred.push(Deferral {
+            task_id: "T-008".to_string(),
+            reason: "blocked on a question".to_string(),
+            at: "2026-12-15T00:00:00Z".to_string(),
+            by: None,
+        });
+    });
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-008", None));
+
+    assert_refused(&error, "deferred");
+    assert!(orca.calls().is_empty());
+    assert!(fx.state().dispatches.is_empty());
+}
+
+#[test]
+fn a_claimed_task_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let mut claimed = task("T-009", "claimed", Some(2));
+    claimed.owner = Some("someone-else".to_string());
+    let todo = FakeTodo::with(&[claimed]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-009", None));
+
+    assert_refused(&error, "already claimed by someone-else");
+    assert!(orca.calls().is_empty());
+}
+
+#[test]
+fn a_done_task_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-010", "done", Some(2))]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-010", None));
+
+    assert_refused(&error, "only open tasks can be dispatched");
+}
+
+#[test]
+fn a_task_outside_the_cycle_scope_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(1)),
+        task("T-002", "open", Some(1)),
+    ]);
+    fx.start(&todo, &["T-001"]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-002", None));
+
+    assert_refused(&error, "outside this cycle's scope");
+    assert!(orca.calls().is_empty());
+}
+
+#[test]
+fn a_runner_outside_the_level_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(
+        &fx,
+        &todo,
+        &orca,
+        "T-001",
+        Some(CliRunner::Antigravity),
+    ));
+
+    assert_refused(&error, "runner antigravity is not allowed");
+    assert!(orca.calls().is_empty());
+}
+
+#[test]
+fn dispatch_is_refused_without_a_cycle() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-001", None));
+
+    assert_refused(&error, "OFF");
+    assert!(orca.calls().is_empty());
+}
+
+#[test]
+fn dispatch_is_allowed_in_test_and_refused_in_build() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(1)),
+        task("T-002", "open", Some(1)),
+    ]);
+    fx.start(&todo, &[]);
+
+    fx.edit_state(|state| state.phase = PhaseKind::Test);
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    fx.edit_state(|state| state.phase = PhaseKind::Build);
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-002", None));
+    assert_refused(&error, "only in CODE and TEST");
+    assert_eq!(orca.launches().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// The record in state, the work order and the report
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_dispatch_is_recorded_in_state_and_journal() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-002", "open", Some(2))]);
+    fx.start(&todo, &[]);
+
+    let report = dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.dispatches.len(), 1);
+    let record = &state.dispatches[0];
+    assert_eq!(record.task_id, "T-002");
+    assert_eq!(record.level, 2);
+    assert_eq!(record.runner, "claude");
+    assert_eq!(record.model, "claude-sonnet-5-5");
+    assert_eq!(record.effort, "high");
+    assert_eq!(record.agent_name, "phase-T-002-claude");
+    assert_eq!(record.agent_name, agent_name("T-002", Runner::Claude));
+    assert!(record.fallback_reason.is_none());
+    assert!(chrono::DateTime::parse_from_rfc3339(&record.at).is_ok());
+
+    let journal = fx.journal();
+    let entry = journal.last().unwrap();
+    assert_eq!(entry.action, "dispatch");
+    assert_eq!(entry.agent, lifecycle::ORCHESTRATOR_ACTOR);
+    assert_eq!(entry.details["record"]["task_id"], "T-002");
+    assert_eq!(entry.details["orca_dispatch_id"], "ctx_fake_claude");
+    assert_eq!(state.journal_head, entry.hash);
+    integrity::verify(&fx.store()).unwrap();
+
+    assert_eq!(report.command, "dispatch");
+    assert_eq!(report.data["orca_dispatch_id"], "ctx_fake_claude");
+    assert_eq!(report.data["record"]["agent_name"], "phase-T-002-claude");
+    assert!(
+        report.human.contains("phase-T-002-claude"),
+        "{}",
+        report.human
+    );
+    assert!(report.human.contains("ctx_fake_claude"), "{}", report.human);
+    assert!(!report.next.is_empty());
+}
+
+#[test]
+fn the_work_order_holds_the_rules_the_agent_name_and_the_brief() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-002", "open", Some(2))]);
+    fx.start(&todo, &[]);
+
+    let report = dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+
+    let path = brief_path(&fx.repo(), "T-002");
+    assert!(path.ends_with(Path::new("phase").join("briefs").join("T-002.md")));
+    assert!(path.starts_with(fx.repo().common_dir()));
+    assert_eq!(report.data["brief"], path.display().to_string());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("TODO_AGENT=phase-T-002-claude"), "{text}");
+    assert!(
+        text.contains("todo claim T-002 --agent phase-T-002-claude"),
+        "{text}"
+    );
+    assert!(text.contains("never run tests"), "{text}");
+    assert!(text.contains("Files you may change (files):"), "{text}");
+    assert!(text.contains("src/t-002.rs"), "{text}");
+    let rules_at = text.find("Worker rules").unwrap();
+    let brief_at = text.find("Files you may change").unwrap();
+    assert!(rules_at < brief_at, "{text}");
+}
+
+#[test]
+fn the_work_order_names_the_fallback_runner() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    orca.fail("claude");
+    let todo = FakeTodo::with(&[task("T-003", "open", Some(3))]);
+    fx.start(&todo, &[]);
+
+    dispatch(&fx, &todo, &orca, "T-003", None).unwrap();
+
+    let text = fs::read_to_string(brief_path(&fx.repo(), "T-003")).unwrap();
+    assert!(
+        text.contains("TODO_AGENT=phase-T-003-antigravity"),
+        "{text}"
+    );
+    assert!(!text.contains("phase-T-003-claude"), "{text}");
+}
+
+// ---------------------------------------------------------------------------
+// phase model
+// ---------------------------------------------------------------------------
+
+#[test]
+fn model_previews_the_selection_without_launching_or_recording() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-003", "open", Some(3))]);
+    fx.start(&todo, &[]);
+    let journal_before = fx.journal().len();
+
+    let report = model(&fx, &todo, &orca, "T-003").unwrap();
+
+    assert_eq!(report.command, "model");
+    assert_eq!(report.data["task_id"], "T-003");
+    assert_eq!(report.data["level"], 3);
+    assert_eq!(
+        report.data["selected"],
+        json!({
+            "runner": "claude",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "agent_name": "phase-T-003-claude",
+        })
+    );
+    let fallbacks = report.data["fallbacks"].as_array().unwrap();
+    assert_eq!(fallbacks.len(), 1);
+    assert_eq!(fallbacks[0]["runner"], "antigravity");
+    assert_eq!(fallbacks[0]["model"], "gemini-4-neon");
+    assert_eq!(fallbacks[0]["effort"], "medium");
+    assert!(report.human.contains("claude-opus-5-5"), "{}", report.human);
+    assert!(report.human.contains("gemini-4-neon"), "{}", report.human);
+    assert_eq!(report.next, vec!["phase dispatch T-003".to_string()]);
+
+    assert!(orca.calls().is_empty(), "{:?}", orca.calls());
+    assert!(fx.state().dispatches.is_empty());
+    assert_eq!(fx.journal().len(), journal_before);
+    assert!(!brief_path(&fx.repo(), "T-003").exists());
+}
+
+#[test]
+fn model_follows_this_cycles_usage() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(3)),
+        task("T-002", "open", Some(3)),
+    ]);
+    fx.start(&todo, &[]);
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let report = model(&fx, &todo, &orca, "T-002").unwrap();
+
+    assert_eq!(report.data["selected"]["runner"], "antigravity");
+    assert_eq!(report.data["fallbacks"][0]["runner"], "claude");
+    assert_eq!(report.data["usage"], json!({"claude": 1}));
+}
+
+#[test]
+fn model_works_without_a_cycle_from_the_working_config() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+
+    let report = model(&fx, &todo, &orca, "T-001").unwrap();
+
+    assert_eq!(report.data["selected"]["model"], "claude-haiku-5-5");
+    assert_eq!(report.data["selected"]["effort"], "xhigh");
+    assert_eq!(report.data["fallbacks"], json!([]));
+    assert!(orca.calls().is_empty());
+}
+
+#[test]
+fn model_refuses_level_5() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-005", "open", Some(5))]);
+
+    let error = refusal(model(&fx, &todo, &orca, "T-005"));
+
+    assert_refused(&error, "must be split");
+}
+
+#[test]
+fn model_data_serializes_as_json() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-004", "open", Some(4))]);
+
+    let report = model(&fx, &todo, &orca, "T-004").unwrap();
+
+    let keys: Vec<&str> = report
+        .data
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for key in [
+        "task_id",
+        "title",
+        "level",
+        "selected",
+        "fallbacks",
+        "usage",
+    ] {
+        assert!(keys.contains(&key), "{keys:?}");
+    }
+    assert!(matches!(report.data["usage"], Value::Object(_)));
+}
