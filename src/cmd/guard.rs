@@ -122,6 +122,13 @@ fn try_judge(input: &str, fallback_dir: &Path) -> Result<Verdict, PhaseError> {
         ));
     };
     let state = StateStore::from_repo(&repo).read_unlocked()?;
+    // Whether the payload named an absolute path, judged before a relative
+    // path is resolved against `dir`: a relative path that climbs out of the
+    // repository is still judged by the phase rules.
+    let named_absolute = matches!(
+        &parsed.action,
+        HookAction::FileEdit { path, .. } if Path::new(path.trim()).is_absolute()
+    );
     let action = absolute_edit_path(parsed.action, &dir);
 
     let protect_ctx = ProtectContext {
@@ -137,10 +144,35 @@ fn try_judge(input: &str, fallback_dir: &Path) -> Result<Verdict, PhaseError> {
         return Ok(Verdict::Deny { reason, hint });
     }
 
+    if state.phase == PhaseKind::LiveTest
+        && named_absolute
+        && let HookAction::FileEdit { path, .. } = &action
+        && outside_every_checkout(path, &repo)
+    {
+        // Not a file of this repository: LIVE_TEST guards only its checkouts.
+        return Ok(Verdict::Allow);
+    }
+
     let fresh = test_stamp_is_fresh(&action, &config, &state, &repo);
     match rules::evaluate(&action, state.phase, &config, &state, fresh, repo.root()) {
         rules::Decision::Allow => Ok(Verdict::Allow),
         rules::Decision::Block { reason, hint } => Ok(Verdict::Deny { reason, hint }),
+    }
+}
+
+/// True when the absolute `path` lies in none of the checkouts of `repo`: the
+/// main checkout and every linked worktree (T-075). The current checkout is
+/// tried first, so git is asked for the worktree list only for a path outside
+/// it. When git cannot list the worktrees, only the current checkout counts.
+fn outside_every_checkout(path: &str, repo: &Repo) -> bool {
+    if rules::is_inside(path, repo.root()) {
+        return false;
+    }
+    match repo.worktrees() {
+        Ok(worktrees) => !worktrees
+            .iter()
+            .any(|worktree| rules::is_inside(path, &worktree.path)),
+        Err(_) => true,
     }
 }
 
@@ -171,6 +203,8 @@ fn absolute_edit_path(action: HookAction, dir: &Path) -> HookAction {
 
 /// `path` joined to `dir` when relative, with `.` and `..` resolved lexically
 /// and the parent directory canonicalized (symlinks, short names, drive case).
+/// A parent that does not exist yet is canonicalized through its nearest
+/// existing ancestor, so a new directory inside a checkout is still seen there.
 fn absolute_path(path: &str, dir: &Path) -> String {
     let path = Path::new(path);
     let joined = if path.is_absolute() {
@@ -180,10 +214,29 @@ fn absolute_path(path: &str, dir: &Path) -> String {
     };
     let clean = resolve_dots(&joined);
     let resolved = match (clean.parent(), clean.file_name()) {
-        (Some(parent), Some(name)) => normalize_path(parent).join(name),
+        (Some(parent), Some(name)) => normalize_existing(parent).join(name),
         _ => clean,
     };
     resolved.to_string_lossy().into_owned()
+}
+
+/// `dir` with its nearest existing ancestor canonicalized by
+/// [`normalize_path`] and the missing components below it appended unchanged.
+fn normalize_existing(dir: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut base = dir;
+    while !base.exists() {
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                base = parent;
+            }
+            _ => return normalize_path(dir),
+        }
+    }
+    let mut resolved = normalize_path(base);
+    resolved.extend(missing.iter().rev());
+    resolved
 }
 
 /// Removes `.` components and folds `name/..` pairs without touching the disk.

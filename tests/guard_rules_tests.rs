@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use phase::config::{CompiledConfig, PhaseConfig};
 use phase::guard::parse::{EditContent, HookAction};
-use phase::guard::rules::{Decision, evaluate, is_live_edit_allowed};
+use phase::guard::rules::{Decision, evaluate, is_inside, is_live_edit_allowed};
 use phase::state::{CycleState, PhaseKind, Stamp, StampOutcome};
 
 // ---- fixtures ----
@@ -543,6 +543,52 @@ fn windows_paths_accept_either_separator_and_ignore_case() {
     } else {
         // Off Windows a backslash is an ordinary file-name character.
         assert!(!allowlisted("DOSSIER\\x.md", &["DOSSIER/"]));
+    }
+}
+
+// ---- is_inside (T-075) ----
+
+#[test]
+fn is_inside_accepts_absolute_paths_under_the_root() {
+    assert!(is_inside(&inside("src/x.rs"), &root()));
+    assert!(is_inside(&inside("TODO.md"), &root()));
+    assert!(is_inside(&inside("./src/x.rs"), &root()));
+    assert!(is_inside(&root().display().to_string(), &root()));
+}
+
+#[test]
+fn is_inside_rejects_absolute_paths_outside_the_root() {
+    assert!(!is_inside(&outside(), &root()));
+    assert!(!is_inside("/elsewhere/notes.md", &root()));
+    assert!(!is_inside("C:/elsewhere/notes.md", &root()));
+    let parent = root().parent().map(|path| path.display().to_string());
+    assert!(!is_inside(&parent.unwrap_or_default(), &root()));
+}
+
+#[test]
+fn is_inside_rejects_paths_with_parent_segments() {
+    assert!(!is_inside(&inside("src/../x.rs"), &root()));
+    assert!(!is_inside(&inside("../phase/x.rs"), &root()));
+    assert!(!is_inside(&inside("../../elsewhere/x.rs"), &root()));
+}
+
+#[test]
+fn is_inside_never_accepts_a_relative_or_empty_path() {
+    assert!(!is_inside("src/x.rs", &root()));
+    assert!(!is_inside("./TODO.md", &root()));
+    assert!(!is_inside("", &root()));
+    assert!(!is_inside(".", &root()));
+}
+
+#[test]
+fn is_inside_ignores_case_and_separator_differences_on_windows() {
+    if cfg!(windows) {
+        assert!(is_inside("c:\\project\\PHASE\\src\\x.rs", &root()));
+        assert!(is_inside("C:\\Project\\phase/src\\x.rs", &root()));
+        assert!(!is_inside("c:\\project\\phase-other\\x.rs", &root()));
+    } else {
+        assert!(!is_inside("/project/PHASE/src/x.rs", &root()));
+        assert!(!is_inside("/Project\\phase\\src\\x.rs", &root()));
     }
 }
 

@@ -329,6 +329,81 @@ fn live_test_resolves_relative_edit_paths_against_the_payload_cwd() {
     denied_reason(&guard(&edit(&src, "../../README.md")));
 }
 
+/// A Claude Code `Write` call for `file`, run in `cwd`.
+fn write(cwd: &Path, file: &str) -> String {
+    json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": file, "content": "note\n" },
+        "cwd": text(cwd),
+    })
+    .to_string()
+}
+
+#[test]
+fn live_test_allows_a_write_to_a_file_outside_the_repository() {
+    let dir = cycle(PhaseKind::LiveTest);
+    let scratch = tempfile::tempdir().unwrap();
+    let note = text(&scratch.path().join("notes.md"));
+    assert_allowed(&guard(&write(dir.path(), &note)));
+    // A folder that does not exist yet is outside the repository too.
+    let script = text(&scratch.path().join("helpers/check.ps1"));
+    assert_allowed(&guard(&write(dir.path(), &script)));
+}
+
+#[test]
+fn live_test_denies_a_write_to_a_source_file_of_the_repository() {
+    let dir = cycle(PhaseKind::LiveTest);
+    let source = text(&dir.path().join("src/x.rs"));
+    let reason = denied_reason(&guard(&write(dir.path(), &source)));
+    assert!(reason.contains("LIVE_TEST"), "{reason}");
+    // A new folder inside the repository is still inside it.
+    let nested = text(&dir.path().join("src/new/x.rs"));
+    denied_reason(&guard(&write(dir.path(), &nested)));
+    // A relative path that climbs out of the repository is judged as before,
+    // even when it names a sibling folder outside it.
+    let scratch = tempfile::tempdir().unwrap();
+    let sibling = scratch.path().file_name().unwrap().to_string_lossy();
+    let climbing = format!("../{sibling}/x.rs");
+    denied_reason(&guard(&write(dir.path(), &climbing)));
+}
+
+#[test]
+fn live_test_denies_a_write_to_a_source_file_of_a_linked_worktree() {
+    let dir = cycle(PhaseKind::LiveTest);
+    let holder = tempfile::tempdir().unwrap();
+    let worktree = holder.path().join("wt");
+    git(
+        dir.path(),
+        &["worktree", "add", "-q", "-b", "wt", &text(&worktree)],
+    );
+    // From the main checkout, the linked worktree is still this repository.
+    let in_worktree = text(&worktree.join("src/x.rs"));
+    let reason = denied_reason(&guard(&write(dir.path(), &in_worktree)));
+    assert!(reason.contains("LIVE_TEST"), "{reason}");
+    // From the linked worktree, so is the main checkout.
+    let in_main = text(&dir.path().join("src/x.rs"));
+    denied_reason(&guard(&write(&worktree, &in_main)));
+    denied_reason(&guard(&write(&worktree, &in_worktree)));
+}
+
+#[test]
+fn live_test_still_allows_todo_md_with_the_default_allowlist() {
+    let toml = r#"
+presets = ["rust"]
+live_check_cmd = "cargo run -- --help"
+"#;
+    let dir = repo(toml);
+    accept(dir.path(), toml);
+    write_state(dir.path(), &state_in(PhaseKind::LiveTest));
+    let todo = text(&dir.path().join("TODO.md"));
+    assert_allowed(&guard(&write(dir.path(), &todo)));
+    assert_allowed(&guard(&write(dir.path(), "TODO.md")));
+    denied_reason(&guard(&write(
+        dir.path(),
+        &text(&dir.path().join("src/x.rs")),
+    )));
+}
+
 #[test]
 fn live_test_does_not_block_shell_commands_or_other_tools() {
     let dir = cycle(PhaseKind::LiveTest);
