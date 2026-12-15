@@ -1324,6 +1324,7 @@
   4. Tests in tests/cache_size_tests.rs: a second status within the window reuses the stored size (change a file size between calls and see the old number), --refresh-cache walks again, a new worktree path forces a walk.
 - accept: Repeated phase status calls within 10 minutes do not walk the build folders, the warning still works, and the tests pass.
 - verify: cargo test --test cache_size_tests
+- verified: 2026-12-15
 - commit: 636ec68
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1339,8 +1340,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-065 · phase dispatch falls back past a missing Orca and respects todo dependencies
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-065-claude
 - priority: P1 · difficulty: 3 · type: bug · area: cli
 - milestone: T-064
 - why: M11 LIVE_TEST: with Orca off PATH and a level mixing a default-template runner with a custom-launcher runner, phase dispatch refused with prereq_missing instead of trying the custom runner (DEC-025). Separately, the gate list and phase status suggest `phase dispatch <id>` for every open in-scope task, even one whose todo dependencies are still open, and phase dispatch then starts a worker that cannot claim it.
@@ -1357,4 +1358,25 @@
   6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
 - accept: Without Orca, a level with a custom-launcher runner still dispatches; a task waiting on an open dependency is neither suggested for dispatch nor dispatched; clippy is clean.
 - verify: cargo test --test dispatch_tests --test gates_tests --test todo_cli_tests
+- verified: 2026-12-15
+- commit: fa3eed7
+- by: Reynan Henry Tandoyo
+- note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-065-claude): done — Orca-missing fallback to custom launchers; waiting_on parsed from todo depends/dependencies; gate fix and dispatch refusal for tasks waiting on open dependencies; tests added. fmt+clippy clean, tests not run (CODE). Follow-up: status.rs/next.rs still suggest phase dispatch for waiting tasks in next (outside file list).
+
+### T-066 · phase dispatch records a custom launcher's worktree by its branch name too
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug · area: cli
+- milestone: T-064
+- why: M12 LIVE_TEST: a custom launcher `git worktree add ../wt-{id_lower} -b feat/{id_lower}` started the worker, but the DispatchRecord had no worktree_path or branch because the fallback only matches a worktree folder named exactly {id_lower}; phase finish would then never remove it, and the README does not say how a custom launcher's worktree is found.
+- summary: phase finds the worktree a custom launcher created when its folder or its branch is named after the task, and the README says so.
+- files: src/cmd/dispatch.rs, tests/dispatch_tests.rs, README.md
+- steps:
+  1. In src/cmd/dispatch.rs `locate_worktree` fallback (no receipt): match a linked worktree whose folder name equals {id_lower} (as now) OR whose branch's last `/` segment equals {id_lower} (case-insensitive, exact segment, so `feat/t-001` matches t-001 but `feat/t-0011` and `feat/xt-001` do not). Prefer the folder-name match when both exist.
+  2. Add tests in tests/dispatch_tests.rs for the branch-segment match and for the near-miss names that must not match.
+  3. In README.md under `### Custom launchers` add one bullet: phase records the worker's worktree from a JSON receipt the launcher prints (`worktreePath`/`branch`), otherwise from a linked worktree whose folder or branch last segment is `{id_lower}`; only recorded worktrees are removed by `phase finish`.
+  4. Run cargo fmt and cargo clippy --all-targets -- -D warnings.
+- accept: A custom launcher that names only the branch after the task gets its worktree recorded; near-miss names are not matched; README documents it.
+- verify: cargo test --test dispatch_tests
 - note (2026-12-15, claude-opus-5.5): added
