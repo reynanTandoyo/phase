@@ -1224,16 +1224,15 @@
 - note (2026-12-15, phase-T-059-claude): done — test_stamp_is_fresh now matches blocked_in_test at the start of each command start (shell::command_starts, same rule as rules.rs), falling back to whole-text match when the command cannot be split. Added two BUILD tests for quoted and .exe-qualified release builds with and without a stamp. cargo fmt --check, cargo check --all-targets and clippy -D warnings pass; cargo test --test guard_cmd_tests not run (CODE phase) and is left for todo verify --wave / TEST.
 
 ### T-060 · Pluggable worker launcher: custom launch templates never need Orca (DEC-025)
-- status: claimed
+- status: done
 - owner: phase-T-060-antigravity
-- claimed: 2026-12-15T20:46+01:00
 - priority: P1 · difficulty: 3 · type: feature · area: config
 - milestone: T-055
 - why: phase dispatch runs orca agent installed before every launch and refuses without Orca, even when the runner has a custom launch template; users without Orca cannot dispatch (DEC-025).
 - summary: Let phase start workers through any launcher, with Orca as the default instead of a requirement.
 - final: launcher selection touches config, dispatch and tests
 - depends: T-056
-- files: src/config.rs, src/cmd/dispatch.rs, tests/config_tests.rs, tests/dispatch_tests.rs, README.md
+- files: src/config.rs, src/cmd/dispatch.rs, tests/config_tests.rs, tests/dispatch_tests.rs, README.md, tests/accepted_tests.rs
 - read: DOSSIER/decisions/DEC-025-pluggable-worker-launcher-orca-is-the-default-not.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
 - steps:
   1. In src/config.rs add an optional installed_check string to [runners.<name>] next to launch.
@@ -1243,7 +1242,11 @@
   5. README.md: a short section on custom launchers with an example template for a non-Orca setup.
 - accept: With a custom launch template, phase dispatch works without Orca on PATH, installed_check decides availability, the default Orca path is unchanged, and the tests pass.
 - verify: cargo test --test config_tests --test dispatch_tests
+- commit: f9e9889
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-060-antigravity)
+- note (2026-12-15, phase-T-060-antigravity): done — Added installed_check to RunnerConfig, per-runner installed check in dispatch (skipping Orca when no candidate uses the default template), unit/integration tests, and README custom launchers section. cargo fmt, check --all-targets, and clippy --all-targets -- -D warnings pass; tests not run (CODE phase).
 
 ### T-061 · DONE gate checks only worktrees started by phase dispatch (DEC-026)
 - status: open
