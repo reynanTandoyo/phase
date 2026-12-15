@@ -38,6 +38,7 @@ use crate::git::{Repo, normalize_path};
 use crate::guard::parse::{HookAction, parse_hook_input};
 use crate::guard::protect::{self, ProtectContext};
 use crate::guard::rules;
+use crate::guard::shell;
 use crate::state::{CycleState, PhaseKind, StampOutcome, StateStore};
 
 /// What the guard concluded about one tool call.
@@ -222,7 +223,7 @@ fn test_stamp_is_fresh(
     let HookAction::ShellCommand { command, .. } = action else {
         return false;
     };
-    if config.blocked_in_test_match(command).is_none() {
+    if !blocked_in_test_at_start(config, command) {
         return false;
     }
     match &state.test_stamp {
@@ -231,6 +232,24 @@ fn test_stamp_is_fresh(
         }
         _ => false,
     }
+}
+
+/// Whether a TEST pattern blocks `command` as a release or app build, judged the
+/// way the BUILD rule judges it (T-054, T-059): a pattern must match at the start
+/// of one of the command starts from [`shell::command_starts`], so a quoted or
+/// `.exe`-qualified program name is still a build. When the command cannot be
+/// split, the whole text is matched instead.
+fn blocked_in_test_at_start(config: &CompiledConfig, command: &str) -> bool {
+    let Some(starts) = shell::command_starts(command) else {
+        return config.blocked_in_test_match(command).is_some();
+    };
+    starts.iter().any(|start| {
+        config.blocked_in_test.iter().any(|regex| {
+            regex
+                .find(start.trim())
+                .is_some_and(|found| found.start() == 0)
+        })
+    })
 }
 
 /// The refusal text the harness shows the agent: what was refused, then what to do.

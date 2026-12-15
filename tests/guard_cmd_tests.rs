@@ -264,6 +264,25 @@ fn build_allows_a_release_build_with_a_fresh_passing_stamp() {
 }
 
 #[test]
+fn build_allows_a_quoted_or_exe_release_build_with_a_fresh_passing_stamp() {
+    // The program name is judged where the command starts, so quoting it or
+    // giving it a `.exe` suffix does not hide the build from the stamp check.
+    let dir = build_with_stamp(Some(StampOutcome::Pass));
+    for command in ["\"cargo\" build --release", "cargo.exe build --release"] {
+        assert_allowed(&guard(&bash(dir.path(), command)));
+    }
+}
+
+#[test]
+fn build_denies_a_quoted_or_exe_release_build_without_a_stamp() {
+    let dir = build_with_stamp(None);
+    for command in ["\"cargo\" build --release", "cargo.exe build --release"] {
+        let reason = denied_reason(&guard(&bash(dir.path(), command)));
+        assert!(reason.contains("BUILD"), "{reason}");
+    }
+}
+
+#[test]
 fn build_denies_a_release_build_once_the_work_tree_is_dirty() {
     let dir = build_with_stamp(Some(StampOutcome::Pass));
     fs::write(
