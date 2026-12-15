@@ -45,7 +45,12 @@ fn missing_command_is_a_failed_outcome_with_a_message() {
     assert!(!outcome.success());
     assert!(outcome.command_not_found(), "exit {}", outcome.exit_code);
     if cfg!(windows) {
-        assert_eq!(outcome.exit_code, 9009);
+        // cmd reports 9009, or 1 under `cmd /D /S /C` on some machines.
+        assert!(
+            [1, 9009].contains(&outcome.exit_code),
+            "exit {}",
+            outcome.exit_code
+        );
     } else {
         assert_eq!(outcome.exit_code, 127);
     }

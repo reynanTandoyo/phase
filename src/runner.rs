@@ -106,11 +106,28 @@ impl RunOutcome {
         self.exit_code == 0
     }
 
-    /// True when the shell reported that the command does not exist
-    /// (9009 from `cmd.exe`, 127 from `sh`).
+    /// True when the shell reported that the command does not exist: 127
+    /// from `sh`; 9009 from `cmd.exe`, or exit 1 with cmd's "is not
+    /// recognized as an internal or external command" message, which is
+    /// what `cmd /D /S /C` reports on some Windows machines.
     pub fn command_not_found(&self) -> bool {
-        self.exit_code == NOT_FOUND_EXIT
+        if self.exit_code == NOT_FOUND_EXIT {
+            return true;
+        }
+        cfg!(windows) && self.exit_code == 1 && cmd_reported_not_found(&self.stderr)
     }
+}
+
+/// The text `cmd.exe` prints for an unknown command, per display language.
+const CMD_NOT_FOUND_MESSAGES: [&str; 2] = [
+    "is not recognized as an internal or external command",
+    "wird nicht als interner oder externer Befehl",
+];
+
+fn cmd_reported_not_found(stderr: &str) -> bool {
+    CMD_NOT_FOUND_MESSAGES
+        .iter()
+        .any(|message| stderr.contains(message))
 }
 
 /// Runs `command` silently in the current directory and captures its output.
