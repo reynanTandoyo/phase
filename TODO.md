@@ -1384,3 +1384,44 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-066-claude): done — Fallback now matches a linked worktree by folder name or branch last segment (folder wins); tests added for branch match, case, folder preference and near misses; README bullet added. cargo fmt and clippy -D warnings pass; tests not run (CODE phase).
+
+### T-067 · LIVE_TEST -> DONE gate requires a linked dossier finding for every task filed during LIVE_TEST (DEC-027)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: cli
+- milestone: T-064
+- why: DEC-027: the owner wants every bug found in LIVE_TEST recorded in both todo and the dossier, enforced by phase rather than left to the agent.
+- summary: phase refuses to reach DONE while a bug filed during LIVE_TEST has no dossier finding linked to it.
+- final: dossier client, DEC-027 DONE gate, wiring and tests
+- files: src/dossier_cli.rs, src/lib.rs, src/gates.rs, src/cmd/lifecycle.rs, src/cmd/status.rs, tests/gates_tests.rs, tests/lifecycle_tests.rs, tests/dossier_cli_tests.rs
+- read: DOSSIER/decisions/DEC-027-every-live-test-bug-is-filed-in-todo-and-recorded.md, src/todo_cli.rs, src/prereq.rs, src/error.rs
+- steps:
+  1. Add src/dossier_cli.rs (export it in src/lib.rs): a `DossierCli` like `TodoCli` (runs the `dossier` program directly, no shell, cwd = repo root) with `findings_for_task(id) -> Result<Vec<String>, PhaseError>` returning the IDs of dossier findings linked to that todo task, from `dossier list --kind finding --task <id> --json` (envelope `{ok, data: [ {id, kind, status, ...} ]}`). Findings of any status count, drafts included: check `dossier list --help` and pass whatever flag makes drafts appear if they are hidden by default. A missing `dossier` program or a non-zero exit is a PhaseError (fail closed in the gate).
+  2. In src/gates.rs add a `DossierInspector` trait (one method, `findings_for_task`) implemented by DossierCli, and add a `dossier: &D` parameter (D: DossierInspector + ?Sized) to validate_advance, check_advance and check_advance_report, passed down to check_live_test_to_done. No default implementation that silently passes.
+  3. In check_live_test_to_done, after the existing checks: when state.live_start_max_task_id is Some(baseline), for every task from todo.open_tasks() whose numeric ID (T-NNN) is greater than baseline, call dossier.findings_for_task; when it is empty push a blocker `task T-NNN (title) was filed during LIVE_TEST but has no dossier finding (DEC-027)` with fix `dossier found "<what was seen>" --task T-NNN --topic <topic> --evidence "<how it was seen>"`. Do not query the dossier when no task was filed during LIVE_TEST.
+  4. Wire DossierCli::default().with_cwd(repo root) into the callers in src/cmd/lifecycle.rs and src/cmd/status.rs.
+  5. Update the test fakes and every call in tests/gates_tests.rs and tests/lifecycle_tests.rs (a helper that passes a fake dossier is fine). Add tests: a task filed during LIVE_TEST without a finding blocks DONE with the exact fix; with a linked finding it passes; tasks at or below the baseline are not checked; a failing dossier query fails closed. Add tests/dossier_cli_tests.rs for the JSON parsing (empty list, entries, error envelope).
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+- accept: phase advance from LIVE_TEST to DONE is refused while a task filed during LIVE_TEST lacks a linked dossier finding, and allowed once `dossier found ... --task` links one; clippy clean.
+- verify: cargo test --test gates_tests --test lifecycle_tests --test dossier_cli_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-068 · Playbooks, skill, README and LIVE_TEST next steps say to record every bug in todo and as a linked dossier finding (DEC-027)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs · area: cli
+- milestone: T-064
+- why: DEC-027: agents must know that every bug found in LIVE_TEST needs `todo add` and then `dossier found --task <id>`; the playbooks never mention dossier found today.
+- summary: Every agent-facing text tells agents to record each LIVE_TEST bug in todo and in the dossier.
+- final: playbooks, skill, README and LIVE_TEST hints name dossier found
+- files: src/assets/orchestrator.md, src/assets/worker.md, src/assets/SKILL.md, src/next.rs, tests/next_help_tests.rs, README.md
+- read: DOSSIER/decisions/DEC-027-every-live-test-bug-is-filed-in-todo-and-recorded.md
+- steps:
+  1. src/assets/orchestrator.md (LIVE_TEST step), src/assets/worker.md (the 'File every failure' line) and src/assets/SKILL.md (LIVE_TEST row): after `todo add`, record the same bug with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`; say the DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). Keep the existing plain style.
+  2. src/next.rs LIVE_TEST: where it pushes `todo add`, push `dossier found --task <id>` right after it (both when no live stamp exists and after a failed live-check). Update the doc comment.
+  3. tests/next_help_tests.rs: update the expected LIVE_TEST next lists and assert both playbooks mention `dossier found`.
+  4. README.md: in the LIVE_TEST part of the cycle description and the gates list, add the DEC-027 rule in one or two sentences.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings.
+- accept: phase help orchestrator, phase help worker, the skill and README all name `dossier found --task`; LIVE_TEST next steps list it after `todo add`.
+- verify: cargo test --test next_help_tests
+- note (2026-12-15, claude-opus-5.5): added
