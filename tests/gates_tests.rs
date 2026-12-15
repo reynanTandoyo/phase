@@ -282,12 +282,12 @@ fn config_with_antigravity() -> CompiledConfig {
             AgentSpec {
                 runner: Runner::Claude,
                 model: "claude-opus-5-5".to_string(),
-                effort: Effort::High,
+                effort: Some(Effort::High),
             },
             AgentSpec {
                 runner: Runner::Antigravity,
                 model: "gemini-4-neon".to_string(),
-                effort: Effort::Medium,
+                effort: Some(Effort::Medium),
             },
         ],
     );

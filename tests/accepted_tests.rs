@@ -134,7 +134,7 @@ fn classify_loosening_changes() {
         vec![AgentSpec {
             runner: Runner::Antigravity,
             model: "gemini-4-neon".to_string(),
-            effort: Effort::Low,
+            effort: Some(Effort::Low),
         }],
     );
 

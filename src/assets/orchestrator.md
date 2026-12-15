@@ -28,9 +28,9 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
   - Level 1: `claude` (`claude-haiku-5-5`, `xhigh`)
   - Level 2: `claude` (`claude-sonnet-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `low`)
   - Level 3: `claude` (`claude-opus-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `medium`)
-  - Level 4: `claude` (`claude-fable-5-2`, `high`) or `antigravity` (`gemini-4-neon`, `high`)
+  - Level 4: `claude` (`claude-fable-5-2`, `high`) or `antigravity` (`gemini-4-neon-xhigh`, no effort flag)
   - Level 5: never dispatched; split the task in `todo` first.
-  - Orca 1.4.310 worker-start refuses `gemini-4-neon` at `xhigh` (DEC-021), so level 4 Antigravity defaults to `high`.
+  - Level 4 Antigravity defaults to `gemini-4-neon-xhigh` with no effort flag; Orca maps it to `gemini-4-neon` at `xhigh` (DEC-023).
 - Use `phase model <id>` to inspect the model/effort for a task, or `--runner claude|antigravity` to pick an allowed runner.
 
 ## Stamps, Deferral and Back

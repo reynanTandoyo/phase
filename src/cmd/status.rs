@@ -609,10 +609,17 @@ fn task_lines(data: &StatusData) -> Vec<String> {
             "deferred".to_owned()
         } else {
             match &task.dispatch {
-                Some(record) => format!(
-                    "dispatched: {} {} ({}) as {}",
-                    record.runner, record.model, record.effort, record.agent_name
-                ),
+                Some(record) => {
+                    let effort = if record.effort.trim().is_empty() {
+                        "default"
+                    } else {
+                        record.effort.as_str()
+                    };
+                    format!(
+                        "dispatched: {} {} ({effort}) as {}",
+                        record.runner, record.model, record.agent_name
+                    )
+                }
                 None => "not dispatched".to_owned(),
             }
         };

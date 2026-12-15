@@ -29,7 +29,7 @@ use crate::atomic::write_atomic_str;
 use crate::cli::{self, DispatchArgs, ModelArgs};
 use crate::cmd::lifecycle::{ORCHESTRATOR_ACTOR, is_active};
 use crate::cmd::{Ctx, Report};
-use crate::config::{self, AgentSpec, CompiledConfig, LAUNCH_PLACEHOLDERS, Runner};
+use crate::config::{self, AgentSpec, CompiledConfig, Effort, LAUNCH_PLACEHOLDERS, Runner};
 use crate::dispatch::select::select;
 use crate::error::PhaseError;
 use crate::gates;
@@ -119,6 +119,10 @@ pub fn brief_path(repo: &Repo, task_id: &str) -> PathBuf {
         .join(format!("{task_id}.md"))
 }
 
+/// Effort string recorded in state, journal and JSON when an agent entry omits
+/// `effort` (DEC-023).
+pub const DEFAULT_EFFORT_LABEL: &str = "default";
+
 /// The values a launch template's placeholders are replaced with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchValues<'a> {
@@ -126,8 +130,8 @@ pub struct LaunchValues<'a> {
     pub runner: &'a str,
     /// The exact model id.
     pub model: &'a str,
-    /// The effort.
-    pub effort: &'a str,
+    /// The effort, or `None` when `--effort` should be omitted (DEC-023).
+    pub effort: Option<&'a str>,
     /// The path of the work order file.
     pub brief: &'a Path,
     /// The task ID, such as `T-042`.
@@ -138,11 +142,21 @@ pub struct LaunchValues<'a> {
 
 /// Fills in a launch template in one pass, so a value that itself contains
 /// `{model}` or similar text is never expanded again. Unknown `{...}` text is
-/// kept as written. The title loses the characters a shell would interpret
-/// inside double quotes; the brief path is quoted when it needs quotes.
+/// kept as written. When `values.effort` is `None`, `--effort {effort}` and
+/// `--effort={effort}` are removed before substitution so no empty `--effort`
+/// reaches Orca (DEC-023). The title loses the characters a shell would
+/// interpret inside double quotes; the brief path is quoted when it needs
+/// quotes.
 pub fn render_launch(template: &str, values: &LaunchValues<'_>) -> String {
-    let mut out = String::with_capacity(template.len() + 64);
-    let mut rest = template;
+    let stripped;
+    let effective = if values.effort.is_none() {
+        stripped = strip_effort_flag(template);
+        stripped.as_str()
+    } else {
+        template
+    };
+    let mut out = String::with_capacity(effective.len() + 64);
+    let mut rest = effective;
     while let Some(open) = rest.find('{') {
         let (before, from_open) = rest.split_at(open);
         out.push_str(before);
@@ -167,6 +181,82 @@ pub fn render_launch(template: &str, values: &LaunchValues<'_>) -> String {
     out
 }
 
+/// Removes `--effort {effort}` (with any spaces between) and
+/// `--effort={effort}` from a launch template without disturbing surrounding
+/// arguments or quoted strings.
+fn strip_effort_flag(template: &str) -> String {
+    const FLAG: &str = "--effort";
+    const PLACEHOLDER: &str = "{effort}";
+
+    let mut out = String::with_capacity(template.len());
+    let mut cursor = 0;
+    while let Some(rel) = template.get(cursor..).and_then(|s| s.find(FLAG)) {
+        let start = cursor + rel;
+        let preceded_by_boundary = start == 0
+            || template
+                .get(..start)
+                .and_then(|s| s.chars().next_back())
+                .is_some_and(char::is_whitespace);
+        let after_flag = start + FLAG.len();
+        let matched_end = if preceded_by_boundary {
+            match_effort_placeholder(template, after_flag, PLACEHOLDER)
+        } else {
+            None
+        };
+        if let Some(end) = matched_end {
+            let before = template.get(cursor..start).unwrap_or_default();
+            out.push_str(before);
+            let after_ws = template
+                .get(end..)
+                .map_or(0, |s| s.len() - s.trim_start().len());
+            let has_before = !out.is_empty();
+            let has_after = end + after_ws < template.len();
+            if has_before && has_after {
+                // Keep a single separator between the preceding and following tokens.
+                let trimmed_len = out.trim_end().len();
+                out.truncate(trimmed_len);
+                out.push(' ');
+                cursor = end + after_ws;
+            } else if has_before {
+                let trimmed_len = out.trim_end().len();
+                out.truncate(trimmed_len);
+                cursor = end + after_ws;
+            } else {
+                cursor = end + after_ws;
+            }
+        } else {
+            out.push_str(template.get(cursor..after_flag).unwrap_or_default());
+            cursor = after_flag;
+        }
+    }
+    out.push_str(template.get(cursor..).unwrap_or_default());
+    out
+}
+
+/// Matches `={effort}` or `<whitespace>{effort}` starting at `offset`, ending
+/// at a whitespace boundary or end of string.
+fn match_effort_placeholder(template: &str, offset: usize, placeholder: &str) -> Option<usize> {
+    let rest = template.get(offset..)?;
+    let after_placeholder = if let Some(after_eq) = rest.strip_prefix('=') {
+        after_eq.strip_prefix(placeholder)?;
+        offset + 1 + placeholder.len()
+    } else {
+        let trimmed = rest.trim_start();
+        let ws_len = rest.len() - trimmed.len();
+        if ws_len == 0 {
+            return None;
+        }
+        trimmed.strip_prefix(placeholder)?;
+        offset + ws_len + placeholder.len()
+    };
+    let followed_by_boundary = after_placeholder == template.len()
+        || template
+            .get(after_placeholder..)
+            .and_then(|s| s.chars().next())
+            .is_some_and(char::is_whitespace);
+    followed_by_boundary.then_some(after_placeholder)
+}
+
 fn placeholder_value(name: &str, values: &LaunchValues<'_>) -> Option<String> {
     if !LAUNCH_PLACEHOLDERS.contains(&name) {
         return None;
@@ -174,7 +264,7 @@ fn placeholder_value(name: &str, values: &LaunchValues<'_>) -> Option<String> {
     let value = match name {
         "runner" => values.runner.to_owned(),
         "model" => values.model.to_owned(),
-        "effort" => values.effort.to_owned(),
+        "effort" => values.effort.unwrap_or_default().to_owned(),
         "brief" => quote_path(values.brief),
         "id" => values.id.to_owned(),
         "id_lower" => values.id.to_ascii_lowercase(),
@@ -182,6 +272,18 @@ fn placeholder_value(name: &str, values: &LaunchValues<'_>) -> Option<String> {
         _ => return None,
     };
     Some(value)
+}
+
+fn effort_label(effort: Option<Effort>) -> &'static str {
+    effort.map_or(DEFAULT_EFFORT_LABEL, Effort::as_str)
+}
+
+fn format_model_effort(model: &str, effort: &str) -> String {
+    if effort.is_empty() || effort == DEFAULT_EFFORT_LABEL {
+        format!("{model} (model default effort)")
+    } else {
+        format!("{model} at effort {effort}")
+    }
 }
 
 /// The title without characters that break or expand inside a double-quoted
@@ -289,7 +391,7 @@ where
                         level,
                         runner: spec.runner.as_str().to_owned(),
                         model: spec.model.clone(),
-                        effort: spec.effort.as_str().to_owned(),
+                        effort: effort_label(spec.effort).to_owned(),
                         agent_name: name,
                         at: Utc::now().to_rfc3339(),
                         fallback_reason: fallback_reason(&failed),
@@ -307,7 +409,7 @@ where
                 failed.push(FailedAttempt {
                     runner: spec.runner.as_str().to_owned(),
                     model: spec.model.clone(),
-                    effort: spec.effort.as_str().to_owned(),
+                    effort: effort_label(spec.effort).to_owned(),
                     error,
                 });
             }
@@ -340,7 +442,7 @@ fn launch(
         &LaunchValues {
             runner: spec.runner.as_str(),
             model: &spec.model,
-            effort: spec.effort.as_str(),
+            effort: spec.effort.map(Effort::as_str),
             brief,
             id: &task.id,
             title: &task.title,
@@ -380,9 +482,10 @@ fn launch(
 fn work_order(task: &TaskInfo, spec: &AgentSpec, name: &str, brief_text: &str) -> String {
     let id = &task.id;
     let rules = WORKER_RULES.replace("{id}", id).replace("{agent}", name);
+    let model_effort = format_model_effort(&spec.model, effort_label(spec.effort));
     format!(
         "# Work order for {id}: {title}\n\n\
-         Started by `phase dispatch` (DEC-016) on {runner} with model {model} at effort {effort}.\n\n\
+         Started by `phase dispatch` (DEC-016) on {runner} with model {model_effort}.\n\n\
          ## Your todo agent name\n\n\
          Use `{name}` as your todo agent name: set `TODO_AGENT={name}` or pass \
          `--agent {name}` to every todo command. Claim and finish {id} under this \
@@ -391,8 +494,6 @@ fn work_order(task: &TaskInfo, spec: &AgentSpec, name: &str, brief_text: &str) -
          ## Task brief (`todo brief {id}`)\n\n{brief}\n",
         title = task.title,
         runner = spec.runner,
-        model = spec.model,
-        effort = spec.effort,
         brief = brief_text.trim_end(),
     )
 }
@@ -440,7 +541,7 @@ fn journal_failed_attempt(
             "task_id": task_id,
             "runner": spec.runner.as_str(),
             "model": spec.model,
-            "effort": spec.effort.as_str(),
+            "effort": effort_label(spec.effort),
             "error": error,
             "next_runner": next,
         }),
@@ -476,17 +577,12 @@ fn all_failed_error(task_id: &str, failed: &[FailedAttempt]) -> PhaseError {
 
 fn render_dispatch(data: &DispatchData) -> String {
     let record = &data.record;
+    let model_effort = format_model_effort(&record.model, &record.effort);
     let mut human = format!(
-        "Dispatched {} (level {}) to {} {} at effort {}.\n\
+        "Dispatched {} (level {}) to {} {model_effort}.\n\
          todo agent name: {}\n\
          work order: {}",
-        record.task_id,
-        record.level,
-        record.runner,
-        record.model,
-        record.effort,
-        record.agent_name,
-        data.brief
+        record.task_id, record.level, record.runner, record.agent_name, data.brief
     );
     if let Some(id) = &data.orca_dispatch_id {
         human.push_str(&format!("\nOrca dispatch: {id}"));
@@ -545,7 +641,7 @@ where
     let mut described = candidates.iter().map(|spec| CandidateData {
         runner: spec.runner.as_str().to_owned(),
         model: spec.model.clone(),
-        effort: spec.effort.as_str().to_owned(),
+        effort: effort_label(spec.effort).to_owned(),
         agent_name: agent_name(&task.id, spec.runner),
     });
     let Some(selected) = described.next() else {
@@ -571,7 +667,8 @@ where
 }
 
 fn render_model(data: &ModelData) -> String {
-    let describe = |c: &CandidateData| format!("{} {} at effort {}", c.runner, c.model, c.effort);
+    let describe =
+        |c: &CandidateData| format!("{} {}", c.runner, format_model_effort(&c.model, &c.effort));
     let mut human = format!(
         "{} (level {}): {}\ntodo agent name: {}",
         data.task_id,
@@ -875,7 +972,7 @@ mod tests {
         LaunchValues {
             runner: "claude",
             model: "claude-opus-5-5",
-            effort: "high",
+            effort: Some("high"),
             brief,
             id: "T-042",
             title,
@@ -892,6 +989,38 @@ mod tests {
         assert_eq!(
             command,
             "orca orchestration worker-start --agent claude --model claude-opus-5-5 --effort high --spec-file /repo/.git/phase/briefs/T-042.md --task-title \"T-042: Implement dispatch\" --worktree new-child --name t-042 --json"
+        );
+    }
+
+    #[test]
+    fn missing_effort_removes_effort_flag_forms() {
+        let brief = Path::new("/repo/.git/phase/briefs/T-042.md");
+        let vals = LaunchValues {
+            runner: "antigravity",
+            model: "gemini-4-neon-xhigh",
+            effort: None,
+            brief,
+            id: "T-042",
+            title: "Implement dispatch",
+        };
+        let command = render_launch(config::DEFAULT_LAUNCH_TEMPLATE, &vals);
+        assert_eq!(
+            command,
+            "orca orchestration worker-start --agent antigravity --model gemini-4-neon-xhigh --spec-file /repo/.git/phase/briefs/T-042.md --task-title \"T-042: Implement dispatch\" --worktree new-child --name t-042 --json"
+        );
+        assert!(!command.contains("--effort"));
+
+        let eq_template =
+            "orca worker-start --agent {runner} --model={model} --effort={effort} --json";
+        assert_eq!(
+            render_launch(eq_template, &vals),
+            "orca worker-start --agent antigravity --model=gemini-4-neon-xhigh --json"
+        );
+
+        let no_effort_template = "orca worker-start --agent {runner} --model {model}";
+        assert_eq!(
+            render_launch(no_effort_template, &vals),
+            "orca worker-start --agent antigravity --model gemini-4-neon-xhigh"
         );
     }
 
