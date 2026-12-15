@@ -560,46 +560,96 @@ fn version_flag_prints_and_exits_zero() -> TestResult {
     Ok(())
 }
 
+/// A directory that does not exist, so any command that touches the
+/// repository fails the same way on every machine. Nothing is created in it.
+fn missing_dir(root: &tempfile::TempDir) -> String {
+    root.path()
+        .join("no-such-repo")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Runs the binary with no stdin, as an agent shell tool would.
+fn phase_without_stdin(args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    Ok(Process::new(env!("CARGO_BIN_EXE_phase"))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()?)
+}
+
 #[test]
-fn unimplemented_commands_exit_one_with_a_single_human_error_on_stderr() -> TestResult {
-    let output = phase(&["status"])?;
-    assert_eq!(output.status.code(), Some(1));
+fn a_failing_command_prints_one_human_error_on_stderr() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let dir = missing_dir(&root);
+    let output = phase_without_stdin(&["status", "--dir", &dir])?;
+    let code = output.status.code();
+    assert!(matches!(code, Some(1..=3)), "exit code {code:?}");
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
     let err = stderr(&output);
-    assert_eq!(err.matches("error[command_failed]").count(), 1, "{err}");
-    assert!(err.contains("status is not implemented yet"), "{err}");
+    assert!(err.starts_with("error["), "{err}");
+    assert_eq!(err.matches("error[").count(), 1, "{err}");
     Ok(())
 }
 
 #[test]
-fn unimplemented_commands_with_json_print_one_error_envelope_on_stdout() -> TestResult {
-    let output = phase(&["run", "test", "--json"])?;
-    assert_eq!(output.status.code(), Some(1));
+fn a_failing_command_with_json_prints_one_error_envelope_on_stdout() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let dir = missing_dir(&root);
+    let output = phase_without_stdin(&["run", "test", "--json", "--dir", &dir])?;
+    let code = output.status.code();
+    assert!(matches!(code, Some(1..=3)), "exit code {code:?}");
     assert!(stderr(&output).is_empty(), "{}", stderr(&output));
     let text = stdout(&output);
     assert_eq!(text.lines().count(), 1, "{text}");
     let value: Value = serde_json::from_str(&text)?;
     assert_eq!(value["ok"], false);
     assert_eq!(value["command"], "run test");
-    assert_eq!(value["error"]["code"], "command_failed");
-    assert_eq!(value["error"]["message"], "run is not implemented yet");
+    assert_eq!(value["data"], Value::Null);
+    assert!(value["next"].is_array());
+    let error = &value["error"];
+    let error_code = error["code"].as_str().ok_or("error.code is not a string")?;
+    assert!(
+        !error_code.is_empty()
+            && error_code
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '_'),
+        "{error_code}"
+    );
+    assert!(error["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(error["hint"].is_null() || error["hint"].is_string());
+    assert!(error["fixes"].is_array());
     Ok(())
 }
 
 #[test]
-fn every_subcommand_except_version_is_a_not_implemented_stub() -> TestResult {
+fn every_command_answers_json_with_one_consistent_envelope() -> TestResult {
     for (args, name) in VALID {
-        if *name == "version" {
+        // `guard` is a hook entry point: it reads stdin and prints nothing when it allows.
+        if *name == "guard" {
             continue;
         }
-        let output = phase(args)?;
-        assert_eq!(output.status.code(), Some(1), "{name}: {}", stderr(&output));
-        assert!(
-            stderr(&output).contains("is not implemented yet"),
-            "{name}: {}",
-            stderr(&output)
-        );
-        assert!(stdout(&output).is_empty(), "{name}");
+        let root = tempfile::tempdir()?;
+        let dir = root.path().to_string_lossy().into_owned();
+        let mut full: Vec<&str> = args.to_vec();
+        full.extend(["--json", "--dir", &dir]);
+        let output = phase_without_stdin(&full)?;
+        let text = stdout(&output);
+        assert_eq!(text.lines().count(), 1, "{name}: {text}");
+        assert!(stderr(&output).is_empty(), "{name}: {}", stderr(&output));
+        let value: Value = serde_json::from_str(&text)?;
+        assert_eq!(value["command"], *name, "{name}");
+        assert!(value["next"].is_array(), "{name}");
+        let ok = value["ok"].as_bool().ok_or("ok is not a bool")?;
+        let code = output.status.code();
+        if ok {
+            assert_eq!(code, Some(0), "{name}");
+            assert!(value["error"].is_null(), "{name}");
+        } else {
+            assert!(matches!(code, Some(1..=3)), "{name}: exit code {code:?}");
+            assert!(value["data"].is_null(), "{name}");
+            assert!(value["error"]["code"].is_string(), "{name}");
+            assert!(value["error"]["message"].is_string(), "{name}");
+        }
     }
     Ok(())
 }
