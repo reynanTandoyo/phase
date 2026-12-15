@@ -313,10 +313,8 @@
 - note (2026-12-15, phase-T-016-antigravity): done — Implemented deterministic transition gate validators (validate_advance and check_advance) for CODE, TEST, BUILD, and LIVE_TEST with integrity, hook, dispatch, and stamp freshness checks, plus integration tests in tests/gates_tests.rs.
 
 ### T-017 · Implement lifecycle CLI commands (start, advance, back, set, off, status, log)
-- status: claimed
+- status: done
 - owner: phase-T-017-claude
-- claimed: 2026-12-15T01:17+01:00
-- session: 50fb28f3-e410-4fbd-963c-02f4ff422c1e
 - priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-014
 - why: Expose the state machine to the orchestrator, with the owner's escape hatches behind the terminal check (DEC-008, DEC-015, DEC-017).
@@ -333,8 +331,11 @@
   5. Add tests in tests/lifecycle_tests.rs for human and --json output, scope freezing, open_at_start recording, the dispatch gate seeing an undispatched task finished in an all-tasks scope, and set/off refusing with OwnerRequired under piped stdin.
 - accept: All lifecycle commands enforce gates, freeze scope and config at start, keep set and off owner-only, record journal entries, and pass the tests.
 - verify: cargo test --test lifecycle_tests
+- commit: bad8ba5
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
 - note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-017-claude)
+- note (2026-12-15, phase-T-017-claude): done — phase start/advance/back/set/off/log and status now work against the gates, the accepted config, the owner check and the journal, and start records open_at_start so the dispatch gate catches undispatched tasks even when the scope is all tasks; tests in tests/lifecycle_tests.rs wait for the TEST phase.
 
 ### T-018 · Implement phase run (test, build, live-check) with HEAD stamping and automatic build bounce-back
 - status: claimed
@@ -559,12 +560,14 @@
 - note (2026-12-15, antigravity): added
 
 ### T-031 · [M6] Mixed-model worker dispatch per todo level
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: dispatch
 - goal: phase dispatch starts every task worker with the model and effort of the task's level, mixing Claude and Antigravity workers, and the gates refuse tasks finished without a matching dispatch (DEC-016)
 - summary: Let the orchestrator start each task's worker through phase, which picks a Claude or Gemini model that fits the task's level and records it, so the cycle cannot advance past work done by the wrong model.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): done — Worker selection and phase dispatch are coded and merged; their tests run in the TEST phase.
 
 ### T-032 · Refuse every command unless todo and dossier are initialized
 - status: done
@@ -730,8 +733,8 @@
 - note (2026-12-15, phase-T-038-claude): done — Added the guard protection rules that refuse owner-only phase commands, direct task worker launches, edits of phase.toml during a cycle, the .git/phase state folder and edits that remove the guard hook, with table tests for each rule and its look-alikes.
 
 ### T-039 · Implement phase defer for in-scope tasks that todo shows as blocked
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-039-claude
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-014
 - why: The orchestrator needs a way past a task that waits on a person without being able to empty the cycle scope (DEC-015).
@@ -745,7 +748,10 @@
   3. Wire defer into src/cmd/mod.rs and add tests in tests/defer_tests.rs with a fake todo script: blocked task deferred, open task refused, wrong phase refused, journal entry written.
 - accept: phase defer moves only blocked in-scope tasks out of the cycle, records each deferral in state and journal, and the tests pass.
 - verify: cargo test --test defer_tests
+- commit: c6a7975
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-039-claude): done — Implemented phase defer in src/cmd/defer.rs: it moves an in-scope task that todo shows as blocked out of a CODE or TEST cycle, records a Deferral and a chained defer journal entry under the state lock, and refuses everything else with GateRefused; tests/defer_tests.rs covers the blocked, open, wrong-phase, scope, duplicate and journal cases.
 
 ### T-040 · Add next-step hints to every answer and phase help orchestrator|worker
 - status: open
@@ -790,8 +796,8 @@
 - note (2026-12-15, phase-T-041-claude): done — Added select(), which orders a level's allowed workers for a task: a --runner choice first, then least-used runner with phase.toml ties, with level 5, missing-level, no-worker and outside-runner refusals; tests cover the DEC-016 defaults, alternation, --runner and every refusal.
 
 ### T-042 · Implement phase dispatch and phase model: start the task worker through Orca with the selected model and effort
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-042-claude
 - priority: P1 · difficulty: 3 · type: feature · area: dispatch
 - milestone: T-031
 - why: phase dispatch is the one way to start a task worker, so every task runs on a model that fits its level and leaves a dispatch record for the gates (DEC-016, ASM-003).
@@ -810,4 +816,7 @@
   7. Add tests in tests/dispatch_tests.rs with a fake orca script first on PATH that records its arguments: arguments per level, balancing across two dispatches, fallback when the first runner fails, refusal for level 5, deferred and claimed tasks, and the record in state.
 - accept: phase dispatch launches workers with the DEC-016 model and effort per level, balances and falls back between runners, records every dispatch, phase model previews it, and the tests pass.
 - verify: cargo test --test dispatch_tests
+- commit: 398e81b
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-042-claude): done — phase dispatch now starts a task's worker through Orca with the level's model and effort, falls back to the other runner when one is missing or fails (journaled), writes the work order and records the dispatch; phase model previews the choice; tests in tests/dispatch_tests.rs use a fake orca on PATH and wait for TEST.
