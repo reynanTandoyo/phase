@@ -46,6 +46,8 @@ pub enum Command {
     Advance(AdvanceArgs),
     /// Return to CODE and clear the stamps.
     Back(BackArgs),
+    /// After DONE: remove merged worktrees started by phase dispatch, then clean.
+    Finish(FinishArgs),
     /// Move an in-scope task that is blocked out of the cycle.
     Defer(DeferArgs),
     /// Start the worker for a task with the model and effort its level requires.
@@ -94,6 +96,7 @@ impl Command {
             },
             Self::Advance(_) => "advance",
             Self::Back(_) => "back",
+            Self::Finish(_) => "finish",
             Self::Defer(_) => "defer",
             Self::Dispatch(_) => "dispatch",
             Self::Model(_) => "model",
@@ -181,6 +184,14 @@ pub struct BackArgs {
     /// Why the cycle goes back to CODE.
     #[arg(long)]
     pub reason: Option<String>,
+}
+
+/// Arguments of `phase finish` (DEC-024).
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FinishArgs {
+    /// List what would be removed, kept and cleaned, and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// Arguments of `phase defer`.

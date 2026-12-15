@@ -316,6 +316,8 @@ fn make_dispatch(task_id: &str, agent_name: &str) -> DispatchRecord {
         agent_name: agent_name.to_string(),
         at: "2026-12-15T00:00:00Z".to_string(),
         fallback_reason: None,
+        worktree_path: None,
+        branch: None,
     }
 }
 

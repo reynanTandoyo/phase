@@ -14,6 +14,7 @@ pub mod completions;
 pub mod config;
 pub mod defer;
 pub mod dispatch;
+pub mod finish;
 pub mod guard;
 pub mod help;
 pub mod hooks;
@@ -161,6 +162,7 @@ fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
             with_status_next(lifecycle::run(&lifecycle::Lifecycle::Back(args), ctx), ctx)
         }
         Command::Defer(args) => with_status_next(defer::run(args, ctx), ctx),
+        Command::Finish(args) => finish::run(args, ctx),
         Command::Dispatch(args) => {
             with_status_next(dispatch::run(&dispatch::Dispatch::Dispatch(args), ctx), ctx)
         }

@@ -89,6 +89,7 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `advance` | Move to the next phase when every gate passes. |
 | `back [--reason ..]` | Return to CODE and clear the stamps. |
 | `defer <id> --reason ..` | Move a task that `todo` shows as blocked out of the cycle. |
+| `finish [--dry-run]` | In DONE: remove the merged, clean worktrees started by `phase dispatch` with their branches, then run the clean command. |
 | `log [--limit N]` | Show the audit journal. |
 | `config diff` / `config accept` | Compare `phase.toml` with the accepted copy / accept it (owner). |
 | `hooks install\|uninstall\|status` | Manage the guard and status hooks. |
@@ -107,7 +108,18 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 | TEST | `phase run test`, fixing code. | Release and app builds (`blocked_in_test`). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add`. |
-| DONE | Reading. `phase start` for the next cycle. | |
+| DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
+
+### Cleaning up after DONE
+
+Every dispatched worker gets its own worktree and branch, and with Rust each worktree holds its own `target/` folder. Run `phase finish` in DONE to clean up (DEC-024); `phase finish --dry-run` lists the same result and changes nothing.
+
+- Only worktrees started by `phase dispatch` are ever removed. `phase dispatch` records the worktree path and branch of every worker it starts; a linked worktree that no dispatch record names (one you made by hand, or one another tool made) is listed as not started by phase and left alone. The main checkout is never touched.
+- A recorded worktree is removed only when it still has the recorded branch checked out, that branch is fully merged into `target_branch`, and `git status --porcelain` shows nothing (gitignored build output does not count). Unmerged and dirty worktrees are kept and listed with the reason.
+- Orca removes the worktrees it manages (`orca worktree rm --delete-branch`); git removes the rest (`git worktree remove`, then `git branch -d`). Nothing is ever forced, and one failure does not stop the others.
+- Then the effective clean command runs, the same one `phase run clean` runs.
+
+The JSON `data` holds `removed`, `failed`, `kept`, `not_phase` and `clean`. The exit code is `0` when every candidate was removed and `1` when a removal or the clean command failed.
 
 A stamp is fresh when the working tree is clean and no file outside `clean_ignore` changed between the stamped SHA and `HEAD`. Committing only `TODO.md`, `TODO-archive.md` or `DOSSIER/` keeps the stamps fresh.
 

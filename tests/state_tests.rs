@@ -88,6 +88,8 @@ fn round_trip_full_cycle_state() {
             agent_name: "phase-T-013-antigravity".to_string(),
             at: "2026-12-15T00:15:00Z".to_string(),
             fallback_reason: None,
+            worktree_path: None,
+            branch: None,
         }],
         test_stamp: Some(Stamp {
             sha: "a".repeat(40),
