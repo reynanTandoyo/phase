@@ -33,8 +33,9 @@ use clap::Error as ClapError;
 use clap::Parser;
 use serde_json::Value;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, StatusArgs};
 use crate::error::PhaseError;
+use crate::next;
 use crate::output;
 use crate::prereq;
 
@@ -142,20 +143,34 @@ fn check_prerequisites_for(command: &Command, ctx: &Ctx) -> Result<(), PhaseErro
     }
 }
 
-/// Sends the parsed command to its module.
+/// Sends the parsed command to its module. The state-changing commands fill an
+/// empty `next` from `phase status` (see [`with_status_next`]).
 fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
     match command {
         Command::Init(args) => init::run(args, ctx),
         Command::Status(args) => status::run(args, ctx),
-        Command::Start(args) => lifecycle::run(&lifecycle::Lifecycle::Start(args), ctx),
-        Command::Run(args) => run::run(args, ctx),
-        Command::Advance(args) => lifecycle::run(&lifecycle::Lifecycle::Advance(args), ctx),
-        Command::Back(args) => lifecycle::run(&lifecycle::Lifecycle::Back(args), ctx),
-        Command::Defer(args) => defer::run(args, ctx),
-        Command::Dispatch(args) => dispatch::run(&dispatch::Dispatch::Dispatch(args), ctx),
+        Command::Start(args) => {
+            with_status_next(lifecycle::run(&lifecycle::Lifecycle::Start(args), ctx), ctx)
+        }
+        Command::Run(args) => with_status_next(run::run(args, ctx), ctx),
+        Command::Advance(args) => with_status_next(
+            lifecycle::run(&lifecycle::Lifecycle::Advance(args), ctx),
+            ctx,
+        ),
+        Command::Back(args) => {
+            with_status_next(lifecycle::run(&lifecycle::Lifecycle::Back(args), ctx), ctx)
+        }
+        Command::Defer(args) => with_status_next(defer::run(args, ctx), ctx),
+        Command::Dispatch(args) => {
+            with_status_next(dispatch::run(&dispatch::Dispatch::Dispatch(args), ctx), ctx)
+        }
         Command::Model(args) => dispatch::run(&dispatch::Dispatch::Model(args), ctx),
-        Command::Set(args) => lifecycle::run(&lifecycle::Lifecycle::Set(args), ctx),
-        Command::Off(args) => lifecycle::run(&lifecycle::Lifecycle::Off(args), ctx),
+        Command::Set(args) => {
+            with_status_next(lifecycle::run(&lifecycle::Lifecycle::Set(args), ctx), ctx)
+        }
+        Command::Off(args) => {
+            with_status_next(lifecycle::run(&lifecycle::Lifecycle::Off(args), ctx), ctx)
+        }
         Command::Repair(args) => repair::run(args, ctx),
         Command::Config(args) => config::run(args, ctx),
         Command::Guard(args) => guard::run(args, ctx),
@@ -167,6 +182,21 @@ fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
         Command::Completions(args) => completions::run(args, ctx),
         Command::Version(args) => version::run(args, ctx),
     }
+}
+
+/// Fills an empty `next` from the next steps `phase status` gives, so a
+/// successful state change still answers with the commands to run next
+/// (DEC-015). A failed status call leaves the report unchanged, and a silent
+/// report prints nothing, so it is left alone.
+fn with_status_next(report: Result<Report, PhaseError>, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let mut report = report?;
+    if report.next.is_empty()
+        && !report.silent
+        && let Ok(status) = status::run(&StatusArgs {}, ctx)
+    {
+        report.next = status.next;
+    }
+    Ok(report)
 }
 
 /// Prints a successful report to stdout; a silent report prints nothing.
@@ -187,7 +217,8 @@ fn emit(report: Report, json: bool) -> io::Result<()> {
 fn report_error(json: bool, command: &str, error: &PhaseError) {
     // A failed write (for example a closed pipe) leaves nowhere to report it,
     // and the exit code still tells the caller what happened.
-    let _ = output::print_err(json, command, error, &[]);
+    let next = next::next_from_error(error);
+    let _ = output::print_err(json, command, error, &next);
 }
 
 /// Handles a command line clap rejected. Help and version requests print to
