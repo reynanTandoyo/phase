@@ -87,6 +87,17 @@ impl StackPreset {
         }
     }
 
+    /// The default `clean_cmd` of this stack (DEC-024), or `None` when the stack
+    /// has no clean command. Rust keeps the release build so the LIVE_TEST
+    /// binary survives.
+    pub fn default_clean_cmd(self) -> Option<&'static str> {
+        match self {
+            Self::Rust => Some("cargo clean --profile dev"),
+            Self::Flutter => Some("flutter clean"),
+            Self::Python | Self::Node => None,
+        }
+    }
+
     /// The CODE patterns compiled and ready to match a command.
     pub fn compile_blocked_in_code(self) -> Result<Vec<Regex>, PhaseError> {
         compile(self, &self.blocked_in_code())
