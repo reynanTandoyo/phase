@@ -1,1 +1,285 @@
-//! Placeholder, filled by T-021.
+//! Per-phase guard decisions (T-021, DEC-009, DEC-019).
+//!
+//! [`evaluate`] decides one tool call for the phase the cycle is in. It does no
+//! I/O: the caller reads the cycle state, computes whether the test stamp is
+//! fresh with `git::Repo::is_fresh`, and passes the repository root that edit
+//! paths are measured from.
+//!
+//! Rules by phase:
+//!
+//! * `OFF` and `DONE`: everything is allowed.
+//! * `CODE`: a shell command matching `blocked_in_code` (test runners and
+//!   builds) is blocked. Edits are allowed.
+//! * `TEST`: a shell command matching `blocked_in_test` (release and app
+//!   builds) is blocked. Test runs and edits are allowed.
+//! * `BUILD`: a build matching `blocked_in_test` is blocked unless the test
+//!   stamp is present, passed and fresh.
+//! * `LIVE_TEST`: a file edit is blocked unless `block_edits_in_live_test` is
+//!   off or the path is in `live_edit_allowlist`.
+//!
+//! A bare `phase` invocation with no shell operators is always allowed; the
+//! owner-only subcommands are refused earlier by `guard::protect` (T-038).
+//! Subagent launches and other tools are never blocked here.
+
+use std::path::Path;
+
+use crate::config::CompiledConfig;
+use crate::guard::parse::HookAction;
+use crate::state::{CycleState, PhaseKind, StampOutcome};
+
+/// The guard's answer for one tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// The tool call may run.
+    Allow,
+    /// The tool call must not run.
+    Block {
+        /// What matched, in one sentence.
+        reason: String,
+        /// What to do instead, in one sentence.
+        hint: String,
+    },
+}
+
+/// Decides whether `action` may run while the cycle is in `phase`.
+///
+/// `state` supplies the test stamp. `test_stamp_fresh` says whether that stamp
+/// still matches HEAD and the work tree (DEC-019); the caller computes it with
+/// `Repo::is_fresh` and passes `false` when there is no stamp. `repo_root` is
+/// the work tree root that edit paths are measured from.
+#[must_use]
+pub fn evaluate(
+    action: &HookAction,
+    phase: PhaseKind,
+    config: &CompiledConfig,
+    state: &CycleState,
+    test_stamp_fresh: bool,
+    repo_root: &Path,
+) -> Decision {
+    match phase {
+        PhaseKind::Off | PhaseKind::Done => Decision::Allow,
+        PhaseKind::Code => code_rule(action, config),
+        PhaseKind::Test => test_rule(action, config),
+        PhaseKind::Build => build_rule(action, config, state, test_stamp_fresh),
+        PhaseKind::LiveTest => live_test_rule(action, config, repo_root),
+    }
+}
+
+/// True when `path` may still be edited in LIVE_TEST.
+///
+/// The path is measured from `repo_root`: an absolute path must start with it,
+/// and a relative path is taken to be relative to it already. A path with a
+/// `..` segment is never allowed, and an empty path is never allowed. A file
+/// entry (no trailing `/`) matches that exact file. A directory entry (trailing
+/// `/`) matches every file below it. Entries are read the same way as paths.
+/// On Windows separators may be `/` or `\` and names are compared without case.
+#[must_use]
+pub fn is_live_edit_allowed(path: &str, repo_root: &Path, allowlist: &[String]) -> bool {
+    let root = repo_root.to_string_lossy();
+    let Some(target) = repo_relative(path, &root) else {
+        return false;
+    };
+    if target.is_empty() {
+        return false;
+    }
+    allowlist
+        .iter()
+        .any(|entry| entry_allows(entry, &root, &target))
+}
+
+fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
+    let Some(command) = judged_command(action) else {
+        return Decision::Allow;
+    };
+    match config.blocked_in_code_match(command) {
+        Some(pattern) => block(
+            format!(
+                "CODE blocks test runs and builds: `{command}` matches blocked_in_code `{pattern}`"
+            ),
+            "write the tests now but run them in TEST: finish the code, then `phase advance`",
+        ),
+        None => Decision::Allow,
+    }
+}
+
+fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
+    let Some(command) = judged_command(action) else {
+        return Decision::Allow;
+    };
+    match config.blocked_in_test_match(command) {
+        Some(pattern) => block(
+            format!(
+                "TEST blocks release and app builds: `{command}` matches blocked_in_test `{pattern}`"
+            ),
+            "builds run in BUILD once the tests pass: finish the test fixes, then `phase advance`",
+        ),
+        None => Decision::Allow,
+    }
+}
+
+fn build_rule(
+    action: &HookAction,
+    config: &CompiledConfig,
+    state: &CycleState,
+    test_stamp_fresh: bool,
+) -> Decision {
+    let Some(command) = judged_command(action) else {
+        return Decision::Allow;
+    };
+    let Some(pattern) = config.blocked_in_test_match(command) else {
+        return Decision::Allow;
+    };
+    match test_stamp_problem(state, test_stamp_fresh) {
+        None => Decision::Allow,
+        Some(problem) => block(
+            format!(
+                "BUILD needs a passing, fresh test stamp, but {problem}: `{command}` matches blocked_in_test `{pattern}`"
+            ),
+            "return to TEST with `phase back`, fix the tests until they pass, then `phase advance` again",
+        ),
+    }
+}
+
+fn live_test_rule(action: &HookAction, config: &CompiledConfig, repo_root: &Path) -> Decision {
+    let HookAction::FileEdit { path, .. } = action else {
+        return Decision::Allow;
+    };
+    if !config.block_edits_in_live_test()
+        || is_live_edit_allowed(path, repo_root, config.live_edit_allowlist())
+    {
+        return Decision::Allow;
+    }
+    let reason = if path.is_empty() {
+        "LIVE_TEST blocks an edit that names no file".to_string()
+    } else {
+        format!("LIVE_TEST blocks source edits: `{path}` is not in live_edit_allowlist")
+    };
+    block(
+        reason,
+        "do not change code during LIVE_TEST: file a bug with `todo` and fix it in the next cycle",
+    )
+}
+
+/// Why the test stamp cannot back a build, or `None` when it can: it must exist,
+/// have passed and still be fresh.
+fn test_stamp_problem(state: &CycleState, test_stamp_fresh: bool) -> Option<&'static str> {
+    match &state.test_stamp {
+        None => Some("no test run is recorded for this cycle"),
+        Some(stamp) if matches!(stamp.outcome, StampOutcome::Fail) => {
+            Some("the last test run failed")
+        }
+        Some(_) if !test_stamp_fresh => {
+            Some("the test stamp is stale: HEAD or the work tree changed since the tests passed")
+        }
+        Some(_) => None,
+    }
+}
+
+/// The command of a shell tool call that the phase rules judge. `None` for every
+/// other action and for a bare `phase` invocation, which is always allowed.
+fn judged_command(action: &HookAction) -> Option<&str> {
+    match action {
+        HookAction::ShellCommand { command, .. } if !is_phase_command(command) => {
+            Some(command.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// True when `command` is one bare `phase` invocation. The program must be
+/// `phase` or `phase.exe` with no directory, and nothing may chain a second
+/// command after it: a `;`, `&`, `|`, `(`, `)`, `$`, backtick or line break
+/// makes the command an ordinary one. A quoted program name ends at its quote.
+fn is_phase_command(command: &str) -> bool {
+    let text = command.trim();
+    if text.contains([';', '&', '|', '(', ')', '$', '`', '\n', '\r']) {
+        return false;
+    }
+    let program = match text.strip_prefix(['"', '\'']) {
+        Some(rest) => rest.split(['"', '\'']).next().unwrap_or_default(),
+        None => text.split_whitespace().next().unwrap_or_default(),
+    };
+    program.eq_ignore_ascii_case("phase") || program.eq_ignore_ascii_case("phase.exe")
+}
+
+fn entry_allows(entry: &str, root: &str, target: &[&str]) -> bool {
+    let Some(parts) = repo_relative(entry, root) else {
+        return false;
+    };
+    if entry.ends_with(is_separator) {
+        target.len() > parts.len() && starts_with_parts(target, &parts)
+    } else {
+        target.len() == parts.len() && starts_with_parts(target, &parts)
+    }
+}
+
+/// The components of `path` relative to `root`, or `None` when the path lies
+/// outside `root` or has a `..` segment. A relative path is already relative.
+fn repo_relative<'a>(path: &'a str, root: &str) -> Option<Vec<&'a str>> {
+    let parts = components(path);
+    if parts.contains(&"..") {
+        return None;
+    }
+    if !is_absolute(path) {
+        return Some(parts);
+    }
+    let root_parts = components(root);
+    if root_parts.is_empty() {
+        return None;
+    }
+    let head = parts.get(..root_parts.len())?;
+    let rest = parts.get(root_parts.len()..)?;
+    if !starts_with_parts(head, &root_parts) {
+        return None;
+    }
+    Some(rest.to_vec())
+}
+
+/// The non-empty components of `text` other than `.`.
+fn components(text: &str) -> Vec<&str> {
+    text.split(is_separator)
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect()
+}
+
+fn starts_with_parts(target: &[&str], prefix: &[&str]) -> bool {
+    target.len() >= prefix.len()
+        && target
+            .iter()
+            .zip(prefix)
+            .all(|(left, right)| same_name(left, right))
+}
+
+fn same_name(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
+/// `/` separates components everywhere; `\` also does on Windows.
+fn is_separator(c: char) -> bool {
+    c == '/' || (cfg!(windows) && c == '\\')
+}
+
+/// A path is absolute when it starts with a separator or with a drive letter
+/// followed by `:` and a separator.
+fn is_absolute(path: &str) -> bool {
+    if path.starts_with(is_separator) {
+        return true;
+    }
+    let mut chars = path.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(drive), Some(':'), Some(separator))
+            if drive.is_ascii_alphabetic() && is_separator(separator)
+    )
+}
+
+fn block(reason: String, hint: &str) -> Decision {
+    Decision::Block {
+        reason,
+        hint: hint.to_string(),
+    }
+}
