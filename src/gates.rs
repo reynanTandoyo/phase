@@ -1,1 +1,753 @@
-//! Placeholder, filled by T-016.
+//! Deterministic transition gate validators for all four phase boundaries
+//! (`CODE -> TEST`, `TEST -> BUILD`, `BUILD -> LIVE_TEST`, `LIVE_TEST -> DONE`)
+//! (DEC-016, DEC-017, DEC-018, DEC-019).
+//!
+//! Every gate fails closed:
+//! 1. State and journal hash-chain integrity must verify ([`integrity::verify`]).
+//! 2. The phase guard hook must be installed for Claude Code, and for
+//!    Antigravity whenever `[agents]` lists an Antigravity worker
+//!    ([`hookcheck::is_installed`]).
+//! 3. All phase-specific conditions for the current boundary must hold.
+//!
+//! Every unmet condition is collected and returned together in a single
+//! [`PhaseError::GateRefused`] error along with its fix command.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{CompiledConfig, Runner};
+use crate::error::PhaseError;
+use crate::git::{Repo, UnmergedWorktree, is_clean_ignored};
+use crate::hookcheck::{self, Harness};
+use crate::integrity;
+use crate::runner::{RunOptions, run_shell};
+use crate::state::{CycleState, PhaseKind, Stamp, StampOutcome, StateStore};
+use crate::todo_cli::{TaskInfo, TodoCli};
+
+/// One unmet condition blocking a phase transition, paired with its fix command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateBlocker {
+    /// Human-readable description of the unmet condition.
+    pub reason: String,
+    /// Exact command that resolves this condition.
+    pub fix: String,
+}
+
+impl GateBlocker {
+    /// Creates a new [`GateBlocker`].
+    pub fn new(reason: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            fix: fix.into(),
+        }
+    }
+}
+
+/// Git repository inspection surface required by transition gates.
+///
+/// Implemented for [`Repo`] in production; tests can supply a fake or a real
+/// temporary repository.
+pub trait GitInspector {
+    /// Absolute path to the working tree root (where `.claude/` and `.agents/` live).
+    fn root(&self) -> &Path;
+
+    /// Absolute path to the shared git common directory (where `phase/` state lives).
+    fn common_dir(&self) -> &Path;
+
+    /// Currently checked-out branch name, or `None` when HEAD is detached.
+    fn current_branch(&self) -> Result<Option<String>, PhaseError>;
+
+    /// Dirty paths relative to the working tree root.
+    fn dirty_paths(&self) -> Result<Vec<String>, PhaseError>;
+
+    /// Paths that make a stamp at `stamp_sha` stale: changed since `stamp_sha`
+    /// or currently dirty, excluding `clean_ignore` (DEC-019).
+    fn stale_paths(
+        &self,
+        stamp_sha: &str,
+        clean_ignore: &[String],
+    ) -> Result<Vec<String>, PhaseError>;
+
+    /// Worktrees whose checked-out commit is not an ancestor of `target`.
+    fn unmerged_worktree_branches(&self, target: &str)
+    -> Result<Vec<UnmergedWorktree>, PhaseError>;
+}
+
+impl GitInspector for Repo {
+    fn root(&self) -> &Path {
+        Repo::root(self)
+    }
+
+    fn common_dir(&self) -> &Path {
+        Repo::common_dir(self)
+    }
+
+    fn current_branch(&self) -> Result<Option<String>, PhaseError> {
+        Repo::current_branch(self)
+    }
+
+    fn dirty_paths(&self) -> Result<Vec<String>, PhaseError> {
+        Repo::dirty_paths(self)
+    }
+
+    fn stale_paths(
+        &self,
+        stamp_sha: &str,
+        clean_ignore: &[String],
+    ) -> Result<Vec<String>, PhaseError> {
+        Repo::stale_paths(self, stamp_sha, clean_ignore)
+    }
+
+    fn unmerged_worktree_branches(
+        &self,
+        target: &str,
+    ) -> Result<Vec<UnmergedWorktree>, PhaseError> {
+        Repo::unmerged_worktree_branches(self, target)
+    }
+}
+
+/// Task tracker inspection surface required by transition gates.
+///
+/// Implemented for [`TodoCli`] in production; tests can supply a fake without
+/// requiring a real `todo` binary or `TODO.md`.
+pub trait TodoInspector {
+    /// Fetches a single task by ID.
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError>;
+
+    /// Lists all active work tasks (`open`, `claimed`, or `blocked`).
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError>;
+
+    /// Returns the highest numeric task ID across all statuses.
+    fn max_task_id(&self) -> Result<u32, PhaseError>;
+
+    /// Tasks known to have been finished during the active cycle.
+    ///
+    /// Defaults to empty when the backend does not expose per-cycle completions;
+    /// tasks referenced in `state.dispatches` and `state.scope_only` are always
+    /// queried via [`Self::task`].
+    fn finished_this_cycle(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        Ok(Vec::new())
+    }
+}
+
+impl TodoInspector for TodoCli {
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        TodoCli::task(self, id)
+    }
+
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        TodoCli::open_tasks(self)
+    }
+
+    fn max_task_id(&self) -> Result<u32, PhaseError> {
+        TodoCli::max_task_id(self)
+    }
+}
+
+/// Returns the next phase in the `CODE -> TEST -> BUILD -> LIVE_TEST -> DONE`
+/// delivery cycle, or `None` when no forward transition exists (`OFF` or `DONE`).
+pub const fn next_phase(current: PhaseKind) -> Option<PhaseKind> {
+    match current {
+        PhaseKind::Code => Some(PhaseKind::Test),
+        PhaseKind::Test => Some(PhaseKind::Build),
+        PhaseKind::Build => Some(PhaseKind::LiveTest),
+        PhaseKind::LiveTest => Some(PhaseKind::Done),
+        PhaseKind::Off | PhaseKind::Done => None,
+    }
+}
+
+/// Validates whether the active cycle can advance from `state.phase` to the
+/// next phase.
+///
+/// Returns `Ok(next_phase)` when every prerequisite and boundary gate passes,
+/// or `Err(PhaseError::GateRefused { .. })` listing every unmet condition and
+/// its fix command.
+pub fn validate_advance<G, T>(
+    state: &CycleState,
+    config: &CompiledConfig,
+    git: &G,
+    todo: &T,
+) -> Result<PhaseKind, PhaseError>
+where
+    G: GitInspector + ?Sized,
+    T: TodoInspector + ?Sized,
+{
+    let blockers = check_advance(state, config, git, todo)?;
+    if !blockers.is_empty() {
+        return Err(build_refusal_error(state.phase, &blockers));
+    }
+    match next_phase(state.phase) {
+        Some(next) => Ok(next),
+        None => Err(build_refusal_error(
+            state.phase,
+            &[GateBlocker::new(
+                format!("no forward transition from {}", state.phase),
+                "phase start",
+            )],
+        )),
+    }
+}
+
+/// Evaluates all gate conditions for advancing out of `state.phase` and returns
+/// every unmet condition as a [`GateBlocker`]. An empty vector means the gate
+/// passes.
+pub fn check_advance<G, T>(
+    state: &CycleState,
+    config: &CompiledConfig,
+    git: &G,
+    todo: &T,
+) -> Result<Vec<GateBlocker>, PhaseError>
+where
+    G: GitInspector + ?Sized,
+    T: TodoInspector + ?Sized,
+{
+    let mut blockers = Vec::new();
+
+    // 1. Universal prerequisites: integrity hash chain and installed guard hooks (DEC-017).
+    check_integrity(git.common_dir(), &mut blockers);
+    check_hooks(git.root(), config, &mut blockers);
+
+    // 2. Phase-specific transition gates.
+    match state.phase {
+        PhaseKind::Off => {
+            blockers.push(GateBlocker::new(
+                "no active cycle; current phase is OFF",
+                "phase start",
+            ));
+        }
+        PhaseKind::Done => {
+            blockers.push(GateBlocker::new(
+                "cycle is already DONE; cannot advance further",
+                "phase start",
+            ));
+        }
+        PhaseKind::Code => {
+            check_code_to_test(state, config, git, todo, &mut blockers)?;
+        }
+        PhaseKind::Test => {
+            check_stamp_gate(
+                "test",
+                state.test_stamp.as_ref(),
+                "phase run test",
+                config,
+                git,
+                &mut blockers,
+            );
+        }
+        PhaseKind::Build => {
+            check_stamp_gate(
+                "build",
+                state.build_stamp.as_ref(),
+                "phase run build",
+                config,
+                git,
+                &mut blockers,
+            );
+        }
+        PhaseKind::LiveTest => {
+            check_live_test_to_done(state, config, git, todo, &mut blockers)?;
+        }
+    }
+
+    Ok(blockers)
+}
+
+/// Checks `state.json` and `journal.jsonl` hash-chain integrity (DEC-017).
+fn check_integrity(common_dir: &Path, blockers: &mut Vec<GateBlocker>) {
+    let store = StateStore::open(common_dir);
+    if let Err(err) = integrity::verify(&store) {
+        blockers.push(GateBlocker::new(
+            format!("state/journal integrity verification failed: {err}"),
+            "phase repair",
+        ));
+    }
+}
+
+/// Checks that the phase guard hook is installed for Claude Code, and for
+/// Antigravity whenever `[agents]` lists an Antigravity worker (DEC-017).
+fn check_hooks(repo_root: &Path, config: &CompiledConfig, blockers: &mut Vec<GateBlocker>) {
+    check_one_hook(
+        repo_root,
+        Harness::Claude,
+        "Claude Code (.claude/settings.json)",
+        blockers,
+    );
+    if config_uses_antigravity(config) {
+        check_one_hook(
+            repo_root,
+            Harness::Antigravity,
+            "Antigravity (.agents/hooks.json)",
+            blockers,
+        );
+    }
+}
+
+fn check_one_hook(
+    repo_root: &Path,
+    harness: Harness,
+    label: &str,
+    blockers: &mut Vec<GateBlocker>,
+) {
+    match hookcheck::is_installed(repo_root, harness) {
+        Ok(true) => {}
+        Ok(false) => {
+            blockers.push(GateBlocker::new(
+                format!("phase guard hook is not installed for {label}"),
+                "phase hooks install",
+            ));
+        }
+        Err(err) => {
+            blockers.push(GateBlocker::new(
+                format!("phase guard hook check failed for {label}: {err}"),
+                "phase hooks install",
+            ));
+        }
+    }
+}
+
+/// Returns true when `[agents.levels]` configures at least one Antigravity worker.
+fn config_uses_antigravity(config: &CompiledConfig) -> bool {
+    config
+        .agent_levels
+        .values()
+        .flatten()
+        .any(|spec| spec.runner == Runner::Antigravity)
+}
+
+/// Validates all `CODE -> TEST` boundary conditions (DEC-015, DEC-016, DEC-019).
+fn check_code_to_test<G, T>(
+    state: &CycleState,
+    config: &CompiledConfig,
+    git: &G,
+    todo: &T,
+    blockers: &mut Vec<GateBlocker>,
+) -> Result<(), PhaseError>
+where
+    G: GitInspector + ?Sized,
+    T: TodoInspector + ?Sized,
+{
+    let target = config.target_branch();
+
+    // 1. Current branch must equal target_branch.
+    match git.current_branch()? {
+        Some(branch) if branch == target => {}
+        Some(branch) => {
+            blockers.push(GateBlocker::new(
+                format!("current branch is `{branch}`, expected target branch `{target}`"),
+                format!("git checkout {target}"),
+            ));
+        }
+        None => {
+            blockers.push(GateBlocker::new(
+                format!("HEAD is detached, expected target branch `{target}`"),
+                format!("git checkout {target}"),
+            ));
+        }
+    }
+
+    // 2. Working tree must have no dirty paths outside clean_ignore.
+    let dirty: Vec<String> = git
+        .dirty_paths()?
+        .into_iter()
+        .filter(|path| !is_clean_ignored(path, config.clean_ignore()))
+        .collect();
+    if !dirty.is_empty() {
+        blockers.push(GateBlocker::new(
+            format!(
+                "working tree has uncommitted changes outside clean_ignore: {}",
+                dirty.join(", ")
+            ),
+            "git status",
+        ));
+    }
+
+    // 3. No unmerged worktrees (via custom unmerged_cmd or built-in git check).
+    if let Some(cmd) = config.raw.unmerged_cmd.as_deref() {
+        check_custom_command(
+            "unmerged_cmd",
+            cmd,
+            git.root(),
+            &format!("git merge <branch> # into {target}"),
+            blockers,
+        );
+    } else {
+        for wt in git.unmerged_worktree_branches(target)? {
+            let label = wt.branch.as_deref().unwrap_or_else(|| short_sha(&wt.head));
+            blockers.push(GateBlocker::new(
+                format!(
+                    "worktree at {} ({label}) has commits not merged into `{target}`",
+                    wt.path.display()
+                ),
+                format!("git merge {label}"),
+            ));
+        }
+    }
+
+    // 4. No in-scope task open, claimed, or blocked except deferred ones.
+    if let Some(cmd) = config.raw.open_tasks_cmd.as_deref() {
+        check_custom_command("open_tasks_cmd", cmd, git.root(), "todo list", blockers);
+    } else {
+        for task in todo.open_tasks()? {
+            if !is_in_scope(&task, state) || is_deferred(&task.id, state) {
+                continue;
+            }
+            let fix = match task.status.as_str() {
+                "blocked" => format!("phase defer {} --reason \"<why>\"", task.id),
+                "claimed" => format!("todo done {} --commit HEAD --agent <agent>", task.id),
+                _ => format!("phase dispatch {}", task.id),
+            };
+            blockers.push(GateBlocker::new(
+                format!(
+                    "in-scope task {} ({}) is still {}",
+                    task.id, task.title, task.status
+                ),
+                fix,
+            ));
+        }
+    }
+
+    // 5. Every in-scope task finished this cycle has a DispatchRecord and its
+    //    done_by matches the record's agent_name (DEC-016).
+    if config.agents_enforced() {
+        check_dispatched_completions(state, todo, blockers)?;
+    }
+
+    Ok(())
+}
+
+/// Checks that every in-scope task finished during this cycle has a matching
+/// [`crate::state::DispatchRecord`] and was finished by that record's
+/// `agent_name` (DEC-016).
+fn check_dispatched_completions<T>(
+    state: &CycleState,
+    todo: &T,
+    blockers: &mut Vec<GateBlocker>,
+) -> Result<(), PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    // Collect candidate tasks finished this cycle from all available sources,
+    // keyed by uppercase task ID so each task is evaluated once.
+    let mut candidates: BTreeMap<String, TaskInfo> = BTreeMap::new();
+
+    for task in todo.finished_this_cycle()? {
+        candidates.insert(task.id.to_ascii_uppercase(), task);
+    }
+
+    let mut ids_to_lookup: BTreeSet<String> = BTreeSet::new();
+    for record in &state.dispatches {
+        ids_to_lookup.insert(record.task_id.clone());
+    }
+    for scoped_id in &state.scope_only {
+        ids_to_lookup.insert(scoped_id.clone());
+    }
+
+    for id in ids_to_lookup {
+        let key = id.to_ascii_uppercase();
+        if candidates.contains_key(&key) {
+            continue;
+        }
+        match todo.task(&id) {
+            Ok(task) => {
+                candidates.insert(key, task);
+            }
+            Err(PhaseError::GateRefused { .. }) => {
+                // Only refuse a missing task if it was explicitly dispatched.
+                if state
+                    .dispatches
+                    .iter()
+                    .any(|record| record.task_id.eq_ignore_ascii_case(&id))
+                {
+                    blockers.push(GateBlocker::new(
+                        format!("dispatched task {id} was not found in todo"),
+                        format!("todo show {id}"),
+                    ));
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    for task in candidates.values() {
+        if !task.status.eq_ignore_ascii_case("done") {
+            continue;
+        }
+        if !is_in_scope(task, state) || is_deferred(&task.id, state) {
+            continue;
+        }
+
+        let latest_dispatch = state
+            .dispatches
+            .iter()
+            .rev()
+            .find(|record| record.task_id.eq_ignore_ascii_case(&task.id));
+
+        match latest_dispatch {
+            None => {
+                blockers.push(GateBlocker::new(
+                    format!(
+                        "in-scope task {} ({}) was finished without a phase dispatch record",
+                        task.id, task.title
+                    ),
+                    format!("phase dispatch {}", task.id),
+                ));
+            }
+            Some(record) => match task.done_by.as_deref() {
+                Some(finisher) if finisher == record.agent_name => {}
+                Some(finisher) => {
+                    blockers.push(GateBlocker::new(
+                        format!(
+                            "in-scope task {} ({}) was finished by `{finisher}`, expected dispatched agent `{}`",
+                            task.id, task.title, record.agent_name
+                        ),
+                        format!("phase dispatch {}", task.id),
+                    ));
+                }
+                None => {
+                    blockers.push(GateBlocker::new(
+                        format!(
+                            "in-scope task {} ({}) was finished without a recorded agent, expected dispatched agent `{}`",
+                            task.id, task.title, record.agent_name
+                        ),
+                        format!("phase dispatch {}", task.id),
+                    ));
+                }
+            },
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates `TEST -> BUILD` or `BUILD -> LIVE_TEST`: the stamp must exist,
+/// have passed, and be fresh (DEC-019).
+fn check_stamp_gate<G>(
+    label: &str,
+    stamp: Option<&Stamp>,
+    fix: &str,
+    config: &CompiledConfig,
+    git: &G,
+    blockers: &mut Vec<GateBlocker>,
+) where
+    G: GitInspector + ?Sized,
+{
+    let Some(stamp) = stamp else {
+        blockers.push(GateBlocker::new(
+            format!("no {label} stamp recorded for this cycle"),
+            fix,
+        ));
+        return;
+    };
+
+    if stamp.outcome != StampOutcome::Pass {
+        blockers.push(GateBlocker::new(
+            format!(
+                "latest {label} run failed (exit code {}) at {}",
+                stamp.exit_code,
+                short_sha(&stamp.sha)
+            ),
+            fix,
+        ));
+    }
+
+    check_stamp_freshness(label, stamp, fix, config, git, blockers);
+}
+
+/// Validates `LIVE_TEST -> DONE`: live_stamp must exist and be fresh; if its
+/// outcome is `Fail`, `todo.max_task_id()` must exceed
+/// `state.live_start_max_task_id` (DEC-018).
+fn check_live_test_to_done<G, T>(
+    state: &CycleState,
+    config: &CompiledConfig,
+    git: &G,
+    todo: &T,
+    blockers: &mut Vec<GateBlocker>,
+) -> Result<(), PhaseError>
+where
+    G: GitInspector + ?Sized,
+    T: TodoInspector + ?Sized,
+{
+    let Some(stamp) = state.live_stamp.as_ref() else {
+        blockers.push(GateBlocker::new(
+            "no live-check stamp recorded for this cycle",
+            "phase run live-check",
+        ));
+        return Ok(());
+    };
+
+    check_stamp_freshness(
+        "live-check",
+        stamp,
+        "phase run live-check",
+        config,
+        git,
+        blockers,
+    );
+
+    if stamp.outcome == StampOutcome::Fail {
+        let current_max = todo.max_task_id()?;
+        match state.live_start_max_task_id {
+            Some(baseline) if current_max > baseline => {}
+            Some(baseline) => {
+                blockers.push(GateBlocker::new(
+                    format!(
+                        "live-check failed (exit code {}) and no new todo task was filed since LIVE_TEST started (max task ID is T-{current_max:03}, baseline T-{baseline:03})",
+                        stamp.exit_code
+                    ),
+                    "todo add \"<bug description>\"",
+                ));
+            }
+            None => {
+                blockers.push(GateBlocker::new(
+                    format!(
+                        "live-check failed (exit code {}) and live_start_max_task_id was not recorded when LIVE_TEST started",
+                        stamp.exit_code
+                    ),
+                    "todo add \"<bug description>\"",
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Verifies that `stamp` is still fresh relative to HEAD and `clean_ignore`
+/// (DEC-019). Fails closed if git cannot verify freshness.
+fn check_stamp_freshness<G>(
+    label: &str,
+    stamp: &Stamp,
+    fix: &str,
+    config: &CompiledConfig,
+    git: &G,
+    blockers: &mut Vec<GateBlocker>,
+) where
+    G: GitInspector + ?Sized,
+{
+    match git.stale_paths(&stamp.sha, config.clean_ignore()) {
+        Ok(paths) if paths.is_empty() => {}
+        Ok(paths) => {
+            blockers.push(GateBlocker::new(
+                format!(
+                    "{label} stamp at {} is stale; changed/dirty paths outside clean_ignore: {}",
+                    short_sha(&stamp.sha),
+                    paths.join(", ")
+                ),
+                fix,
+            ));
+        }
+        Err(err) => {
+            blockers.push(GateBlocker::new(
+                format!(
+                    "{label} stamp at {} could not be verified as fresh: {err}",
+                    short_sha(&stamp.sha)
+                ),
+                fix,
+            ));
+        }
+    }
+}
+
+/// Runs a configured check command (`unmerged_cmd` or `open_tasks_cmd`).
+///
+/// The check passes only when the command exits 0 with empty trimmed stdout.
+fn check_custom_command(
+    name: &str,
+    command: &str,
+    cwd: &Path,
+    fix: &str,
+    blockers: &mut Vec<GateBlocker>,
+) {
+    match run_shell(command, &RunOptions::new().cwd(cwd)) {
+        Ok(outcome) if outcome.success() && outcome.stdout.trim().is_empty() => {}
+        Ok(outcome) => {
+            let stdout = outcome.stdout.trim();
+            let stderr = outcome.stderr.trim();
+            let detail = if !stdout.is_empty() {
+                first_lines_summary(stdout)
+            } else if !stderr.is_empty() {
+                first_lines_summary(stderr)
+            } else {
+                format!("exited with code {}", outcome.exit_code)
+            };
+            blockers.push(GateBlocker::new(
+                format!("{name} (`{command}`) reported blockers: {detail}"),
+                fix,
+            ));
+        }
+        Err(err) => {
+            blockers.push(GateBlocker::new(
+                format!("{name} (`{command}`) failed to run: {err}"),
+                fix,
+            ));
+        }
+    }
+}
+
+/// Returns true when `task` falls within the cycle's `--only`/`--exclude` scope.
+pub fn is_in_scope(task: &TaskInfo, state: &CycleState) -> bool {
+    let matches_entry = |entry: &str| {
+        task.id.eq_ignore_ascii_case(entry)
+            || task
+                .milestone
+                .as_deref()
+                .is_some_and(|ms| ms.eq_ignore_ascii_case(entry))
+    };
+
+    if !state.scope_only.is_empty() && !state.scope_only.iter().any(|s| matches_entry(s)) {
+        return false;
+    }
+    if state.scope_exclude.iter().any(|s| matches_entry(s)) {
+        return false;
+    }
+    true
+}
+
+/// Returns true when `task_id` is listed in `state.deferred`.
+pub fn is_deferred(task_id: &str, state: &CycleState) -> bool {
+    state
+        .deferred
+        .iter()
+        .any(|deferral| deferral.task_id.eq_ignore_ascii_case(task_id))
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..8).unwrap_or(sha)
+}
+
+fn first_lines_summary(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(5)
+        .collect();
+    lines.join("; ")
+}
+
+fn build_refusal_error(current: PhaseKind, blockers: &[GateBlocker]) -> PhaseError {
+    let mut message = match next_phase(current) {
+        Some(next) => format!("cannot advance from {current} to {next}:"),
+        None => format!("cannot advance from {current}:"),
+    };
+    for blocker in blockers {
+        message.push_str("\n  - ");
+        message.push_str(&blocker.reason);
+        message.push_str(" (fix: ");
+        message.push_str(&blocker.fix);
+        message.push(')');
+    }
+
+    let mut error = PhaseError::gate_refused(message)
+        .with_hint("resolve every unmet condition above and re-run `phase advance`");
+
+    let mut seen_fixes: BTreeSet<&str> = BTreeSet::new();
+    for blocker in blockers {
+        if seen_fixes.insert(blocker.fix.as_str()) {
+            error = error.with_fix(blocker.fix.clone());
+        }
+    }
+    error
+}
