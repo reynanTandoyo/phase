@@ -633,11 +633,6 @@ mod tests {
             ));
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn direct_launch_reason_has_no_command_and_the_hint_is_the_dispatch_command() {
