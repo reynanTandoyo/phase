@@ -41,6 +41,7 @@
   3. Create clippy.toml matching sibling crates todo and dossier.
 - accept: Cargo.toml parses cleanly with cargo metadata and enforces unwrap_used/expect_used/panic = deny.
 - verify: cargo metadata --no-deps --format-version 1
+- verified: 2026-12-15
 - commit: 8d98c3c
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -62,6 +63,7 @@
   3. Create src/main.rs calling run(), formatting errors cleanly, and exiting with the mapped code without unwrap/expect/panic.
 - accept: cargo check and cargo clippy --all-targets -- -D warnings pass with zero warnings and exit code mapping unit tests pass.
 - verify: cargo test error
+- verified: 2026-12-15
 - commit: 9ff6c3b
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -82,6 +84,7 @@
   3. Add unit and integration tests in tests/output_tests.rs verifying success and error JSON shapes, including next and fixes.
 - accept: Human and JSON output modes serialize consistently with zero panics and passing tests.
 - verify: cargo test --test output_tests
+- verified: 2026-12-15
 - commit: dbc52a1
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -103,6 +106,7 @@
   3. Add CLI parsing tests in tests/cli_parse_tests.rs verifying every subcommand and invalid-argument exit code 2.
 - accept: All subcommands parse cleanly with --help and pass CLI parse tests with zero clippy warnings.
 - verify: cargo test --test cli_parse_tests
+- verified: 2026-12-15
 - commit: 78fdd00
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -134,6 +138,7 @@
   3. Add tests in tests/presets_tests.rs confirming every preset regex compiles, matches realistic test and build commands, and does not match static checks (cargo check, cargo clippy, cargo fmt, flutter analyze, dart analyze, tsc --noEmit, eslint, ruff, mypy) or git/ls/cat.
 - accept: All built-in preset regexes compile, block tests and builds, leave static checks and everyday commands alone, and pass the tests.
 - verify: cargo test --test presets_tests
+- verified: 2026-12-15
 - commit: e954359
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -158,6 +163,7 @@
   5. Add tests in tests/config_tests.rs covering valid configs, preset merging, clean_ignore default and override, [agents] parsing and every invalid value, missing file (None), unknown fields, and bad regex errors.
 - accept: Config discovery, preset merging, and validation pass all tests with exit code 2 on malformed configs.
 - verify: cargo test --test config_tests
+- verified: 2026-12-15
 - commit: dc4d675
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -179,6 +185,7 @@
   3. Wire init into CLI dispatch and add tests in tests/init_tests.rs covering multi-stack detection (e.g. Python+Rust+Flutter), the [agents] defaults, --force, and existing-file refusal.
 - accept: phase init generates valid, parseable phase.toml files matching detected stacks and passes integration tests.
 - verify: cargo test --test init_tests
+- verified: 2026-12-15
 - commit: bb787e8
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -212,6 +219,7 @@
   4. Add integration tests in tests/git_tests.rs with real temp repos and linked worktrees: identical common-dir resolution, dirty detection, a committed TODO.md or DOSSIER/ change keeps a stamp fresh, a committed or uncommitted source change makes it stale, and unmerged worktree reporting.
 - accept: All git helpers, including is_fresh per DEC-019, work across main checkouts and linked worktrees on Windows and pass the integration tests.
 - verify: cargo test --test git_tests
+- verified: 2026-12-15
 - commit: c9a968e
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -233,6 +241,7 @@
   3. Add tests in tests/lock_atomic_tests.rs verifying exclusive contention returns LockBusy and atomic writes survive overwrites cleanly.
 - accept: OS locking and atomic replacement compile with zero unsafe panics and pass contention tests.
 - verify: cargo test --test lock_atomic_tests
+- verified: 2026-12-15
 - commit: 841ae23
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -254,6 +263,7 @@
   3. Add tests in tests/state_tests.rs verifying round-trip serialization, journal appending, and shared visibility between the main repo and a linked git worktree.
 - accept: State and journal persist atomically in git common dir and are identically visible from linked worktrees.
 - verify: cargo test --test state_tests
+- verified: 2026-12-15
 - commit: 46b41fb
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -285,6 +295,7 @@
   3. Add tests in tests/runner_tests.rs covering exit code 0, non-zero exit, stdout/stderr capture, and missing command handling.
 - accept: Shell runner executes commands cleanly across platforms and passes all unit tests.
 - verify: cargo test --test runner_tests
+- verified: 2026-12-15
 - commit: 61b18d2
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -309,6 +320,7 @@
   5. Add tests in tests/gates_tests.rs covering every passing gate and every refusal reason: undispatched or wrongly finished task, deferred task ignored, stale stamp after a source commit, fresh stamp after a TODO.md commit, tampered state, missing hook, failed live run with and without a new task.
 - accept: Every gate transition passes only when all invariants hold and returns actionable GateRefused diagnostics otherwise.
 - verify: cargo test --test gates_tests
+- verified: 2026-12-15
 - commit: ca74617
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -333,6 +345,7 @@
   5. Add tests in tests/lifecycle_tests.rs for human and --json output, scope freezing, open_at_start recording, the dispatch gate seeing an undispatched task finished in an all-tasks scope, and set/off refusing with OwnerRequired under piped stdin.
 - accept: All lifecycle commands enforce gates, freeze scope and config at start, keep set and off owner-only, record journal entries, and pass the tests.
 - verify: cargo test --test lifecycle_tests
+- verified: 2026-12-15
 - commit: bad8ba5
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -356,6 +369,7 @@
   3. Add integration tests in tests/run_tests.rs verifying stamping, wrong-phase refusal, staleness refusal, a TODO.md commit not causing staleness, live Fail recording, and automatic BUILD -> CODE bounce-back.
 - accept: phase run test/build/live-check enforce phase preconditions, stamp current HEAD, bounce build failures to CODE, and pass all tests.
 - verify: cargo test --test run_tests
+- verified: 2026-12-15
 - commit: 9e1d20a
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -387,6 +401,7 @@
   3. Add unit tests in tests/guard_parse_tests.rs covering Bash, PowerShell, run_command, Edit, Write, MultiEdit, NotebookEdit, edit_file, write_file, Agent, Task and unknown tools.
 - accept: Parser normalizes both Claude Code and Antigravity PreToolUse payloads cleanly without panicking on malformed input.
 - verify: cargo test --test guard_parse_tests
+- verified: 2026-12-15
 - commit: 55a022b
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -408,6 +423,7 @@
   4. Add exhaustive matrix tests in tests/guard_rules_tests.rs covering every phase x action combination.
 - accept: Guard rules match every phase invariant and pass exhaustive matrix tests.
 - verify: cargo test --test guard_rules_tests
+- verified: 2026-12-15
 - commit: 9ea5503
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -429,6 +445,7 @@
   3. Add integration tests in tests/guard_cmd_tests.rs piping JSON into the compiled binary across all phases: deny JSON on blocks, exit 0 on allows, protection rules in OFF, edits to phase.toml ignored until accepted, and exit 0 fail-open for a broken config, corrupt state file and malformed stdin.
 - accept: phase guard blocks forbidden actions per phase with harness-native deny output, fails open on every internal error and outside active cycles, and passes integration tests.
 - verify: cargo test --test guard_cmd_tests
+- verified: 2026-12-15
 - commit: 94c55e6
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -461,6 +478,7 @@
   4. Add tests in tests/hooks_tests.rs verifying idempotent install, preservation of pre-existing todo/dossier hooks, uninstall refusing under piped stdin, and status.
 - accept: phase hooks install/uninstall is idempotent, preserves existing todo and dossier hooks, and passes all tests.
 - verify: cargo test --test hooks_tests
+- verified: 2026-12-15
 - commit: 16a67a2
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -481,6 +499,7 @@
   3. Add tests in tests/skill_tests.rs verifying install, overwrite/update, uninstall, and that the installed text contains both playbooks.
 - accept: phase skill install/uninstall writes and removes valid SKILL.md files for both harnesses cleanly.
 - verify: cargo test --test skill_tests
+- verified: 2026-12-15
 - commit: d4a2f26
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -501,6 +520,7 @@
   3. Add tests in tests/agents_completions_tests.rs covering fresh AGENTS.md, updating an existing block, check drift exit code 1, and completions output.
 - accept: phase agents install/check and phase completions work cleanly and pass all tests.
 - verify: cargo test --test agents_completions_tests
+- verified: 2026-12-15
 - commit: 373ab40
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -531,6 +551,7 @@
   4. Assert journal.jsonl holds the complete ordered, hash-chained audit trail and no lock files are left over.
 - accept: Full compiled-binary e2e lifecycle test passes cleanly on Windows.
 - verify: cargo test --test e2e_lifecycle
+- verified: 2026-12-15
 - commit: 3f3a0ea
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -552,6 +573,7 @@
   3. Write CLAUDE.md referencing @AGENTS.md and session-start commands.
 - accept: README.md, AGENTS.md, and CLAUDE.md accurately reflect all implemented commands and pass phase agents check.
 - verify: cargo test && cargo clippy --all-targets -- -D warnings
+- verified: 2026-12-15
 - commit: c6e7eb1
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
@@ -605,6 +627,7 @@
   4. Add tests in tests/prereq_tests.rs with fake `todo` and `dossier` scripts first on PATH: both ready passes, each missing one gives exit 2 with its hint, guard and version skip the check.
 - accept: Every phase command except version, help, completions and guard refuses with exit 2 and the fix command when todo or dossier is not initialized, and the tests pass.
 - verify: cargo test --test prereq_tests
+- verified: 2026-12-15
 - commit: a12f279
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -628,6 +651,7 @@
   4. Add tests in tests/todo_cli_tests.rs against a fake todo script that prints recorded JSON samples, covering each function, a missing task and malformed output.
 - accept: phase reads task level, status, finisher, open tasks, brief and the highest task ID through todo's JSON output with clear errors, and the tests pass.
 - verify: cargo test --test todo_cli_tests
+- verified: 2026-12-15
 - commit: 64a10c3
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -650,6 +674,7 @@
   4. Add tests in tests/owner_tests.rs that run a small test binary or the compiled phase with piped stdin and assert OwnerRequired with the hint, and a unit test for the confirmation-word comparison.
 - accept: Owner-only actions run only after the typed confirmation in an interactive terminal and otherwise refuse with exit 1 and the owner's command line; tests pass.
 - verify: cargo test --test owner_tests
+- verified: 2026-12-15
 - commit: 81b485f
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -674,6 +699,7 @@
   5. Add tests in tests/accepted_tests.rs for every change kind, first accept, refusal on loosening, and that editing or deleting phase.toml leaves the accepted copy in force.
 - accept: phase uses only the accepted copy, accepts stricter or neutral changes at start, refuses loosening changes until the owner accepts them, and the tests pass.
 - verify: cargo test --test accepted_tests
+- verified: 2026-12-15
 - commit: 46d80b7
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -698,6 +724,7 @@
   5. Add tests in tests/integrity_tests.rs: an untouched chain verifies; editing state.json, or editing, deleting or reordering a journal line, is detected; repair restores verification and is journaled.
 - accept: Any hand edit of state.json or journal.jsonl is detected by verify, phase repair restores a valid chain under owner confirmation, and the tests pass.
 - verify: cargo test --test integrity_tests
+- verified: 2026-12-15
 - commit: 64f7a5f
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -722,6 +749,7 @@
   4. Add tests in tests/hookcheck_tests.rs: installed and missing in both harness formats, malformed JSON, an Edit that only changes another hook (false), and an Edit or Write that drops the phase guard entry (true).
 - accept: hookcheck reports the phase guard hook correctly for both harnesses and detects edits that would remove it, and the tests pass.
 - verify: cargo test --test hookcheck_tests
+- verified: 2026-12-15
 - commit: b2233b1
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -746,6 +774,7 @@
   5. Add table tests in tests/guard_protect_tests.rs for every rule, including allowed look-alikes (phase status, an Agent call without a task ID, an edit of another hook, phase.toml edits while OFF).
 - accept: Every protection rule denies its target actions with a clear reason, allows the look-alikes, and the tests pass.
 - verify: cargo test --test guard_protect_tests
+- verified: 2026-12-15
 - commit: 4c959bb
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -767,6 +796,7 @@
   3. Wire defer into src/cmd/mod.rs and add tests in tests/defer_tests.rs with a fake todo script: blocked task deferred, open task refused, wrong phase refused, journal entry written.
 - accept: phase defer moves only blocked in-scope tasks out of the cycle, records each deferral in state and journal, and the tests pass.
 - verify: cargo test --test defer_tests
+- verified: 2026-12-15
 - commit: c6a7975
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -791,6 +821,7 @@
   5. Add tests in tests/next_help_tests.rs: the next field for each phase in JSON, a fix command on every refusal reason, and both help topics.
 - accept: Every JSON answer carries exact next commands, every refusal names its fixes, both playbooks print, and the tests pass.
 - verify: cargo test --test next_help_tests
+- verified: 2026-12-15
 - commit: 38e108a
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -812,6 +843,7 @@
   3. Add tests in tests/select_tests.rs with the DEC-016 defaults: level 1 gives only claude haiku xhigh; levels 2 to 4 alternate claude and antigravity as usage grows; --runner honoured; --runner outside the list refused; level 5 refused.
 - accept: select returns the DEC-016 candidates in balanced order with correct refusals, and the tests pass.
 - verify: cargo test --test select_tests
+- verified: 2026-12-15
 - commit: 2609718
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -838,6 +870,7 @@
   7. Add tests in tests/dispatch_tests.rs with a fake orca script first on PATH that records its arguments: arguments per level, balancing across two dispatches, fallback when the first runner fails, refusal for level 5, deferred and claimed tasks, and the record in state.
 - accept: phase dispatch launches workers with the DEC-016 model and effort per level, balances and falls back between runners, records every dispatch, phase model previews it, and the tests pass.
 - verify: cargo test --test dispatch_tests
+- verified: 2026-12-15
 - commit: 398e81b
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -860,6 +893,7 @@
   4. Add tests in tests/next_wiring_tests.rs running the compiled binary in a temp repo with fake todo and dossier scripts: status --json has a non-empty next in OFF (phase start) and in CODE, and a gate refusal prints its fix commands in the JSON error.
 - accept: Every cycle command answer and every refusal carries exact next commands in JSON and human output, and the tests pass.
 - verify: cargo test --test next_wiring_tests
+- verified: 2026-12-15
 - commit: 3db8164
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
