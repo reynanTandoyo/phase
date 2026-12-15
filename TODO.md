@@ -433,12 +433,14 @@
 - note (2026-12-15, phase-T-022-claude): done — phase guard now reads the tool call from stdin, applies the protection and per-phase rules against the frozen config, answers blocks with the harness deny JSON at exit 0, and fails open on any internal problem.
 
 ### T-023 · [M7] Harness installers (hooks, skill, agents) & shell completions
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · type: milestone · area: hooks
 - goal: One-command onboarding for Claude Code and Antigravity hooks, the orchestrator and worker skill, AGENTS.md rules block, and shell completions
 - summary: Add safe installers for Claude Code and Antigravity hooks, shared workflow skills, managed AGENTS.md rules, and shell completions.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): done — Hook, skill and AGENTS.md installers plus completions are coded and merged; their tests run in the TEST phase.
 
 ### T-024 · Implement phase hooks install/uninstall/status for Claude Code and Antigravity
 - status: done
@@ -463,8 +465,8 @@
 - note (2026-12-15, phase-T-024-claude): done — phase hooks install, uninstall and status now merge phase-managed guard and status hooks into Claude Code and Antigravity configs without touching other hooks, with uninstall owner-only.
 
 ### T-025 · Implement phase skill install/uninstall with embedded delivery-workflow SKILL.md
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-025-claude
 - priority: P2 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-023
 - why: Give the orchestrator and workers the exact command playbook so they work smoothly with phase gates and dispatch (DEC-007, DEC-015).
@@ -477,11 +479,14 @@
   3. Add tests in tests/skill_tests.rs verifying install, overwrite/update, uninstall, and that the installed text contains both playbooks.
 - accept: phase skill install/uninstall writes and removes valid SKILL.md files for both harnesses cleanly.
 - verify: cargo test --test skill_tests
+- commit: d4a2f26
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-025-claude): done — Added phase skill install and uninstall, writing a SKILL.md built at compile time from the header plus both playbooks to the Claude Code and Antigravity skill directories, with 12 integration tests in tests/skill_tests.rs.
 
 ### T-026 · Implement phase agents install/check for AGENTS.md and shell completions
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-026-claude
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-023
 - why: Match todo and dossier ergonomics so every agent sees phase instructions in AGENTS.md and terminal users get tab completion.
@@ -494,7 +499,10 @@
   3. Add tests in tests/agents_completions_tests.rs covering fresh AGENTS.md, updating an existing block, check drift exit code 1, and completions output.
 - accept: phase agents install/check and phase completions work cleanly and pass all tests.
 - verify: cargo test --test agents_completions_tests
+- commit: 373ab40
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-026-claude): done — phase agents install and check now manage the phase:begin/end block in AGENTS.md (replace in place, append when absent, refuse unpaired markers, check exits 1 on drift), and phase completions prints clap_complete scripts for PowerShell, Bash, Zsh, Fish and Elvish; tests written but not run (TEST phase).
 
 ### T-027 · [M8] End-to-end verification, docs & MusicDownloader integration
 - status: open
@@ -505,8 +513,9 @@
 - note (2026-12-15, antigravity): added
 
 ### T-028 · Write full end-to-end delivery lifecycle and linked-worktree integration test suite
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-028-antigravity
+- claimed: 2026-12-15T01:44+01:00
 - priority: P2 · difficulty: 3 · type: feature · area: testing
 - milestone: T-027
 - why: Prove every command, gate, HEAD stamp, build bounce-back, and guard block works together as a real compiled binary.
@@ -827,8 +836,10 @@
 - note (2026-12-15, phase-T-042-claude): done — phase dispatch now starts a task's worker through Orca with the level's model and effort, falls back to the other runner when one is missing or fails (journaled), writes the work order and records the dispatch; phase model previews the choice; tests in tests/dispatch_tests.rs use a fake orca on PATH and wait for TEST.
 
 ### T-043 · Wire next-step hints into every command answer and error
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-043-claude
+- claimed: 2026-12-15T01:44+01:00
+- session: a574a0fa-a0fb-4ba9-8e43-450a9d13a70e
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-014
 - why: DEC-015 requires every answer to name the exact next commands; T-040 built the helpers but no command fills Report.next yet.
