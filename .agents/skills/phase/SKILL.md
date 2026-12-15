@@ -24,7 +24,7 @@ run, and every refusal lists the fixes in `error.fixes`.
 | CODE | Write production code and tests. No test runners or builds. | `phase advance` once dispatched tasks are merged |
 | TEST | `phase run test`. Fix failures and re-run. | `phase advance` when green |
 | BUILD | `phase run build`. A build failure returns the cycle to CODE. | `phase advance` when it passes |
-| LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`. | `phase advance` to reach DONE |
+| LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |
 
 The playbooks below are the complete reference: the orchestrator loop first,
@@ -49,7 +49,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
    - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, run `phase advance`.
 7. In `LIVE_TEST`:
    - Run `phase run live-check` without editing source code.
-   - If it fails, file each bug with `todo add`, then run `phase advance` to reach `DONE`.
+   - If it fails, or you find a bug by hand while checking, file each bug with `todo add`, then record the same bug with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The `LIVE_TEST -> DONE` gate refuses until every task filed during `LIVE_TEST` has a linked finding (DEC-027). Then run `phase advance` to reach `DONE`.
 8. In `DONE`:
    - Run `phase finish` (preview with `phase finish --dry-run`). It removes every linked worktree started by `phase dispatch` whose branch is merged into the target branch and that has no uncommitted changes, deletes that branch, then runs the clean command. Only worktrees recorded by `phase dispatch` are ever removed; unmerged or dirty ones are kept and listed, and worktrees phase did not start are listed and left alone. It never forces a removal; exit `1` means a removal or the clean command failed: fix what it lists and run it again.
    - Start the next cycle with `phase start`.
@@ -112,7 +112,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 ### LIVE_TEST
 - Run live verification through `phase run live-check`.
 - Do NOT edit source code in `LIVE_TEST` (only paths in `live_edit_allowlist`, such as `TODO.md` and `DOSSIER/`, may be edited).
-- File every failure as a new task with `todo add` instead of fixing it in place.
+- File every failure as a new task with `todo add` instead of fixing it in place, then record the same bug with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The `DONE` gate refuses until every task filed during `LIVE_TEST` has a linked finding (DEC-027).
 
 ## Protected Files and Commands
 

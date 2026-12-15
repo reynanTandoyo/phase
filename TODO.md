@@ -1331,13 +1331,15 @@
 - note (2026-12-15, phase-T-063-claude): done — status caches the build-cache size in <common-dir>/phase/build-cache.json (10 min, keyed on checkout paths + top-level folder mtimes); build_cache.measured_at added; run_in_with(refresh) + PHASE_REFRESH_CACHE env force a walk. CLI flag --refresh-cache not added: StatusArgs lives in src/cli.rs, outside the allowed files. Tests added, not run (CODE phase).
 
 ### T-064 · [M12] v0.2 release readiness
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: cli
 - goal: The known dispatch gaps from the M11 live check are closed, so v0.2.0 can be tagged
 - why: Two dispatch bugs were seen during the M11 LIVE_TEST and never filed
 - summary: Close the last known dispatch gaps before tagging v0.2.0.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): done
 
 ### T-065 · phase dispatch falls back past a missing Orca and respects todo dependencies
 - status: done
@@ -1404,6 +1406,7 @@
   6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
 - accept: phase advance from LIVE_TEST to DONE is refused while a task filed during LIVE_TEST lacks a linked dossier finding, and allowed once `dossier found ... --task` links one; clippy clean.
 - verify: cargo test --test gates_tests --test lifecycle_tests --test dossier_cli_tests
+- verified: 2026-12-15
 - commit: feb5da7
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1428,6 +1431,7 @@
   5. Run cargo fmt and cargo clippy --all-targets -- -D warnings.
 - accept: phase help orchestrator, phase help worker, the skill and README all name `dossier found --task`; LIVE_TEST next steps list it after `todo add`.
 - verify: cargo test --test next_help_tests
+- verified: 2026-12-15
 - commit: 3dfe03c
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added

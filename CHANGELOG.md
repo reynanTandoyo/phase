@@ -14,6 +14,8 @@ The release after the first live cycles: phase now runs its own repository.
 - Pluggable worker launcher: `[runners.<name>] launch` and `installed_check`; Orca is the default, not a requirement (DEC-025). Dispatch falls back to a custom launcher when Orca is missing.
 - The DONE gate checks only worktrees started by `phase dispatch` (DEC-026).
 - Dispatch and the gate hints respect todo dependencies.
+- Every bug filed during LIVE_TEST needs a dossier finding linked with `dossier found --task <id>`; the LIVE_TEST -> DONE gate refuses until each has one, drafts included (DEC-027). The playbooks, skill and next steps say so.
+- A custom launcher's worktree is recorded when its folder or its branch's last segment is the task ID, so `phase finish` can remove it.
 
 ## 0.1.0
 
