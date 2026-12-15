@@ -8,14 +8,14 @@
 //!   `notebook_path`, `old_string`, `new_string`, `content`, `edits[]`,
 //!   `new_source`, and for `Agent`/`Task` the `prompt`, `description`,
 //!   `subagent_type`, `model` and `effort` fields.
-//! * Antigravity: `tool_name` plus `tool_input.CommandLine`, `Path`,
-//!   `TargetFile` and the edit content fields (`TargetContent`,
-//!   `ReplacementContent`, `ReplacementChunks[]`, `CodeContent`, `Content`).
+//! * Antigravity (documented hook contract): `toolCall.name` plus
+//!   `toolCall.args` (`CommandLine`, `Path`, `TargetFile` and the edit content
+//!   fields `TargetContent`, `ReplacementContent`, `ReplacementChunks[]`,
+//!   `CodeContent`, `Content`), with root `cwd`.
 //!
-//! Antigravity's exact field names are an open assumption (ASM-001), so every
-//! key is matched ignoring case, underscores and dashes: `CommandLine`,
-//! `command_line` and `commandLine` are the same key, and so are `tool_name`,
-//! `toolName` and `ToolName`.
+//! Every key is matched ignoring case, underscores and dashes: `CommandLine`,
+//! `command_line` and `commandLine` are the same key, and so are `toolCall`,
+//! `tool_call` and `ToolCall`.
 //!
 //! Parsing never fails. Empty input, invalid JSON, a non-object payload or an
 //! unknown tool all produce [`HookAction::Other`], so the guard can fail open
@@ -83,6 +83,9 @@ pub struct HookInput {
 }
 
 // Normalized names (lowercase, no `_` or `-`); see `key_matches`.
+const TOOL_CALL_KEYS: &[&str] = &["toolcall"];
+const TOOL_CALL_NAME_KEYS: &[&str] = &["name"];
+const TOOL_CALL_ARGS_KEYS: &[&str] = &["args"];
 const TOOL_NAME_KEYS: &[&str] = &["toolname", "tool"];
 const TOOL_INPUT_KEYS: &[&str] = &["toolinput", "input", "toolargs", "arguments"];
 const CWD_KEYS: &[&str] = &["cwd", "workingdirectory"];
@@ -168,19 +171,30 @@ pub fn parse_hook_input(input: &str) -> HookInput {
         };
     };
     let cwd = get_str(&root, CWD_KEYS);
-    let tool = get_str(&root, TOOL_NAME_KEYS).unwrap_or_default();
-    // tool_input is normally an object; tolerate a JSON string holding one.
-    let tool_input = match get(&root, TOOL_INPUT_KEYS) {
+    let (tool, tool_input) = if let Some(Value::Object(tool_call)) = get(&root, TOOL_CALL_KEYS) {
+        let tool = get_str(tool_call, TOOL_CALL_NAME_KEYS).unwrap_or_default();
+        let tool_input = parse_input_object(get(tool_call, TOOL_CALL_ARGS_KEYS));
+        (tool, tool_input)
+    } else {
+        let tool = get_str(&root, TOOL_NAME_KEYS).unwrap_or_default();
+        // tool_input is normally an object; tolerate a JSON string holding one.
+        let tool_input = parse_input_object(get(&root, TOOL_INPUT_KEYS));
+        (tool, tool_input)
+    };
+    HookInput {
+        action: classify(tool, &tool_input),
+        cwd,
+    }
+}
+
+fn parse_input_object(value: Option<&Value>) -> Map<String, Value> {
+    match value {
         Some(Value::Object(map)) => map.clone(),
         Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(map)) => map,
             _ => Map::new(),
         },
         _ => Map::new(),
-    };
-    HookInput {
-        action: classify(tool, &tool_input),
-        cwd,
     }
 }
 
