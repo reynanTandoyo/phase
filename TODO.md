@@ -558,8 +558,9 @@
 - note (2026-12-15, phase-T-029-claude): done — README.md now documents the tool as implemented, and AGENTS.md and CLAUDE.md give agents the build rules, house style and session-start commands.
 
 ### T-030 · Build release phase.exe, verify live hooks, dispatch and owner check, and write the MusicDownloader example config
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-030-antigravity
+- claimed: 2026-12-15T01:51+01:00
 - priority: P2 · difficulty: 3 · type: chore · area: hooks
 - milestone: T-027
 - why: Settle ASM-001, ASM-003 and ASM-004 live and make adopting phase in MusicDownloader a one-step drop-in.
