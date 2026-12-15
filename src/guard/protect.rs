@@ -542,7 +542,7 @@ fn file_edit(path: &str, edit: &EditContent, ctx: &ProtectContext<'_>) -> Decisi
         }
     }
 
-    if removes_hook_guard(&absolute, edit) {
+    if removes_hook_guard(&absolute, &targets, edit) {
         return Decision::block(
             "this edit would remove the phase guard hook from a harness hook config",
             "Keep the `phase guard` PreToolUse entry in the file; other hooks and settings can still be edited. Only the owner removes it, with: phase hooks uninstall",
@@ -551,10 +551,84 @@ fn file_edit(path: &str, edit: &EditContent, ctx: &ProtectContext<'_>) -> Decisi
     Decision::Allow
 }
 
-/// Would this edit remove the phase guard from a hook config? The current file
-/// text is read from disk; a file that does not exist has no guard to remove.
-fn removes_hook_guard(absolute: &Path, edit: &EditContent) -> bool {
+/// Would this edit remove the phase guard from a hook config (workspace or
+/// user-level Antigravity hooks file, DEC-022)? The current file text is read
+/// from disk; a file that does not exist has no guard to remove.
+fn removes_hook_guard(absolute: &Path, targets: &[Vec<String>], edit: &EditContent) -> bool {
     let text = absolute.to_string_lossy();
     let current = fs::read_to_string(absolute).unwrap_or_default();
-    hookcheck::removes_guard(&clean_path_text(&text), &current, edit)
+    if hookcheck::removes_guard(&clean_path_text(&text), &current, edit) {
+        return true;
+    }
+    if is_user_level_hooks_file(absolute, targets) {
+        return hookcheck::removes_user_level_guard(&current, edit);
+    }
+    false
+}
+
+/// Does `absolute` refer to the user-level Antigravity hooks file (DEC-022)?
+/// Compares absolute paths case-insensitively on Windows.
+fn is_user_level_hooks_file(absolute: &Path, targets: &[Vec<String>]) -> bool {
+    let Some(user_path) = hookcheck::antigravity_user_hooks_path() else {
+        return false;
+    };
+    matches_user_level_hooks_path(absolute, targets, &user_path)
+}
+
+fn matches_user_level_hooks_path(
+    absolute: &Path,
+    targets: &[Vec<String>],
+    user_path: &Path,
+) -> bool {
+    if cfg!(windows) {
+        let user_spellings = spellings(user_path);
+        targets.iter().any(|target| user_spellings.contains(target))
+    } else {
+        let target_clean = clean_segments(&absolute.to_string_lossy(), false);
+        let target_norm = clean_segments(&normalize_path(absolute).to_string_lossy(), false);
+        let user_clean = clean_segments(&user_path.to_string_lossy(), false);
+        let user_norm = clean_segments(&normalize_path(user_path).to_string_lossy(), false);
+        target_clean == user_clean
+            || target_clean == user_norm
+            || target_norm == user_clean
+            || target_norm == user_norm
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_user_level_hooks_path_handles_separators_and_windows_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_hooks = dir.path().join(".gemini").join("config").join("hooks.json");
+        fs::create_dir_all(user_hooks.parent().unwrap()).unwrap();
+        fs::write(&user_hooks, "{}").unwrap();
+
+        let targets = spellings(&user_hooks);
+        assert!(matches_user_level_hooks_path(
+            &user_hooks,
+            &targets,
+            &user_hooks
+        ));
+
+        let other = dir.path().join("other.json");
+        let other_targets = spellings(&other);
+        assert!(!matches_user_level_hooks_path(
+            &other,
+            &other_targets,
+            &user_hooks
+        ));
+
+        if cfg!(windows) {
+            let upper = PathBuf::from(user_hooks.to_string_lossy().to_uppercase());
+            let upper_targets = spellings(&upper);
+            assert!(matches_user_level_hooks_path(
+                &upper,
+                &upper_targets,
+                &user_hooks
+            ));
+        }
+    }
 }

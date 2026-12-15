@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
-use phase::hookcheck::{Harness, is_installed};
+use phase::cmd::hooks::uninstall_user_level_at;
+use phase::hookcheck::{
+    ANTIGRAVITY_USER_HOOKS_ENV, Harness, is_installed, is_user_level_installed,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -60,40 +63,73 @@ fn path_with_fakes() -> OsString {
     std::env::join_paths(entries).unwrap()
 }
 
-/// A fresh git repository.
-fn repo() -> TempDir {
-    let dir = tempfile::tempdir().unwrap();
+/// A fresh git repository paired with an isolated per-test user-level hooks path.
+struct TestRepo {
+    _tmp: TempDir,
+    repo: PathBuf,
+    user_hooks: PathBuf,
+}
+
+impl TestRepo {
+    fn path(&self) -> &Path {
+        &self.repo
+    }
+
+    fn user_hooks(&self) -> &Path {
+        &self.user_hooks
+    }
+}
+
+/// A fresh git repository with its own isolated `PHASE_ANTIGRAVITY_USER_HOOKS` path.
+fn repo() -> TestRepo {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
     let status = Command::new("git")
         .arg("-C")
-        .arg(dir.path())
+        .arg(&repo)
         .args(["init", "-q", "-b", "main"])
         .status()
         .unwrap();
     assert!(status.success());
-    dir
+    let user_hooks = tmp
+        .path()
+        .join("user-home")
+        .join(".gemini")
+        .join("config")
+        .join("hooks.json");
+    TestRepo {
+        _tmp: tmp,
+        repo,
+        user_hooks,
+    }
 }
 
-/// Runs `phase --json --dir <dir> <args>` with stdin attached to nothing.
-fn phase(dir: &Path, args: &[&str]) -> Output {
+/// Runs `phase --json --dir <dir> <args>` with stdin attached to nothing and a
+/// per-test `PHASE_ANTIGRAVITY_USER_HOOKS` path.
+fn phase(env: &TestRepo, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_phase"))
         .arg("--json")
         .arg("--dir")
-        .arg(dir)
+        .arg(env.path())
         .args(args)
         .env("PATH", path_with_fakes())
+        .env(ANTIGRAVITY_USER_HOOKS_ENV, env.user_hooks())
         .stdin(Stdio::null())
         .output()
         .unwrap()
 }
 
-/// Runs `phase --json --dir <dir> <args>` with `input` piped to stdin.
-fn phase_with_stdin(dir: &Path, args: &[&str], input: &str) -> Output {
+/// Runs `phase --json --dir <dir> <args>` with `input` piped to stdin and a
+/// per-test `PHASE_ANTIGRAVITY_USER_HOOKS` path.
+fn phase_with_stdin(env: &TestRepo, args: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_phase"))
         .arg("--json")
         .arg("--dir")
-        .arg(dir)
+        .arg(env.path())
         .args(args)
         .env("PATH", path_with_fakes())
+        .env(ANTIGRAVITY_USER_HOOKS_ENV, env.user_hooks())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -160,11 +196,12 @@ fn managed(list: &Value) -> Vec<&Value> {
 #[test]
 fn install_writes_the_claude_and_antigravity_configs() {
     let dir = repo();
-    let output = phase(dir.path(), &["hooks", "install"]);
+    let output = phase(&dir, &["hooks", "install"]);
     assert!(output.status.success(), "{output:?}");
     let reply = envelope(&output);
     assert_eq!(reply["ok"], true);
     assert_eq!(reply["command"], "hooks install");
+    assert_eq!(reply["data"]["harnesses"].as_array().unwrap().len(), 3);
 
     let claude = read_json(dir.path(), CLAUDE_FILE);
     let pre = managed(&claude["hooks"]["PreToolUse"]);
@@ -196,18 +233,32 @@ fn install_writes_the_claude_and_antigravity_configs() {
     );
     assert_eq!(managed(&antigravity["hooks"]["SessionStart"]).len(), 1);
 
+    let user_level: Value =
+        serde_json::from_str(&fs::read_to_string(dir.user_hooks()).unwrap()).unwrap();
+    let user_phase = &user_level["phase"];
+    assert!(user_phase.get("SessionStart").is_none());
+    let user_pre = &user_phase["PreToolUse"][0];
+    assert_eq!(user_pre["matcher"], pre[0]["matcher"]);
+    assert_eq!(
+        user_pre["hooks"][0]["command"],
+        "phase guard --harness antigravity"
+    );
+    assert_eq!(user_pre["hooks"][0]["timeout"], 30);
+
     assert!(is_installed(dir.path(), Harness::Claude).unwrap());
     assert!(is_installed(dir.path(), Harness::Antigravity).unwrap());
+    assert!(is_user_level_installed(dir.user_hooks()).unwrap());
 }
 
 #[test]
 fn install_is_idempotent() {
     let dir = repo();
-    assert!(phase(dir.path(), &["hooks", "install"]).status.success());
+    assert!(phase(&dir, &["hooks", "install"]).status.success());
     let claude = read(dir.path(), CLAUDE_FILE);
     let antigravity = read(dir.path(), ANTIGRAVITY_FILE);
+    let user_hooks = fs::read_to_string(dir.user_hooks()).unwrap();
 
-    let output = phase(dir.path(), &["hooks", "install"]);
+    let output = phase(&dir, &["hooks", "install"]);
     assert!(output.status.success(), "{output:?}");
     let reply = envelope(&output);
     for harness in reply["data"]["harnesses"].as_array().unwrap() {
@@ -215,6 +266,7 @@ fn install_is_idempotent() {
     }
     assert_eq!(read(dir.path(), CLAUDE_FILE), claude);
     assert_eq!(read(dir.path(), ANTIGRAVITY_FILE), antigravity);
+    assert_eq!(fs::read_to_string(dir.user_hooks()).unwrap(), user_hooks);
     let parsed = read_json(dir.path(), CLAUDE_FILE);
     assert_eq!(managed(&parsed["hooks"]["PreToolUse"]).len(), 1);
     assert_eq!(managed(&parsed["hooks"]["SessionStart"]).len(), 1);
@@ -226,7 +278,7 @@ fn install_keeps_existing_todo_dossier_and_user_hooks() {
     let original = todo_and_dossier_settings();
     write(dir.path(), CLAUDE_FILE, &original);
 
-    let output = phase(dir.path(), &["hooks", "install", "--harness", "claude"]);
+    let output = phase(&dir, &["hooks", "install", "--harness", "claude"]);
     assert!(output.status.success(), "{output:?}");
 
     let merged = read_json(dir.path(), CLAUDE_FILE);
@@ -242,7 +294,7 @@ fn install_keeps_existing_todo_dossier_and_user_hooks() {
 
     // Installing again must not duplicate anything.
     assert!(
-        phase(dir.path(), &["hooks", "install", "--harness", "claude"])
+        phase(&dir, &["hooks", "install", "--harness", "claude"])
             .status
             .success()
     );
@@ -252,17 +304,17 @@ fn install_keeps_existing_todo_dossier_and_user_hooks() {
 #[test]
 fn install_for_one_harness_leaves_the_other_file_alone() {
     let dir = repo();
-    let output = phase(dir.path(), &["hooks", "install", "--harness", "claude"]);
+    let output = phase(&dir, &["hooks", "install", "--harness", "claude"]);
     assert!(output.status.success(), "{output:?}");
     assert!(dir.path().join(CLAUDE_FILE).exists());
     assert!(!dir.path().join(ANTIGRAVITY_FILE).exists());
+    assert!(!dir.user_hooks().exists());
 
-    let output = phase(
-        dir.path(),
-        &["hooks", "install", "--harness", "antigravity"],
-    );
+    let output = phase(&dir, &["hooks", "install", "--harness", "antigravity"]);
     assert!(output.status.success(), "{output:?}");
     assert!(dir.path().join(ANTIGRAVITY_FILE).exists());
+    assert!(dir.user_hooks().exists());
+    assert!(is_user_level_installed(dir.user_hooks()).unwrap());
 }
 
 #[test]
@@ -272,7 +324,7 @@ fn install_refuses_a_file_that_is_not_json_and_leaves_it_alone() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "{ \"hooks\": oops").unwrap();
 
-    let output = phase(dir.path(), &["hooks", "install", "--harness", "claude"]);
+    let output = phase(&dir, &["hooks", "install", "--harness", "claude"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let reply = envelope(&output);
     assert_eq!(reply["ok"], false);
@@ -283,12 +335,13 @@ fn install_refuses_a_file_that_is_not_json_and_leaves_it_alone() {
 #[test]
 fn uninstall_refuses_when_stdin_is_piped() {
     let dir = repo();
-    assert!(phase(dir.path(), &["hooks", "install"]).status.success());
+    assert!(phase(&dir, &["hooks", "install"]).status.success());
     let claude = read(dir.path(), CLAUDE_FILE);
     let antigravity = read(dir.path(), ANTIGRAVITY_FILE);
+    let user_hooks = fs::read_to_string(dir.user_hooks()).unwrap();
 
     // Even a piped confirmation word must not count: only a terminal does.
-    let output = phase_with_stdin(dir.path(), &["hooks", "uninstall"], "yes-hooks-uninstall\n");
+    let output = phase_with_stdin(&dir, &["hooks", "uninstall"], "yes-hooks-uninstall\n");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let reply = envelope(&output);
     assert_eq!(reply["ok"], false);
@@ -301,23 +354,27 @@ fn uninstall_refuses_when_stdin_is_piped() {
         "{reply}"
     );
 
-    let output = phase(dir.path(), &["hooks", "uninstall", "--harness", "claude"]);
+    let output = phase(&dir, &["hooks", "uninstall", "--harness", "claude"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(envelope(&output)["error"]["code"], "owner_required");
 
     assert_eq!(read(dir.path(), CLAUDE_FILE), claude);
     assert_eq!(read(dir.path(), ANTIGRAVITY_FILE), antigravity);
+    assert_eq!(fs::read_to_string(dir.user_hooks()).unwrap(), user_hooks);
     assert!(is_installed(dir.path(), Harness::Claude).unwrap());
+    assert!(is_user_level_installed(dir.user_hooks()).unwrap());
 }
 
 #[test]
 fn status_reports_not_installed_then_installed() {
     let dir = repo();
-    let output = phase(dir.path(), &["hooks", "status"]);
+    let output = phase(&dir, &["hooks", "status"]);
     assert!(output.status.success(), "{output:?}");
     let reply = envelope(&output);
     assert_eq!(reply["command"], "hooks status");
-    for harness in reply["data"]["harnesses"].as_array().unwrap() {
+    let harnesses = reply["data"]["harnesses"].as_array().unwrap();
+    assert_eq!(harnesses.len(), 3);
+    for harness in harnesses {
         assert_eq!(harness["installed"], false, "{harness}");
         assert_eq!(harness["managed"], false, "{harness}");
     }
@@ -335,10 +392,10 @@ fn status_reports_not_installed_then_installed() {
         ]
     );
 
-    assert!(phase(dir.path(), &["hooks", "install"]).status.success());
-    let reply = envelope(&phase(dir.path(), &["hooks", "status"]));
+    assert!(phase(&dir, &["hooks", "install"]).status.success());
+    let reply = envelope(&phase(&dir, &["hooks", "status"]));
     let harnesses = reply["data"]["harnesses"].as_array().unwrap();
-    assert_eq!(harnesses.len(), 2);
+    assert_eq!(harnesses.len(), 3);
     for harness in harnesses {
         assert_eq!(harness["installed"], true, "{harness}");
         assert_eq!(harness["managed"], true, "{harness}");
@@ -350,24 +407,24 @@ fn status_reports_not_installed_then_installed() {
 fn status_for_one_harness_ignores_the_other() {
     let dir = repo();
     assert!(
-        phase(dir.path(), &["hooks", "install", "--harness", "claude"])
+        phase(&dir, &["hooks", "install", "--harness", "claude"])
             .status
             .success()
     );
-    let reply = envelope(&phase(
-        dir.path(),
-        &["hooks", "status", "--harness", "claude"],
-    ));
+    let reply = envelope(&phase(&dir, &["hooks", "status", "--harness", "claude"]));
     let harnesses = reply["data"]["harnesses"].as_array().unwrap();
     assert_eq!(harnesses.len(), 1);
     assert_eq!(harnesses[0]["harness"], "claude");
     assert_eq!(harnesses[0]["installed"], true);
 
     let reply = envelope(&phase(
-        dir.path(),
+        &dir,
         &["hooks", "status", "--harness", "antigravity"],
     ));
-    assert_eq!(reply["data"]["harnesses"][0]["installed"], false);
+    let ag = reply["data"]["harnesses"].as_array().unwrap();
+    assert_eq!(ag.len(), 2);
+    assert_eq!(ag[0]["installed"], false);
+    assert_eq!(ag[1]["installed"], false);
 }
 
 #[test]
@@ -380,10 +437,7 @@ fn status_reports_an_unmanaged_guard_as_installed_but_not_managed() {
             {"matcher": "Bash", "hooks": [{"type": "command", "command": "phase guard"}]}
         ]}}),
     );
-    let reply = envelope(&phase(
-        dir.path(),
-        &["hooks", "status", "--harness", "claude"],
-    ));
+    let reply = envelope(&phase(&dir, &["hooks", "status", "--harness", "claude"]));
     assert_eq!(reply["data"]["harnesses"][0]["installed"], true);
     assert_eq!(reply["data"]["harnesses"][0]["managed"], false);
 }
@@ -394,7 +448,84 @@ fn status_fails_on_a_config_that_is_not_json() {
     let path = dir.path().join(CLAUDE_FILE);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "not json").unwrap();
-    let output = phase(dir.path(), &["hooks", "status", "--harness", "claude"]);
+    let output = phase(&dir, &["hooks", "status", "--harness", "claude"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(envelope(&output)["error"]["code"], "config_error");
+}
+
+#[test]
+fn user_level_antigravity_install_preserves_orca_status_is_idempotent_and_uninstall_removes_only_phase()
+ {
+    let dir = repo();
+    let orca_status = json!({
+        "PostToolUse": [{
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": "orca status-hook"}]
+        }]
+    });
+    fs::create_dir_all(dir.user_hooks().parent().unwrap()).unwrap();
+    fs::write(
+        dir.user_hooks(),
+        serde_json::to_string_pretty(&json!({ "orca-status": orca_status })).unwrap(),
+    )
+    .unwrap();
+
+    // First install adds "phase" and preserves "orca-status".
+    let output = phase(&dir, &["hooks", "install", "--harness", "antigravity"]);
+    assert!(output.status.success(), "{output:?}");
+    let reply = envelope(&output);
+    let harnesses = reply["data"]["harnesses"].as_array().unwrap();
+    assert_eq!(harnesses.len(), 2);
+    assert_eq!(harnesses[0]["changed"], true);
+    assert_eq!(harnesses[1]["changed"], true);
+
+    let after_install: Value =
+        serde_json::from_str(&fs::read_to_string(dir.user_hooks()).unwrap()).unwrap();
+    assert_eq!(after_install["orca-status"], orca_status);
+    assert!(after_install["phase"].get("SessionStart").is_none());
+    assert_eq!(
+        after_install["phase"]["PreToolUse"][0]["hooks"][0]["command"],
+        "phase guard --harness antigravity"
+    );
+    assert_eq!(
+        after_install["phase"]["PreToolUse"][0]["hooks"][0]["timeout"],
+        30
+    );
+
+    // Second install is idempotent.
+    let output = phase(&dir, &["hooks", "install", "--harness", "antigravity"]);
+    assert!(output.status.success(), "{output:?}");
+    let reply = envelope(&output);
+    for entry in reply["data"]["harnesses"].as_array().unwrap() {
+        assert_eq!(entry["changed"], false, "{entry}");
+    }
+
+    // Uninstall removes only "phase", leaving "orca-status" untouched.
+    assert!(uninstall_user_level_at(dir.user_hooks()).unwrap());
+    let after_uninstall: Value =
+        serde_json::from_str(&fs::read_to_string(dir.user_hooks()).unwrap()).unwrap();
+    assert_eq!(after_uninstall, json!({ "orca-status": orca_status }));
+    assert!(!uninstall_user_level_at(dir.user_hooks()).unwrap());
+    assert!(!is_user_level_installed(dir.user_hooks()).unwrap());
+}
+
+#[test]
+fn antigravity_hooks_refuses_when_user_hooks_path_cannot_be_resolved() {
+    let dir = repo();
+    let output = Command::new(env!("CARGO_BIN_EXE_phase"))
+        .arg("--json")
+        .arg("--dir")
+        .arg(dir.path())
+        .args(["hooks", "install", "--harness", "antigravity"])
+        .env("PATH", path_with_fakes())
+        .env_remove(ANTIGRAVITY_USER_HOOKS_ENV)
+        .env_remove("USERPROFILE")
+        .env_remove("HOME")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let reply = envelope(&output);
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"]["code"], "config_error");
 }
