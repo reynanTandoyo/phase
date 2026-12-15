@@ -18,7 +18,11 @@
 //! * `BUILD`: a build matching `blocked_in_test` is blocked unless the test
 //!   stamp is present, passed and fresh.
 //! * `LIVE_TEST`: a file edit is blocked unless `block_edits_in_live_test` is
-//!   off or the path is in `live_edit_allowlist`.
+//!   off or the path is in `live_edit_allowlist`. Files outside the repository
+//!   and its worktrees are never blocked (T-075): `phase guard` allows an edit
+//!   to an absolute path that is inside none of the checkouts (see
+//!   [`is_inside`]) before this rule runs, so agents can keep notes and helper
+//!   scripts elsewhere while live-testing.
 //!
 //! The `blocked_in_code` and `blocked_in_test` patterns are matched only where
 //! a command starts (T-054): a pattern blocks when it matches one of the texts
@@ -103,6 +107,17 @@ pub fn is_live_edit_allowed(path: &str, repo_root: &Path, allowlist: &[String]) 
     allowlist
         .iter()
         .any(|entry| entry_allows(entry, &root, &target))
+}
+
+/// True when the absolute `path` lies under `root` (or is `root` itself).
+///
+/// Paths are compared the way [`is_live_edit_allowed`] compares them: on
+/// Windows separators may be `/` or `\` and names are compared without case,
+/// and a path with a `..` segment is never inside. A relative or empty path is
+/// never inside here, because it says nothing about where it points.
+#[must_use]
+pub fn is_inside(path: &str, root: &Path) -> bool {
+    is_absolute(path) && repo_relative(path, &root.to_string_lossy()).is_some()
 }
 
 fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
