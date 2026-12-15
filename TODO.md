@@ -1045,3 +1045,29 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-050-claude): done — phase init now writes high as the level-4 Antigravity default effort, with tests and docs updated (DEC-021).
+
+### T-051 · [M10] phase runs its own repository
+- status: open
+- owner: —
+- priority: P1 · type: milestone · area: testing
+- goal: The phase repository is driven by phase itself: every cycle is enforced by the installed guard, dispatch and gates, and the last open assumption is settled
+- why: First real use of phase.exe on a live repository
+- summary: Dogfood phase on its own code.
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-052 · Windows linked-worktree test settles git-common-dir across shells (ASM-002)
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: chore · area: testing
+- milestone: T-051
+- why: ASM-002 is the last open assumption: phase state in <git-common-dir>/phase/ must be the same folder from the main checkout and from linked worktrees, whichever shell runs git.
+- summary: Prove that every checkout and every Windows shell finds the same shared phase state folder.
+- files: tests/git_tests.rs
+- read: DOSSIER/assumptions/ASM-002-git-rev-parse-git-common-dir-resolves-consistently.md, src/git.rs
+- steps:
+  1. Add an integration test to tests/git_tests.rs that creates a temp repository with one commit and a linked worktree (git worktree add <tmp>/wt -b wt).
+  2. From inside the linked worktree, run git rev-parse --path-format=absolute --git-common-dir three ways: directly (Command::new("git")), through cmd.exe /D /S /C, and through pwsh -NoProfile -NonInteractive -Command when pwsh is on PATH (skip that variant with a printed note when it is not). Mark the test #[cfg(windows)].
+  3. Canonicalize every result (std::fs::canonicalize) and assert all are equal to the canonicalized main repository .git folder, and equal to phase::git::Repo::discover(<worktree>)?.common_dir() canonicalized, and that Repo::discover from the main checkout gives the same common_dir.
+- accept: The test passes on Windows and shows one common dir for the main checkout and the linked worktree across git, cmd.exe and PowerShell.
+- verify: cargo test --test git_tests
+- note (2026-12-15, claude-opus-5.5): added

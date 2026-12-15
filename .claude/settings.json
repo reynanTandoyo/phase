@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "_managed_by": "phase",
+        "hooks": [
+          {
+            "command": "phase guard",
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Agent|Task"
+      }
+    ],
+    "SessionStart": [
+      {
+        "_managed_by": "phase",
+        "hooks": [
+          {
+            "command": "phase status",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

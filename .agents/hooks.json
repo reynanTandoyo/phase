@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "_managed_by": "phase",
+        "hooks": [
+          {
+            "command": "phase guard --harness antigravity",
+            "type": "command"
+          }
+        ],
+        "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|Agent|Task"
+      }
+    ],
+    "SessionStart": [
+      {
+        "_managed_by": "phase",
+        "hooks": [
+          {
+            "command": "phase status",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

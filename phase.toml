@@ -1,0 +1,72 @@
+# phase.toml: repository configuration of phase (DEC-004).
+# Written by `phase init`. Review it and commit it. `phase start` copies it to
+# the accepted config, which freezes the rules for the cycle (DEC-017).
+
+# Built-in stack presets whose blocked command patterns are merged in.
+# Known presets: python, rust, flutter, node.
+presets = ["rust"]
+
+# Branch that finished work must be merged into.
+target_branch = "main"
+
+# Commands for `phase run test` and `phase run build`. Set both before TEST and BUILD.
+test_cmd = 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --no-fail-fast'
+build_cmd = 'cargo build --release'
+
+# Command for `phase run live-check` in LIVE_TEST. It must run the project for real (DEC-018).
+# Required: phase start refuses until live_check_cmd is set to a non-empty command.
+live_check_cmd = 'target\release\phase.exe version && target\release\phase.exe status --json && target\release\phase.exe hooks status && target\release\phase.exe model --help'
+
+# Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
+# the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.
+[agents]
+# When true, finishing a task without a matching dispatch record refuses advance.
+enforce = true
+
+[[agents.levels.1]]
+runner = "claude"
+model = "claude-haiku-5-5"
+effort = "xhigh"
+
+[[agents.levels.2]]
+runner = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[[agents.levels.2]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "low"
+
+[[agents.levels.3]]
+runner = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+
+[[agents.levels.3]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "medium"
+
+[[agents.levels.4]]
+runner = "claude"
+model = "claude-fable-5-2"
+effort = "high"
+
+[[agents.levels.4]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "high"
+
+# Optional keys. Uncomment one to change its default.
+# block_edits_in_live_test = true
+# live_edit_allowlist = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
+# clean_ignore = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
+# blocked_in_code = []
+# blocked_in_test = []
+# open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.
+# open_tasks_cmd = "<command>"
+# unmerged_cmd = "<command>"
+
+# Launch templates default to the Orca worker-start command (DEC-016).
+# Override one per runner with [runners.<name>] and launch = "...".
