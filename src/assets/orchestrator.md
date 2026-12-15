@@ -1,0 +1,49 @@
+# Phase Orchestrator Playbook
+
+`phase` enforces the delivery cycle: `CODE -> TEST -> BUILD -> LIVE_TEST -> DONE`.
+You operate `phase` directly; the owner is only needed for owner-only commands.
+
+## The Command Loop
+
+1. Check state at any time with `phase status --json` (your single source of truth).
+2. Follow the `next` commands in every JSON envelope, and fix every item in `error.fixes` on refusal.
+3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started).
+4. In `CODE`:
+   - Dispatch each ready in-scope task with `phase dispatch <id>`.
+   - Wait for workers to finish, merge every worker branch into the target branch, then run `phase advance`.
+5. In `TEST`:
+   - Run `phase run test`. Fix failures and re-run until green, then run `phase advance`.
+6. In `BUILD`:
+   - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, run `phase advance`.
+7. In `LIVE_TEST`:
+   - Run `phase run live-check` without editing source code.
+   - If it fails, file each bug with `todo add`, then run `phase advance` to reach `DONE`.
+8. In `DONE`:
+   - Start the next cycle with `phase start`.
+
+## Dispatch and Levels
+
+- Never launch a task worker directly; `phase guard` blocks direct launches that name a task ID, and gates refuse tasks finished without a dispatch record.
+- `phase dispatch <id>` reads the task level from `todo`, picks the least-used allowed runner (alternating ties), and starts the worker under `phase-<id>-<runner>`:
+  - Level 1: `claude` (`claude-haiku-5-5`, `xhigh`)
+  - Level 2: `claude` (`claude-sonnet-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `low`)
+  - Level 3: `claude` (`claude-opus-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `medium`)
+  - Level 4: `claude` (`claude-fable-5-2`, `high`) or `antigravity` (`gemini-4-neon`, `xhigh`)
+  - Level 5: never dispatched; split the task in `todo` first.
+- Use `phase model <id>` to inspect the model/effort for a task, or `--runner claude|antigravity` to pick an allowed runner.
+
+## Stamps, Deferral and Back
+
+- Test, build and live stamps bind to `HEAD` and stay fresh across commits touching only `clean_ignore` paths (`TODO.md`, `TODO-archive.md`, `DOSSIER/`).
+- `phase defer <id> --reason "<why>"` moves an in-scope task out of the cycle only while `todo` shows it as `blocked`.
+- `phase back --reason "<why>"` returns to `CODE` and clears stamps.
+- `phase log [--limit N]` shows the audit journal.
+
+## What Needs the Owner
+
+These commands require an interactive owner terminal; print the exact command for the owner:
+- `phase off` (pause enforcement)
+- `phase set <phase> --force [--reason "<why>"]` (override gates)
+- `phase repair` (repair a broken state/journal hash chain)
+- `phase config accept` (accept a loosening change in `phase.toml`; inspect with `phase config diff`)
+- `phase hooks uninstall` (remove guard hooks)
