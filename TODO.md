@@ -1187,8 +1187,8 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-058 · phase status warns when build caches exceed max_build_cache_gb (DEC-024)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-058-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: cli
 - milestone: T-055
 - why: Rust build caches grow per worktree and between cleans until the disk fills; a warning catches it during the cycle.
@@ -1204,7 +1204,10 @@
   4. Tests in tests/cache_size_tests.rs: sizes summed across a repo and a linked worktree with fake files, warning above a small limit, 0 turns it off, no preset folders gives 0.
 - accept: phase status reports the build cache size and warns above the limit without blocking, and the tests pass.
 - verify: cargo test --test cache_size_tests
+- commit: e330eb4
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-058-antigravity): done — Added max_build_cache_gb (default 20, 0 disables), preset build-cache folders, phase status build_cache reporting/warning with phase finish (DONE) or phase run clean (OFF) first in next, and tests/cache_size_tests.rs. cargo fmt, check --all-targets, and clippy --all-targets -- -D warnings pass; tests not run (CODE phase).
 
 ### T-059 · BUILD stamp check judges the build command per command start
 - status: done
@@ -1271,8 +1274,10 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-062 · Config freeze classifies clean_cmd, installed_check and max_build_cache_gb
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-062-claude
+- claimed: 2026-12-15T20:52+01:00
+- session: a2bf8e63-f014-4149-a55c-468c2f64cb5a
 - priority: P2 · difficulty: 1 · type: bug · area: config
 - milestone: T-055
 - why: T-056, T-058 and T-060 add phase.toml keys that classify() in src/accepted.rs does not know, so a mid-cycle change to them is not reported or gated (DEC-017).
