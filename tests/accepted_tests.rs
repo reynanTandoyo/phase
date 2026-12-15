@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use phase::accepted::{
-    self, ChangeKind, OWNER_ACCEPT_COMMAND, accept_for_start, accepted_path, classify,
+    self, Change, ChangeKind, OWNER_ACCEPT_COMMAND, accept_for_start, accepted_path, classify,
     diff_working, load_accepted,
 };
 use phase::cli::{ConfigAcceptArgs, ConfigAction, ConfigArgs, ConfigDiffArgs};
@@ -164,6 +164,204 @@ fn classify_loosening_changes() {
             "expected loosening key `{expected}` in {keys:?}"
         );
     }
+}
+
+#[test]
+fn classify_clean_cmd_change_is_loosening() {
+    let old = base_config();
+
+    let mut set = old.clone();
+    set.clean_cmd = Some("cargo clean".to_string());
+    let changes = classify(&old, &set);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "clean_cmd");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "set to `cargo clean`");
+
+    let mut replaced = set.clone();
+    replaced.clean_cmd = Some("true".to_string());
+    let changes = classify(&set, &replaced);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "clean_cmd");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+
+    let mut removed = set.clone();
+    removed.clean_cmd = None;
+    let changes = classify(&set, &removed);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "clean_cmd");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+}
+
+#[test]
+fn classify_installed_check_change_is_loosening() {
+    let old = base_config();
+
+    let mut added = old.clone();
+    added.runners.insert(
+        "claude".to_string(),
+        RunnerConfig {
+            installed_check: Some("claude --version".to_string()),
+            ..RunnerConfig::default()
+        },
+    );
+    let changes = classify(&old, &added);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "runners.claude.installed_check");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+
+    let mut replaced = added.clone();
+    replaced.runners.insert(
+        "claude".to_string(),
+        RunnerConfig {
+            installed_check: Some("true".to_string()),
+            ..RunnerConfig::default()
+        },
+    );
+    let changes = classify(&added, &replaced);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "runners.claude.installed_check");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+
+    let mut removed = added.clone();
+    removed.runners.insert(
+        "claude".to_string(),
+        RunnerConfig {
+            installed_check: None,
+            ..RunnerConfig::default()
+        },
+    );
+    let changes = classify(&added, &removed);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "runners.claude.installed_check");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+
+    // An unchanged installed_check with a launch change stays Neutral only.
+    let mut launch_only = added.clone();
+    launch_only.runners.insert(
+        "claude".to_string(),
+        RunnerConfig {
+            launch: "custom-launcher --agent {runner} --model {model}".to_string(),
+            installed_check: Some("claude --version".to_string()),
+        },
+    );
+    let changes = classify(&added, &launch_only);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "runners.claude.launch");
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+}
+
+fn classify_cache_gb(from: f64, to: f64) -> Vec<Change> {
+    let mut old = base_config();
+    old.max_build_cache_gb = from;
+    let mut new = old.clone();
+    new.max_build_cache_gb = to;
+    classify(&old, &new)
+}
+
+#[test]
+fn classify_max_build_cache_gb_raise_is_loosening() {
+    let changes = classify_cache_gb(20.0, 30.0);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "max_build_cache_gb");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "changed from 20 GB to 30 GB");
+}
+
+#[test]
+fn classify_max_build_cache_gb_zero_turns_check_off_as_loosening() {
+    let changes = classify_cache_gb(20.0, 0.0);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "max_build_cache_gb");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "changed from 20 GB to off");
+}
+
+#[test]
+fn classify_max_build_cache_gb_lower_is_stricter() {
+    let changes = classify_cache_gb(20.0, 5.0);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "max_build_cache_gb");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+
+    // Turning an off check back on is tightening, not loosening.
+    let changes = classify_cache_gb(0.0, 5.0);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "max_build_cache_gb");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+}
+
+#[test]
+fn classify_max_build_cache_gb_unchanged_reports_nothing() {
+    assert!(classify_cache_gb(20.0, 20.0).is_empty());
+    assert!(classify_cache_gb(0.0, 0.0).is_empty());
+}
+
+#[test]
+fn clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    accept_for_start(&repo).expect("first accept");
+
+    let with_clean_cmd = BASE_TOML.replace(
+        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]",
+        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]\nclean_cmd = \"cargo clean\"",
+    );
+    write_phase_toml(repo.root(), &with_clean_cmd);
+    let err = accept_for_start(&repo).expect_err("clean_cmd change must refuse");
+    assert!(matches!(err, PhaseError::GateRefused { .. }));
+    assert!(
+        err.to_string().contains("clean_cmd"),
+        "message missing clean_cmd: {err}"
+    );
+    let loaded = load_accepted(&repo)
+        .expect("load_accepted")
+        .expect("accepted config");
+    assert!(loaded.raw.clean_cmd.is_none());
+
+    let with_installed_check =
+        format!("{BASE_TOML}\n[runners.claude]\ninstalled_check = \"true\"\n");
+    write_phase_toml(repo.root(), &with_installed_check);
+    let err = accept_for_start(&repo).expect_err("installed_check change must refuse");
+    assert!(matches!(err, PhaseError::GateRefused { .. }));
+    assert!(
+        err.to_string().contains("runners.claude.installed_check"),
+        "message missing installed_check key: {err}"
+    );
+    let loaded = load_accepted(&repo)
+        .expect("load_accepted")
+        .expect("accepted config");
+    assert!(loaded.raw.runners.is_empty());
+}
+
+#[test]
+fn max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    accept_for_start(&repo).expect("first accept");
+
+    let raised = BASE_TOML.replace(
+        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]",
+        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]\nmax_build_cache_gb = 40.0",
+    );
+    write_phase_toml(repo.root(), &raised);
+    let err = accept_for_start(&repo).expect_err("raising the cache limit must refuse");
+    assert!(matches!(err, PhaseError::GateRefused { .. }));
+    assert!(
+        err.to_string().contains("max_build_cache_gb"),
+        "message missing max_build_cache_gb: {err}"
+    );
+
+    let lowered = BASE_TOML.replace(
+        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]",
+        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]\nmax_build_cache_gb = 5.0",
+    );
+    write_phase_toml(repo.root(), &lowered);
+    let outcome = accept_for_start(&repo).expect("lowering the cache limit is stricter");
+    assert!(outcome.updated);
+    assert_eq!(outcome.changes.len(), 1);
+    assert_eq!(outcome.changes[0].kind, ChangeKind::Stricter);
+    assert_eq!(outcome.config.max_build_cache_gb(), 5.0);
 }
 
 #[test]

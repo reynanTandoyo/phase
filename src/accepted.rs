@@ -156,7 +156,7 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
     }
 
     // Commands: any change to test_cmd, build_cmd, live_check_cmd,
-    // open_tasks_cmd, or unmerged_cmd is Loosening.
+    // open_tasks_cmd, unmerged_cmd, or clean_cmd is Loosening.
     if old.test_cmd != new.test_cmd {
         changes.push(Change {
             key: "test_cmd".to_string(),
@@ -193,6 +193,40 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
             key: "unmerged_cmd".to_string(),
             kind: ChangeKind::Loosening,
             summary: format_opt_change(&old.unmerged_cmd, &new.unmerged_cmd),
+        });
+    }
+    // clean_cmd runs in DONE and OFF (DEC-024), so any change is Loosening.
+    if old.clean_cmd != new.clean_cmd {
+        changes.push(Change {
+            key: "clean_cmd".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format_opt_change(&old.clean_cmd, &new.clean_cmd),
+        });
+    }
+
+    // max_build_cache_gb (DEC-024): 0 turns the check off, so it is treated as
+    // no limit. A higher effective limit is Loosening, a lower one is Stricter.
+    let old_cache_limit = cache_limit_gb(old.max_build_cache_gb);
+    let new_cache_limit = cache_limit_gb(new.max_build_cache_gb);
+    if new_cache_limit > old_cache_limit {
+        changes.push(Change {
+            key: "max_build_cache_gb".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format!(
+                "changed from {} to {}",
+                format_cache_limit(old.max_build_cache_gb),
+                format_cache_limit(new.max_build_cache_gb)
+            ),
+        });
+    } else if new_cache_limit < old_cache_limit {
+        changes.push(Change {
+            key: "max_build_cache_gb".to_string(),
+            kind: ChangeKind::Stricter,
+            summary: format!(
+                "changed from {} to {}",
+                format_cache_limit(old.max_build_cache_gb),
+                format_cache_limit(new.max_build_cache_gb)
+            ),
         });
     }
 
@@ -285,7 +319,8 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         }
     }
 
-    // [runners.<name>].launch: Neutral.
+    // [runners.<name>].launch: Neutral. [runners.<name>].installed_check:
+    // any change is Loosening, since it decides whether a runner counts as installed.
     let runner_names: BTreeSet<&str> = old
         .runners
         .keys()
@@ -306,6 +341,22 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
                 key: format!("runners.{name}.launch"),
                 kind: ChangeKind::Neutral,
                 summary: format!("changed launch template for `{name}`"),
+            });
+        }
+
+        let old_check = old
+            .runners
+            .get(name)
+            .and_then(|r| r.installed_check.clone());
+        let new_check = new
+            .runners
+            .get(name)
+            .and_then(|r| r.installed_check.clone());
+        if old_check != new_check {
+            changes.push(Change {
+                key: format!("runners.{name}.installed_check"),
+                kind: ChangeKind::Loosening,
+                summary: format_opt_change(&old_check, &new_check),
             });
         }
     }
@@ -420,5 +471,20 @@ fn format_opt_change(old: &Option<String>, new: &Option<String>) -> String {
         (Some(o), None) => format!("removed `{o}`"),
         (Some(o), Some(n)) => format!("changed from `{o}` to `{n}`"),
         (None, None) => "unchanged".to_string(),
+    }
+}
+
+/// The build-cache limit used for comparisons: `0` turns the check off, which
+/// is no limit, so it compares as infinitely large (DEC-024).
+fn cache_limit_gb(gb: f64) -> f64 {
+    if gb > 0.0 { gb } else { f64::INFINITY }
+}
+
+/// Human-readable build-cache limit: `off` for `0`, else the number of GB.
+fn format_cache_limit(gb: f64) -> String {
+    if gb > 0.0 {
+        format!("{gb} GB")
+    } else {
+        "off".to_string()
     }
 }
