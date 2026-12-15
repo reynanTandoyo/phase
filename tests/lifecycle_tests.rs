@@ -196,6 +196,7 @@ fn task(id: &str, status: &str, level: u8) -> TaskInfo {
         done_by: None,
         difficulty: Some(level),
         milestone: None,
+        waiting_on: Vec::new(),
     }
 }
 

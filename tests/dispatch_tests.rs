@@ -208,6 +208,7 @@ fn task(id: &str, status: &str, level: Option<u8>) -> TaskInfo {
         done_by: None,
         difficulty: level,
         milestone: None,
+        waiting_on: Vec::new(),
     }
 }
 
@@ -733,6 +734,91 @@ fn custom_launch_template_dispatches_without_orca_on_path() {
 }
 
 #[test]
+fn mixed_launchers_without_orca_dispatch_to_the_custom_runner() {
+    // Level 3 lists claude (default Orca template) and antigravity (custom
+    // launch); with Orca off PATH the custom runner still starts (DEC-025).
+    let config = format!(
+        "{}\n[runners.antigravity]\nlaunch = \"echo launched antigravity {{id}}\"\n",
+        default_phase_toml()
+    );
+    let fx = Fixture::with_config(&config);
+    let todo = FakeTodo::with(&[task("T-003", "open", Some(3))]);
+    fx.start(&todo, &[]);
+    let empty = TempDir::new().unwrap();
+    let args = DispatchArgs {
+        id: "T-003".to_string(),
+        runner: Some(CliRunner::Claude),
+    };
+    let options = RunOptions::new().env("PATH", empty.path().as_os_str());
+
+    let report = run_in(&Dispatch::Dispatch(&args), &fx.repo(), &todo, &options).unwrap();
+
+    assert_eq!(report.data["record"]["runner"], "antigravity");
+    assert_eq!(
+        report.data["record"]["agent_name"],
+        "phase-T-003-antigravity"
+    );
+    assert!(report.data["orca_dispatch_id"].is_null());
+    let failed = report.data["failed_attempts"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["runner"], "claude");
+    let err = failed[0]["error"].as_str().unwrap();
+    assert!(err.contains("Orca is not available"), "{err}");
+    assert!(err.contains("not found on PATH"), "{err}");
+
+    let reason = fx.state().dispatches[0]
+        .fallback_reason
+        .clone()
+        .unwrap_or_default();
+    assert!(reason.contains("claude"), "{reason}");
+    assert!(reason.contains("Orca is not available"), "{reason}");
+    let journal = fx.journal();
+    let fallback = journal
+        .iter()
+        .find(|entry| entry.action == "dispatch_fallback")
+        .expect("a dispatch_fallback entry");
+    assert_eq!(fallback.details["runner"], "claude");
+    assert_eq!(fallback.details["next_runner"], "antigravity");
+    let actions = journal_actions(&fx);
+    let fallback_at = actions.iter().position(|a| a == "dispatch_fallback");
+    let dispatch_at = actions.iter().position(|a| a == "dispatch");
+    assert!(fallback_at < dispatch_at, "{actions:?}");
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn all_default_launchers_without_orca_keep_the_prereq_missing_refusal() {
+    // Level 3 has two default-template runners: no custom launcher to fall
+    // back to, so the Orca error is returned unchanged.
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-003", "open", Some(3))]);
+    fx.start(&todo, &[]);
+    let empty = TempDir::new().unwrap();
+    let args = DispatchArgs {
+        id: "T-003".to_string(),
+        runner: None,
+    };
+    let options = RunOptions::new().env("PATH", empty.path().as_os_str());
+
+    let error = refusal(run_in(
+        &Dispatch::Dispatch(&args),
+        &fx.repo(),
+        &todo,
+        &options,
+    ));
+
+    assert_eq!(error.code(), "prereq_missing", "{error}");
+    assert_eq!(error.exit_code(), EXIT_USAGE);
+    assert!(
+        error.to_string().contains("Orca is not available"),
+        "{error}"
+    );
+    assert!(error.hint().unwrap_or_default().contains("install Orca"));
+    assert!(fx.state().dispatches.is_empty());
+    assert!(!journal_actions(&fx).contains(&"dispatch_fallback".to_string()));
+}
+
+#[test]
 fn custom_installed_check_exit_one_falls_back_without_orca() {
     let config = format!(
         "{}\n[runners.claude]\nlaunch = \"echo launched claude {{id}}\"\ninstalled_check = \"exit 1\"\n\n[runners.antigravity]\nlaunch = \"echo launched antigravity {{id}}\"\ninstalled_check = \"exit 0\"\n",
@@ -872,6 +958,32 @@ fn a_claimed_task_is_refused() {
 
     assert_refused(&error, "already claimed by someone-else");
     assert!(orca.calls().is_empty());
+}
+
+#[test]
+fn an_open_task_waiting_on_open_dependencies_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let mut waiting = task("T-012", "open", Some(2));
+    waiting.waiting_on = vec!["T-011".to_string(), "T-010".to_string()];
+    let todo = FakeTodo::with(&[
+        task("T-010", "claimed", Some(2)),
+        task("T-011", "open", Some(2)),
+        waiting,
+    ]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-012", None));
+
+    assert_refused(&error, "T-012 waits for T-011, T-010");
+    assert_eq!(
+        error.hint(),
+        Some("dispatch it after its dependencies are done")
+    );
+    assert_eq!(error.fixes(), ["todo show T-011".to_string()]);
+    assert!(orca.calls().is_empty(), "{:?}", orca.calls());
+    assert!(fx.state().dispatches.is_empty());
+    assert!(!brief_path(&fx.repo(), "T-012").exists());
 }
 
 #[test]
