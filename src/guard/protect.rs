@@ -262,11 +262,13 @@ fn find_task_id(text: &str) -> Option<String> {
     None
 }
 
-/// The refusal for a direct worker launch that names `id`.
+/// The refusal for a direct worker launch that names `id`. The reason keeps the
+/// `use: phase dispatch` text; the hint is only the command, because the harness
+/// text prefixes the hint with `Instead:`.
 fn direct_launch(id: &str) -> Decision {
     Decision::block(
         format!("starting a worker for {id} directly is not allowed; use: phase dispatch {id}"),
-        format!("use: phase dispatch {id}"),
+        format!("phase dispatch {id}"),
     )
 }
 
@@ -557,4 +559,19 @@ fn removes_hook_guard(absolute: &Path, edit: &EditContent) -> bool {
     let text = absolute.to_string_lossy();
     let current = fs::read_to_string(absolute).unwrap_or_default();
     hookcheck::removes_guard(&clean_path_text(&text), &current, edit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_launch_hint_is_only_the_dispatch_command() {
+        let Decision::Block { reason, hint } = direct_launch("T-001") else {
+            panic!("a direct launch must be blocked");
+        };
+        assert_eq!(hint, "phase dispatch T-001");
+        assert!(!hint.contains("use:"), "{hint}");
+        assert!(reason.contains("use: phase dispatch T-001"), "{reason}");
+    }
 }
