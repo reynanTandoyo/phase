@@ -143,7 +143,7 @@ fn install(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
 
 /// `phase hooks uninstall`: owner only, removes the phase entries and nothing else.
 fn uninstall(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
-    owner::require_owner("hooks uninstall", &args_command("uninstall", args))?;
+    owner::require_owner("hooks-uninstall", &args_command("uninstall", args))?;
     let root = repo_root(ctx)?;
     let mut lines = Vec::new();
     let mut data = Vec::new();
