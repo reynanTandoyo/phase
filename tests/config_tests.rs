@@ -1,0 +1,944 @@
+use std::fs;
+use std::path::Path;
+
+use phase::config::{
+    AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE, Effort,
+    LAUNCH_PLACEHOLDERS, PhaseConfig, Runner, discover_config, load_config, load_discovered,
+};
+use phase::error::{EXIT_USAGE, PhaseError};
+use phase::presets::{LIVE_TEST_EDIT_ALLOWLIST, StackPreset};
+
+/// The smallest valid configuration: only the required key.
+const MINIMAL: &str = "live_check_cmd = \"cargo run -- --help\"\n";
+
+fn compile(text: &str) -> Result<CompiledConfig, PhaseError> {
+    CompiledConfig::from_toml(text, "phase.toml")
+}
+
+fn ok(text: &str) -> CompiledConfig {
+    compile(text).expect("config should be valid")
+}
+
+/// The message of the error for an invalid config; also checks it is a
+/// configuration error with exit code 2.
+fn failure(text: &str) -> String {
+    let error = compile(text).expect_err("config should be invalid");
+    assert_config_error(&error);
+    error.to_string()
+}
+
+fn assert_config_error(error: &PhaseError) {
+    assert_eq!(error.code(), "config_error", "{error}");
+    assert_eq!(error.exit_code(), EXIT_USAGE, "{error}");
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(ToString::to_string).collect()
+}
+
+fn patterns(regexes: &[regex::Regex]) -> Vec<&str> {
+    regexes.iter().map(regex::Regex::as_str).collect()
+}
+
+// ---------------------------------------------------------------- defaults
+
+#[test]
+fn minimal_config_gets_every_default() {
+    let config = ok(MINIMAL);
+    let raw = &config.raw;
+    assert!(raw.presets.is_empty());
+    assert_eq!(raw.target_branch, "main");
+    assert_eq!(raw.test_cmd, None);
+    assert_eq!(raw.build_cmd, None);
+    assert_eq!(raw.live_check_cmd, "cargo run -- --help");
+    assert_eq!(raw.open_tasks_cmd, None);
+    assert_eq!(raw.unmerged_cmd, None);
+    assert!(raw.blocked_in_code.is_empty());
+    assert!(raw.blocked_in_test.is_empty());
+    assert!(raw.block_edits_in_live_test);
+    assert_eq!(
+        raw.live_edit_allowlist,
+        strings(&["TODO.md", "TODO-archive.md", "DOSSIER/"])
+    );
+    assert_eq!(
+        raw.clean_ignore,
+        strings(&["TODO.md", "TODO-archive.md", "DOSSIER/"])
+    );
+    assert!(raw.agents.enforce);
+    assert!(raw.agents.levels.is_empty());
+    assert!(raw.runners.is_empty());
+    assert!(config.blocked_in_code.is_empty());
+    assert!(config.blocked_in_test.is_empty());
+    assert!(config.agent_levels.is_empty());
+}
+
+#[test]
+fn accessors_report_the_defaults() {
+    let config = ok(MINIMAL);
+    assert_eq!(config.target_branch(), "main");
+    assert!(config.block_edits_in_live_test());
+    assert!(config.agents_enforced());
+    assert_eq!(config.clean_ignore(), strings(DEFAULT_CLEAN_IGNORE));
+    assert_eq!(
+        config.live_edit_allowlist(),
+        strings(LIVE_TEST_EDIT_ALLOWLIST)
+    );
+}
+
+#[test]
+fn default_config_is_the_same_as_an_empty_file_plus_live_check() {
+    let parsed = PhaseConfig::from_toml(MINIMAL, "phase.toml").expect("valid");
+    let expected = PhaseConfig {
+        live_check_cmd: "cargo run -- --help".to_string(),
+        ..PhaseConfig::default()
+    };
+    assert_eq!(parsed, expected);
+}
+
+#[test]
+fn full_config_is_read_field_by_field() {
+    let text = r#"
+presets = ["rust"]
+target_branch = "develop"
+test_cmd = "cargo test"
+build_cmd = "cargo build --release"
+live_check_cmd = "cargo run -- status"
+open_tasks_cmd = "todo list --open"
+unmerged_cmd = "git branch --no-merged develop"
+blocked_in_code = ["\\bmake\\s+test\\b"]
+blocked_in_test = ["\\bmake\\s+release\\b"]
+block_edits_in_live_test = false
+live_edit_allowlist = ["TODO.md", "notes/"]
+clean_ignore = ["CHANGELOG.md"]
+"#;
+    let raw = ok(text).raw;
+    assert_eq!(raw.presets, strings(&["rust"]));
+    assert_eq!(raw.target_branch, "develop");
+    assert_eq!(raw.test_cmd.as_deref(), Some("cargo test"));
+    assert_eq!(raw.build_cmd.as_deref(), Some("cargo build --release"));
+    assert_eq!(raw.live_check_cmd, "cargo run -- status");
+    assert_eq!(raw.open_tasks_cmd.as_deref(), Some("todo list --open"));
+    assert_eq!(
+        raw.unmerged_cmd.as_deref(),
+        Some("git branch --no-merged develop")
+    );
+    assert_eq!(raw.blocked_in_code, strings(&[r"\bmake\s+test\b"]));
+    assert_eq!(raw.blocked_in_test, strings(&[r"\bmake\s+release\b"]));
+    assert!(!raw.block_edits_in_live_test);
+    assert_eq!(raw.live_edit_allowlist, strings(&["TODO.md", "notes/"]));
+    assert_eq!(raw.clean_ignore, strings(&["CHANGELOG.md"]));
+}
+
+#[test]
+fn byte_order_mark_is_ignored() {
+    let text = format!("\u{feff}{MINIMAL}");
+    assert_eq!(ok(&text).raw.live_check_cmd, "cargo run -- --help");
+}
+
+// ------------------------------------------------------------ clean_ignore
+
+#[test]
+fn clean_ignore_default_matches_dec_019_and_the_live_allowlist() {
+    assert_eq!(
+        DEFAULT_CLEAN_IGNORE,
+        &["TODO.md", "TODO-archive.md", "DOSSIER/"]
+    );
+    assert_eq!(DEFAULT_CLEAN_IGNORE, LIVE_TEST_EDIT_ALLOWLIST);
+}
+
+#[test]
+fn clean_ignore_override_replaces_the_default() {
+    let text = format!("{MINIMAL}clean_ignore = [\"docs/\"]\n");
+    let config = ok(&text);
+    assert_eq!(config.clean_ignore(), ["docs/".to_string()]);
+}
+
+#[test]
+fn clean_ignore_can_be_emptied() {
+    let text = format!("{MINIMAL}clean_ignore = []\n");
+    assert!(ok(&text).clean_ignore().is_empty());
+}
+
+#[test]
+fn clean_ignore_rejects_an_empty_entry() {
+    let message = failure(&format!("{MINIMAL}clean_ignore = [\"TODO.md\", \" \"]\n"));
+    assert!(message.contains("clean_ignore"), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn live_edit_allowlist_rejects_an_empty_entry() {
+    let message = failure(&format!("{MINIMAL}live_edit_allowlist = [\"\"]\n"));
+    assert!(message.contains("live_edit_allowlist"), "{message}");
+}
+
+// ------------------------------------------------------- required and empty
+
+#[test]
+fn missing_live_check_cmd_is_a_config_error() {
+    let message = failure("target_branch = \"main\"\n");
+    assert!(message.contains("live_check_cmd"), "{message}");
+    assert!(message.contains("required"), "{message}");
+}
+
+#[test]
+fn empty_file_is_missing_live_check_cmd() {
+    let message = failure("");
+    assert!(message.contains("live_check_cmd"), "{message}");
+}
+
+#[test]
+fn empty_live_check_cmd_is_a_config_error_with_its_line() {
+    let message = failure("target_branch = \"main\"\nlive_check_cmd = \"\"\n");
+    assert!(message.contains("live_check_cmd"), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn blank_live_check_cmd_is_a_config_error() {
+    let message = failure("live_check_cmd = \"   \"\n");
+    assert!(message.contains("must not be empty"), "{message}");
+}
+
+#[test]
+fn missing_live_check_cmd_carries_a_hint() {
+    let error = compile("").expect_err("invalid");
+    assert!(
+        error
+            .hint()
+            .is_some_and(|hint| hint.contains("live_check_cmd"))
+    );
+}
+
+#[test]
+fn empty_target_branch_is_rejected() {
+    let message = failure(&format!("{MINIMAL}target_branch = \"\"\n"));
+    assert!(message.contains("target_branch"), "{message}");
+}
+
+#[test]
+fn empty_open_tasks_and_unmerged_commands_are_rejected() {
+    let message = failure(&format!("{MINIMAL}open_tasks_cmd = \"\"\n"));
+    assert!(message.contains("open_tasks_cmd"), "{message}");
+    let message = failure(&format!("{MINIMAL}unmerged_cmd = \"  \"\n"));
+    assert!(message.contains("unmerged_cmd"), "{message}");
+}
+
+#[test]
+fn open_tasks_and_unmerged_overrides_are_optional() {
+    let text = format!("{MINIMAL}open_tasks_cmd = \"echo none\"\nunmerged_cmd = \"echo none\"\n");
+    let raw = ok(&text).raw;
+    assert_eq!(raw.open_tasks_cmd.as_deref(), Some("echo none"));
+    assert_eq!(raw.unmerged_cmd.as_deref(), Some("echo none"));
+}
+
+// ------------------------------------------------------------- invalid TOML
+
+#[test]
+fn invalid_toml_reports_the_line() {
+    let message = failure("live_check_cmd = \"x\"\nthis is not toml\n");
+    assert!(message.contains("phase.toml"), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn unterminated_string_reports_the_line() {
+    let message = failure("target_branch = \"main\nlive_check_cmd = \"x\"\n");
+    assert!(message.contains("line 1"), "{message}");
+}
+
+#[test]
+fn wrong_value_type_is_a_config_error() {
+    let message = failure("live_check_cmd = \"x\"\nblock_edits_in_live_test = \"yes\"\n");
+    assert!(message.contains("line 2"), "{message}");
+    let message = failure("live_check_cmd = 5\n");
+    assert!(message.contains("line 1"), "{message}");
+}
+
+#[test]
+fn unknown_top_level_field_is_rejected_with_its_line() {
+    let message = failure("live_check_cmd = \"x\"\nbogus_key = 1\n");
+    assert!(message.contains("bogus_key"), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn misspelled_key_is_not_silently_ignored() {
+    let message = failure("live_check_cmd = \"x\"\nblocked_in_cod = [\"a\"]\n");
+    assert!(message.contains("blocked_in_cod"), "{message}");
+}
+
+#[test]
+fn unknown_field_in_agents_and_runners_is_rejected() {
+    let message = failure(&format!("{MINIMAL}[agents]\nstrict = true\n"));
+    assert!(message.contains("strict"), "{message}");
+    let message = failure(&format!(
+        "{MINIMAL}[runners.claude]\nlaunch = \"x\"\nextra = 1\n"
+    ));
+    assert!(message.contains("extra"), "{message}");
+}
+
+#[test]
+fn parse_errors_name_the_given_origin() {
+    let error =
+        CompiledConfig::from_toml("not toml", "repo/phase.toml").expect_err("should be invalid");
+    assert_config_error(&error);
+    assert!(error.to_string().contains("repo/phase.toml"), "{error}");
+}
+
+// ------------------------------------------------------------------ presets
+
+#[test]
+fn preset_patterns_are_merged_before_custom_patterns() {
+    let text = format!(
+        "{MINIMAL}presets = [\"rust\"]\nblocked_in_code = ['\\bmake\\s+check\\b']\nblocked_in_test = ['\\bmake\\s+dist\\b']\n"
+    );
+    let config = ok(&text);
+    let rust = StackPreset::Rust;
+
+    let mut expected_code = rust.blocked_in_code();
+    expected_code.push(r"\bmake\s+check\b");
+    assert_eq!(patterns(&config.blocked_in_code), expected_code);
+
+    let mut expected_test = rust.blocked_in_test().to_vec();
+    expected_test.push(r"\bmake\s+dist\b");
+    assert_eq!(patterns(&config.blocked_in_test), expected_test);
+}
+
+#[test]
+fn merged_patterns_block_tests_and_builds_but_not_static_checks() {
+    let config = ok(&format!("{MINIMAL}presets = [\"rust\"]\n"));
+    assert!(config.blocked_in_code_match("cargo test --all").is_some());
+    assert!(config.blocked_in_code_match("cargo build").is_some());
+    assert!(
+        config
+            .blocked_in_code_match("cargo check --all-targets")
+            .is_none()
+    );
+    assert!(
+        config
+            .blocked_in_code_match("cargo clippy --all-targets -- -D warnings")
+            .is_none()
+    );
+    assert!(
+        config
+            .blocked_in_test_match("cargo build --release")
+            .is_some()
+    );
+    assert!(config.blocked_in_test_match("cargo test").is_none());
+}
+
+#[test]
+fn custom_patterns_work_without_presets() {
+    let text = format!("{MINIMAL}blocked_in_code = ['\\bmake\\s+test\\b']\n");
+    let config = ok(&text);
+    assert_eq!(patterns(&config.blocked_in_code), [r"\bmake\s+test\b"]);
+    assert_eq!(
+        config.blocked_in_code_match("make test"),
+        Some(r"\bmake\s+test\b")
+    );
+    assert_eq!(config.blocked_in_code_match("make lint"), None);
+    assert!(config.blocked_in_test.is_empty());
+}
+
+#[test]
+fn several_presets_are_combined_without_duplicates() {
+    let config = ok(&format!(
+        "{MINIMAL}presets = [\"python\", \"node\", \"python\"]\n"
+    ));
+    let all = patterns(&config.blocked_in_code);
+    for preset in [StackPreset::Python, StackPreset::Node] {
+        for pattern in preset.blocked_in_code() {
+            assert!(all.contains(&pattern), "missing {pattern}");
+        }
+    }
+    let mut unique = all.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), all.len(), "duplicate patterns in {all:?}");
+    assert!(config.blocked_in_code_match("pytest -q").is_some());
+    assert!(config.blocked_in_code_match("npm test").is_some());
+}
+
+#[test]
+fn a_custom_pattern_equal_to_a_preset_pattern_is_not_repeated() {
+    let preset_pattern = StackPreset::Rust.blocked_in_code()[0];
+    let text = format!("{MINIMAL}presets = [\"rust\"]\nblocked_in_code = ['{preset_pattern}']\n");
+    let config = ok(&text);
+    assert_eq!(
+        config.blocked_in_code.len(),
+        StackPreset::Rust.blocked_in_code().len()
+    );
+}
+
+#[test]
+fn every_preset_name_is_accepted() {
+    for preset in StackPreset::ALL {
+        let config = ok(&format!("{MINIMAL}presets = [\"{}\"]\n", preset.name()));
+        assert!(!config.blocked_in_code.is_empty(), "{}", preset.name());
+    }
+}
+
+#[test]
+fn unknown_preset_is_a_config_error_naming_the_known_ones() {
+    let message = failure(&format!("{MINIMAL}presets = [\"rust\", \"cobol\"]\n"));
+    assert!(message.contains("cobol"), "{message}");
+    assert!(message.contains("python, rust, flutter, node"), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn preset_names_are_case_sensitive() {
+    let message = failure(&format!("{MINIMAL}presets = [\"Rust\"]\n"));
+    assert!(message.contains("Rust"), "{message}");
+}
+
+// ------------------------------------------------------------- bad regexes
+
+#[test]
+fn bad_regex_in_blocked_in_code_names_the_pattern_and_line() {
+    let text = "live_check_cmd = \"x\"\nblocked_in_code = [\n  \"ok\",\n  '(unclosed',\n]\n";
+    let message = failure(text);
+    assert!(message.contains("blocked_in_code"), "{message}");
+    assert!(message.contains("(unclosed"), "{message}");
+    assert!(message.contains("line 4"), "{message}");
+    assert!(message.contains("not a valid regex"), "{message}");
+}
+
+#[test]
+fn bad_regex_in_blocked_in_test_names_the_pattern_and_line() {
+    let text = "live_check_cmd = \"x\"\nblocked_in_code = ['fine']\nblocked_in_test = ['[a-']\n";
+    let message = failure(text);
+    assert!(message.contains("blocked_in_test"), "{message}");
+    assert!(message.contains("[a-"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+}
+
+#[test]
+fn bad_regex_in_a_basic_string_is_still_located() {
+    let text = "live_check_cmd = \"x\"\nblocked_in_code = [\"\\\\b(foo\"]\n";
+    let message = failure(text);
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn empty_pattern_is_rejected_because_it_matches_everything() {
+    let message = failure(&format!("{MINIMAL}blocked_in_code = [\"\"]\n"));
+    assert!(message.contains("empty pattern"), "{message}");
+    let message = failure(&format!("{MINIMAL}blocked_in_test = [\"  \"]\n"));
+    assert!(message.contains("blocked_in_test"), "{message}");
+}
+
+#[test]
+fn compile_of_a_hand_built_config_reports_bad_regex_without_a_line() {
+    let config = PhaseConfig {
+        live_check_cmd: "x".to_string(),
+        blocked_in_code: strings(&["("]),
+        ..PhaseConfig::default()
+    };
+    let error = CompiledConfig::compile(config).expect_err("invalid");
+    assert_config_error(&error);
+    assert!(error.to_string().starts_with("phase.toml: "), "{error}");
+}
+
+#[test]
+fn compile_of_a_hand_built_config_validates_it() {
+    let error = CompiledConfig::compile(PhaseConfig::default()).expect_err("no live check");
+    assert_config_error(&error);
+    assert!(error.to_string().contains("live_check_cmd"), "{error}");
+}
+
+// ------------------------------------------------------------------- agents
+
+const AGENTS_TABLES: &str = r#"
+live_check_cmd = "x"
+
+[agents]
+enforce = false
+
+[[agents.levels.1]]
+runner = "claude"
+model = "claude-haiku-5-5"
+effort = "xhigh"
+
+[[agents.levels.2]]
+runner = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+
+[[agents.levels.2]]
+runner = "antigravity"
+model = "gemini-4-neon"
+effort = "low"
+
+[[agents.levels.4]]
+runner = "claude"
+model = "claude-fable-5-2"
+effort = "max"
+"#;
+
+#[test]
+fn agents_tables_are_parsed_per_level() {
+    let config = ok(AGENTS_TABLES);
+    assert!(!config.raw.agents.enforce);
+    assert!(!config.agents_enforced());
+    assert_eq!(
+        config.agent_levels.keys().copied().collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+    assert_eq!(
+        config.agents_for_level(1),
+        [AgentSpec {
+            runner: Runner::Claude,
+            model: "claude-haiku-5-5".to_string(),
+            effort: Effort::Xhigh,
+        }]
+    );
+    let level_two = config.agents_for_level(2);
+    assert_eq!(level_two.len(), 2);
+    assert_eq!(level_two[0].runner, Runner::Claude);
+    assert_eq!(level_two[1].runner, Runner::Antigravity);
+    assert_eq!(level_two[1].model, "gemini-4-neon");
+    assert_eq!(level_two[1].effort, Effort::Low);
+    assert_eq!(config.agents_for_level(4)[0].effort, Effort::Max);
+}
+
+#[test]
+fn levels_without_entries_are_empty() {
+    let config = ok(AGENTS_TABLES);
+    assert!(config.agents_for_level(3).is_empty());
+    assert!(config.agents_for_level(5).is_empty());
+    assert!(config.agents_for_level(0).is_empty());
+}
+
+#[test]
+fn agents_can_be_written_inline() {
+    let text = r#"
+live_check_cmd = "x"
+
+[agents.levels]
+"3" = [
+  { runner = "claude", model = "claude-opus-5-5", effort = "high" },
+  { runner = "antigravity", model = "gemini-4-neon", effort = "medium" },
+]
+"#;
+    let config = ok(text);
+    assert!(config.agents_enforced(), "enforce defaults to true");
+    let level = config.agents_for_level(3);
+    assert_eq!(level.len(), 2);
+    assert_eq!(level[1].effort, Effort::Medium);
+}
+
+#[test]
+fn every_effort_and_runner_name_is_accepted() {
+    for effort in Effort::ALL {
+        for runner in Runner::ALL {
+            let text = format!(
+                "{MINIMAL}[[agents.levels.1]]\nrunner = \"{runner}\"\nmodel = \"m\"\neffort = \"{effort}\"\n"
+            );
+            let config = ok(&text);
+            let spec = &config.agents_for_level(1)[0];
+            assert_eq!((spec.runner, spec.effort), (runner, effort));
+        }
+    }
+    assert_eq!(
+        Effort::ALL.map(Effort::as_str),
+        ["low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(Runner::ALL.map(Runner::as_str), ["claude", "antigravity"]);
+}
+
+#[test]
+fn unknown_runner_is_a_config_error_with_its_line() {
+    let text = format!(
+        "{MINIMAL}[[agents.levels.1]]\nrunner = \"codex\"\nmodel = \"m\"\neffort = \"high\"\n"
+    );
+    let message = failure(&text);
+    assert!(message.contains("codex"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+}
+
+#[test]
+fn unknown_effort_is_a_config_error_with_its_line() {
+    let text = format!(
+        "{MINIMAL}[[agents.levels.1]]\nrunner = \"claude\"\nmodel = \"m\"\neffort = \"extreme\"\n"
+    );
+    let message = failure(&text);
+    assert!(message.contains("extreme"), "{message}");
+    assert!(message.contains("line 5"), "{message}");
+}
+
+#[test]
+fn effort_and_runner_names_are_lowercase_only() {
+    let text = format!(
+        "{MINIMAL}[[agents.levels.1]]\nrunner = \"Claude\"\nmodel = \"m\"\neffort = \"high\"\n"
+    );
+    failure(&text);
+    let text = format!(
+        "{MINIMAL}[[agents.levels.1]]\nrunner = \"claude\"\nmodel = \"m\"\neffort = \"High\"\n"
+    );
+    failure(&text);
+}
+
+#[test]
+fn level_outside_one_to_four_is_a_config_error() {
+    for level in ["0", "5", "6", "10"] {
+        let text = format!(
+            "{MINIMAL}[[agents.levels.{level}]]\nrunner = \"claude\"\nmodel = \"m\"\neffort = \"high\"\n"
+        );
+        let message = failure(&text);
+        assert!(message.contains(&format!("`{level}`")), "{message}");
+        assert!(message.contains("1 to 4"), "{message}");
+        assert!(message.contains("line 2"), "{message}");
+    }
+}
+
+#[test]
+fn level_that_is_not_a_number_is_a_config_error() {
+    for level in ["\"one\"", "\"1.5\"", "\"01\"", "\"-1\"", "\"\""] {
+        let text = format!(
+            "{MINIMAL}[agents.levels]\n{level} = [{{ runner = \"claude\", model = \"m\", effort = \"high\" }}]\n"
+        );
+        let message = failure(&text);
+        assert!(message.contains("1 to 4"), "{message}");
+    }
+}
+
+#[test]
+fn level_outside_range_is_rejected_even_with_no_entries() {
+    let message = failure(&format!("{MINIMAL}[agents.levels]\n\"5\" = []\n"));
+    assert!(message.contains("1 to 4"), "{message}");
+}
+
+#[test]
+fn empty_model_is_a_config_error() {
+    let text = format!(
+        "{MINIMAL}[[agents.levels.2]]\nrunner = \"claude\"\nmodel = \" \"\neffort = \"high\"\n"
+    );
+    let message = failure(&text);
+    assert!(message.contains("empty model"), "{message}");
+}
+
+#[test]
+fn agent_entry_needs_runner_model_and_effort() {
+    for missing in ["runner", "model", "effort"] {
+        let mut lines = vec!["runner = \"claude\"", "model = \"m\"", "effort = \"high\""];
+        lines.retain(|line| !line.starts_with(missing));
+        let text = format!("{MINIMAL}[[agents.levels.1]]\n{}\n", lines.join("\n"));
+        let message = failure(&text);
+        assert!(message.contains(missing), "{message}");
+    }
+}
+
+#[test]
+fn unknown_field_in_an_agent_entry_is_rejected() {
+    let text = format!(
+        "{MINIMAL}[[agents.levels.1]]\nrunner = \"claude\"\nmodel = \"m\"\neffort = \"high\"\nspeed = 3\n"
+    );
+    let message = failure(&text);
+    assert!(message.contains("speed"), "{message}");
+}
+
+#[test]
+fn enforce_must_be_a_boolean() {
+    failure(&format!("{MINIMAL}[agents]\nenforce = \"yes\"\n"));
+}
+
+// ------------------------------------------------------------------ runners
+
+#[test]
+fn launch_template_defaults_to_the_dec_016_worker_start_command() {
+    assert_eq!(
+        DEFAULT_LAUNCH_TEMPLATE,
+        "orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title \"{id}: {title}\" --worktree new-child --name {id_lower} --json"
+    );
+    let config = ok(MINIMAL);
+    for runner in Runner::ALL {
+        assert_eq!(config.launch_template(runner), DEFAULT_LAUNCH_TEMPLATE);
+    }
+}
+
+#[test]
+fn launch_template_can_be_overridden_per_runner() {
+    let text = format!(
+        "{MINIMAL}[runners.antigravity]\nlaunch = \"my-launcher {{runner}} {{model}} {{effort}} {{brief}}\"\n"
+    );
+    let config = ok(&text);
+    assert_eq!(
+        config.launch_template(Runner::Antigravity),
+        "my-launcher {runner} {model} {effort} {brief}"
+    );
+    assert_eq!(
+        config.launch_template(Runner::Claude),
+        DEFAULT_LAUNCH_TEMPLATE,
+        "the other runner keeps the default"
+    );
+}
+
+#[test]
+fn runner_table_without_launch_keeps_the_default() {
+    let config = ok(&format!("{MINIMAL}[runners.claude]\n"));
+    assert_eq!(
+        config.launch_template(Runner::Claude),
+        DEFAULT_LAUNCH_TEMPLATE
+    );
+}
+
+#[test]
+fn default_template_only_uses_known_placeholders() {
+    let text = format!("{MINIMAL}[runners.claude]\nlaunch = '{DEFAULT_LAUNCH_TEMPLATE}'\n");
+    ok(&text);
+    for name in LAUNCH_PLACEHOLDERS {
+        assert!(
+            DEFAULT_LAUNCH_TEMPLATE.contains(&format!("{{{name}}}")),
+            "default template does not use {{{name}}}"
+        );
+    }
+}
+
+#[test]
+fn unknown_runner_table_is_a_config_error() {
+    let message = failure(&format!("{MINIMAL}[runners.codex]\nlaunch = \"x\"\n"));
+    assert!(message.contains("codex"), "{message}");
+    assert!(message.contains("claude, antigravity"), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+}
+
+#[test]
+fn launch_template_with_an_unknown_placeholder_is_rejected() {
+    let message = failure(&format!(
+        "{MINIMAL}[runners.claude]\nlaunch = \"run {{agent}}\"\n"
+    ));
+    assert!(message.contains("{agent}"), "{message}");
+}
+
+#[test]
+fn launch_template_with_an_unclosed_brace_is_rejected() {
+    let message = failure(&format!(
+        "{MINIMAL}[runners.claude]\nlaunch = \"run {{model\"\n"
+    ));
+    assert!(message.contains("never closed"), "{message}");
+}
+
+#[test]
+fn empty_launch_template_is_rejected() {
+    let message = failure(&format!("{MINIMAL}[runners.claude]\nlaunch = \"\"\n"));
+    assert!(message.contains("launch"), "{message}");
+}
+
+// ------------------------------------------------------- raw config compare
+
+#[test]
+fn raw_config_compares_equal_when_parsed_from_the_same_text() {
+    let first = PhaseConfig::from_toml(AGENTS_TABLES, "phase.toml").expect("valid");
+    let second = PhaseConfig::from_toml(AGENTS_TABLES, "phase.toml").expect("valid");
+    assert_eq!(first, second);
+}
+
+#[test]
+fn raw_config_differs_when_a_value_differs() {
+    let old = PhaseConfig::from_toml(MINIMAL, "phase.toml").expect("valid");
+    let new = PhaseConfig::from_toml(&format!("{MINIMAL}target_branch = \"dev\"\n"), "phase.toml")
+        .expect("valid");
+    assert_ne!(old, new);
+    let tightened =
+        PhaseConfig::from_toml(&format!("{MINIMAL}blocked_in_code = ['x']\n"), "phase.toml")
+            .expect("valid");
+    assert_ne!(old, tightened);
+}
+
+#[test]
+fn explicit_defaults_equal_omitted_values() {
+    let explicit = format!(
+        "{MINIMAL}target_branch = \"main\"\nblock_edits_in_live_test = true\nclean_ignore = [\"TODO.md\", \"TODO-archive.md\", \"DOSSIER/\"]\n[agents]\nenforce = true\n"
+    );
+    assert_eq!(
+        PhaseConfig::from_toml(&explicit, "phase.toml").expect("valid"),
+        PhaseConfig::from_toml(MINIMAL, "phase.toml").expect("valid"),
+    );
+}
+
+#[test]
+fn raw_config_round_trips_through_serde() {
+    let raw = PhaseConfig::from_toml(AGENTS_TABLES, "phase.toml").expect("valid");
+    let json = serde_json::to_string(&raw).expect("serializes");
+    let back: PhaseConfig = serde_json::from_str(&json).expect("deserializes");
+    assert_eq!(raw, back);
+}
+
+#[test]
+fn phase_config_validate_accepts_a_good_config_and_refuses_a_bad_one() {
+    let good = PhaseConfig {
+        live_check_cmd: "x".to_string(),
+        ..PhaseConfig::default()
+    };
+    good.validate().expect("valid");
+    let error = PhaseConfig::default().validate().expect_err("invalid");
+    assert_config_error(&error);
+}
+
+#[test]
+fn edit_tools_cover_both_harnesses() {
+    let config = ok(MINIMAL);
+    for tool in [
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "edit_file",
+        "write_file",
+    ] {
+        assert!(config.is_edit_tool(tool), "{tool}");
+    }
+    for tool in ["Read", "Bash", "run_command", "edit"] {
+        assert!(!config.is_edit_tool(tool), "{tool}");
+    }
+}
+
+// ---------------------------------------------------------------- discovery
+
+fn write_config(dir: &Path) {
+    fs::write(dir.join("phase.toml"), MINIMAL).expect("write phase.toml");
+}
+
+#[test]
+fn discover_finds_the_file_in_the_start_directory() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(repo.path().join(".git")).expect("mkdir .git");
+    write_config(repo.path());
+    let found = discover_config(repo.path()).expect("discover");
+    assert_eq!(found, Some(repo.path().join("phase.toml")));
+}
+
+#[test]
+fn discover_walks_up_from_a_subdirectory_to_the_git_root() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(repo.path().join(".git")).expect("mkdir .git");
+    write_config(repo.path());
+    let deep = repo.path().join("src").join("deep").join("er");
+    fs::create_dir_all(&deep).expect("mkdir");
+    let found = discover_config(&deep).expect("discover");
+    assert_eq!(found, Some(repo.path().join("phase.toml")));
+}
+
+#[test]
+fn discover_returns_none_when_there_is_no_file() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(repo.path().join(".git")).expect("mkdir .git");
+    fs::create_dir(repo.path().join("src")).expect("mkdir");
+    assert_eq!(discover_config(repo.path()).expect("discover"), None);
+    assert_eq!(
+        discover_config(&repo.path().join("src")).expect("discover"),
+        None
+    );
+}
+
+#[test]
+fn discover_does_not_look_above_the_git_root() {
+    let outer = tempfile::tempdir().expect("tempdir");
+    write_config(outer.path());
+    let repo = outer.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).expect("mkdir .git");
+    fs::create_dir(repo.join("src")).expect("mkdir");
+    assert_eq!(discover_config(&repo.join("src")).expect("discover"), None);
+    assert_eq!(discover_config(&repo).expect("discover"), None);
+}
+
+#[test]
+fn discover_prefers_the_nearest_file() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(repo.path().join(".git")).expect("mkdir .git");
+    write_config(repo.path());
+    let sub = repo.path().join("sub");
+    fs::create_dir(&sub).expect("mkdir");
+    write_config(&sub);
+    assert_eq!(
+        discover_config(&sub).expect("discover"),
+        Some(sub.join("phase.toml"))
+    );
+}
+
+#[test]
+fn discover_treats_a_git_file_as_the_root_of_a_linked_worktree() {
+    let outer = tempfile::tempdir().expect("tempdir");
+    write_config(outer.path());
+    let worktree = outer.path().join("wt");
+    fs::create_dir(&worktree).expect("mkdir");
+    fs::write(
+        worktree.join(".git"),
+        "gitdir: /somewhere/.git/worktrees/wt\n",
+    )
+    .expect("write");
+    assert_eq!(discover_config(&worktree).expect("discover"), None);
+    write_config(&worktree);
+    assert_eq!(
+        discover_config(&worktree).expect("discover"),
+        Some(worktree.join("phase.toml"))
+    );
+}
+
+#[test]
+fn discover_ignores_a_directory_named_phase_toml() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(repo.path().join(".git")).expect("mkdir .git");
+    fs::create_dir(repo.path().join("phase.toml")).expect("mkdir");
+    assert_eq!(discover_config(repo.path()).expect("discover"), None);
+}
+
+#[test]
+fn discover_without_a_git_root_still_checks_the_start_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_config(dir.path());
+    assert_eq!(
+        discover_config(dir.path()).expect("discover"),
+        Some(dir.path().join("phase.toml"))
+    );
+}
+
+#[test]
+fn load_config_reads_and_compiles_the_file() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let path = repo.path().join("phase.toml");
+    fs::write(&path, format!("{MINIMAL}presets = [\"rust\"]\n")).expect("write");
+    let config = load_config(&path).expect("load");
+    assert_eq!(config.raw.presets, strings(&["rust"]));
+    assert!(config.blocked_in_code_match("cargo test").is_some());
+}
+
+#[test]
+fn load_config_errors_name_the_file() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let path = repo.path().join("phase.toml");
+    fs::write(&path, "target_branch = \"main\"\n").expect("write");
+    let error = load_config(&path).expect_err("missing live_check_cmd");
+    assert_config_error(&error);
+    assert!(error.to_string().contains("phase.toml"), "{error}");
+    assert!(error.to_string().contains("live_check_cmd"), "{error}");
+}
+
+#[test]
+fn load_config_of_a_missing_file_is_a_config_error() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let error = load_config(&repo.path().join("phase.toml")).expect_err("missing");
+    assert_config_error(&error);
+    assert!(error.to_string().contains("cannot read"), "{error}");
+}
+
+#[test]
+fn load_discovered_is_none_without_a_file_and_some_with_one() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(repo.path().join(".git")).expect("mkdir .git");
+    assert!(load_discovered(repo.path()).expect("load").is_none());
+    write_config(repo.path());
+    let config = load_discovered(repo.path()).expect("load").expect("some");
+    assert_eq!(config.target_branch(), "main");
+}
+
+#[test]
+fn load_discovered_reports_an_invalid_file() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(repo.path().join(".git")).expect("mkdir .git");
+    fs::write(repo.path().join("phase.toml"), "live_check_cmd = \n").expect("write");
+    let error = load_discovered(repo.path()).expect_err("invalid");
+    assert_config_error(&error);
+}
