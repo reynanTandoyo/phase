@@ -1436,3 +1436,104 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-068-antigravity): done — Updated playbooks, SKILL.md, README.md, LIVE_TEST next steps, and next_help_tests for DEC-027; cargo fmt and clippy pass.
+
+### T-069 · [M13] Task checks run in TEST, not CODE
+- status: open
+- owner: —
+- type: milestone
+- goal: Workers close CODE tasks without running tests, the guard enforces it, every deferred verify check runs once in TEST, and the guard reads PowerShell commands with PowerShell quoting (GitHub issue #1, DEC-028)
+- why: GitHub issue #1: about 10 of 30 workers in one cycle got stuck because todo done ran their tests during CODE.
+- summary: During CODE, closing a task used to run its test check. After this milestone the checks wait for TEST, and the guard stops both the mistake and a false alarm on PowerShell commands.
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-070 · Guard refuses todo done without a deferred check, and todo verify, in CODE (DEC-029)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: guard
+- milestone: T-069
+- why: GitHub issue #1: todo done runs the task's tests, and the guard let it through in CODE because it only matched test-runner patterns.
+- summary: In CODE the guard stops a command that would close a task and run its tests at once, and tells the agent the command that closes it with the check left for TEST.
+- final: one guard rule with its tests; splitting would leave a rule without tests
+- files: src/guard/rules.rs, src/guard/shell.rs, tests/guard_rules_tests.rs, tests/guard_cmd_tests.rs
+- read: DOSSIER/decisions/DEC-029-in-code-a-task-is-closed-with-its-verify-check-def.md, src/guard/parse.rs, src/presets.rs, tests/guard_shell_tests.rs
+- steps:
+  1. In src/guard/rules.rs, before the blocked_in_code patterns in code_rule, check the command with a new function that finds a todo check run. Use shell::command_starts(command); when it returns None, judge the whole command text as one start. Split each start into words (split_whitespace, strip surrounding quotes from each word).
+  2. The first word must be the program todo: its file name without directory and without a .exe/.cmd suffix, compared without case. Reuse shell::program_name (make it pub(crate)). The subcommand is the first later word that does not start with `-`; skip the value word after `--file`, `--agent` and `--session` (a `--file=x` form has no separate value).
+  3. Subcommand `verify` blocks with reason "CODE blocks test runs: `<command>` runs a task's verify command (DEC-029)" and hint "the deferred task checks run in TEST: `phase run test` runs `todo verify --wave`".
+  4. Subcommand `done` blocks when no word equals `--defer-verify` or `--no-verify`, with reason "CODE defers task checks to TEST: `<command>` would run the task's verify command (DEC-029)" and hint "finish with `todo done <id> --commit HEAD --defer-verify --agent <agent> --note \"<result>\"` (todo 1.3.0: `--no-verify --force` instead of `--defer-verify`); `phase run test` runs the check in TEST".
+  5. Update the module doc comment at the top of rules.rs to describe the new CODE rule.
+  6. In tests/guard_rules_tests.rs add tests. Blocked in CODE: `todo done T-1 --commit HEAD --agent a`, `todo.exe done T-1`, `cd x && todo done T-1`, `TODO_AGENT=a todo done T-1`, `todo --agent a done T-1`, `todo verify T-1`, `todo verify --wave --agent a`, `bash -c 'todo done T-1'`. Allowed in CODE: `todo done T-1 --commit HEAD --defer-verify --agent a`, `todo done T-1 --no-verify --force --agent a`, `todo add --title "x" --verify "cargo test"`, `todo stuck T-1 --note "todo done failed"`, `git commit -m "todo done later"`, `todo show T-1`. All of them allowed in TEST and DONE. One test checks that the reason names DEC-029 and the hint names `--defer-verify` and `--no-verify --force`.
+  7. In tests/guard_cmd_tests.rs add one end-to-end test, following the existing ones, that `phase guard` denies `todo done T-1` in CODE and allows `todo done T-1 --defer-verify` there.
+  8. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  9. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
+- accept: In CODE phase guard denies todo verify and a todo done with neither --defer-verify nor --no-verify, with a hint naming the right command; the deferred forms and other todo commands stay allowed; other phases are unchanged; clippy is clean.
+- verify: cargo test --test guard_rules_tests --test guard_cmd_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-071 · Guard splits PowerShell commands with PowerShell quoting, so quoted test commands stop blocking (DEC-029)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: guard
+- milestone: T-069
+- why: GitHub issue #1, point 4: todo add --verify lines naming a test runner were refused in CODE; from PowerShell, backticks in quoted text were read as POSIX command substitutions.
+- summary: The guard read every command with Linux shell rules, so text in backticks inside a PowerShell command looked like a test run and was refused. It now reads PowerShell commands the way PowerShell does.
+- final: one dialect switch in the command splitter with its tests
+- depends: T-070
+- files: src/guard/shell.rs, src/guard/rules.rs, tests/guard_shell_tests.rs, tests/guard_rules_tests.rs
+- read: DOSSIER/decisions/DEC-029-in-code-a-task-is-closed-with-its-verify-check-def.md, src/guard/parse.rs, src/presets.rs
+- steps:
+  1. In src/guard/shell.rs add `pub enum Dialect { Posix, PowerShell }` and `pub fn command_starts_in(command: &str, dialect: Dialect) -> Option<Vec<String>>`; keep `command_starts(command)` as the Posix form. Carry the dialect through the Parser and into nested scripts: the script of `bash -c`/`sh -c` and `cmd /c` is split as Posix, the script of `pwsh -Command`/`powershell` as PowerShell.
+  2. PowerShell rules: a backtick escapes the next character, outside quotes and inside double quotes, and never starts a substitution; a backtick before a line break continues the line. Single-quoted text is literal and `''` inside it is one quote. In double-quoted text `""` and a backtick-quote are a quote, and `$(...)` is split like a substitution. Unquoted `$(...)` is split too. Here-strings `@'` ... `'@` (literal, ends at a line that starts with `'@`) and `@"` ... `"@` (only `$(...)` inside is split) are never command starts. `#` at a word start begins a line comment and `<#` ... `#>` is a block comment. There are no `<<` here-documents. `&` at a word start followed by a space is the call operator: the next word is the program, so `& "C:\tools\cargo.exe" test` gives `cargo test`. Separators stay as today: `;`, `|`, `&&`, `||`, line breaks, `(`, `)`, `{`, `}`.
+  3. In src/guard/rules.rs choose the dialect from the ShellCommand tool name: lowercased without `_` and `-`, `powershell` or `pwsh` means PowerShell; every other tool (Bash, run_command, ...) means Posix. Use it in first_match and in the todo done/verify check that T-070 added.
+  4. In tests/guard_shell_tests.rs add a test for each PowerShell rule above, and one showing a Posix backtick pair is still split as a substitution.
+  5. In tests/guard_rules_tests.rs, with the python preset and the PowerShell tool: allowed in CODE: `todo add --title "x" --verify "uv run pytest tests/test_x.py -q"`; a `todo add` whose --summary holds a backtick pair around `uv run pytest`; a summary holding one backtick-n escape; a literal here-string holding `uv run pytest` piped into `todo add --from -`. Blocked in CODE: `uv run pytest`, `cd x; uv run pytest -q`, `& uv run pytest`, `pwsh -Command "uv run pytest"`. With the Bash tool the backtick-pair command stays blocked (a real substitution there).
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
+- accept: With the PowerShell tool, quoted and here-string text that names a test runner no longer blocks in CODE, while real test runs from PowerShell still do; Bash behaviour is unchanged; clippy is clean.
+- verify: cargo test --test guard_shell_tests --test guard_rules_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-072 · phase run test runs the deferred task checks with todo verify --wave (DEC-029)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: cli
+- milestone: T-069
+- why: GitHub issue #1: when CODE defers each task's own check, something must still run it; TEST is the phase where tests run.
+- summary: Task checks skipped in CODE now run once in TEST: the test step runs every deferred check after the main tests and stays open while one fails.
+- final: todo wave client, run test wiring and tests belong together
+- files: src/todo_cli.rs, src/cmd/run.rs, tests/run_tests.rs, tests/todo_cli_tests.rs, tests/e2e_lifecycle.rs
+- read: DOSSIER/decisions/DEC-029-in-code-a-task-is-closed-with-its-verify-check-def.md, src/runner.rs, src/error.rs, src/gates.rs
+- steps:
+  1. In src/todo_cli.rs add `TodoCli::verify_wave(&self, agent: &str)` that runs `todo verify --wave --json --agent <agent>` and returns a result type. The todo contract (schema todo.verify.v1): success is `{"ok":true,"data":{"checked":N,"passed":[ids],"failed":[{"task","exit_code","last_line","timed_out","log"}],"given_back":[ids]}}`, exit 0 when nothing failed and exit 1 (still ok:true) when a check failed. Errors are `{"ok":false,"error":{"code","message"}}`: `ALREADY_CLAIMED` when a task is claimed, `VERIFY_NOT_RUN` (exit 5) when `verify = false` in todo.toml. Map them to: Ran { checked, passed, failed, given_back }; Off for VERIFY_NOT_RUN; a gate_refused PhaseError for ALREADY_CLAIMED (message names the claimed tasks, hint "finish or release the claimed tasks, then run `phase run test` again", fix `todo list`); a command_failed PhaseError for anything else (fail closed).
+  2. In src/cmd/run.rs run_test: after test_cmd passes and before the stamp is written, run the deferred checks through a small trait (one method that runs the wave) so tests can fake it; production uses TodoCli::default().with_cwd(repo.root()) with the agent name `phase`. Say on the echo stream that the deferred task checks are running (`todo verify --wave`). Do not run the wave when test_cmd failed.
+  3. When any check failed: write no stamp and return command_failed "deferred task checks failed: <id> (<last line>), ...; TEST remains open", hint "todo gave the failed tasks back as stuck: fix each one, reopen it with `todo unblock <id>`, finish it again, then run `phase run test`", with fixes `todo show <id>` for each failed task and `phase run test`.
+  4. On success stamp as today and add `deferred_checks` to the JSON data ({"checked","passed"} or "off") and one line to the human report ("N deferred task checks passed" or "deferred task checks are off in todo.toml").
+  5. In tests/run_tests.rs, with a fake wave: a pass stamps; a failure writes no stamp and the error names the task and the fixes; ALREADY_CLAIMED is refused without a stamp; Off stamps and the data says off; a failing test_cmd never calls the wave. In tests/todo_cli_tests.rs test the JSON mapping of each envelope with a fake todo program, the way the existing tests do. In tests/e2e_lifecycle.rs make the fake todo answer `verify --wave --json` with an empty passing wave so the full cycle still passes.
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
+- accept: phase run test stamps HEAD only when test_cmd passes and todo verify --wave reports no failed check; a failed check keeps TEST open and names the task and the fix; clippy is clean.
+- verify: cargo test --test run_tests --test todo_cli_tests --test e2e_lifecycle
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-073 · Worker brief, gate fix and playbooks close CODE tasks with the check deferred (DEC-029)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: docs
+- milestone: T-069
+- why: GitHub issue #1: the brief said never run tests in CODE and then told workers to finish with a command that runs them.
+- summary: The instructions phase gives workers now tell them to close a task without running its tests in CODE, and to report a failing check instead of debugging it.
+- final: brief, gate fix and docs must say the same thing; one small change
+- depends: T-072
+- files: src/todo_cli.rs, src/cmd/dispatch.rs, src/gates.rs, src/assets/worker.md, src/assets/orchestrator.md, src/assets/SKILL.md, README.md, CHANGELOG.md, tests/dispatch_tests.rs, tests/gates_tests.rs, tests/next_help_tests.rs, tests/skill_tests.rs
+- read: DOSSIER/decisions/DEC-029-in-code-a-task-is-closed-with-its-verify-check-def.md
+- steps:
+  1. In src/todo_cli.rs add `TodoCli::supports_defer_verify(&self) -> bool`: run `todo done --help` and return true when its output contains `--defer-verify`; false on any error.
+  2. In src/cmd/dispatch.rs, where the work order is built, ask once whether todo supports --defer-verify. Replace the finish rule in WORKER_RULES with a placeholder filled with `todo done {id} --commit HEAD --defer-verify --agent {agent} --note "<result>"` when supported, else `todo done {id} --commit HEAD --no-verify --force --agent {agent} --note "<result>"`. Add the rule: "Your task's verify check runs in TEST (`phase run test` runs `todo verify --wave`): in CODE never run `todo done` without that flag and never run `todo verify`. If a check fails during CODE, report it with `todo stuck` and do not debug it."
+  3. In src/gates.rs (around the `("claimed", _)` fix) the fix for a claimed in-scope task becomes `todo done <id> --commit HEAD --no-verify --force --agent <agent>`, which works with every todo version.
+  4. src/assets/worker.md: the finish line gets both forms (--defer-verify, or --no-verify --force on todo 1.3.0) and the todo stuck rule. src/assets/orchestrator.md: in CODE close tasks by hand only with the deferred form; in TEST `phase run test` also runs `todo verify --wave`, and a task it gives back as stuck is fixed, unblocked with `todo unblock <id>`, finished again, then `phase run test` runs again. src/assets/SKILL.md: the same if it names the finish line. README.md: the parts that describe finishing a task and `phase run test`. CHANGELOG.md: an Unreleased section listing the guard rule, the PowerShell splitting, the deferred checks in TEST and the brief change, with "Fixes #1".
+  5. Update the tests that assert the changed texts: tests/dispatch_tests.rs (the work order has the --defer-verify form when todo supports it and the --no-verify --force form when not, using the fakes the tests already have), tests/gates_tests.rs, tests/next_help_tests.rs and tests/skill_tests.rs where they check playbook or fix text.
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
+- accept: A dispatched work order finishes with the --defer-verify form when todo supports it and with --no-verify --force otherwise, and says to report failing checks with todo stuck; the gate fix, playbooks, README and CHANGELOG match; clippy is clean.
+- verify: cargo test --test dispatch_tests --test gates_tests --test next_help_tests --test skill_tests
+- note (2026-12-15, claude-opus-5.5): added

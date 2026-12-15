@@ -88,3 +88,6 @@
 {"time":"2026-12-15T21:54:23+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-008","event":"created","detail":"approved"}
 {"time":"2026-12-15T21:54:23+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-009","event":"created","detail":"approved"}
 {"time":"2026-12-15T21:54:23+01:00","name":"reyna - claude opus 5.5","person":"reyna","llm":true,"command":"found","id":"FND-010","event":"created","detail":"approved"}
+{"time":"2026-12-15T23:52:35+01:00","name":"reyna - claude opus 5.5 high","person":"reyna","llm":true,"command":"decide","id":"DEC-028","event":"created","detail":"approved"}
+{"time":"2026-12-15T23:54:48+01:00","name":"reyna - claude opus 5.5 high","person":"reyna","llm":true,"command":"decide","id":"DEC-029","event":"created","detail":"approved"}
+{"time":"2026-12-15T23:54:48+01:00","name":"reyna - claude opus 5.5 high","person":"reyna","llm":true,"command":"decide","id":"DEC-028","event":"superseded","detail":"by DEC-029"}
