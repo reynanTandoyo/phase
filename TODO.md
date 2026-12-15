@@ -86,8 +86,8 @@
 - note (2026-12-15, phase-T-004-claude): done — Added the shared output module: a JsonEnvelope with next steps and error fixes for --json, a human report that lists next commands, and integration tests for both shapes plus UTF-8 output.
 
 ### T-005 · Define complete clap derive CLI command tree and argument tests
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-005-claude
 - priority: P1 · difficulty: 2 · type: feature · area: cli
 - milestone: T-001
 - why: Lock down the full user and agent CLI surface early so downstream command modules wire in cleanly.
@@ -101,7 +101,10 @@
   3. Add CLI parsing tests in tests/cli_parse_tests.rs verifying every subcommand and invalid-argument exit code 2.
 - accept: All subcommands parse cleanly with --help and pass CLI parse tests with zero clippy warnings.
 - verify: cargo test --test cli_parse_tests
+- commit: 78fdd00
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-005-claude): done — Defined the full phase command line with clap, a dispatch layer with one stub file per command (version works, the rest report not implemented), main now only maps the exit code, and parse tests cover every subcommand and exit code 2.
 
 ### T-006 · [M2] Repository configuration (phase.toml) & stack presets
 - status: open
@@ -112,10 +115,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-007 · Implement built-in stack presets (python, rust, flutter, node) and edit-tool lists
-- status: claimed
+- status: done
 - owner: phase-T-007-claude
-- claimed: 2026-12-15T01:01+01:00
-- session: 91e75f24-4fd4-441a-a6d6-e19b7f22f3f3
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-006
 - why: Avoid repeating boilerplate regexes in every repo's phase.toml (DEC-004) while keeping static checks available during CODE (DEC-020).
@@ -129,11 +130,16 @@
   3. Add tests in tests/presets_tests.rs confirming every preset regex compiles, matches realistic test and build commands, and does not match static checks (cargo check, cargo clippy, cargo fmt, flutter analyze, dart analyze, tsc --noEmit, eslint, ruff, mypy) or git/ls/cat.
 - accept: All built-in preset regexes compile, block tests and builds, leave static checks and everyday commands alone, and pass the tests.
 - verify: cargo test --test presets_tests
+- commit: e954359
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-007-claude): done — Added the built-in python, rust, flutter and node presets, which block test runners and builds during CODE while leaving static checks allowed, plus the edit-tool and live-test allowlists, with tests that compile every pattern and check what each preset blocks.
 
 ### T-008 · Implement phase.toml schema, repo-root discovery, preset merging, and validation
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-008-claude
+- claimed: 2026-12-15T01:05+01:00
+- session: 84a6ff9c-b09c-4f96-bdc1-19c7ff280ed1
 - priority: P1 · difficulty: 2 · type: feature · area: config
 - milestone: T-006
 - why: Give every repository a clean declarative config file (DEC-004) with the worker mapping (DEC-016), a required live check (DEC-018) and clear exit-code-2 errors on bad values.
@@ -179,10 +185,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-011 · Implement git repo discovery, HEAD SHA, dirty status, and linked-worktree audit
-- status: claimed
+- status: done
 - owner: phase-T-011-claude
-- claimed: 2026-12-15T00:58+01:00
-- session: 467f5cc6-4381-4037-a120-270f0b3f205d
 - priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
 - why: Decide stamp freshness from the files changed since the stamp (DEC-019) and support parallel workers in linked worktrees (DEC-003, settles ASM-002).
@@ -198,7 +202,10 @@
   4. Add integration tests in tests/git_tests.rs with real temp repos and linked worktrees: identical common-dir resolution, dirty detection, a committed TODO.md or DOSSIER/ change keeps a stamp fresh, a committed or uncommitted source change makes it stale, and unmerged worktree reporting.
 - accept: All git helpers, including is_fresh per DEC-019, work across main checkouts and linked worktrees on Windows and pass the integration tests.
 - verify: cargo test --test git_tests
+- commit: c9a968e
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-011-claude): done — Added git inspection (repo and shared common-dir discovery with normalized paths, HEAD SHA, branch, dirty and changed paths, stamp freshness with clean_ignore, unmerged worktree audit) with integration tests on real temp repos and linked worktrees.
 
 ### T-012 · Implement cross-platform OS file lock and atomic file writes
 - status: done
@@ -222,8 +229,8 @@
 - note (2026-12-15, phase-T-012-antigravity): done — Implemented cross-platform OS file locking (LockFileEx/flock) with jittered retry timeout and atomic sibling-temp-and-replace writes, plus integration tests.
 
 ### T-013 · Implement shared CycleState persistence and append-only audit journal in git common dir
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-013-antigravity
 - priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
 - why: Give all linked worktrees and hooks one atomic source of truth for the cycle, its scope, deferrals, dispatches and stamps, plus an audit trail (DEC-003, DEC-015, DEC-016, DEC-018).
@@ -237,7 +244,10 @@
   3. Add tests in tests/state_tests.rs verifying round-trip serialization, journal appending, and shared visibility between the main repo and a linked git worktree.
 - accept: State and journal persist atomically in git common dir and are identically visible from linked worktrees.
 - verify: cargo test --test state_tests
+- commit: 46b41fb
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-013-antigravity): done — Implemented CycleState, JournalEntry, and StateStore with OS-locked atomic writes and JSONL journaling in git common dir, plus integration tests.
 
 ### T-014 · [M4] Deterministic state machine, command runner & gate transitions
 - status: open
@@ -248,10 +258,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-015 · Implement cross-platform shell command runner with process-tree cleanup
-- status: claimed
+- status: done
 - owner: phase-T-015-claude
-- claimed: 2026-12-15T00:58+01:00
-- session: 86c9b8d7-f289-4777-aec5-a90b02822ab8
 - priority: P1 · difficulty: 3 · type: feature · area: state-machine
 - milestone: T-014
 - why: Execute phase.toml commands (test_cmd, build_cmd, open_tasks_cmd, live_check_cmd) safely without leaving orphan processes (DEC-011).
@@ -265,7 +273,10 @@
   3. Add tests in tests/runner_tests.rs covering exit code 0, non-zero exit, stdout/stderr capture, and missing command handling.
 - accept: Shell runner executes commands cleanly across platforms and passes all unit tests.
 - verify: cargo test --test runner_tests
+- commit: 61b18d2
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-015-claude): done — Added runner::run_shell/capture: commands run via cmd /D /S /C (CREATE_NO_WINDOW, Job Object kill-on-close) or /bin/sh -c (own process group, killed after exit), return RunOutcome with lossy stdout/stderr, and can echo live; 17 tests in tests/runner_tests.rs await the TEST phase.
 
 ### T-016 · Implement deterministic transition gate validators for all four phase boundaries
 - status: open
@@ -336,10 +347,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-020 · Implement Claude Code and Antigravity PreToolUse JSON payload parser
-- status: claimed
+- status: done
 - owner: phase-T-020-claude
-- claimed: 2026-12-15T01:01+01:00
-- session: 6fbdae01-f43d-4a11-a4a7-5aedc0128da6
 - priority: P1 · difficulty: 2 · type: feature · area: hooks
 - milestone: T-019
 - why: Let one guard engine enforce phase and protection rules across both AI harnesses, including subagent launches and edit contents (DEC-009, DEC-016, DEC-017).
@@ -353,7 +362,10 @@
   3. Add unit tests in tests/guard_parse_tests.rs covering Bash, PowerShell, run_command, Edit, Write, MultiEdit, NotebookEdit, edit_file, write_file, Agent, Task and unknown tools.
 - accept: Parser normalizes both Claude Code and Antigravity PreToolUse payloads cleanly without panicking on malformed input.
 - verify: cargo test --test guard_parse_tests
+- commit: 55a022b
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-020-claude): done — Added the PreToolUse payload parser that turns Claude Code and Antigravity hook JSON into shell, file-edit, subagent or other actions, with case-insensitive field names and a never-failing fallback, plus 34 unit tests.
 
 ### T-021 · Implement per-phase guard decision engine for commands and source edits
 - status: open
@@ -533,7 +545,7 @@
 - why: phase only works in repositories that also use todo and dossier (DEC-012).
 - summary: Check before each command that the repository has a task list and a project dossier, and refuse with clear setup instructions when one is missing.
 - depends: T-003, T-005
-- files: src/prereq.rs, src/lib.rs, tests/prereq_tests.rs
+- files: src/prereq.rs, src/cmd/mod.rs, tests/prereq_tests.rs
 - read: DOSSIER/decisions/DEC-012-phase-requires-initialized-todo-and-dossier-in-the.md
 - steps:
   1. Create src/prereq.rs with check_prerequisites(repo_dir) that runs `todo where --json` and `dossier where --json` directly with std::process::Command (no shell; CREATE_NO_WINDOW on Windows) in repo_dir; a tool is ready only when it exits 0 and its JSON has "ok": true.
@@ -568,8 +580,8 @@
 - note (2026-12-15, phase-T-033-antigravity): done — Implemented the todo CLI adapter in src/todo_cli.rs (task, open_tasks, brief, max_task_id) with recorded-JSON integration tests in tests/todo_cli_tests.rs.
 
 ### T-034 · Implement the owner-only terminal check for off, set --force, repair, config accept and hooks uninstall
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-034-claude
 - priority: P1 · difficulty: 1 · type: feature · area: state-machine
 - milestone: T-014
 - why: Agents run phase; only a person at a real terminal may loosen rules or bypass enforcement (DEC-015, ASM-004).
@@ -584,7 +596,10 @@
   4. Add tests in tests/owner_tests.rs that run a small test binary or the compiled phase with piped stdin and assert OwnerRequired with the hint, and a unit test for the confirmation-word comparison.
 - accept: Owner-only actions run only after the typed confirmation in an interactive terminal and otherwise refuse with exit 1 and the owner's command line; tests pass.
 - verify: cargo test --test owner_tests
+- commit: 81b485f
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-034-claude): done — Added require_owner, which refuses with OwnerRequired (exit 1, hint = owner command) unless stdin and stderr are terminals and the owner types yes-<action>, plus unit and piped-stdin tests.
 
 ### T-035 · Freeze the accepted phase.toml per cycle, classify changes as stricter or loosening, and add phase config accept|diff
 - status: open
@@ -608,8 +623,9 @@
 - note (2026-12-15, claude-opus-5.5): added
 
 ### T-036 · Hash-chain the journal and state, and add phase repair
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-036-antigravity
+- claimed: 2026-12-15T01:06+01:00
 - priority: P1 · difficulty: 2 · type: feature · area: concurrency
 - milestone: T-010
 - why: Hand edits of the state or journal must stop every gate until the owner repairs them, while the guard keeps failing open (DEC-017, DEC-009).
@@ -627,10 +643,13 @@
 - accept: Any hand edit of state.json or journal.jsonl is detected by verify, phase repair restores a valid chain under owner confirmation, and the tests pass.
 - verify: cargo test --test integrity_tests
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-036-antigravity): forced claim (files held by T-005)
 
 ### T-037 · Detect whether the phase guard hook is installed, and whether an edit would remove it
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-037-claude
+- claimed: 2026-12-15T01:03+01:00
+- session: afbd557c-3d74-49ed-8b07-e504ec35fea1
 - priority: P1 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-019
 - why: Every gate refuses unless the phase guard hook is installed, and the guard blocks edits that remove it (DEC-017).
