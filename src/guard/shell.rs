@@ -11,6 +11,20 @@
 //! text cannot be split reliably (unbalanced quotes or parentheses, an
 //! unterminated here-document, nesting deeper than [`MAX_DEPTH`]) it returns
 //! `None` and the caller judges the whole command text instead.
+//!
+//! The text is read in one of two [`Dialect`]s (DEC-029): POSIX quoting, where
+//! a backtick pair is a command substitution, or PowerShell quoting, where a
+//! backtick escapes the next character. [`command_starts_in`] takes the
+//! dialect; [`command_starts`] reads POSIX.
+
+/// The quoting rules a command line is read with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    /// A POSIX shell (`bash`, `sh`, ...), also used for `cmd` scripts.
+    Posix,
+    /// PowerShell (`pwsh`, `powershell`).
+    PowerShell,
+}
 
 /// How deep shell scripts and command substitutions may nest before the text
 /// counts as one that cannot be split.
@@ -43,29 +57,65 @@ const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until"
 /// Returns `None` when quotes, parentheses, substitutions or here-documents are
 /// unbalanced, when the nesting is too deep, or for `pwsh -EncodedCommand`,
 /// whose script cannot be read: the caller then judges the whole text.
+///
+/// This is [`command_starts_in`] with [`Dialect::Posix`].
 #[must_use]
 pub fn command_starts(command: &str) -> Option<Vec<String>> {
+    command_starts_in(command, Dialect::Posix)
+}
+
+/// The command starts of `command` read in `dialect` (DEC-029).
+///
+/// [`Dialect::Posix`] reads the text as [`command_starts`] describes. The
+/// scripts of `bash -c`, `sh -c` and `cmd /c` are always read as POSIX, the
+/// scripts of `pwsh -Command` and `powershell` always as PowerShell.
+///
+/// [`Dialect::PowerShell`] differs in its quoting:
+///
+/// * A backtick escapes the next character, outside quotes and inside double
+///   quotes, and never starts a substitution; a backtick before a line break
+///   continues the line. A backslash is an ordinary character.
+/// * Single-quoted text is literal, and `''` inside it is one quote.
+/// * In double-quoted text `""` and a backtick-quote are a quote, and `$(...)`
+///   is split like a substitution. Unquoted `$(...)` is split too.
+/// * The here-strings `@'` ... `'@` (literal, ending at a line that starts with
+///   `'@`) and `@"` ... `"@` (only `$(...)` inside is split) are never command
+///   starts.
+/// * `#` at a word start begins a line comment and `<#` ... `#>` is a block
+///   comment. There are no `<<` here-documents.
+/// * `&` at a word start is the call operator: the next word is the program,
+///   so `& "C:\tools\cargo.exe" test` gives `cargo test`.
+///
+/// The separators are the same in both dialects.
+#[must_use]
+pub fn command_starts_in(command: &str, dialect: Dialect) -> Option<Vec<String>> {
     let mut starts = Vec::new();
-    collect(command, 0, &mut starts)?;
+    collect(command, dialect, 0, &mut starts)?;
     Some(starts)
 }
 
-/// Adds the command starts of `text` to `starts`.
-fn collect(text: &str, depth: usize, starts: &mut Vec<String>) -> Option<()> {
+/// Adds the command starts of `text`, read in `dialect`, to `starts`.
+fn collect(text: &str, dialect: Dialect, depth: usize, starts: &mut Vec<String>) -> Option<()> {
     if depth > MAX_DEPTH {
         return None;
     }
-    Parser::new(text, depth, starts).parse_list(false)
+    Parser::new(text, dialect, depth, starts).parse_list(false)
 }
 
 /// Adds the command starts of the substitutions in `text`, read as the body of
-/// a here-document with an unquoted delimiter.
-fn collect_expansions(text: &str, depth: usize, starts: &mut Vec<String>) -> Option<()> {
+/// a POSIX here-document with an unquoted delimiter or of a PowerShell `@"`
+/// here-string.
+fn collect_expansions(
+    text: &str,
+    dialect: Dialect,
+    depth: usize,
+    starts: &mut Vec<String>,
+) -> Option<()> {
     if depth > MAX_DEPTH {
         return None;
     }
     let mut sink = String::new();
-    Parser::new(text, depth, starts).lex_double(&mut sink, false)
+    Parser::new(text, dialect, depth, starts).lex_double(&mut sink, false)
 }
 
 /// One word of a segment: where it lies in the source and its unquoted value.
@@ -75,6 +125,8 @@ struct Word {
     end: usize,
     value: String,
     quoted: bool,
+    /// A PowerShell here-string: a value, never a command.
+    here_string: bool,
 }
 
 /// A here-document whose body starts after the next line break.
@@ -87,8 +139,8 @@ struct Heredoc {
 enum Script {
     /// No script: an interactive shell or a script file.
     Absent,
-    /// A script text that is split in turn.
-    Text(String),
+    /// A script text that is split in turn, read in its dialect.
+    Text(String, Dialect),
     /// A script that cannot be read, such as `pwsh -EncodedCommand`.
     Opaque,
 }
@@ -97,6 +149,7 @@ struct Parser<'s, 'o> {
     src: &'s str,
     chars: Vec<(usize, char)>,
     pos: usize,
+    dialect: Dialect,
     depth: usize,
     nesting: usize,
     heredocs: Vec<Heredoc>,
@@ -104,11 +157,12 @@ struct Parser<'s, 'o> {
 }
 
 impl<'s, 'o> Parser<'s, 'o> {
-    fn new(src: &'s str, depth: usize, starts: &'o mut Vec<String>) -> Self {
+    fn new(src: &'s str, dialect: Dialect, depth: usize, starts: &'o mut Vec<String>) -> Self {
         Self {
             src,
             chars: src.char_indices().collect(),
             pos: 0,
+            dialect,
             depth,
             nesting: 0,
             heredocs: Vec::new(),
@@ -130,6 +184,9 @@ impl<'s, 'o> Parser<'s, 'o> {
     /// Splits a list of commands into segments and records their starts. With
     /// `in_subst` the list is the body of `$(...)` and ends at its unmatched
     /// `)`, which is consumed; otherwise it ends at the end of the text.
+    ///
+    /// In PowerShell the call operator `&` ends the segment like a separator,
+    /// so the word after it starts a command.
     fn parse_list(&mut self, in_subst: bool) -> Option<()> {
         let mut words: Vec<Word> = Vec::new();
         let mut groups = 0_usize;
@@ -140,6 +197,16 @@ impl<'s, 'o> Parser<'s, 'o> {
                 let balanced = !in_subst && groups == 0 && self.heredocs.is_empty();
                 return balanced.then_some(());
             };
+            if self.dialect == Dialect::PowerShell {
+                if let Some(skip) = self.continuation() {
+                    self.pos += skip;
+                    continue;
+                }
+                if c == '<' && self.peek(1) == Some('#') {
+                    self.block_comment()?;
+                    continue;
+                }
+            }
             match c {
                 ' ' | '\t' => self.pos += 1,
                 '\n' | '\r' | ';' | '|' | '{' | '}' | '(' | ')' | '&' => {
@@ -175,6 +242,14 @@ impl<'s, 'o> Parser<'s, 'o> {
 
     /// Reads one word in the unquoted state, with its quoted parts unquoted.
     fn lex_word(&mut self) -> Option<Word> {
+        match self.dialect {
+            Dialect::Posix => self.lex_posix_word(),
+            Dialect::PowerShell => self.lex_powershell_word(),
+        }
+    }
+
+    /// Reads one POSIX word.
+    fn lex_posix_word(&mut self) -> Option<Word> {
         let start = self.offset(self.pos);
         let mut value = String::new();
         let mut quoted = false;
@@ -256,22 +331,211 @@ impl<'s, 'o> Parser<'s, 'o> {
             end: self.offset(self.pos),
             value,
             quoted,
+            here_string: false,
         })
+    }
+
+    /// Reads one PowerShell word: a backtick escapes, a backslash is ordinary,
+    /// `''` in single quotes is a quote and a here-string is one word.
+    fn lex_powershell_word(&mut self) -> Option<Word> {
+        let start = self.offset(self.pos);
+        let mut value = String::new();
+        let mut quoted = false;
+        let mut here_string = false;
+        let mut braces = 0_usize;
+        while let Some(c) = self.peek(0) {
+            match c {
+                ' ' | '\t' | '\n' | '\r' | ';' | '|' | '(' | ')' | '{' => break,
+                '}' if braces == 0 => break,
+                '}' => {
+                    braces -= 1;
+                    value.push(c);
+                    self.pos += 1;
+                }
+                '&' => {
+                    if !value.ends_with(['>', '<']) {
+                        break;
+                    }
+                    value.push(c);
+                    self.pos += 1;
+                }
+                '`' => {
+                    if let Some(skip) = self.continuation() {
+                        self.pos += skip;
+                        continue;
+                    }
+                    match self.peek(1) {
+                        Some(next) => {
+                            value.push(next);
+                            quoted = true;
+                            self.pos += 2;
+                        }
+                        None => {
+                            value.push(c);
+                            self.pos += 1;
+                        }
+                    }
+                }
+                '\'' => {
+                    quoted = true;
+                    self.pos += 1;
+                    self.lex_single_powershell(&mut value)?;
+                }
+                '"' => {
+                    quoted = true;
+                    self.pos += 1;
+                    self.lex_double(&mut value, true)?;
+                }
+                '@' if self.offset(self.pos) == start => {
+                    if let Some(body) = self.here_string_body() {
+                        quoted = true;
+                        here_string = true;
+                        self.here_string(&mut value, body)?;
+                    } else {
+                        value.push(c);
+                        self.pos += 1;
+                    }
+                }
+                '$' if self.peek(1) == Some('(') => self.substitution(&mut value)?,
+                '$' if self.peek(1) == Some('{') => {
+                    braces += 1;
+                    value.push_str("${");
+                    self.pos += 2;
+                }
+                _ => {
+                    value.push(c);
+                    self.pos += 1;
+                }
+            }
+        }
+        Some(Word {
+            start,
+            end: self.offset(self.pos),
+            value,
+            quoted,
+            here_string,
+        })
+    }
+
+    /// Reads PowerShell single-quoted text after its opening quote: literal,
+    /// with `''` for one quote.
+    fn lex_single_powershell(&mut self, value: &mut String) -> Option<()> {
+        loop {
+            match self.peek(0)? {
+                '\'' if self.peek(1) == Some('\'') => {
+                    value.push('\'');
+                    self.pos += 2;
+                }
+                '\'' => {
+                    self.pos += 1;
+                    return Some(());
+                }
+                inner => {
+                    value.push(inner);
+                    self.pos += 1;
+                }
+            }
+        }
+    }
+
+    /// The number of characters of a PowerShell line continuation at the
+    /// cursor: a backtick followed by a line break.
+    fn continuation(&self) -> Option<usize> {
+        if self.peek(0) != Some('`') {
+            return None;
+        }
+        match (self.peek(1), self.peek(2)) {
+            (Some('\n'), _) => Some(2),
+            (Some('\r'), Some('\n')) => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Skips the PowerShell block comment `<#` ... `#>` at the cursor.
+    fn block_comment(&mut self) -> Option<()> {
+        self.pos += 2;
+        loop {
+            if self.peek(0)? == '#' && self.peek(1) == Some('>') {
+                self.pos += 2;
+                return Some(());
+            }
+            self.pos += 1;
+        }
+    }
+
+    /// The index of the first body character when the cursor is at a
+    /// here-string opener: `@'` or `@"`, optional spaces and a line break.
+    fn here_string_body(&self) -> Option<usize> {
+        if !matches!(self.peek(1), Some('\'' | '"')) {
+            return None;
+        }
+        let mut at = 2;
+        while matches!(self.peek(at), Some(' ' | '\t')) {
+            at += 1;
+        }
+        match (self.peek(at), self.peek(at + 1)) {
+            (Some('\n'), _) => Some(self.pos + at + 1),
+            (Some('\r'), Some('\n')) => Some(self.pos + at + 2),
+            _ => None,
+        }
+    }
+
+    /// Reads the here-string whose opener is at the cursor and whose body
+    /// starts at character `body`, and appends its body to `value`. The body
+    /// ends at a line that starts with the closing quote and `@`; only a `@"`
+    /// here-string has its `$(...)` substitutions split.
+    fn here_string(&mut self, value: &mut String, body: usize) -> Option<()> {
+        let quote = self.peek(1)?;
+        let src = self.src;
+        self.pos = body;
+        loop {
+            if self.peek(0) == Some(quote) && self.peek(1) == Some('@') {
+                let text = src.get(self.offset(body)..self.offset(self.pos))?;
+                let text = text.strip_suffix('\n').unwrap_or(text);
+                let text = text.strip_suffix('\r').unwrap_or(text);
+                value.push_str(text);
+                self.pos += 2;
+                if quote == '"' {
+                    collect_expansions(text, Dialect::PowerShell, self.depth + 1, self.starts)?;
+                }
+                return Some(());
+            }
+            while self.peek(0)? != '\n' {
+                self.pos += 1;
+            }
+            self.pos += 1;
+        }
     }
 
     /// Reads double-quoted text after its opening quote. With `closing` it ends
     /// at the closing quote, which must come; otherwise at the end of the text.
+    /// In PowerShell a backtick escapes the next character and `""` is a quote.
     fn lex_double(&mut self, value: &mut String, closing: bool) -> Option<()> {
+        let posix = self.dialect == Dialect::Posix;
         loop {
             let Some(c) = self.peek(0) else {
                 return (!closing).then_some(());
             };
             match c {
+                '"' if closing && !posix && self.peek(1) == Some('"') => {
+                    value.push('"');
+                    self.pos += 2;
+                }
                 '"' if closing => {
                     self.pos += 1;
                     return Some(());
                 }
-                '\\' => match self.peek(1) {
+                '`' if !posix => match self.peek(1) {
+                    Some(next) => {
+                        value.push(next);
+                        self.pos += 2;
+                    }
+                    None => {
+                        value.push(c);
+                        self.pos += 1;
+                    }
+                },
+                '\\' if posix => match self.peek(1) {
                     Some('\n') => self.pos += 2,
                     Some(next @ ('"' | '\\' | '$' | '`')) => {
                         value.push(next);
@@ -328,7 +592,7 @@ impl<'s, 'o> Parser<'s, 'o> {
                 }
             }
         }
-        collect(&body, self.depth + 1, self.starts)?;
+        collect(&body, Dialect::Posix, self.depth + 1, self.starts)?;
         value.push_str(self.src.get(start..self.offset(self.pos))?);
         Some(())
     }
@@ -379,7 +643,7 @@ impl<'s, 'o> Parser<'s, 'o> {
                     break;
                 }
                 if heredoc.expand {
-                    collect_expansions(line, self.depth + 1, self.starts)?;
+                    collect_expansions(line, Dialect::Posix, self.depth + 1, self.starts)?;
                 }
             }
         }
@@ -399,6 +663,9 @@ impl<'s, 'o> Parser<'s, 'o> {
             let Some(word) = words.get(index) else {
                 return Some(());
             };
+            if word.here_string {
+                return Some(());
+            }
             let raw = self.src.get(word.start..word.end)?;
             if let Some(operator_only) = redirection(raw) {
                 index += if operator_only { 2 } else { 1 };
@@ -431,7 +698,7 @@ impl<'s, 'o> Parser<'s, 'o> {
         }
         match shell_script(&name, words, index) {
             Script::Absent => Some(()),
-            Script::Text(script) => collect(&script, self.depth + 1, self.starts),
+            Script::Text(script, dialect) => collect(&script, dialect, self.depth + 1, self.starts),
             Script::Opaque => None,
         }
     }
@@ -644,7 +911,7 @@ fn posix_script(words: &[Word], index: usize) -> Script {
         at += if flags.ends_with(['o', 'O']) { 2 } else { 1 };
     }
     match words.get(at) {
-        Some(word) if has_c => Script::Text(word.value.clone()),
+        Some(word) if has_c => Script::Text(word.value.clone(), Dialect::Posix),
         _ => Script::Absent,
     }
 }
@@ -655,7 +922,10 @@ fn cmd_script(words: &[Word], index: usize) -> Script {
     while let Some(word) = words.get(at) {
         let switch = word.value.to_ascii_lowercase();
         if switch == "/c" || switch == "/k" {
-            return Script::Text(joined(words.get(at + 1..).unwrap_or_default()));
+            return Script::Text(
+                joined(words.get(at + 1..).unwrap_or_default()),
+                Dialect::Posix,
+            );
         }
         if !switch.starts_with('/') {
             break;
@@ -683,14 +953,20 @@ fn powershell_script(words: &[Word], index: usize) -> Script {
     let mut at = index + 1;
     while let Some(word) = words.get(at) {
         let Some(option) = word.value.strip_prefix('-') else {
-            return Script::Text(joined(words.get(at..).unwrap_or_default()));
+            return Script::Text(
+                joined(words.get(at..).unwrap_or_default()),
+                Dialect::PowerShell,
+            );
         };
         let option = option.trim_start_matches('-').to_ascii_lowercase();
         if option.is_empty() {
             return Script::Absent;
         }
         if "command".starts_with(&option) {
-            return Script::Text(joined(words.get(at + 1..).unwrap_or_default()));
+            return Script::Text(
+                joined(words.get(at + 1..).unwrap_or_default()),
+                Dialect::PowerShell,
+            );
         }
         if option == "ec" || "encodedcommand".starts_with(&option) {
             return Script::Opaque;
