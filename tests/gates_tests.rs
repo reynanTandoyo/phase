@@ -305,6 +305,7 @@ fn make_task(id: &str, status: &str, done_by: Option<&str>, milestone: Option<&s
         done_by: done_by.map(str::to_string),
         difficulty: Some(3),
         milestone: milestone.map(str::to_string),
+        waiting_on: Vec::new(),
     }
 }
 
@@ -863,6 +864,42 @@ fn code_to_test_refuses_open_claimed_or_blocked_task_unless_deferred_or_out_of_s
     assert!(!err.to_string().contains("T-019"), "{err}");
     assert!(!err.to_string().contains("T-020"), "{err}");
     assert!(!err.to_string().contains("T-099"), "{err}");
+}
+
+#[test]
+fn an_open_task_waiting_on_dependencies_points_at_the_first_dependency_not_dispatch() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+
+    let mut waiting = make_task("T-041", "open", None, None);
+    waiting.waiting_on = vec!["T-040".to_string(), "T-039".to_string()];
+    let todo = FakeTodo::default()
+        .with_task(make_task("T-040", "claimed", None, None))
+        .with_task(make_task("T-039", "open", None, None))
+        .with_task(waiting);
+
+    let err =
+        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let message = err.to_string();
+    assert!(
+        message
+            .contains("in-scope task T-041 (Task T-041) is still open; it waits for T-040, T-039"),
+        "{message}"
+    );
+    let fixes = err.fixes();
+    assert!(fixes.contains(&"todo show T-040".to_string()), "{fixes:?}");
+    assert!(
+        !fixes.contains(&"phase dispatch T-041".to_string()),
+        "{fixes:?}"
+    );
+    // The dependency without dependencies of its own is still dispatchable.
+    assert!(
+        fixes.contains(&"phase dispatch T-039".to_string()),
+        "{fixes:?}"
+    );
 }
 
 #[test]

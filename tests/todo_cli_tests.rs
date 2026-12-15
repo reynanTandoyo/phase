@@ -99,6 +99,7 @@ fn task_parses_done_task_including_done_by_and_difficulty() {
             done_by: Some("phase-T-003-claude".to_owned()),
             difficulty: Some(1),
             milestone: Some("T-001".to_owned()),
+            waiting_on: Vec::new(),
         }
     );
 }
@@ -215,4 +216,69 @@ fn failing_todo_error_envelope_preserves_message() {
         err.to_string().contains("TODO.md not found"),
         "expected todo message, got: {err}"
     );
+}
+
+const LIST_DEPENDS_SAMPLE: &str = r#"{"schema":"todo.list.v1","ok":true,"data":{"archive":false,"count":6,"tasks":[
+  {"id":"T-020","title":"[M3] Milestone","status":"open","type":"milestone","depends":[]},
+  {"id":"T-021","title":"Waits for the milestone","status":"open","difficulty":"2","type":"feature","depends":["T-020"]},
+  {"id":"T-022","title":"Waits for one open task","status":"open","difficulty":"2","type":"feature","depends":["T-002","T-023","T-099"]},
+  {"id":"T-023","title":"Claimed dependency","status":"claimed","owner":"phase-T-023-claude","difficulty":"1","type":"feature","depends":[]},
+  {"id":"T-024","title":"No depends field","status":"open","difficulty":"1","type":"feature"},
+  {"id":"T-025","title":"Waits for an open question","status":"blocked","difficulty":"1","type":"bug","depends":["t-026"]},
+  {"id":"T-026","title":"Open question","status":"open","type":"question","depends":null}
+]},"warnings":[]}"#;
+
+const SHOW_DEPENDENCIES_SAMPLE: &str = r#"{"schema":"todo.show.v1","ok":true,"data":{"id":"T-030","title":"Waits for T-028","status":"open","owner":null,"difficulty":"3","type":"feature","milestone":"T-020","depends":["T-027","T-028","T-029"],"dependencies":[
+  {"raw":"T-027","id":"T-027","exists":true,"archived":true,"status":"done","title":"Done","satisfied":true},
+  {"raw":"T-028","id":"T-028","exists":true,"archived":false,"status":"open","title":"Open","satisfied":false},
+  {"raw":"T-029","id":"T-029","exists":true,"archived":false,"status":"claimed","title":"Claimed","satisfied":false}
+]},"warnings":[]}"#;
+
+#[test]
+fn open_tasks_reads_depends_against_the_same_list_including_milestones() {
+    let fake = FakeTodo::new(LIST_DEPENDS_SAMPLE, "", 0);
+    let tasks = fake.cli().open_tasks().expect("list open tasks");
+
+    let waiting: Vec<(&str, Vec<&str>)> = tasks
+        .iter()
+        .map(|t| {
+            (
+                t.id.as_str(),
+                t.waiting_on.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        waiting,
+        vec![
+            ("T-021", vec!["T-020"]),
+            ("T-022", vec!["T-023"]),
+            ("T-023", vec![]),
+            ("T-024", vec![]),
+            ("T-025", vec!["t-026"]),
+        ]
+    );
+}
+
+#[test]
+fn task_reads_unsatisfied_dependencies_from_show() {
+    let fake = FakeTodo::new(SHOW_DEPENDENCIES_SAMPLE, "", 0);
+    let info = fake
+        .cli()
+        .task("T-030")
+        .expect("parse task with dependencies");
+
+    assert_eq!(info.waiting_on, vec!["T-028", "T-029"]);
+}
+
+#[test]
+fn task_without_dependencies_waits_for_nothing() {
+    // `depends` alone (no `dependencies[]`) does not say whether it is finished.
+    let fake = FakeTodo::new(SHOW_DONE_SAMPLE, "", 0);
+    let info = fake.cli().task("T-003").expect("parse done task");
+    assert!(info.waiting_on.is_empty(), "{:?}", info.waiting_on);
+
+    let fake = FakeTodo::new(SHOW_CLAIMED_SAMPLE, "", 0);
+    let info = fake.cli().task("T-033").expect("parse claimed task");
+    assert!(info.waiting_on.is_empty(), "{:?}", info.waiting_on);
 }

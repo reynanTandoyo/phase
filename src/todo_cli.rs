@@ -35,6 +35,9 @@ pub struct TaskInfo {
     pub difficulty: Option<u8>,
     /// Parent milestone ID, if any.
     pub milestone: Option<String>,
+    /// The todo dependencies (`depends`) that are not finished yet, in the
+    /// order todo lists them. Empty when the task waits for nothing.
+    pub waiting_on: Vec<String>,
 }
 
 /// Client that invokes the `todo` CLI directly without a shell.
@@ -71,20 +74,29 @@ impl TodoCli {
         let output = self.run(&["show", id, "--json"])?;
         let env: TodoEnvelope<RawTask> = parse_json_envelope(&output, Some(id))?;
         let raw = unwrap_envelope(env, Some(id))?;
-        Ok(raw.into_task_info())
+        let waiting_on = raw.unsatisfied_dependencies();
+        Ok(raw.into_task_info(waiting_on))
     }
 
     /// Lists all active tasks (status `open`, `claimed`, or `blocked`),
     /// excluding milestones, questions, and ideas.
+    ///
+    /// `todo list --json` lists only open, claimed and blocked entries, so a
+    /// dependency counts as unfinished when its ID appears in the same list
+    /// (milestones included, before the work-task filter).
     pub fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
         let output = self.run(&["list", "--json"])?;
         let env: TodoEnvelope<RawListData> = parse_json_envelope(&output, None)?;
         let data = unwrap_envelope(env, None)?;
+        let listed: Vec<String> = data.tasks.iter().map(|task| task.id.clone()).collect();
         Ok(data
             .tasks
             .into_iter()
             .filter(RawTask::is_open_work_task)
-            .map(RawTask::into_task_info)
+            .map(|task| {
+                let waiting_on = task.listed_dependencies(&listed);
+                task.into_task_info(waiting_on)
+            })
             .collect())
     }
 
@@ -183,6 +195,16 @@ struct RawNote {
 }
 
 #[derive(Deserialize)]
+struct RawDependency {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    raw: Option<String>,
+    #[serde(default)]
+    satisfied: Option<bool>,
+}
+
+#[derive(Deserialize)]
 struct RawTask {
     id: String,
     title: String,
@@ -199,6 +221,10 @@ struct RawTask {
     kind: Option<String>,
     #[serde(default)]
     notes: Vec<RawNote>,
+    #[serde(default)]
+    depends: Option<Vec<String>>,
+    #[serde(default)]
+    dependencies: Option<Vec<RawDependency>>,
 }
 
 impl RawTask {
@@ -222,7 +248,38 @@ impl RawTask {
         true
     }
 
-    fn into_task_info(self) -> TaskInfo {
+    /// The `depends` entries whose IDs appear in `listed` (the IDs of one
+    /// `todo list --json` answer, which holds only unfinished entries).
+    fn listed_dependencies(&self, listed: &[String]) -> Vec<String> {
+        self.depends
+            .iter()
+            .flatten()
+            .map(|dep| dep.trim())
+            .filter(|dep| !dep.is_empty())
+            .filter(|dep| listed.iter().any(|id| id.trim().eq_ignore_ascii_case(dep)))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The `dependencies[]` entries of `todo show --json` with
+    /// `satisfied == false`.
+    fn unsatisfied_dependencies(&self) -> Vec<String> {
+        self.dependencies
+            .iter()
+            .flatten()
+            .filter(|dep| dep.satisfied == Some(false))
+            .filter_map(|dep| {
+                dep.id
+                    .as_deref()
+                    .or(dep.raw.as_deref())
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn into_task_info(self, waiting_on: Vec<String>) -> TaskInfo {
         let done_by = extract_done_by(&self.notes);
         TaskInfo {
             id: self.id,
@@ -232,6 +289,7 @@ impl RawTask {
             done_by,
             difficulty: self.difficulty,
             milestone: self.milestone,
+            waiting_on,
         }
     }
 }

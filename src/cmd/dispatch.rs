@@ -373,19 +373,28 @@ where
     let needs_orca = candidates
         .iter()
         .any(|spec| config.uses_default_launcher(spec.runner));
-    let orca_installed = if needs_orca {
-        Some(installed_runners(options)?)
+    let has_custom_launcher = candidates
+        .iter()
+        .any(|spec| !config.uses_default_launcher(spec.runner));
+    // Without Orca the default-template candidates cannot start, but a custom
+    // launcher can (DEC-025): record the Orca error on each default candidate
+    // and go on. When every candidate needs Orca, refuse as before.
+    let orca_installed: Result<Vec<String>, String> = if needs_orca {
+        match installed_runners(options) {
+            Ok(installed) => Ok(installed),
+            Err(error) if has_custom_launcher => Err(error.to_string()),
+            Err(error) => return Err(error),
+        }
     } else {
-        None
+        Ok(Vec::new())
     };
     let brief = brief_path(repo, &task.id);
     let mut failed: Vec<FailedAttempt> = Vec::new();
 
     for (index, spec) in candidates.iter().enumerate() {
         let name = agent_name(&task.id, spec.runner);
-        let attempt =
-            check_runner_installed(&config, spec.runner, orca_installed.as_deref(), options)
-                .and_then(|()| launch(&config, spec, &task, &name, &brief, &brief_text, options));
+        let attempt = check_runner_installed(&config, spec.runner, &orca_installed, options)
+            .and_then(|()| launch(&config, spec, &task, &name, &brief, &brief_text, options));
         match attempt {
             Ok(started) => {
                 let (worktree_path, branch) =
@@ -427,17 +436,18 @@ where
 }
 
 /// Checks whether `runner` is installed (DEC-025):
-/// - Default Orca template: `runner` must appear in `orca agent installed`.
+/// - Default Orca template: `runner` must appear in `orca agent installed`;
+///   when that command failed, its error is the reason.
 /// - Custom launch template: runs `installed_check` through the shell runner
 ///   when set (exit 0 = installed), and counts as installed when unset.
 fn check_runner_installed(
     config: &CompiledConfig,
     runner: Runner,
-    orca_installed: Option<&[String]>,
+    orca_installed: &Result<Vec<String>, String>,
     options: &RunOptions,
 ) -> Result<(), String> {
     if config.uses_default_launcher(runner) {
-        let installed = orca_installed.unwrap_or_default();
+        let installed = orca_installed.as_ref().map_err(Clone::clone)?;
         if installed.iter().any(|id| id == runner.as_str()) {
             return Ok(());
         }
@@ -947,7 +957,20 @@ fn check_dispatchable(task: &TaskInfo, state: &CycleState) -> Result<(), PhaseEr
         );
     }
     match task.status.as_str() {
-        "open" => Ok(()),
+        "open" => match task.waiting_on.first() {
+            None => Ok(()),
+            Some(first) => Err(PhaseError::gate_refused(format!(
+                "{id} waits for {}, which {} not done yet",
+                task.waiting_on.join(", "),
+                if task.waiting_on.len() == 1 {
+                    "is"
+                } else {
+                    "are"
+                }
+            ))
+            .with_hint("dispatch it after its dependencies are done")
+            .with_fix(format!("todo show {first}"))),
+        },
         "claimed" => {
             let owner = task.owner.as_deref().unwrap_or("another agent");
             Err(PhaseError::gate_refused(format!(

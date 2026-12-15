@@ -478,18 +478,22 @@ where
             if !is_in_scope(&task, state) || is_deferred(&task.id, state) {
                 continue;
             }
-            let fix = match task.status.as_str() {
-                "blocked" => format!("phase defer {} --reason \"<why>\"", task.id),
-                "claimed" => format!("todo done {} --commit HEAD --agent <agent>", task.id),
+            let mut message = format!(
+                "in-scope task {} ({}) is still {}",
+                task.id, task.title, task.status
+            );
+            let fix = match (task.status.as_str(), task.waiting_on.first()) {
+                ("blocked", _) => format!("phase defer {} --reason \"<why>\"", task.id),
+                ("claimed", _) => format!("todo done {} --commit HEAD --agent <agent>", task.id),
+                // A task that waits for an unfinished dependency cannot be
+                // claimed yet, so dispatching it would start an idle worker.
+                ("open", Some(first)) => {
+                    message.push_str(&format!("; it waits for {}", task.waiting_on.join(", ")));
+                    format!("todo show {first}")
+                }
                 _ => format!("phase dispatch {}", task.id),
             };
-            blockers.push(GateBlocker::new(
-                format!(
-                    "in-scope task {} ({}) is still {}",
-                    task.id, task.title, task.status
-                ),
-                fix,
-            ));
+            blockers.push(GateBlocker::new(message, fix));
         }
     }
 
