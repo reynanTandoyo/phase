@@ -86,6 +86,8 @@ fn next_field_in_json_for_every_phase() {
         agent_name: "phase-T-010-claude".to_owned(),
         at: "2026-12-15T00:00:00Z".to_owned(),
         fallback_reason: None,
+        worktree_path: None,
+        branch: None,
     });
     assert_eq!(
         json_next_for(&state, &[], &ready),
@@ -102,6 +104,8 @@ fn next_field_in_json_for_every_phase() {
         agent_name: "phase-T-011-antigravity".to_owned(),
         at: "2026-12-15T00:00:01Z".to_owned(),
         fallback_reason: None,
+        worktree_path: None,
+        branch: None,
     });
     assert_eq!(json_next_for(&state, &[], &ready), vec!["phase status"]);
     state.dispatches.clear();

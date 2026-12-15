@@ -1,0 +1,346 @@
+//! Integration tests for `phase finish` (T-057, DEC-024).
+//!
+//! Every test uses a temporary repository and an empty directory as the
+//! search path for `orca`, so removal always goes through git.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use phase::accepted;
+use phase::cli::FinishArgs;
+use phase::cmd::Ctx;
+use phase::cmd::finish::run_in;
+use phase::error::EXIT_REFUSED;
+use phase::git::{Repo, normalize_path};
+use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// The clean command: works in `cmd` and `sh` alike.
+const CLEAN_CMD: &str = "echo cleaned> cleaned.txt";
+
+struct TestRepo {
+    tmp: TempDir,
+    repo: Repo,
+    store: StateStore,
+    no_orca: PathBuf,
+}
+
+impl TestRepo {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test User"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        fs::write(root.join("app.txt"), "initial\n").unwrap();
+        fs::write(root.join(".gitignore"), "target/\ncleaned.txt\n").unwrap();
+        git(&root, &["add", "app.txt", ".gitignore"]);
+        git(&root, &["commit", "-m", "initial commit"]);
+
+        let no_orca = tmp.path().join("no-orca");
+        fs::create_dir_all(&no_orca).unwrap();
+
+        let repo = Repo::discover(&root).unwrap();
+        let store = StateStore::from_repo(&repo);
+        let toml = format!(
+            "test_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"{CLEAN_CMD}\"\n"
+        );
+        accepted::write_accepted_bytes(&repo, toml.as_bytes()).unwrap();
+        Self {
+            tmp,
+            repo,
+            store,
+            no_orca,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.repo.root()
+    }
+
+    /// Adds a linked worktree `<tmp>/worktrees/<name>` on a new branch
+    /// `<name>` with one commit, and returns its normalized path.
+    fn add_worktree(&self, name: &str) -> PathBuf {
+        let path = self.tmp.path().join("worktrees").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        git(
+            self.root(),
+            &["worktree", "add", "-b", name, path.to_str().unwrap()],
+        );
+        fs::write(path.join(format!("{name}.txt")), "work\n").unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-m", &format!("{name}: work")]);
+        normalize_path(&path)
+    }
+
+    fn merge(&self, branch: &str) {
+        git(self.root(), &["merge", "--no-ff", "-m", "merge", branch]);
+    }
+
+    fn set_state(&self, phase: PhaseKind, dispatches: Vec<DispatchRecord>) {
+        let entry = JournalEntry::new("test", "setup", json!({}));
+        self.store
+            .mutate_locked_with_journal(entry, |state| {
+                *state = CycleState {
+                    phase,
+                    dispatches,
+                    journal_head: state.journal_head.clone(),
+                    ..CycleState::default()
+                };
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn finish(&self, dry_run: bool) -> Result<Value, phase::error::PhaseError> {
+        let ctx = Ctx {
+            json: true,
+            dir: self.root().to_path_buf(),
+        };
+        run_in(
+            &FinishArgs { dry_run },
+            &ctx,
+            Some(self.no_orca.as_os_str()),
+        )
+        .map(|report| report.data)
+    }
+
+    fn branch_exists(&self, branch: &str) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(self.root())
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("refs/heads/{branch}"))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    fn cleaned(&self) -> bool {
+        self.root().join("cleaned.txt").is_file()
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn record(task_id: &str, path: &Path, branch: &str) -> DispatchRecord {
+    DispatchRecord {
+        task_id: task_id.to_owned(),
+        level: 2,
+        runner: "claude".to_owned(),
+        model: "claude-sonnet-5-5".to_owned(),
+        effort: "high".to_owned(),
+        agent_name: format!("phase-{task_id}-claude"),
+        at: "2026-12-15T00:00:00Z".to_owned(),
+        fallback_reason: None,
+        worktree_path: Some(path.display().to_string()),
+        branch: Some(branch.to_owned()),
+    }
+}
+
+fn paths(data: &Value, list: &str) -> Vec<String> {
+    data[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn same(a: &str, b: &Path) -> bool {
+    phase::cmd::finish::same_path(Path::new(a), b)
+}
+
+#[test]
+fn recorded_merged_worktree_is_removed_with_its_branch() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-100");
+    // Build output is gitignored and does not keep the worktree.
+    fs::create_dir_all(path.join("target")).unwrap();
+    fs::write(path.join("target").join("big.bin"), "bytes").unwrap();
+    env.merge("t-100");
+    env.set_state(PhaseKind::Done, vec![record("T-100", &path, "t-100")]);
+
+    let data = env.finish(false).unwrap();
+
+    assert!(!path.exists(), "worktree folder should be gone");
+    assert!(!env.branch_exists("t-100"), "branch should be deleted");
+    let removed = paths(&data, "removed");
+    assert_eq!(removed.len(), 1, "{data}");
+    assert!(same(&removed[0], &path), "{data}");
+    assert_eq!(data["removed"][0]["method"], "git");
+    assert_eq!(data["removed"][0]["branch"], "t-100");
+    assert_eq!(data["removed"][0]["task_id"], "T-100");
+    assert!(data["failed"].as_array().unwrap().is_empty());
+    assert!(env.cleaned(), "the clean command should have run");
+}
+
+#[test]
+fn merged_worktree_without_dispatch_record_is_left_alone_and_listed() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("by-hand");
+    env.merge("by-hand");
+    env.set_state(PhaseKind::Done, Vec::new());
+
+    let data = env.finish(false).unwrap();
+
+    assert!(path.is_dir(), "an unrecorded worktree must stay");
+    assert!(env.branch_exists("by-hand"));
+    let not_phase = paths(&data, "not_phase");
+    assert_eq!(not_phase.len(), 1, "{data}");
+    assert!(same(&not_phase[0], &path), "{data}");
+    assert!(data["removed"].as_array().unwrap().is_empty());
+    assert!(data["kept"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn recorded_unmerged_and_dirty_worktrees_are_kept_with_a_reason() {
+    let env = TestRepo::new();
+    let unmerged = env.add_worktree("t-101");
+    let dirty = env.add_worktree("t-102");
+    env.merge("t-102");
+    fs::write(dirty.join("notes.txt"), "not committed\n").unwrap();
+    env.set_state(
+        PhaseKind::Done,
+        vec![
+            record("T-101", &unmerged, "t-101"),
+            record("T-102", &dirty, "t-102"),
+        ],
+    );
+
+    let data = env.finish(false).unwrap();
+
+    assert!(unmerged.is_dir());
+    assert!(dirty.is_dir());
+    assert!(env.branch_exists("t-101"));
+    assert!(env.branch_exists("t-102"));
+    let kept = data["kept"].as_array().unwrap();
+    assert_eq!(kept.len(), 2, "{data}");
+    let reason_of = |path: &Path| {
+        kept.iter()
+            .find(|entry| same(entry["path"].as_str().unwrap(), path))
+            .map(|entry| entry["reason"].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    assert!(reason_of(&unmerged).contains("not merged"), "{data}");
+    assert!(reason_of(&dirty).contains("uncommitted"), "{data}");
+    assert!(data["removed"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn main_checkout_is_never_removed_even_when_recorded() {
+    let env = TestRepo::new();
+    let main = env.root().to_path_buf();
+    env.set_state(PhaseKind::Done, vec![record("T-103", &main, "main")]);
+
+    let data = env.finish(false).unwrap();
+
+    assert!(main.join("app.txt").is_file());
+    assert!(data["removed"].as_array().unwrap().is_empty(), "{data}");
+    assert!(data["kept"].as_array().unwrap().is_empty(), "{data}");
+    assert!(data["not_phase"].as_array().unwrap().is_empty(), "{data}");
+}
+
+#[test]
+fn finish_is_refused_outside_done() {
+    for phase in [
+        PhaseKind::Off,
+        PhaseKind::Code,
+        PhaseKind::Test,
+        PhaseKind::Build,
+        PhaseKind::LiveTest,
+    ] {
+        let env = TestRepo::new();
+        let path = env.add_worktree("t-104");
+        env.merge("t-104");
+        env.set_state(phase, vec![record("T-104", &path, "t-104")]);
+
+        let err = env.finish(false).unwrap_err();
+
+        assert_eq!(err.exit_code(), EXIT_REFUSED, "{phase}");
+        assert_eq!(err.code(), "gate_refused", "{phase}");
+        assert!(err.fixes().iter().any(|fix| fix == "phase status"));
+        assert!(path.is_dir(), "{phase}: nothing may be removed");
+        assert!(!env.cleaned(), "{phase}: nothing may be cleaned");
+    }
+}
+
+#[test]
+fn dry_run_lists_everything_and_changes_nothing() {
+    let env = TestRepo::new();
+    let merged = env.add_worktree("t-105");
+    env.merge("t-105");
+    let unmerged = env.add_worktree("t-106");
+    let by_hand = env.add_worktree("by-hand");
+    env.set_state(
+        PhaseKind::Done,
+        vec![
+            record("T-105", &merged, "t-105"),
+            record("T-106", &unmerged, "t-106"),
+        ],
+    );
+    let journal_before = env.store.read_journal().unwrap().len();
+
+    let data = env.finish(true).unwrap();
+
+    assert_eq!(data["dry_run"], true);
+    assert!(merged.is_dir() && unmerged.is_dir() && by_hand.is_dir());
+    assert!(env.branch_exists("t-105"));
+    assert!(!env.cleaned(), "dry run must not clean");
+    assert_eq!(env.store.read_journal().unwrap().len(), journal_before);
+    let removed = paths(&data, "removed");
+    assert_eq!(removed.len(), 1, "{data}");
+    assert!(same(&removed[0], &merged));
+    assert_eq!(paths(&data, "kept").len(), 1, "{data}");
+    assert_eq!(paths(&data, "not_phase").len(), 1, "{data}");
+    assert_eq!(data["clean"]["command"], CLEAN_CMD);
+    assert_eq!(data["clean"]["ran"], false);
+}
+
+#[test]
+fn the_clean_command_runs_and_is_reported() {
+    let env = TestRepo::new();
+    env.set_state(PhaseKind::Done, Vec::new());
+
+    let data = env.finish(false).unwrap();
+
+    assert!(env.cleaned());
+    assert_eq!(data["clean"]["command"], CLEAN_CMD);
+    assert_eq!(data["clean"]["ran"], true);
+    assert_eq!(data["clean"]["exit_code"], 0);
+    let journal = env.store.read_journal().unwrap();
+    assert_eq!(
+        journal.last().map(|entry| entry.action.as_str()),
+        Some("finish")
+    );
+}
+
+#[test]
+fn a_failed_clean_command_exits_one() {
+    let env = TestRepo::new();
+    let toml = "test_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"exit 3\"\n";
+    accepted::write_accepted_bytes(&env.repo, toml.as_bytes()).unwrap();
+    env.set_state(PhaseKind::Done, Vec::new());
+
+    let err = env.finish(false).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert!(err.to_string().contains("clean"), "{err}");
+}

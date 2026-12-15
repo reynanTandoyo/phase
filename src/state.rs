@@ -161,6 +161,15 @@ pub struct DispatchRecord {
     /// Reason if the primary runner failed and a fallback runner was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
+    /// Absolute path of the linked worktree the worker was started in, when
+    /// the launch receipt named it or `git worktree list` found it (DEC-024).
+    /// `phase finish` only ever removes worktrees recorded here. Skipped when
+    /// empty so state written before this field existed hashes the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    /// The branch checked out in [`Self::worktree_path`], without `refs/heads/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// Final outcome recorded when a cycle reaches `DONE` (DEC-018).

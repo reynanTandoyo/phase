@@ -27,13 +27,14 @@ use serde_json::{Value, json};
 use crate::accepted;
 use crate::atomic::write_atomic_str;
 use crate::cli::{self, DispatchArgs, ModelArgs};
+use crate::cmd::finish::same_path;
 use crate::cmd::lifecycle::{ORCHESTRATOR_ACTOR, is_active};
 use crate::cmd::{Ctx, Report};
 use crate::config::{self, AgentSpec, CompiledConfig, Effort, LAUNCH_PLACEHOLDERS, Runner};
 use crate::dispatch::select::select;
 use crate::error::PhaseError;
 use crate::gates;
-use crate::git::Repo;
+use crate::git::{Repo, normalize_path};
 use crate::integrity;
 use crate::runner::{RunOptions, RunOutcome, run_shell};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
@@ -387,6 +388,8 @@ where
                 .and_then(|()| launch(&config, spec, &task, &name, &brief, &brief_text, options));
         match attempt {
             Ok(started) => {
+                let (worktree_path, branch) =
+                    locate_worktree(repo, started.receipt.as_ref(), &task.id);
                 let data = DispatchData {
                     record: DispatchRecord {
                         task_id: task.id.clone(),
@@ -397,6 +400,8 @@ where
                         agent_name: name,
                         at: Utc::now().to_rfc3339(),
                         fallback_reason: fallback_reason(&failed),
+                        worktree_path,
+                        branch,
                     },
                     orca_dispatch_id: started.orca_dispatch_id,
                     brief: brief.display().to_string(),
@@ -461,10 +466,12 @@ fn check_runner_installed(
     Ok(())
 }
 
-/// A worker that started: the launch command and the Orca dispatch ID.
+/// A worker that started: the launch command, the Orca dispatch ID and the
+/// launch's JSON receipt.
 struct Started {
     command: String,
     orca_dispatch_id: Option<String>,
+    receipt: Option<Value>,
 }
 
 /// Writes the work order for `spec` and runs its launch template.
@@ -516,7 +523,105 @@ fn launch(
     Ok(Started {
         command,
         orca_dispatch_id: json.as_ref().and_then(find_dispatch_id),
+        receipt: json,
     })
+}
+
+/// Finds the linked worktree a launch started the worker in (DEC-024), as
+/// `(path, branch)`. The launch's JSON receipt wins when it names a worktree
+/// path; otherwise the linked worktree whose folder name is the task's
+/// `id_lower` (the default template passes `--name {id_lower}`) is used. The
+/// branch comes from the receipt or from `git worktree list`. The main
+/// checkout is never recorded; both stay empty when nothing matches.
+fn locate_worktree(
+    repo: &Repo,
+    receipt: Option<&Value>,
+    task_id: &str,
+) -> (Option<String>, Option<String>) {
+    let listed = repo.worktrees().unwrap_or_default();
+    // `git worktree list` always prints the main checkout first.
+    let main = listed.first().map(|worktree| worktree.path.clone());
+    let linked: Vec<_> = listed
+        .iter()
+        .skip(1)
+        .filter(|worktree| !worktree.bare)
+        .collect();
+    let is_main = |path: &Path| {
+        same_path(path, repo.root()) || main.as_deref().is_some_and(|main| same_path(path, main))
+    };
+
+    if let Some((path, branch)) = receipt.and_then(receipt_worktree) {
+        let path = normalize_path(Path::new(&path));
+        if !is_main(&path) {
+            let listed_branch = linked
+                .iter()
+                .find(|worktree| same_path(&worktree.path, &path))
+                .and_then(|worktree| worktree.branch.clone());
+            return (Some(path.display().to_string()), branch.or(listed_branch));
+        }
+    }
+
+    let id_lower = task_id.to_ascii_lowercase();
+    linked
+        .iter()
+        .find(|worktree| {
+            !is_main(&worktree.path)
+                && worktree
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&id_lower))
+        })
+        .map_or((None, None), |worktree| {
+            (
+                Some(worktree.path.display().to_string()),
+                worktree.branch.clone(),
+            )
+        })
+}
+
+/// The worktree path and branch a launch receipt names: a `worktreePath` or
+/// `worktree_path` string, or the `path` of a `worktree` object, searched at
+/// any depth. The branch is the `branch` next to the path (or in the same
+/// object), without `refs/heads/`.
+pub fn receipt_worktree(json: &Value) -> Option<(String, Option<String>)> {
+    match json {
+        Value::Object(map) => {
+            let branch_here = ["branch", "branchName", "branch_name"]
+                .iter()
+                .find_map(|key| map.get(*key).and_then(Value::as_str))
+                .map(strip_heads);
+            for key in ["worktreePath", "worktree_path"] {
+                if let Some(path) = map.get(key).and_then(Value::as_str)
+                    && !path.trim().is_empty()
+                {
+                    return Some((path.to_owned(), branch_here));
+                }
+            }
+            if let Some(Value::Object(worktree)) = map.get("worktree")
+                && let Some(path) = worktree.get("path").and_then(Value::as_str)
+                && !path.trim().is_empty()
+            {
+                let branch = worktree
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .map(strip_heads)
+                    .or(branch_here);
+                return Some((path.to_owned(), branch));
+            }
+            map.values().find_map(receipt_worktree)
+        }
+        Value::Array(items) => items.iter().find_map(receipt_worktree),
+        _ => None,
+    }
+}
+
+fn strip_heads(branch: &str) -> String {
+    let branch = branch.trim();
+    branch
+        .strip_prefix("refs/heads/")
+        .unwrap_or(branch)
+        .to_owned()
 }
 
 /// The work order the worker reads: the worker rules, its todo agent name and
@@ -633,6 +738,12 @@ fn render_dispatch(data: &DispatchData) -> String {
     );
     if let Some(id) = &data.orca_dispatch_id {
         human.push_str(&format!("\nOrca dispatch: {id}"));
+    }
+    if let Some(path) = &record.worktree_path {
+        match &record.branch {
+            Some(branch) => human.push_str(&format!("\nworktree: {path} ({branch})")),
+            None => human.push_str(&format!("\nworktree: {path}")),
+        }
     }
     for attempt in &data.failed_attempts {
         human.push_str(&format!(
@@ -1104,6 +1215,30 @@ mod tests {
             assert_eq!(find_dispatch_id(&shape).as_deref(), Some("ctx_1"));
         }
         assert_eq!(find_dispatch_id(&json!({"ok": true})), None);
+    }
+
+    #[test]
+    fn receipt_worktree_is_found_in_several_shapes() {
+        let nested = json!({"ok": true, "result": {"worktree": {
+            "path": "C:/work/t-042", "branch": "refs/heads/user/t-042"}}});
+        assert_eq!(
+            receipt_worktree(&nested),
+            Some(("C:/work/t-042".to_owned(), Some("user/t-042".to_owned())))
+        );
+        let flat = json!({"result": {"worktreePath": "/w/t-042", "branch": "t-042"}});
+        assert_eq!(
+            receipt_worktree(&flat),
+            Some(("/w/t-042".to_owned(), Some("t-042".to_owned())))
+        );
+        let no_branch = json!({"worktree_path": "/w/t-042"});
+        assert_eq!(
+            receipt_worktree(&no_branch),
+            Some(("/w/t-042".to_owned(), None))
+        );
+        assert_eq!(
+            receipt_worktree(&json!({"ok": true, "worktree": "x"})),
+            None
+        );
     }
 
     #[test]
