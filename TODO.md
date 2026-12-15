@@ -1256,8 +1256,8 @@
 - note (2026-12-15, phase-T-060-antigravity): done — Added installed_check to RunnerConfig, per-runner installed check in dispatch (skipping Orca when no candidate uses the default template), unit/integration tests, and README custom launchers section. cargo fmt, check --all-targets, and clippy --all-targets -- -D warnings pass; tests not run (CODE phase).
 
 ### T-061 · DONE gate checks only worktrees started by phase dispatch (DEC-026)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-061-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: cli
 - milestone: T-055
 - why: The built-in unmerged-worktree gate refuses DONE for every linked worktree, so an owner's unrelated worktree blocks the cycle (DEC-026).
@@ -1273,7 +1273,10 @@
   4. Tests in tests/gates_tests.rs: an unmerged recorded worktree blocks DONE; an unmerged worktree not in any record does not block and appears as a note; unmerged_cmd still overrides.
 - accept: Only unmerged worktrees recorded by phase dispatch block DONE, others are reported as notes, and the tests pass.
 - verify: cargo test --test gates_tests
+- commit: bec5c66
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-061-antigravity): done — Built-in unmerged worktree gate now blocks only dispatch-recorded worktree paths (case-insensitive on Windows) and reports other unmerged worktrees as non-blocking notes in GateReport; unmerged_cmd still overrides. Added tests in tests/gates_tests.rs. fmt, check and clippy --all-targets pass; tests not run (CODE phase).
 
 ### T-062 · Config freeze classifies clean_cmd, installed_check and max_build_cache_gb
 - status: done
