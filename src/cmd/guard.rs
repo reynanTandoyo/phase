@@ -1,10 +1,335 @@
-//! Stub for `phase guard`. Fills in the `phase guard` hook entry point (T-022).
+//! `phase guard`: the PreToolUse hook entry point (DEC-005, DEC-009, T-022).
+//!
+//! The harness pipes one tool call as JSON into stdin. The guard decides it in
+//! this order and answers once:
+//!
+//! 1. Parse the payload ([`crate::guard::parse`]). A tool that is not a shell,
+//!    edit or subagent tool is allowed at once, before any file or git access.
+//! 2. Find the repository from the payload `cwd`, load the frozen
+//!    `config.accepted.toml` (never the working `phase.toml`, DEC-017) and read
+//!    the cycle state without a lock.
+//! 3. Run the protection rules ([`crate::guard::protect`]) in every phase, then
+//!    the per-phase rules ([`crate::guard::rules`]).
+//!
+//! A block is answered in the harness-native way: exit 0 with a
+//! `hookSpecificOutput` JSON on stdout whose `permissionDecision` is `deny`.
+//! Claude Code treats exit 1 as non-blocking, and the guard must never return
+//! the DEC-006 exit codes 1, 2 or 3, so a block is never an error exit.
+//! An allow is exit 0 with no output.
+//!
+//! The guard fails open (exit 0 plus one stderr line) when it has no accepted
+//! config or anything inside it goes wrong: malformed stdin, no git work tree,
+//! an invalid config, unreadable or corrupt state. It never mutates state, never
+//! runs the integrity check and never runs the prerequisite check, so it stays
+//! fast and can never trap a session.
 
-use crate::cli::GuardArgs;
-use crate::cmd::{Ctx, Report, not_implemented};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::accepted;
+use crate::cli::{GuardArgs, GuardHarness};
+use crate::cmd::{Ctx, Report};
+use crate::config::CompiledConfig;
 use crate::error::PhaseError;
+use crate::git::{Repo, normalize_path};
+use crate::guard::parse::{HookAction, parse_hook_input};
+use crate::guard::protect::{self, ProtectContext};
+use crate::guard::rules;
+use crate::state::{CycleState, PhaseKind, StampOutcome, StateStore};
 
-/// Runs `phase guard`.
-pub fn run(_args: &GuardArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    Err(not_implemented("guard"))
+/// What the guard concluded about one tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    /// Let the tool call run, silently.
+    Allow,
+    /// Let the tool call run, but say why the guard did not judge it.
+    FailOpen(String),
+    /// Refuse the tool call.
+    Deny { reason: String, hint: String },
+}
+
+/// Runs `phase guard`. Always succeeds: the answer is written here and the
+/// process exits 0 (DEC-009).
+pub fn run(args: &GuardArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let verdict = match read_stdin() {
+        Ok(input) => judge(&input, &ctx.dir),
+        Err(error) => Verdict::FailOpen(format!("cannot read the hook input ({error})")),
+    };
+    match &verdict {
+        Verdict::Allow => {}
+        Verdict::FailOpen(message) => warn(message),
+        Verdict::Deny { reason, hint } => {
+            let mut stdout = io::stdout().lock();
+            // A closed stdout leaves nowhere to report to; the exit code stays 0.
+            let _ = writeln!(stdout, "{}", denial(args.harness, reason, hint));
+            let _ = stdout.flush();
+        }
+    }
+    Ok(Report::silent())
+}
+
+fn read_stdin() -> io::Result<String> {
+    let mut input = String::new();
+    io::stdin().lock().read_to_string(&mut input)?;
+    Ok(input)
+}
+
+/// Writes the one-line fail-open warning to stderr.
+fn warn(message: &str) {
+    // A closed stderr leaves nowhere to report to.
+    let _ = writeln!(
+        io::stderr().lock(),
+        "phase guard: {}; allowing the tool call",
+        one_line(message)
+    );
+}
+
+/// `text` with every run of whitespace, line breaks included, folded to one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Decides one tool call; any internal error becomes [`Verdict::FailOpen`].
+fn judge(input: &str, fallback_dir: &Path) -> Verdict {
+    match try_judge(input, fallback_dir) {
+        Ok(verdict) => verdict,
+        Err(error) => Verdict::FailOpen(error.to_string()),
+    }
+}
+
+fn try_judge(input: &str, fallback_dir: &Path) -> Result<Verdict, PhaseError> {
+    let parsed = parse_hook_input(input);
+    if let HookAction::Other { tool } = &parsed.action {
+        // An empty tool name means the payload was not understood. Any other
+        // tool is not one the guard judges.
+        return Ok(if tool.is_empty() {
+            Verdict::FailOpen("cannot read the hook input as a tool call".to_owned())
+        } else {
+            Verdict::Allow
+        });
+    }
+
+    let dir = working_dir(parsed.cwd.as_deref(), fallback_dir);
+    let repo = Repo::discover(&dir)?;
+    let Some(config) = accepted::load_accepted(&repo)? else {
+        return Ok(Verdict::FailOpen(
+            "no accepted phase.toml for this repository (the guard starts with `phase start`)"
+                .to_owned(),
+        ));
+    };
+    let state = StateStore::from_repo(&repo).read_unlocked()?;
+    let action = absolute_edit_path(parsed.action, &dir);
+
+    let protect_ctx = ProtectContext {
+        phase: state.phase,
+        config: &config,
+        repo_root: repo.root(),
+        common_dir: repo.common_dir(),
+        cwd: Some(&dir),
+    };
+    if let protect::Decision::Block { reason, hint } =
+        protect::evaluate_protect(&action, &protect_ctx)
+    {
+        return Ok(Verdict::Deny { reason, hint });
+    }
+
+    let fresh = test_stamp_is_fresh(&action, &config, &state, &repo);
+    match rules::evaluate(&action, state.phase, &config, &state, fresh, repo.root()) {
+        rules::Decision::Allow => Ok(Verdict::Allow),
+        rules::Decision::Block { reason, hint } => Ok(Verdict::Deny { reason, hint }),
+    }
+}
+
+/// The directory the tool call runs in: the payload `cwd`, else the `--dir`
+/// value, made absolute.
+fn working_dir(payload_cwd: Option<&str>, fallback: &Path) -> PathBuf {
+    let dir = match payload_cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
+        Some(cwd) => PathBuf::from(cwd),
+        None => fallback.to_path_buf(),
+    };
+    normalize_path(&dir)
+}
+
+/// Makes the path of a file edit absolute against `dir`, so a relative path in
+/// a subdirectory is judged where it really points.
+fn absolute_edit_path(action: HookAction, dir: &Path) -> HookAction {
+    match action {
+        HookAction::FileEdit { tool, path, edit } if !path.trim().is_empty() => {
+            HookAction::FileEdit {
+                tool,
+                path: absolute_path(path.trim(), dir),
+                edit,
+            }
+        }
+        other => other,
+    }
+}
+
+/// `path` joined to `dir` when relative, with `.` and `..` resolved lexically
+/// and the parent directory canonicalized (symlinks, short names, drive case).
+fn absolute_path(path: &str, dir: &Path) -> String {
+    let path = Path::new(path);
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        dir.join(path)
+    };
+    let clean = resolve_dots(&joined);
+    let resolved = match (clean.parent(), clean.file_name()) {
+        (Some(parent), Some(name)) => normalize_path(parent).join(name),
+        _ => clean,
+    };
+    resolved.to_string_lossy().into_owned()
+}
+
+/// Removes `.` components and folds `name/..` pairs without touching the disk.
+fn resolve_dots(path: &Path) -> PathBuf {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(parts.last(), Some(Component::Normal(_))) {
+                    parts.pop();
+                } else if !matches!(
+                    parts.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    parts.push(component);
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.iter().collect()
+}
+
+/// Whether the test stamp still matches HEAD and the work tree. Git is asked
+/// only in BUILD, for a build command that the phase would block, and when a
+/// passing stamp exists; every other case does not need the answer.
+fn test_stamp_is_fresh(
+    action: &HookAction,
+    config: &CompiledConfig,
+    state: &CycleState,
+    repo: &Repo,
+) -> bool {
+    if state.phase != PhaseKind::Build {
+        return false;
+    }
+    let HookAction::ShellCommand { command, .. } = action else {
+        return false;
+    };
+    if config.blocked_in_test_match(command).is_none() {
+        return false;
+    }
+    match &state.test_stamp {
+        Some(stamp) if stamp.outcome == StampOutcome::Pass => {
+            repo.is_fresh(&stamp.sha, config.clean_ignore())
+        }
+        _ => false,
+    }
+}
+
+/// The refusal text the harness shows the agent: what was refused, then what to do.
+fn denial_text(reason: &str, hint: &str) -> String {
+    let reason = reason.trim().trim_end_matches('.');
+    let hint = hint.trim();
+    if hint.is_empty() {
+        format!("phase guard: {reason}.")
+    } else {
+        format!("phase guard: {reason}. Instead: {hint}")
+    }
+}
+
+/// The harness-native refusal, printed on stdout with exit 0.
+///
+/// Claude Code reads `hookSpecificOutput.permissionDecision`. Antigravity is
+/// assumed to honor the same block (ASM-001, still open); its answer also
+/// carries the top-level `decision`/`reason` pair that other hook runners read.
+fn denial(harness: GuardHarness, reason: &str, hint: &str) -> Value {
+    let text = denial_text(reason, hint);
+    let mut answer = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": text,
+        }
+    });
+    if harness == GuardHarness::Antigravity
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert("decision".to_owned(), json!("block"));
+        object.insert("reason".to_owned(), json!(text));
+    }
+    answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denial_text_joins_reason_and_hint() {
+        assert_eq!(
+            denial_text("CODE blocks test runs.", "run them in TEST"),
+            "phase guard: CODE blocks test runs. Instead: run them in TEST"
+        );
+        assert_eq!(denial_text("blocked", ""), "phase guard: blocked.");
+    }
+
+    #[test]
+    fn claude_denial_has_the_hook_specific_output_only() {
+        let answer = denial(GuardHarness::Claude, "no", "yes");
+        let output = &answer["hookSpecificOutput"];
+        assert_eq!(output["hookEventName"], "PreToolUse");
+        assert_eq!(output["permissionDecision"], "deny");
+        assert_eq!(
+            output["permissionDecisionReason"],
+            "phase guard: no. Instead: yes"
+        );
+        assert!(answer.get("decision").is_none());
+    }
+
+    #[test]
+    fn antigravity_denial_adds_the_top_level_block() {
+        let answer = denial(GuardHarness::Antigravity, "no", "yes");
+        assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(answer["decision"], "block");
+        assert_eq!(answer["reason"], "phase guard: no. Instead: yes");
+    }
+
+    #[test]
+    fn resolve_dots_folds_parent_and_current_components() {
+        let base = if cfg!(windows) { "C:/repo" } else { "/repo" };
+        let path = Path::new(base).join("src/./a/../b.rs");
+        assert_eq!(resolve_dots(&path), Path::new(base).join("src/b.rs"));
+        let escaping = Path::new(base).join("../x.rs");
+        let parent = Path::new(base).parent().map(Path::to_path_buf);
+        assert_eq!(
+            resolve_dots(&escaping),
+            parent.unwrap_or_default().join("x.rs")
+        );
+    }
+
+    #[test]
+    fn unknown_tool_is_allowed_without_touching_the_repository() {
+        let input = r#"{"tool_name":"Read","tool_input":{"file_path":"x"},"cwd":"Z:/nowhere"}"#;
+        assert_eq!(judge(input, Path::new(".")), Verdict::Allow);
+    }
+
+    #[test]
+    fn unreadable_input_fails_open() {
+        assert!(matches!(
+            judge("not json", Path::new(".")),
+            Verdict::FailOpen(_)
+        ));
+        assert!(matches!(judge("", Path::new(".")), Verdict::FailOpen(_)));
+    }
+
+    #[test]
+    fn warning_text_is_one_line() {
+        assert_eq!(one_line("a\nb  c\r\n"), "a b c");
+    }
 }
