@@ -143,6 +143,18 @@ fn reason_of(decision: &Decision) -> String {
     }
 }
 
+/// Asserts a direct worker launch of `id` is refused: the reason says what was
+/// refused without repeating the command, and the hint is exactly the dispatch
+/// command. The guard renders these as `... Instead: {hint}`.
+fn assert_direct_launch(decision: &Decision, id: &str) {
+    let Decision::Block { reason, hint } = decision else {
+        panic!("a direct launch of {id} should be blocked: {decision:?}");
+    };
+    assert!(!reason.contains("use:"), "{reason}");
+    assert!(reason.contains(id), "{reason}");
+    assert_eq!(hint, &format!("phase dispatch {id}"));
+}
+
 /// Checks a table of `(input, blocked)` shell commands in every phase.
 fn check_shell_table(env: &Env, cases: &[(&str, bool)]) {
     for phase in ALL_PHASES {
@@ -280,10 +292,10 @@ fn subagent_naming_a_task_id_is_denied_with_the_dispatch_command() {
             assert!(decision.is_block(), "{phase:?} {prompt:?} {description:?}");
         }
     }
-    let reason = reason_of(&env.eval(PhaseKind::Code, &agent("Implement T-038 now", "")));
-    assert!(reason.contains("use: phase dispatch T-038"), "{reason}");
-    let reason = reason_of(&env.eval(PhaseKind::Off, &agent("", "worker for t-12")));
-    assert!(reason.contains("use: phase dispatch T-12"), "{reason}");
+    let decision = env.eval(PhaseKind::Code, &agent("Implement T-038 now", ""));
+    assert_direct_launch(&decision, "T-038");
+    let decision = env.eval(PhaseKind::Off, &agent("", "worker for t-12"));
+    assert_direct_launch(&decision, "T-12");
 }
 
 #[test]
@@ -384,11 +396,11 @@ fn orca_worker_launches_naming_a_task_id_are_denied() {
 #[test]
 fn orca_worker_launch_reason_points_to_phase_dispatch() {
     let env = Env::new();
-    let reason = reason_of(&env.eval(
+    let decision = env.eval(
         PhaseKind::Test,
         &shell("orca orchestration worker-start --spec \"Implement T-038\" --agent claude"),
-    ));
-    assert!(reason.contains("use: phase dispatch T-038"), "{reason}");
+    );
+    assert_direct_launch(&decision, "T-038");
 }
 
 // ---------------------------------------------------------------------------

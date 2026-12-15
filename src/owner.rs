@@ -15,8 +15,8 @@ use crate::error::PhaseError;
 /// exact command line the owner runs in their own terminal. When stdin and
 /// stderr are both terminals, the action is printed on stderr and the owner
 /// must type `yes-<action>`; any other input refuses. Otherwise the refusal is
-/// an `OwnerRequired` error whose hint is `owner_command`, so an agent can pass
-/// it on to the owner.
+/// an `OwnerRequired` error whose hint and fix are `owner_command`, so an agent
+/// can pass it on to the owner and the JSON `next` names it.
 pub fn require_owner(action: &str, owner_command: &str) -> Result<(), PhaseError> {
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         return Err(owner_required(
@@ -46,9 +46,12 @@ pub fn require_owner(action: &str, owner_command: &str) -> Result<(), PhaseError
     }
 }
 
-/// The refusal for an owner-only action: exit 1, with the owner's command as the hint.
+/// The refusal for an owner-only action: exit 1, with the owner's command as the
+/// hint and as the one fix (the same pattern as `phase config accept` in accepted.rs).
 fn owner_required(message: String, owner_command: &str) -> PhaseError {
-    PhaseError::owner_required(message).with_hint(owner_command)
+    PhaseError::owner_required(message)
+        .with_hint(owner_command)
+        .with_fix(owner_command)
 }
 
 /// The word the owner types to confirm `action`, such as `yes-off`.
@@ -102,11 +105,11 @@ mod tests {
     }
 
     #[test]
-    fn refusal_is_owner_required_with_the_owner_command_as_hint() {
+    fn refusal_is_owner_required_with_the_owner_command_as_hint_and_fix() {
         let error = owner_required("off is owner-only".to_string(), "phase off");
         assert_eq!(error.code(), "owner_required");
         assert_eq!(error.exit_code(), EXIT_REFUSED);
         assert_eq!(error.hint(), Some("phase off"));
-        assert!(error.fixes().is_empty());
+        assert_eq!(error.fixes(), ["phase off"]);
     }
 }

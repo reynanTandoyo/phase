@@ -1,6 +1,6 @@
 //! Tests for the owner-only gate of DEC-015: without a terminal on stdin an
-//! owner-only action is refused with `OwnerRequired`, and the hint is the
-//! command the owner runs in their own terminal.
+//! owner-only action is refused with `OwnerRequired`, and the hint and the one
+//! fix are the command the owner runs in their own terminal.
 //!
 //! The gate is called in a child copy of this test binary whose stdin is a
 //! pipe, so the result does not depend on whether `cargo test` itself was
@@ -26,6 +26,7 @@ fn owner_gate_probe() {
             println!("OWNER_CODE={}", error.code());
             println!("OWNER_EXIT={}", error.exit_code());
             println!("OWNER_HINT={}", error.hint().unwrap_or(""));
+            println!("OWNER_FIXES={}", error.fixes().join(" | "));
         }
     }
 }
@@ -79,6 +80,16 @@ fn piped_stdin_refuses_with_owner_required_and_the_owner_command() {
     assert_eq!(field(&stdout, "OWNER_CODE"), Some("owner_required"));
     assert_eq!(field(&stdout, "OWNER_EXIT"), Some("1"));
     assert_eq!(field(&stdout, "OWNER_HINT"), Some(OWNER_COMMAND));
+}
+
+#[test]
+fn piped_stdin_refusal_lists_the_owner_command_as_the_only_fix() {
+    let (stdout, _) = probe_with_piped_stdin();
+    assert_eq!(
+        field(&stdout, "OWNER_FIXES"),
+        Some(OWNER_COMMAND),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
