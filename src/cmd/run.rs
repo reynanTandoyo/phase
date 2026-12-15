@@ -1,10 +1,374 @@
-//! Stub for `phase run`. Fills in `phase run test|build|live-check` (T-018).
+//! Implementation of `phase run test|build|live-check` (DEC-018, DEC-019).
+//!
+//! Executes the configured command from the frozen accepted `phase.toml`,
+//! streams output to the terminal while capturing it, stamps `HEAD` on
+//! completion, and bounces failed builds back to `CODE`.
 
-use crate::cli::RunArgs;
-use crate::cmd::{Ctx, Report, not_implemented};
+use chrono::Utc;
+use serde_json::json;
+
+use crate::accepted;
+use crate::cli::{RunArgs, RunTarget};
+use crate::cmd::{Ctx, Report};
+use crate::config::CompiledConfig;
 use crate::error::PhaseError;
+use crate::git::Repo;
+use crate::runner::{self, Echo, RunOptions};
+use crate::state::{CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
 
 /// Runs `phase run`.
-pub fn run(_args: &RunArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    Err(not_implemented("run"))
+pub fn run(args: &RunArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let repo = Repo::discover(&ctx.dir)?;
+    let config = accepted::load_accepted(&repo)?.ok_or_else(|| {
+        PhaseError::gate_refused("no accepted phase.toml found for the current cycle")
+            .with_hint("start a cycle first to freeze phase.toml")
+            .with_fix("phase start")
+    })?;
+    let store = StateStore::from_repo(&repo);
+    let state = store.read_unlocked()?;
+
+    match args.target {
+        RunTarget::Test => run_test(&repo, &config, &store, &state, ctx),
+        RunTarget::Build => run_build(&repo, &config, &store, &state, ctx),
+        RunTarget::LiveCheck => run_live_check(&repo, &config, &store, &state, ctx),
+    }
+}
+
+fn run_options(repo: &Repo, ctx: &Ctx) -> RunOptions {
+    let echo = if ctx.json { Echo::Stderr } else { Echo::Split };
+    RunOptions::new().cwd(repo.root()).echo(echo)
+}
+
+fn wrong_phase_error(target: &str, expected: PhaseKind, actual: PhaseKind) -> PhaseError {
+    let fix = match actual {
+        PhaseKind::Off | PhaseKind::Done => "phase start",
+        PhaseKind::Code => "phase advance",
+        PhaseKind::Test if expected == PhaseKind::Build => "phase advance",
+        PhaseKind::Build if expected == PhaseKind::LiveTest => "phase advance",
+        _ => "phase status",
+    };
+    PhaseError::gate_refused(format!(
+        "cannot run `phase run {target}` in phase {actual}; expected {expected}"
+    ))
+    .with_hint(format!(
+        "`phase run {target}` is only allowed in phase {expected}"
+    ))
+    .with_fix(fix)
+}
+
+fn require_fresh_passing_stamp(
+    repo: &Repo,
+    stamp: Option<&Stamp>,
+    label: &str,
+    target: &str,
+    clean_ignore: &[String],
+) -> Result<(), PhaseError> {
+    let Some(stamp) = stamp else {
+        return Err(PhaseError::gate_refused(format!(
+            "cannot run `phase run {target}`: missing {label}"
+        ))
+        .with_hint(format!(
+            "a fresh passing {label} is required before running `phase run {target}`"
+        ))
+        .with_fix(format!("phase back --reason \"missing {label}\"")));
+    };
+
+    if stamp.outcome != StampOutcome::Pass {
+        return Err(PhaseError::gate_refused(format!(
+            "cannot run `phase run {target}`: {label} did not pass"
+        ))
+        .with_hint(format!(
+            "a fresh passing {label} is required before running `phase run {target}`"
+        ))
+        .with_fix(format!("phase back --reason \"{label} failed\"")));
+    }
+
+    if !repo.is_fresh(&stamp.sha, clean_ignore) {
+        return Err(PhaseError::gate_refused(format!(
+            "cannot run `phase run {target}`: {label} at {} is stale",
+            short_sha(&stamp.sha)
+        ))
+        .with_hint("code changed since the stamp was recorded")
+        .with_fix(format!("phase back --reason \"{label} is stale\"")));
+    }
+
+    Ok(())
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..8).unwrap_or(sha)
+}
+
+fn run_test(
+    repo: &Repo,
+    config: &CompiledConfig,
+    store: &StateStore,
+    state: &CycleState,
+    ctx: &Ctx,
+) -> Result<Report, PhaseError> {
+    if state.phase != PhaseKind::Test {
+        return Err(wrong_phase_error("test", PhaseKind::Test, state.phase));
+    }
+
+    let cmd = config
+        .raw
+        .test_cmd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            PhaseError::config_error("test_cmd is not configured in phase.toml")
+                .with_hint("set test_cmd in phase.toml and accept it")
+                .with_fix("phase config accept")
+        })?;
+
+    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+
+    if !outcome.success() {
+        return Err(PhaseError::command_failed(format!(
+            "test command failed with exit code {}; TEST remains open",
+            outcome.exit_code
+        ))
+        .with_hint("fix the failing tests and re-run `phase run test`")
+        .with_fix("phase run test"));
+    }
+
+    let sha = repo.head_sha()?;
+    let stamp = Stamp {
+        sha: sha.clone(),
+        at: Utc::now().to_rfc3339(),
+        command: cmd.to_owned(),
+        exit_code: outcome.exit_code,
+        outcome: StampOutcome::Pass,
+    };
+
+    let entry = JournalEntry::new(
+        "orchestrator",
+        "run_test",
+        json!({
+            "sha": sha,
+            "command": cmd,
+            "exit_code": outcome.exit_code,
+            "outcome": StampOutcome::Pass,
+            "duration_ms": outcome.duration_ms,
+        }),
+    );
+
+    store.mutate_locked_with_journal(entry, |cycle| {
+        cycle.test_stamp = Some(stamp.clone());
+        Ok(())
+    })?;
+
+    let human = format!(
+        "Tests passed (exit 0) in {} ms. Stamped HEAD {}.",
+        outcome.duration_ms,
+        short_sha(&stamp.sha)
+    );
+    let data = json!({
+        "target": "test",
+        "command": cmd,
+        "exit_code": outcome.exit_code,
+        "outcome": StampOutcome::Pass,
+        "duration_ms": outcome.duration_ms,
+        "stamp": stamp,
+    });
+
+    Ok(Report::new("run test", data, human).with_next(vec!["phase advance".to_string()]))
+}
+
+fn run_build(
+    repo: &Repo,
+    config: &CompiledConfig,
+    store: &StateStore,
+    state: &CycleState,
+    ctx: &Ctx,
+) -> Result<Report, PhaseError> {
+    if state.phase != PhaseKind::Build {
+        return Err(wrong_phase_error("build", PhaseKind::Build, state.phase));
+    }
+
+    require_fresh_passing_stamp(
+        repo,
+        state.test_stamp.as_ref(),
+        "test stamp",
+        "build",
+        &config.raw.clean_ignore,
+    )?;
+
+    let cmd = config
+        .raw
+        .build_cmd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            PhaseError::config_error("build_cmd is not configured in phase.toml")
+                .with_hint("set build_cmd in phase.toml and accept it")
+                .with_fix("phase config accept")
+        })?;
+
+    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+
+    if !outcome.success() {
+        let entry = JournalEntry::new(
+            "orchestrator",
+            "build_bounce",
+            json!({
+                "from": PhaseKind::Build,
+                "to": PhaseKind::Code,
+                "command": cmd,
+                "exit_code": outcome.exit_code,
+                "duration_ms": outcome.duration_ms,
+            }),
+        );
+
+        store.mutate_locked_with_journal(entry, |cycle| {
+            cycle.phase = PhaseKind::Code;
+            cycle.test_stamp = None;
+            cycle.build_stamp = None;
+            cycle.live_stamp = None;
+            Ok(())
+        })?;
+
+        return Err(PhaseError::command_failed(format!(
+            "build command failed with exit code {}; bounced back to CODE and cleared stamps",
+            outcome.exit_code
+        ))
+        .with_hint("fix the build failure in CODE, then advance to TEST and re-run tests")
+        .with_fix("phase status"));
+    }
+
+    let sha = repo.head_sha()?;
+    let stamp = Stamp {
+        sha: sha.clone(),
+        at: Utc::now().to_rfc3339(),
+        command: cmd.to_owned(),
+        exit_code: outcome.exit_code,
+        outcome: StampOutcome::Pass,
+    };
+
+    let entry = JournalEntry::new(
+        "orchestrator",
+        "run_build",
+        json!({
+            "sha": sha,
+            "command": cmd,
+            "exit_code": outcome.exit_code,
+            "outcome": StampOutcome::Pass,
+            "duration_ms": outcome.duration_ms,
+        }),
+    );
+
+    store.mutate_locked_with_journal(entry, |cycle| {
+        cycle.build_stamp = Some(stamp.clone());
+        Ok(())
+    })?;
+
+    let human = format!(
+        "Build passed (exit 0) in {} ms. Stamped HEAD {}.",
+        outcome.duration_ms,
+        short_sha(&stamp.sha)
+    );
+    let data = json!({
+        "target": "build",
+        "command": cmd,
+        "exit_code": outcome.exit_code,
+        "outcome": StampOutcome::Pass,
+        "duration_ms": outcome.duration_ms,
+        "stamp": stamp,
+    });
+
+    Ok(Report::new("run build", data, human).with_next(vec!["phase advance".to_string()]))
+}
+
+fn run_live_check(
+    repo: &Repo,
+    config: &CompiledConfig,
+    store: &StateStore,
+    state: &CycleState,
+    ctx: &Ctx,
+) -> Result<Report, PhaseError> {
+    if state.phase != PhaseKind::LiveTest {
+        return Err(wrong_phase_error(
+            "live-check",
+            PhaseKind::LiveTest,
+            state.phase,
+        ));
+    }
+
+    require_fresh_passing_stamp(
+        repo,
+        state.build_stamp.as_ref(),
+        "build stamp",
+        "live-check",
+        &config.raw.clean_ignore,
+    )?;
+
+    let cmd = config.raw.live_check_cmd.trim();
+    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let stamp_outcome = if outcome.success() {
+        StampOutcome::Pass
+    } else {
+        StampOutcome::Fail
+    };
+
+    let sha = repo.head_sha()?;
+    let stamp = Stamp {
+        sha: sha.clone(),
+        at: Utc::now().to_rfc3339(),
+        command: cmd.to_owned(),
+        exit_code: outcome.exit_code,
+        outcome: stamp_outcome,
+    };
+
+    let entry = JournalEntry::new(
+        "orchestrator",
+        "run_live_check",
+        json!({
+            "sha": sha,
+            "command": cmd,
+            "exit_code": outcome.exit_code,
+            "outcome": stamp_outcome,
+            "duration_ms": outcome.duration_ms,
+        }),
+    );
+
+    store.mutate_locked_with_journal(entry, |cycle| {
+        cycle.live_stamp = Some(stamp.clone());
+        Ok(())
+    })?;
+
+    let (human, next) = match stamp_outcome {
+        StampOutcome::Pass => (
+            format!(
+                "Live check passed (exit 0) in {} ms. Stamped HEAD {}.",
+                outcome.duration_ms,
+                short_sha(&stamp.sha)
+            ),
+            vec!["phase advance".to_string()],
+        ),
+        StampOutcome::Fail => (
+            format!(
+                "Live check failed (exit {}) in {} ms. Recorded Fail stamp on HEAD {}. File each failure as a todo task before advancing.",
+                outcome.exit_code,
+                outcome.duration_ms,
+                short_sha(&stamp.sha)
+            ),
+            vec![
+                "todo add \"<describe live-check failure>\"".to_string(),
+                "phase advance".to_string(),
+            ],
+        ),
+    };
+
+    let data = json!({
+        "target": "live-check",
+        "command": cmd,
+        "exit_code": outcome.exit_code,
+        "outcome": stamp_outcome,
+        "duration_ms": outcome.duration_ms,
+        "stamp": stamp,
+    });
+
+    Ok(Report::new("run live-check", data, human).with_next(next))
 }
