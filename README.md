@@ -74,6 +74,8 @@ phase advance                 # LIVE_TEST -> DONE
 
 `phase init` leaves `live_check_cmd` empty on purpose, and `phase start` refuses until you set it. Every gate also refuses while the phase guard hook is not installed. `phase hooks install` and `phase agents install` are idempotent: they only touch the entries and the block they own. `--harness claude|antigravity|all` (default `all`) limits the hook and skill installers to one harness.
 
+For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a named `phase` group in the user-level `~/.gemini/config/hooks.json` (DEC-022). Orca starts every Antigravity worker with its own app-data folder, so the worktree is never trusted and Antigravity skips workspace hooks; the user-level file always loads. The group sits next to other groups, such as Orca's `orca-status`, without touching them, and outside a repository with an accepted `phase.toml` the guard allows every call. `PHASE_ANTIGRAVITY_USER_HOOKS` overrides the file path; the tests point it into `target/` through `.cargo/config.toml`.
+
 ### The commands
 
 | Command | What it does |
@@ -208,7 +210,7 @@ These commands run only from an interactive terminal (a console on stdin, and th
 
 Everything else, including `init`, `start --only/--exclude`, `hooks install`, `skill install`, `agents install`, `dispatch`, `run`, `advance`, `back` and `defer`, is open to agents.
 
-The guard also stops agents from editing `phase.toml` during a cycle, `<git-common-dir>/phase/` (the state, the journal and the accepted config), and the hook entries in `.claude/settings.json` and `.agents/hooks.json`. An agent running as the same OS user can still forge state or obfuscate a command; the journal records what `phase` saw.
+The guard also stops agents from editing `phase.toml` during a cycle, `<git-common-dir>/phase/` (the state, the journal and the accepted config), and the hook entries in `.claude/settings.json`, `.agents/hooks.json` and the `phase` group of `~/.gemini/config/hooks.json`. An agent running as the same OS user can still forge state or obfuscate a command; the journal records what `phase` saw.
 
 ## Exit codes
 
