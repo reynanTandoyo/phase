@@ -42,21 +42,30 @@ pub fn next_steps(
         }
         PhaseKind::Code => {
             let mut dispatched_any = false;
+            let mut has_in_flight_dispatched = false;
             for task in ready_tasks {
                 if is_in_scope(task, state) && !is_deferred(&task.id, state) {
-                    push_unique(
-                        &mut commands,
-                        &mut seen,
-                        format!("phase dispatch {}", task.id),
-                    );
-                    dispatched_any = true;
+                    if is_dispatched(&task.id, state) {
+                        has_in_flight_dispatched = true;
+                    } else {
+                        push_unique(
+                            &mut commands,
+                            &mut seen,
+                            format!("phase dispatch {}", task.id),
+                        );
+                        dispatched_any = true;
+                    }
                 }
             }
             if !dispatched_any {
-                for fix in blocker_fixes(gate_blockers) {
-                    push_unique(&mut commands, &mut seen, fix);
+                if has_in_flight_dispatched {
+                    push_unique(&mut commands, &mut seen, "phase status");
+                } else {
+                    for fix in blocker_fixes(gate_blockers) {
+                        push_unique(&mut commands, &mut seen, fix);
+                    }
+                    push_unique(&mut commands, &mut seen, "phase advance");
                 }
-                push_unique(&mut commands, &mut seen, "phase advance");
             }
         }
         PhaseKind::Test => {
@@ -137,6 +146,13 @@ pub fn next_from_error(error: &PhaseError) -> Vec<String> {
         }
     }
     fixes
+}
+
+fn is_dispatched(task_id: &str, state: &CycleState) -> bool {
+    state
+        .dispatches
+        .iter()
+        .any(|record| record.task_id.eq_ignore_ascii_case(task_id))
 }
 
 fn push_unique(out: &mut Vec<String>, seen: &mut BTreeSet<String>, cmd: impl Into<String>) {

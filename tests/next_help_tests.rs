@@ -10,7 +10,7 @@ use phase::error::PhaseError;
 use phase::gates::GateBlocker;
 use phase::next::{blocker_fixes, next_from_error, next_steps};
 use phase::output::{JsonEnvelope, write_err, write_ok};
-use phase::state::{CycleState, Deferral, PhaseKind, Stamp, StampOutcome};
+use phase::state::{CycleState, Deferral, DispatchRecord, PhaseKind, Stamp, StampOutcome};
 use phase::todo_cli::TaskInfo;
 use serde_json::{Value, json};
 
@@ -75,6 +75,36 @@ fn next_field_in_json_for_every_phase() {
         json_next_for(&state, &[], &ready),
         vec!["phase dispatch T-010", "phase dispatch T-011"]
     );
+
+    // CODE skips tasks that already have a DispatchRecord in this cycle
+    state.dispatches.push(DispatchRecord {
+        task_id: "T-010".to_owned(),
+        level: 2,
+        runner: "claude".to_owned(),
+        model: "claude-sonnet-5-5".to_owned(),
+        effort: "high".to_owned(),
+        agent_name: "phase-T-010-claude".to_owned(),
+        at: "2026-12-15T00:00:00Z".to_owned(),
+        fallback_reason: None,
+    });
+    assert_eq!(
+        json_next_for(&state, &[], &ready),
+        vec!["phase dispatch T-011"]
+    );
+
+    // CODE when only already-dispatched tasks remain -> phase status
+    state.dispatches.push(DispatchRecord {
+        task_id: "T-011".to_owned(),
+        level: 2,
+        runner: "antigravity".to_owned(),
+        model: "gemini-4-neon".to_owned(),
+        effort: "low".to_owned(),
+        agent_name: "phase-T-011-antigravity".to_owned(),
+        at: "2026-12-15T00:00:01Z".to_owned(),
+        fallback_reason: None,
+    });
+    assert_eq!(json_next_for(&state, &[], &ready), vec!["phase status"]);
+    state.dispatches.clear();
 
     // CODE with deferred / out-of-scope tasks ignored -> phase advance
     state.scope_only = vec!["T-010".to_owned()];
