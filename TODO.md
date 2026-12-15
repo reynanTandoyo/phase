@@ -1164,19 +1164,20 @@
 - why: Every cycle leaves one worktree and branch per dispatched worker; with Rust each holds its own target folder. Cleanup was manual every cycle.
 - summary: One command the orchestrator runs after DONE that safely removes merged worker checkouts and cleans build output.
 - final: new command with git and Orca removal paths
-- depends: T-056
-- files: src/cli.rs, src/cmd/finish.rs, src/cmd/mod.rs, tests/finish_tests.rs, src/assets/orchestrator.md, README.md
+- depends: T-056,T-060
+- files: src/state.rs, src/cmd/dispatch.rs, src/cli.rs, src/cmd/finish.rs, src/cmd/mod.rs, tests/finish_tests.rs, src/assets/orchestrator.md, README.md
 - read: DOSSIER/decisions/DEC-024-phase-finish-cleans-up-after-done-merged-worktrees.md, src/git.rs, src/cmd/run.rs
 - steps:
-  1. Add phase finish [--dry-run] [--json] in src/cli.rs and src/cmd/finish.rs (wire it in src/cmd/mod.rs). Refuse unless the phase is DONE (gate_refused, next phase status).
-  2. Candidates: every linked worktree (git worktree list --porcelain) whose branch is fully merged into target_branch (git merge-base --is-ancestor <branch> <target>). Keep and list worktrees that are unmerged, have uncommitted changes (git status --porcelain, ignoring gitignored files) or are the main checkout.
-  3. Remove each candidate: when orca is on PATH and orca worktree show --worktree path:<path> --json succeeds, run orca worktree rm --worktree path:<path> --delete-branch --json; otherwise git worktree remove <path> then git branch -d <branch>. Never pass --force. Collect each result; one failure does not stop the others.
-  4. Then run the effective clean command (the same logic as phase run clean in DONE) unless --dry-run; report its outcome.
-  5. --dry-run lists what would be removed, kept (with the reason) and the clean command, and changes nothing.
-  6. Report: human list plus JSON data {removed, kept, clean} and next [phase start]. Exit 0 when every candidate was removed, 1 when any removal failed.
-  7. Tests in tests/finish_tests.rs with temp repos: merged worktree removed with its branch (git path, no orca on PATH), unmerged and dirty ones kept, refused outside DONE, --dry-run changes nothing, the clean command runs.
-  8. Document phase finish in src/assets/orchestrator.md (run it after DONE) and README.md.
-- accept: phase finish in DONE removes merged worktrees and their branches without force, keeps unmerged or dirty ones, runs the clean command, and the tests pass.
+  1. In src/state.rs add optional worktree_path and branch fields to the dispatch record (serde default, so old state still loads). In src/cmd/dispatch.rs fill them after a successful launch: read the worktree path and branch from the launcher's JSON receipt when it names them; otherwise, after the launch, find the linked worktree (git worktree list --porcelain) whose folder name equals the task's id_lower (the default template passes --name {id_lower}) and record its path and branch; leave both empty when nothing matches.
+  2. Add phase finish [--dry-run] [--json] in src/cli.rs and src/cmd/finish.rs (wire it in src/cmd/mod.rs). Refuse unless the phase is DONE (gate_refused, next phase status).
+  3. Candidates are ONLY linked worktrees recorded in a dispatch record of this repository (matched by path, case-insensitive on Windows) whose recorded branch is fully merged into target_branch (git merge-base --is-ancestor) and that have no uncommitted changes (git status --porcelain, gitignored files do not count). Never touch the main checkout. Every other linked worktree (made by hand or by a tool unrelated to phase) is listed as not started by phase and left alone; recorded but unmerged or dirty worktrees are listed as kept with the reason.
+  4. Remove each candidate: when orca is on PATH and orca worktree show --worktree path:<path> --json succeeds, run orca worktree rm --worktree path:<path> --delete-branch --json; otherwise git worktree remove <path> then git branch -d <branch>. Never pass --force. One failure does not stop the others.
+  5. Then run the effective clean command (the same logic as phase run clean in DONE) unless --dry-run; report its outcome.
+  6. --dry-run lists removed/kept/not-phase entries and the clean command and changes nothing.
+  7. Report: human list plus JSON data {removed, kept, not_phase, clean} and next [phase start]. Exit 0 when every candidate was removed, 1 when any removal failed.
+  8. Tests in tests/finish_tests.rs with temp repos and no orca on PATH: a recorded merged worktree is removed with its branch; a merged worktree that is not in any dispatch record is left alone and listed; recorded unmerged and dirty ones are kept; refused outside DONE; --dry-run changes nothing; the clean command runs.
+  9. Document phase finish in src/assets/orchestrator.md (run it after DONE) and README.md, stating that only worktrees started by phase dispatch are ever removed.
+- accept: phase finish in DONE removes only merged, clean worktrees that phase dispatch started, with their branches and without force; every other worktree is left alone; the clean command runs; the tests pass.
 - verify: cargo test --test finish_tests
 - note (2026-12-15, claude-opus-5.5): added
 
@@ -1188,7 +1189,7 @@
 - why: Rust build caches grow per worktree and between cleans until the disk fills; a warning catches it during the cycle.
 - summary: Tell the agent and the owner when build output has grown too large, before the disk fills up.
 - final: config, presets and a filesystem walk in status
-- depends: T-056
+- depends: T-056,T-060
 - files: src/config.rs, src/presets.rs, src/cmd/status.rs, tests/cache_size_tests.rs
 - read: DOSSIER/decisions/DEC-024-phase-finish-cleans-up-after-done-merged-worktrees.md
 - steps:
@@ -1214,4 +1215,45 @@
   2. Add tests in tests/guard_cmd_tests.rs: in BUILD with a fresh passing test stamp, "cargo" build --release and cargo.exe build --release are allowed; with no stamp they are blocked.
 - accept: In BUILD, quoted or .exe-qualified build commands follow the stamp rule like plain ones, and the tests pass.
 - verify: cargo test --test guard_cmd_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-060 · Pluggable worker launcher: custom launch templates never need Orca (DEC-025)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: config
+- milestone: T-055
+- why: phase dispatch runs orca agent installed before every launch and refuses without Orca, even when the runner has a custom launch template; users without Orca cannot dispatch (DEC-025).
+- summary: Let phase start workers through any launcher, with Orca as the default instead of a requirement.
+- final: launcher selection touches config, dispatch and tests
+- depends: T-056
+- files: src/config.rs, src/cmd/dispatch.rs, tests/config_tests.rs, tests/dispatch_tests.rs, README.md
+- read: DOSSIER/decisions/DEC-025-pluggable-worker-launcher-orca-is-the-default-not.md, DOSSIER/decisions/DEC-016-mixed-claude-code-and-antigravity-workers-per-todo.md
+- steps:
+  1. In src/config.rs add an optional installed_check string to [runners.<name>] next to launch.
+  2. In src/cmd/dispatch.rs decide per runner whether it is installed: a runner using the default Orca template keeps today's orca agent installed check; a runner with a custom launch template runs its installed_check through the existing runner (exit 0 = installed) when set, and counts as installed when not set. Call orca agent installed only when at least one candidate uses the default template, and never refuse with Orca is not available when no candidate needs Orca. Fallback and failed-attempt recording stay as they are.
+  3. Keep orca_dispatch_id optional: a custom launcher's output may hold no dispatch id.
+  4. Tests: tests/config_tests.rs (installed_check parses) and tests/dispatch_tests.rs (custom template with no orca on PATH launches; installed_check exit 1 makes it fall back; default template without orca still refuses with the Orca hint).
+  5. README.md: a short section on custom launchers with an example template for a non-Orca setup.
+- accept: With a custom launch template, phase dispatch works without Orca on PATH, installed_check decides availability, the default Orca path is unchanged, and the tests pass.
+- verify: cargo test --test config_tests --test dispatch_tests
+- note (2026-12-15, claude-opus-5.5): added
+
+### T-061 · DONE gate checks only worktrees started by phase dispatch (DEC-026)
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: cli
+- milestone: T-055
+- why: The built-in unmerged-worktree gate refuses DONE for every linked worktree, so an owner's unrelated worktree blocks the cycle (DEC-026).
+- summary: Only let the worktrees phase started hold up the end of a cycle.
+- final: gate change plus state matching
+- depends: T-057
+- files: src/gates.rs, tests/gates_tests.rs
+- read: DOSSIER/decisions/DEC-026-the-done-gate-only-checks-worktrees-started-by-pha.md, src/state.rs, src/git.rs
+- steps:
+  1. In src/gates.rs, the built-in unmerged check (when unmerged_cmd is not set) keeps only unmerged linked worktrees whose path matches the worktree_path of a dispatch record in state (case-insensitive on Windows); those block DONE as today. List every other unmerged linked worktree as a non-blocking note in the gate report (not a blocker).
+  2. A dispatch record without worktree_path cannot be matched: leave it out (it cannot block) and do not guess.
+  3. unmerged_cmd still replaces the built-in check unchanged.
+  4. Tests in tests/gates_tests.rs: an unmerged recorded worktree blocks DONE; an unmerged worktree not in any record does not block and appears as a note; unmerged_cmd still overrides.
+- accept: Only unmerged worktrees recorded by phase dispatch block DONE, others are reported as notes, and the tests pass.
+- verify: cargo test --test gates_tests
 - note (2026-12-15, claude-opus-5.5): added
