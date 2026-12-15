@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{CompiledConfig, Runner};
+use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
 use crate::git::{Repo, UnmergedWorktree, is_clean_ignored, normalize_path};
 use crate::hookcheck::{self, Harness};
@@ -158,6 +159,24 @@ impl TodoInspector for TodoCli {
     }
 }
 
+/// Dossier inspection surface required by the `LIVE_TEST -> DONE` gate (DEC-027).
+///
+/// Implemented for [`DossierCli`] in production; tests can supply a fake without
+/// requiring a real `dossier` binary or `DOSSIER/` folder. There is no default
+/// implementation: a backend that cannot answer must return an error so the
+/// gate fails closed.
+pub trait DossierInspector {
+    /// IDs of the dossier findings linked to todo task `id`, of any status
+    /// (drafts included).
+    fn findings_for_task(&self, id: &str) -> Result<Vec<String>, PhaseError>;
+}
+
+impl DossierInspector for DossierCli {
+    fn findings_for_task(&self, id: &str) -> Result<Vec<String>, PhaseError> {
+        DossierCli::findings_for_task(self, id)
+    }
+}
+
 /// Returns the next phase in the `CODE -> TEST -> BUILD -> LIVE_TEST -> DONE`
 /// delivery cycle, or `None` when no forward transition exists (`OFF` or `DONE`).
 pub const fn next_phase(current: PhaseKind) -> Option<PhaseKind> {
@@ -177,17 +196,19 @@ pub const fn next_phase(current: PhaseKind) -> Option<PhaseKind> {
 /// `Err(PhaseError::IntegrityError { .. })` when state/journal integrity fails
 /// (with fix `phase repair`), or `Err(PhaseError::GateRefused { .. })` listing
 /// every other unmet condition and its fix command.
-pub fn validate_advance<G, T>(
+pub fn validate_advance<G, T, D>(
     state: &CycleState,
     config: &CompiledConfig,
     git: &G,
     todo: &T,
+    dossier: &D,
 ) -> Result<PhaseKind, PhaseError>
 where
     G: GitInspector + ?Sized,
     T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
 {
-    let blockers = check_advance(state, config, git, todo)?;
+    let blockers = check_advance(state, config, git, todo, dossier)?;
     if !blockers.is_empty() {
         return Err(build_refusal_error(state.phase, &blockers));
     }
@@ -206,30 +227,34 @@ where
 /// Evaluates all gate conditions for advancing out of `state.phase` and returns
 /// every unmet condition as a [`GateBlocker`]. An empty vector means the gate
 /// passes.
-pub fn check_advance<G, T>(
+pub fn check_advance<G, T, D>(
     state: &CycleState,
     config: &CompiledConfig,
     git: &G,
     todo: &T,
+    dossier: &D,
 ) -> Result<Vec<GateBlocker>, PhaseError>
 where
     G: GitInspector + ?Sized,
     T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
 {
-    Ok(check_advance_report(state, config, git, todo)?.blockers)
+    Ok(check_advance_report(state, config, git, todo, dossier)?.blockers)
 }
 
 /// Evaluates all gate conditions for advancing out of `state.phase` and returns
 /// both blocking conditions and non-blocking notes in a [`GateReport`].
-pub fn check_advance_report<G, T>(
+pub fn check_advance_report<G, T, D>(
     state: &CycleState,
     config: &CompiledConfig,
     git: &G,
     todo: &T,
+    dossier: &D,
 ) -> Result<GateReport, PhaseError>
 where
     G: GitInspector + ?Sized,
     T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
 {
     let mut report = GateReport::default();
 
@@ -275,7 +300,7 @@ where
             );
         }
         PhaseKind::LiveTest => {
-            check_live_test_to_done(state, config, git, todo, &mut report.blockers)?;
+            check_live_test_to_done(state, config, git, todo, dossier, &mut report.blockers)?;
         }
     }
 
@@ -652,24 +677,27 @@ fn check_stamp_gate<G>(
 
 /// Validates `LIVE_TEST -> DONE`: live_stamp must exist and be fresh; if its
 /// outcome is `Fail`, `todo.max_task_id()` must exceed
-/// `state.live_start_max_task_id` (DEC-018).
-fn check_live_test_to_done<G, T>(
+/// `state.live_start_max_task_id` (DEC-018); and every open task filed since
+/// LIVE_TEST started must have a linked dossier finding (DEC-027).
+fn check_live_test_to_done<G, T, D>(
     state: &CycleState,
     config: &CompiledConfig,
     git: &G,
     todo: &T,
+    dossier: &D,
     blockers: &mut Vec<GateBlocker>,
 ) -> Result<(), PhaseError>
 where
     G: GitInspector + ?Sized,
     T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
 {
     let Some(stamp) = state.live_stamp.as_ref() else {
         blockers.push(GateBlocker::new(
             "no live-check stamp recorded for this cycle",
             "phase run live-check",
         ));
-        return Ok(());
+        return check_live_test_findings(state, todo, dossier, blockers);
     };
 
     check_stamp_freshness(
@@ -706,7 +734,66 @@ where
         }
     }
 
+    check_live_test_findings(state, todo, dossier, blockers)
+}
+
+/// Requires a linked dossier finding for every open task filed since LIVE_TEST
+/// started, i.e. whose numeric ID exceeds `state.live_start_max_task_id`
+/// (DEC-027). The dossier is queried only for such tasks; a failing query
+/// propagates as an error so the gate fails closed.
+fn check_live_test_findings<T, D>(
+    state: &CycleState,
+    todo: &T,
+    dossier: &D,
+    blockers: &mut Vec<GateBlocker>,
+) -> Result<(), PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
+    let Some(baseline) = state.live_start_max_task_id else {
+        return Ok(());
+    };
+
+    let mut filed: Vec<(u32, TaskInfo)> = todo
+        .open_tasks()?
+        .into_iter()
+        .filter_map(|task| {
+            parse_task_number(&task.id)
+                .filter(|number| *number > baseline)
+                .map(|number| (number, task))
+        })
+        .collect();
+    filed.sort_by_key(|(number, _)| *number);
+
+    for (_, task) in filed {
+        if dossier.findings_for_task(&task.id)?.is_empty() {
+            blockers.push(GateBlocker::new(
+                format!(
+                    "task {} ({}) was filed during LIVE_TEST but has no dossier finding (DEC-027)",
+                    task.id, task.title
+                ),
+                format!(
+                    "dossier found \"<what was seen>\" --task {} --topic <topic> --evidence \"<how it was seen>\"",
+                    task.id
+                ),
+            ));
+        }
+    }
+
     Ok(())
+}
+
+/// Parses the number of a `T-NNN` task ID, or `None` for any other ID.
+fn parse_task_number(id: &str) -> Option<u32> {
+    let trimmed = id.trim();
+    let digits = trimmed
+        .strip_prefix("T-")
+        .or_else(|| trimmed.strip_prefix("t-"))?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
 }
 
 /// Verifies that `stamp` is still fresh relative to HEAD and `clean_ignore`

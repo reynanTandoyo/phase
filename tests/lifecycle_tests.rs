@@ -1,9 +1,10 @@
 //! Integration tests for the lifecycle commands (`start`, `advance`, `back`,
 //! `set`, `off`, `log`) and `phase status` (T-017; DEC-008, DEC-015, DEC-016,
-//! DEC-017, DEC-018).
+//! DEC-017, DEC-018, DEC-027).
 //!
-//! Every test runs against a real temporary git checkout and a fake todo
-//! tracker ([`FakeTodo`]), so no `todo` binary is needed. The owner-only
+//! Every test runs against a real temporary git checkout, a fake todo
+//! tracker ([`FakeTodo`]) and a fake dossier ([`FakeDossier`]), so no `todo`
+//! or `dossier` binary is needed. The owner-only
 //! refusals run in a child copy of this test binary whose stdin is a pipe.
 
 use std::cell::{Cell, RefCell};
@@ -15,11 +16,11 @@ use std::process::{Command, Stdio};
 use phase::accepted;
 use phase::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
 use phase::cmd::Report;
-use phase::cmd::lifecycle::{Lifecycle, run_in};
+use phase::cmd::lifecycle::{Lifecycle, run_in_with_dossier};
 use phase::cmd::status;
 use phase::config::{CompiledConfig, PhaseConfig};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
-use phase::gates::{TodoInspector, check_advance};
+use phase::gates::{DossierInspector, TodoInspector, check_advance};
 use phase::git::Repo;
 use phase::integrity;
 use phase::output;
@@ -187,6 +188,49 @@ impl TodoInspector for FakeTodo {
     }
 }
 
+/// A dossier whose findings a test can link mid-cycle.
+#[derive(Default)]
+struct FakeDossier {
+    findings: RefCell<BTreeMap<String, Vec<String>>>,
+}
+
+impl FakeDossier {
+    fn link(&self, task_id: &str, finding_id: &str) {
+        self.findings
+            .borrow_mut()
+            .entry(task_id.to_ascii_uppercase())
+            .or_default()
+            .push(finding_id.to_string());
+    }
+}
+
+impl DossierInspector for FakeDossier {
+    fn findings_for_task(&self, id: &str) -> Result<Vec<String>, PhaseError> {
+        Ok(self
+            .findings
+            .borrow()
+            .get(&id.to_ascii_uppercase())
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+/// Runs a lifecycle command with an empty [`FakeDossier`].
+fn run_in<T>(command: &Lifecycle<'_>, repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    run_in_with_dossier(command, repo, todo, &FakeDossier::default())
+}
+
+/// Runs `phase status` with an empty [`FakeDossier`].
+fn status_run_in<T>(repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    status::run_in_with_dossier(repo, todo, &FakeDossier::default(), false)
+}
+
 fn task(id: &str, status: &str, level: u8) -> TaskInfo {
     TaskInfo {
         id: id.to_string(),
@@ -244,6 +288,19 @@ fn start(
 
 fn advance(fx: &Fixture, todo: &FakeTodo) -> Result<Report, PhaseError> {
     run_in(&Lifecycle::Advance(&AdvanceArgs {}), &fx.repo(), todo)
+}
+
+fn advance_with(
+    fx: &Fixture,
+    todo: &FakeTodo,
+    dossier: &FakeDossier,
+) -> Result<Report, PhaseError> {
+    run_in_with_dossier(
+        &Lifecycle::Advance(&AdvanceArgs {}),
+        &fx.repo(),
+        todo,
+        dossier,
+    )
 }
 
 fn back(fx: &Fixture, reason: Option<&str>) -> Result<Report, PhaseError> {
@@ -523,7 +580,14 @@ fn gates_look_up_open_at_start_tasks() {
         phase: PhaseKind::Code,
         ..CycleState::default()
     };
-    let blockers = check_advance(&without, &base_config(), &repo, &todo).unwrap();
+    let blockers = check_advance(
+        &without,
+        &base_config(),
+        &repo,
+        &todo,
+        &FakeDossier::default(),
+    )
+    .unwrap();
     assert!(
         !blockers.iter().any(|b| b.reason.contains("T-007")),
         "{blockers:?}"
@@ -534,7 +598,8 @@ fn gates_look_up_open_at_start_tasks() {
         open_at_start: ids(&["T-007"]),
         ..CycleState::default()
     };
-    let blockers = check_advance(&with, &base_config(), &repo, &todo).unwrap();
+    let blockers =
+        check_advance(&with, &base_config(), &repo, &todo, &FakeDossier::default()).unwrap();
     let blocker = blockers
         .iter()
         .find(|b| b.reason.contains("T-007"))
@@ -632,12 +697,73 @@ fn entering_done_after_a_failed_live_run_with_a_new_task_records_bugs_filed() {
     let err = advance(&fx, &todo).unwrap_err();
     assert_refused(&err, "gate_refused");
 
+    // The bug is filed in todo and recorded as a linked finding (DEC-027).
+    todo.tasks
+        .borrow_mut()
+        .insert("T-004".to_string(), task("T-004", "open", 2));
     todo.max_id.set(4);
-    let report = advance(&fx, &todo).unwrap();
+    let dossier = FakeDossier::default();
+    dossier.link("T-004", "FND-001");
+    let report = advance_with(&fx, &todo, &dossier).unwrap();
     assert_eq!(report.data["outcome"], "bugs_filed");
     let state = fx.state();
     assert_eq!(state.phase, PhaseKind::Done);
     assert_eq!(state.outcome, Some(CycleOutcome::BugsFiled));
+}
+
+#[test]
+fn entering_done_needs_a_linked_finding_for_every_task_filed_during_live_test() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-003", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::LiveTest;
+        state.live_start_max_task_id = Some(3);
+        state.live_stamp = Some(stamp(&head, StampOutcome::Fail));
+    });
+    todo.tasks
+        .borrow_mut()
+        .insert("T-004".to_string(), task("T-004", "open", 2));
+    todo.max_id.set(4);
+    let dossier = FakeDossier::default();
+    let journal_len = fx.journal().len();
+
+    // T-004 was filed during LIVE_TEST without a finding: refused. T-003 is
+    // at the baseline and is not checked.
+    let err = advance_with(&fx, &todo, &dossier).unwrap_err();
+    assert_refused(&err, "gate_refused");
+    let message = err.to_string();
+    assert!(
+        message.contains(
+            "task T-004 (Task T-004) was filed during LIVE_TEST but has no dossier finding (DEC-027)"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("T-003"), "{message}");
+    assert!(
+        err.fixes().iter().any(|fix| fix
+            == "dossier found \"<what was seen>\" --task T-004 --topic <topic> --evidence \"<how it was seen>\""),
+        "{:?}",
+        err.fixes()
+    );
+    assert_eq!(fx.state().phase, PhaseKind::LiveTest);
+    assert_eq!(fx.journal().len(), journal_len);
+
+    // `phase status` shows the same blocker.
+    let status = status::run_in_with_dossier(&fx.repo(), &todo, &dossier, false).unwrap();
+    let blockers = status.data["gates"]["blockers"].as_array().unwrap();
+    assert!(
+        blockers
+            .iter()
+            .any(|b| b["reason"].as_str().unwrap_or("").contains("task T-004")),
+        "{blockers:?}"
+    );
+
+    dossier.link("T-004", "FND-002");
+    let report = advance_with(&fx, &todo, &dossier).unwrap();
+    assert_eq!(report.data["to"], "DONE");
+    assert_eq!(report.data["outcome"], "bugs_filed");
 }
 
 // ---------------------------------------------------------------------------
@@ -756,7 +882,7 @@ fn status_reports_tasks_dispatches_deferrals_and_blockers_in_json() {
         });
     });
 
-    let report = status::run_in(&fx.repo(), &todo).unwrap();
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
     let envelope = json_envelope(&report);
 
     assert_eq!(envelope["ok"], true);
@@ -823,7 +949,7 @@ fn status_human_output_names_phase_tasks_and_deferrals() {
         });
     });
 
-    let report = status::run_in(&fx.repo(), &todo).unwrap();
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
     let text = human_output(&report);
 
     assert!(text.starts_with("Phase: CODE"), "{text}");
@@ -854,7 +980,7 @@ fn status_shows_stale_stamps_and_config_differences() {
         state.test_stamp = Some(stamp(&old_head, StampOutcome::Pass));
     });
 
-    let fresh = status::collect(&fx.repo(), &todo).unwrap();
+    let fresh = status::collect_with_dossier(&fx.repo(), &todo, &FakeDossier::default()).unwrap();
     assert!(fresh.stamps.test.as_ref().unwrap().fresh);
     assert!(fresh.gates.can_advance, "{:?}", fresh.gates);
 
@@ -865,7 +991,7 @@ fn status_shows_stale_stamps_and_config_differences() {
         "live_check_cmd = \"echo changed\"\nblocked_in_code = [\"^make\"]\n",
     );
 
-    let report = status::run_in(&fx.repo(), &todo).unwrap();
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
     let data = &report.data;
     assert_eq!(data["stamps"]["test"]["fresh"], false);
     let stale: Vec<&str> = data["stamps"]["test"]["stale_paths"]
@@ -905,7 +1031,7 @@ fn status_shows_stale_stamps_and_config_differences() {
 #[test]
 fn status_without_a_cycle_points_to_start() {
     let fx = Fixture::new();
-    let report = status::run_in(&fx.repo(), &FakeTodo::default()).unwrap();
+    let report = status_run_in(&fx.repo(), &FakeTodo::default()).unwrap();
     assert_eq!(report.data["phase"], "OFF");
     assert_eq!(report.data["gates"]["checked"], false);
     assert_eq!(report.data["config"]["source"], "working");

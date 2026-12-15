@@ -24,8 +24,9 @@ use crate::cli::StatusArgs;
 use crate::cmd::lifecycle::{is_active, scope_text};
 use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB};
+use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
-use crate::gates::{self, GateBlocker, TodoInspector};
+use crate::gates::{self, DossierInspector, GateBlocker, TodoInspector};
 use crate::git::Repo;
 use crate::integrity;
 use crate::next;
@@ -209,9 +210,10 @@ pub struct IntegrityStatus {
 pub fn run(args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let todo = TodoCli::default().with_cwd(repo.root());
+    let dossier = DossierCli::default().with_cwd(repo.root());
     let refresh = args.refresh_cache
         || std::env::var_os(REFRESH_CACHE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
-    run_in_with(&repo, &todo, refresh)
+    run_in_with_dossier(&repo, &todo, &dossier, refresh)
 }
 
 /// The status data plus what the next-step hints need: the frozen cycle state,
@@ -223,7 +225,8 @@ struct Gathered {
     ready: Vec<TaskInfo>,
 }
 
-/// Runs `phase status` in `repo`, reading tasks from `todo`.
+/// Runs `phase status` in `repo`, reading tasks from `todo` and findings from
+/// the `dossier` CLI in the repository root.
 pub fn run_in<T>(repo: &Repo, todo: &T) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
@@ -237,7 +240,23 @@ pub fn run_in_with<T>(repo: &Repo, todo: &T, refresh_cache: bool) -> Result<Repo
 where
     T: TodoInspector + ?Sized,
 {
-    let gathered = gather(repo, todo, refresh_cache)?;
+    let dossier = DossierCli::default().with_cwd(repo.root());
+    run_in_with_dossier(repo, todo, &dossier, refresh_cache)
+}
+
+/// Like [`run_in_with`], reading the findings the `LIVE_TEST -> DONE` gate
+/// needs from `dossier` (DEC-027).
+pub fn run_in_with_dossier<T, D>(
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+    refresh_cache: bool,
+) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
+    let gathered = gather(repo, todo, dossier, refresh_cache)?;
     let next = next_for(&gathered);
     let human = render_human(&gathered.data);
     let value = serde_json::to_value(&gathered.data)
@@ -245,17 +264,38 @@ where
     Ok(Report::new("status", value, human).with_next(next))
 }
 
-/// Gathers the status of `repo`. Fails only when the state file cannot be read.
+/// Gathers the status of `repo`, reading findings from the `dossier` CLI in
+/// the repository root. Fails only when the state file cannot be read.
 pub fn collect<T>(repo: &Repo, todo: &T) -> Result<StatusData, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
-    gather(repo, todo, false).map(|gathered| gathered.data)
+    let dossier = DossierCli::default().with_cwd(repo.root());
+    collect_with_dossier(repo, todo, &dossier)
 }
 
-fn gather<T>(repo: &Repo, todo: &T, refresh_cache: bool) -> Result<Gathered, PhaseError>
+/// Like [`collect`], reading findings from `dossier` (DEC-027).
+pub fn collect_with_dossier<T, D>(
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+) -> Result<StatusData, PhaseError>
 where
     T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
+    gather(repo, todo, dossier, false).map(|gathered| gathered.data)
+}
+
+fn gather<T, D>(
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+    refresh_cache: bool,
+) -> Result<Gathered, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
 {
     let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
@@ -286,7 +326,7 @@ where
             .map(|stamp| stamp_status(repo, stamp, &clean_ignore)),
     };
 
-    let gates = gate_status(&state, config.as_ref(), repo, todo);
+    let gates = gate_status(&state, config.as_ref(), repo, todo, dossier);
     let (tasks, tasks_error, ready) = if state.phase == PhaseKind::Off {
         (Vec::new(), None, Vec::new())
     } else {
@@ -435,14 +475,16 @@ fn stamp_status(repo: &Repo, stamp: &Stamp, clean_ignore: &[String]) -> StampSta
 }
 
 /// Evaluates the gates for the next transition while a cycle is active.
-fn gate_status<T>(
+fn gate_status<T, D>(
     state: &CycleState,
     config: Option<&CompiledConfig>,
     repo: &Repo,
     todo: &T,
+    dossier: &D,
 ) -> GateStatus
 where
     T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
 {
     let next_phase = gates::next_phase(state.phase);
     let unchecked = |error: Option<String>| GateStatus {
@@ -460,7 +502,7 @@ where
             "no phase.toml is available, so the gates cannot be checked".to_owned(),
         ));
     };
-    match gates::check_advance(state, config, repo, todo) {
+    match gates::check_advance(state, config, repo, todo, dossier) {
         Ok(blockers) => GateStatus {
             checked: true,
             next_phase,

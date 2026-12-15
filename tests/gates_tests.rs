@@ -1,6 +1,7 @@
 //! Integration tests for deterministic transition gate validators in
-//! `phase::gates` (DEC-016, DEC-017, DEC-018, DEC-019).
+//! `phase::gates` (DEC-016, DEC-017, DEC-018, DEC-019, DEC-027).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -11,7 +12,8 @@ use std::sync::{Mutex, MutexGuard};
 use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::gates::{
-    GitInspector, TodoInspector, check_advance, check_advance_report, next_phase, validate_advance,
+    DossierInspector, GitInspector, TodoInspector, check_advance, check_advance_report, next_phase,
+    validate_advance,
 };
 use phase::git::{Repo, UnmergedWorktree};
 use phase::hookcheck::ANTIGRAVITY_USER_HOOKS_ENV;
@@ -171,6 +173,52 @@ impl TodoInspector for FakeTodo {
 
     fn finished_this_cycle(&self) -> Result<Vec<TaskInfo>, PhaseError> {
         Ok(self.finished.clone())
+    }
+}
+
+/// Fake dossier: findings per task, an optional failure, and a log of the
+/// task IDs it was asked about.
+#[derive(Default)]
+struct FakeDossier {
+    findings: BTreeMap<String, Vec<String>>,
+    fail: bool,
+    queried: RefCell<Vec<String>>,
+}
+
+impl FakeDossier {
+    fn with_finding(mut self, task_id: &str, finding_id: &str) -> Self {
+        self.findings
+            .entry(task_id.to_ascii_uppercase())
+            .or_default()
+            .push(finding_id.to_string());
+        self
+    }
+
+    fn failing() -> Self {
+        Self {
+            fail: true,
+            ..Self::default()
+        }
+    }
+
+    fn queried(&self) -> Vec<String> {
+        self.queried.borrow().clone()
+    }
+}
+
+impl DossierInspector for FakeDossier {
+    fn findings_for_task(&self, id: &str) -> Result<Vec<String>, PhaseError> {
+        self.queried.borrow_mut().push(id.to_string());
+        if self.fail {
+            return Err(PhaseError::command_failed(
+                "dossier list failed (NO_DOSSIER): no DOSSIER folder found",
+            ));
+        }
+        Ok(self
+            .findings
+            .get(&id.to_ascii_uppercase())
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
@@ -376,7 +424,8 @@ fn code_to_test_passes_when_all_conditions_met() {
         None,
     ));
 
-    let next = validate_advance(&state, &base_config(), &git, &todo).unwrap();
+    let next =
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap();
     assert_eq!(next, PhaseKind::Test);
 }
 
@@ -392,7 +441,14 @@ fn test_to_build_passes_with_fresh_passing_stamp() {
         ..CycleState::default()
     });
 
-    let next = validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap();
+    let next = validate_advance(
+        &state,
+        &base_config(),
+        &git,
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+    )
+    .unwrap();
     assert_eq!(next, PhaseKind::Build);
 }
 
@@ -408,7 +464,14 @@ fn build_to_live_test_passes_with_fresh_passing_stamp() {
         ..CycleState::default()
     });
 
-    let next = validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap();
+    let next = validate_advance(
+        &state,
+        &base_config(),
+        &git,
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+    )
+    .unwrap();
     assert_eq!(next, PhaseKind::LiveTest);
 }
 
@@ -426,7 +489,8 @@ fn live_test_to_done_passes_with_fresh_passing_stamp() {
     });
     let todo = FakeTodo::default().with_max_id(40);
 
-    let next = validate_advance(&state, &base_config(), &git, &todo).unwrap();
+    let next =
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap();
     assert_eq!(next, PhaseKind::Done);
 }
 
@@ -444,7 +508,8 @@ fn live_test_to_done_passes_with_failed_live_run_when_new_task_filed() {
     });
     let todo = FakeTodo::default().with_max_id(41);
 
-    let next = validate_advance(&state, &base_config(), &git, &todo).unwrap();
+    let next =
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap();
     assert_eq!(next, PhaseKind::Done);
 }
 
@@ -456,7 +521,14 @@ fn off_and_done_refuse_advance() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&off, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &off,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.fixes().contains(&"phase start".to_string()));
 
@@ -465,7 +537,14 @@ fn off_and_done_refuse_advance() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&done, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &done,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.fixes().contains(&"phase start".to_string()));
 }
@@ -496,7 +575,14 @@ fn tampered_state_refuses_every_gate_with_phase_repair_fix() {
     )
     .unwrap();
 
-    let err = validate_advance(&tampered, &base_config(), &git, &FakeTodo::default()).unwrap_err();
+    let err = validate_advance(
+        &tampered,
+        &base_config(),
+        &git,
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+    )
+    .unwrap_err();
     assert_eq!(
         err.code(),
         "integrity_error",
@@ -526,7 +612,14 @@ fn tampered_journal_refuses_with_integrity_error_and_phase_repair_fix() {
     assert_ne!(tampered, original);
     fs::write(store.journal_path(), tampered).unwrap();
 
-    let err = validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err();
+    let err = validate_advance(
+        &state,
+        &base_config(),
+        &git,
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+    )
+    .unwrap_err();
     assert_eq!(
         err.code(),
         "integrity_error",
@@ -551,7 +644,14 @@ fn missing_claude_hook_refuses_with_hooks_install_fix() {
     });
 
     let err = assert_gate_refused(
-        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("Claude Code"), "{err}");
     assert!(err.fixes().contains(&"phase hooks install".to_string()));
@@ -626,14 +726,28 @@ fn missing_antigravity_hook_refuses_only_when_agents_lists_antigravity() {
 
     // Without antigravity in [agents], Claude hook alone is enough.
     assert_eq!(
-        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default()
+        )
+        .unwrap(),
         PhaseKind::Build
     );
 
     // With antigravity in [agents], missing .agents/hooks.json and user-level hooks refuses.
     let ag_config = config_with_antigravity();
     let err = assert_gate_refused(
-        validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &state,
+            &ag_config,
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("Antigravity"), "{err}");
     assert!(err.fixes().contains(&"phase hooks install".to_string()));
@@ -641,7 +755,14 @@ fn missing_antigravity_hook_refuses_only_when_agents_lists_antigravity() {
     // Installing only the workspace hook still refuses until the user-level hook is installed.
     git.install_antigravity_hook();
     let err = assert_gate_refused(
-        validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &state,
+            &ag_config,
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(
         err.to_string().contains(
@@ -654,7 +775,14 @@ fn missing_antigravity_hook_refuses_only_when_agents_lists_antigravity() {
     // Installing the user-level Antigravity hook makes the gate pass.
     user_hooks.install_user_level_hook();
     assert_eq!(
-        validate_advance(&state, &ag_config, &git, &FakeTodo::default()).unwrap(),
+        validate_advance(
+            &state,
+            &ag_config,
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default()
+        )
+        .unwrap(),
         PhaseKind::Build
     );
 }
@@ -673,14 +801,28 @@ fn code_to_test_refuses_wrong_branch_and_detached_head() {
     });
 
     let err = assert_gate_refused(
-        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("feature/x"), "{err}");
     assert!(err.fixes().contains(&"git checkout main".to_string()));
 
     git.branch = None;
     let err = assert_gate_refused(
-        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("detached"), "{err}");
     assert!(err.fixes().contains(&"git checkout main".to_string()));
@@ -696,7 +838,14 @@ fn code_to_test_refuses_dirty_tree_outside_clean_ignore() {
     });
 
     let err = assert_gate_refused(
-        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("src/gates.rs"), "{err}");
     assert!(!err.to_string().contains("TODO.md"), "{err}");
@@ -735,8 +884,9 @@ fn code_to_test_refuses_unmerged_worktree_branch() {
         None,
     ));
 
-    let err =
-        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
     assert!(err.to_string().contains("reynan/t-016"), "{err}");
     assert!(err.fixes().contains(&"git merge reynan/t-016".to_string()));
 }
@@ -762,7 +912,8 @@ fn code_to_test_ignores_unmerged_worktree_not_in_dispatch_records_and_lists_note
         None,
     ));
 
-    let report = check_advance_report(&state, &base_config(), &git, &todo).unwrap();
+    let report =
+        check_advance_report(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap();
     assert!(
         report.blockers.is_empty(),
         "expected no blockers for unrecorded worktree, got {:?}",
@@ -780,7 +931,7 @@ fn code_to_test_ignores_unmerged_worktree_not_in_dispatch_records_and_lists_note
         report.notes[0]
     );
     assert_eq!(
-        validate_advance(&state, &base_config(), &git, &todo).unwrap(),
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap(),
         PhaseKind::Test
     );
 }
@@ -808,7 +959,7 @@ fn code_to_test_honors_custom_unmerged_cmd_and_open_tasks_cmd() {
     })
     .unwrap();
     assert_eq!(
-        validate_advance(&state, &passing_cfg, &git, &todo).unwrap(),
+        validate_advance(&state, &passing_cfg, &git, &todo, &FakeDossier::default()).unwrap(),
         PhaseKind::Test
     );
 
@@ -819,7 +970,8 @@ fn code_to_test_honors_custom_unmerged_cmd_and_open_tasks_cmd() {
         ..PhaseConfig::default()
     })
     .unwrap();
-    let blockers = check_advance(&state, &failing_cfg, &git, &todo).unwrap();
+    let blockers =
+        check_advance(&state, &failing_cfg, &git, &todo, &FakeDossier::default()).unwrap();
     assert_eq!(
         blockers.len(),
         2,
@@ -851,14 +1003,28 @@ fn code_to_test_refuses_open_claimed_or_blocked_task_unless_deferred_or_out_of_s
         .with_task(make_task("T-020", "open", None, Some("M4")))
         .with_task(make_task("T-099", "claimed", None, Some("M5")));
     assert_eq!(
-        validate_advance(&state, &base_config(), &git, &all_ignored).unwrap(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &git,
+            &all_ignored,
+            &FakeDossier::default()
+        )
+        .unwrap(),
         PhaseKind::Test
     );
 
     // Adding an active in-scope task refuses.
     let with_active = all_ignored.with_task(make_task("T-018", "open", None, Some("M4")));
     let err = assert_gate_refused(
-        validate_advance(&state, &base_config(), &git, &with_active).unwrap_err(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &git,
+            &with_active,
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("T-018"), "{err}");
     assert!(!err.to_string().contains("T-019"), "{err}");
@@ -881,8 +1047,9 @@ fn an_open_task_waiting_on_dependencies_points_at_the_first_dependency_not_dispa
         .with_task(make_task("T-039", "open", None, None))
         .with_task(waiting);
 
-    let err =
-        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
     let message = err.to_string();
     assert!(
         message
@@ -918,8 +1085,9 @@ fn code_to_test_refuses_undispatched_and_wrongly_finished_tasks() {
         .with_task(make_task("T-016", "done", Some("rogue-agent"), None))
         .with_task(make_task("T-017", "done", Some("rogue-agent"), None));
 
-    let err =
-        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("T-016") && msg.contains("rogue-agent"),
@@ -940,7 +1108,7 @@ fn code_to_test_refuses_undispatched_and_wrongly_finished_tasks() {
     relaxed.agents.enforce = false;
     let relaxed = CompiledConfig::compile(relaxed).unwrap();
     assert_eq!(
-        validate_advance(&state, &relaxed, &git, &todo).unwrap(),
+        validate_advance(&state, &relaxed, &git, &todo, &FakeDossier::default()).unwrap(),
         PhaseKind::Test
     );
 }
@@ -959,8 +1127,9 @@ fn code_to_test_refuses_undispatched_task_reported_via_finished_this_cycle() {
         None,
     ));
 
-    let err =
-        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
     assert!(err.to_string().contains("T-030"), "{err}");
     assert!(err.fixes().contains(&"phase dispatch T-030".to_string()));
 }
@@ -975,8 +1144,9 @@ fn code_to_test_refuses_dispatched_task_with_missing_done_by() {
     });
     let todo = FakeTodo::default().with_task(make_task("T-016", "done", None, None));
 
-    let err =
-        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
     assert!(
         err.to_string().contains("without a recorded agent"),
         "{err}"
@@ -997,7 +1167,14 @@ fn test_and_build_gates_refuse_missing_and_failed_stamps() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&no_test, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &no_test,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.fixes().contains(&"phase run test".to_string()));
 
@@ -1010,7 +1187,14 @@ fn test_and_build_gates_refuse_missing_and_failed_stamps() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&failed_test, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &failed_test,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("failed"), "{err}");
     assert!(err.fixes().contains(&"phase run test".to_string()));
@@ -1021,7 +1205,14 @@ fn test_and_build_gates_refuse_missing_and_failed_stamps() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&no_build, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &no_build,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.fixes().contains(&"phase run build".to_string()));
 
@@ -1034,7 +1225,14 @@ fn test_and_build_gates_refuse_missing_and_failed_stamps() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&failed_build, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &failed_build,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("failed"), "{err}");
     assert!(err.fixes().contains(&"phase run build".to_string()));
@@ -1056,7 +1254,14 @@ fn stamp_stays_fresh_after_todo_commit_and_becomes_stale_after_source_commit() {
         ..CycleState::default()
     });
     assert_eq!(
-        validate_advance(&state, &base_config(), &repo, &FakeTodo::default()).unwrap(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &repo,
+            &FakeTodo::default(),
+            &FakeDossier::default()
+        )
+        .unwrap(),
         PhaseKind::Build
     );
 
@@ -1065,7 +1270,14 @@ fn stamp_stays_fresh_after_todo_commit_and_becomes_stale_after_source_commit() {
     let _src_sha = fixture.commit("feat: change source");
 
     let err = assert_gate_refused(
-        validate_advance(&state, &base_config(), &repo, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &state,
+            &base_config(),
+            &repo,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("stale"), "{err}");
     assert!(err.to_string().contains("src/lib.rs"), "{err}");
@@ -1078,7 +1290,14 @@ fn stamp_stays_fresh_after_todo_commit_and_becomes_stale_after_source_commit() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&build_state, &base_config(), &repo, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &build_state,
+            &base_config(),
+            &repo,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("stale"), "{err}");
     assert!(err.fixes().contains(&"phase run build".to_string()));
@@ -1097,7 +1316,14 @@ fn live_test_to_done_refuses_missing_or_stale_stamp() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&no_stamp, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &no_stamp,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.fixes().contains(&"phase run live-check".to_string()));
 
@@ -1110,7 +1336,14 @@ fn live_test_to_done_refuses_missing_or_stale_stamp() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&stale, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
+        validate_advance(
+            &stale,
+            &base_config(),
+            &git,
+            &FakeTodo::default(),
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("stale"), "{err}");
     assert!(err.fixes().contains(&"phase run live-check".to_string()));
@@ -1131,8 +1364,9 @@ fn live_test_to_done_refuses_failed_live_run_without_new_todo_task() {
 
     // max_task_id == baseline -> refused.
     let todo = FakeTodo::default().with_max_id(40);
-    let err =
-        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
     assert!(err.to_string().contains("no new todo task"), "{err}");
     assert!(
         err.fixes().iter().any(|fix| fix.starts_with("todo add")),
@@ -1151,9 +1385,153 @@ fn live_test_to_done_refuses_failed_live_run_without_new_todo_task() {
         ..CycleState::default()
     });
     let err = assert_gate_refused(
-        validate_advance(&no_baseline, &base_config(), &git, &todo).unwrap_err(),
+        validate_advance(
+            &no_baseline,
+            &base_config(),
+            &git,
+            &todo,
+            &FakeDossier::default(),
+        )
+        .unwrap_err(),
     );
     assert!(err.to_string().contains("live_start_max_task_id"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// LIVE_TEST -> DONE: every task filed during LIVE_TEST has a finding (DEC-027)
+// ---------------------------------------------------------------------------
+
+/// A LIVE_TEST state with a fresh failed live-check and baseline T-040.
+fn live_test_state_with_baseline(git: &FakeGit) -> CycleState {
+    git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: Some(make_stamp(
+            "abababababababababababababababababababab",
+            StampOutcome::Fail,
+        )),
+        live_start_max_task_id: Some(40),
+        ..CycleState::default()
+    })
+}
+
+#[test]
+fn live_test_to_done_refuses_task_filed_during_live_test_without_finding() {
+    let git = FakeGit::new();
+    let state = live_test_state_with_baseline(&git);
+    let todo = FakeTodo::default()
+        .with_task(make_task("T-041", "open", None, None))
+        .with_max_id(41);
+    let dossier = FakeDossier::default();
+
+    let blockers = check_advance(&state, &base_config(), &git, &todo, &dossier).unwrap();
+    assert_eq!(blockers.len(), 1, "{blockers:?}");
+    assert_eq!(
+        blockers[0].reason,
+        "task T-041 (Task T-041) was filed during LIVE_TEST but has no dossier finding (DEC-027)"
+    );
+    assert_eq!(
+        blockers[0].fix,
+        "dossier found \"<what was seen>\" --task T-041 --topic <topic> --evidence \"<how it was seen>\""
+    );
+    assert_eq!(dossier.queried(), vec!["T-041".to_string()]);
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &dossier).unwrap_err(),
+    );
+    assert!(err.to_string().contains("DEC-027"), "{err}");
+    assert!(
+        err.fixes().contains(
+            &"dossier found \"<what was seen>\" --task T-041 --topic <topic> --evidence \"<how it was seen>\""
+                .to_string()
+        ),
+        "{:?}",
+        err.fixes()
+    );
+}
+
+#[test]
+fn live_test_to_done_passes_when_every_filed_task_has_a_linked_finding() {
+    let git = FakeGit::new();
+    let state = live_test_state_with_baseline(&git);
+    let todo = FakeTodo::default()
+        .with_task(make_task("T-041", "open", None, None))
+        .with_task(make_task("T-042", "blocked", None, None))
+        .with_max_id(42);
+    let dossier = FakeDossier::default()
+        .with_finding("T-041", "FND-011")
+        .with_finding("T-042", "FND-012");
+
+    assert_eq!(
+        validate_advance(&state, &base_config(), &git, &todo, &dossier).unwrap(),
+        PhaseKind::Done
+    );
+    assert_eq!(
+        dossier.queried(),
+        vec!["T-041".to_string(), "T-042".to_string()]
+    );
+
+    // One of two filed tasks without a finding still blocks, naming only it.
+    let partial = FakeDossier::default().with_finding("T-041", "FND-011");
+    let blockers = check_advance(&state, &base_config(), &git, &todo, &partial).unwrap();
+    assert_eq!(blockers.len(), 1, "{blockers:?}");
+    assert!(
+        blockers[0].reason.starts_with("task T-042 "),
+        "{blockers:?}"
+    );
+}
+
+#[test]
+fn live_test_to_done_does_not_check_tasks_at_or_below_the_baseline() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::LiveTest,
+        live_stamp: Some(make_stamp(
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            StampOutcome::Pass,
+        )),
+        live_start_max_task_id: Some(40),
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default()
+        .with_task(make_task("T-039", "open", None, None))
+        .with_task(make_task("T-040", "claimed", None, None))
+        .with_max_id(40);
+    // A failing dossier proves it is never queried.
+    let dossier = FakeDossier::failing();
+
+    assert_eq!(
+        validate_advance(&state, &base_config(), &git, &todo, &dossier).unwrap(),
+        PhaseKind::Done
+    );
+    assert!(dossier.queried().is_empty(), "{:?}", dossier.queried());
+
+    // Without a recorded baseline nothing counts as filed during LIVE_TEST.
+    let no_baseline = git.persist_state(&CycleState {
+        live_start_max_task_id: None,
+        ..state.clone()
+    });
+    let todo = todo.with_task(make_task("T-041", "open", None, None));
+    assert_eq!(
+        validate_advance(&no_baseline, &base_config(), &git, &todo, &dossier).unwrap(),
+        PhaseKind::Done
+    );
+    assert!(dossier.queried().is_empty(), "{:?}", dossier.queried());
+}
+
+#[test]
+fn live_test_to_done_fails_closed_when_the_dossier_query_fails() {
+    let git = FakeGit::new();
+    let state = live_test_state_with_baseline(&git);
+    let todo = FakeTodo::default()
+        .with_task(make_task("T-041", "open", None, None))
+        .with_max_id(41);
+    let dossier = FakeDossier::failing();
+
+    let err = validate_advance(&state, &base_config(), &git, &todo, &dossier).unwrap_err();
+    assert_eq!(err.code(), "command_failed", "{err:?}");
+    assert!(err.to_string().contains("NO_DOSSIER"), "{err}");
+    assert!(check_advance(&state, &base_config(), &git, &todo, &dossier).is_err());
+    assert_eq!(dossier.queried(), vec!["T-041".to_string()]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,8 +1551,9 @@ fn validate_advance_collects_every_unmet_condition_and_fix_together() {
     });
     let todo = FakeTodo::default().with_task(make_task("T-050", "open", None, None));
 
-    let err =
-        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
     let msg = err.to_string();
     assert!(msg.contains("Claude Code"), "{msg}");
     assert!(msg.contains("wip"), "{msg}");
