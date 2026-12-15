@@ -1,4 +1,5 @@
-//! Implementation of `phase run test|build|live-check` (DEC-018, DEC-019).
+//! Implementation of `phase run test|build|live-check|clean` (DEC-018, DEC-019,
+//! DEC-024).
 //!
 //! Executes the configured command from the frozen accepted `phase.toml`,
 //! streams output to the terminal while capturing it, stamps `HEAD` on
@@ -31,6 +32,7 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
         RunTarget::Test => run_test(&repo, &config, &store, &state, ctx),
         RunTarget::Build => run_build(&repo, &config, &store, &state, ctx),
         RunTarget::LiveCheck => run_live_check(&repo, &config, &store, &state, ctx),
+        RunTarget::Clean => run_clean(&repo, &config, &store, &state, ctx),
     }
 }
 
@@ -371,4 +373,71 @@ fn run_live_check(
     });
 
     Ok(Report::new("run live-check", data, human).with_next(next))
+}
+
+/// Runs the effective clean command (DEC-024). Only DONE and OFF allow it: in any
+/// other phase the LIVE_TEST binary must survive. No stamp is written; the
+/// journal records the run.
+fn run_clean(
+    repo: &Repo,
+    config: &CompiledConfig,
+    store: &StateStore,
+    state: &CycleState,
+    ctx: &Ctx,
+) -> Result<Report, PhaseError> {
+    if !matches!(state.phase, PhaseKind::Done | PhaseKind::Off) {
+        return Err(PhaseError::gate_refused(format!(
+            "cannot run `phase run clean` in phase {}; expected DONE or OFF",
+            state.phase
+        ))
+        .with_hint(
+            "cleaning build output before DONE could delete the LIVE_TEST binary, which must survive until the cycle is done",
+        )
+        .with_fix("phase status"));
+    }
+
+    let Some(cmd) = config.effective_clean_cmd() else {
+        let human = "No clean command is configured: clean_cmd is not set and no preset has a default. Nothing was run."
+            .to_string();
+        let data = json!({
+            "target": "clean",
+            "command": null,
+            "ran": false,
+        });
+        return Ok(Report::new("run clean", data, human).with_next(vec![
+            "set clean_cmd in phase.toml, then run `phase run clean` again".to_string(),
+        ]));
+    };
+
+    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+
+    let entry = JournalEntry::new(
+        "orchestrator",
+        "run_clean",
+        json!({
+            "command": cmd,
+            "exit_code": outcome.exit_code,
+            "duration_ms": outcome.duration_ms,
+        }),
+    );
+    store.mutate_locked_with_journal(entry, |_| Ok(()))?;
+
+    if !outcome.success() {
+        return Err(PhaseError::command_failed(format!(
+            "clean command failed with exit code {}",
+            outcome.exit_code
+        ))
+        .with_hint("fix the clean command (clean_cmd in phase.toml or the preset default) and run it again")
+        .with_fix("phase run clean"));
+    }
+
+    let human = format!("Clean passed (exit 0) in {} ms.", outcome.duration_ms);
+    let data = json!({
+        "target": "clean",
+        "command": cmd,
+        "ran": true,
+        "exit_code": outcome.exit_code,
+        "duration_ms": outcome.duration_ms,
+    });
+    Ok(Report::new("run clean", data, human).with_next(vec!["phase status".to_string()]))
 }

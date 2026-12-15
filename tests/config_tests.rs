@@ -1114,3 +1114,67 @@ fn load_discovered_reports_an_invalid_file() {
     let error = load_discovered(repo.path()).expect_err("invalid");
     assert_config_error(&error);
 }
+
+// ------------------------------------------------------------ clean_cmd
+
+#[test]
+fn clean_cmd_defaults_to_none_and_is_read_when_set() {
+    assert_eq!(ok(MINIMAL).raw.clean_cmd, None);
+    let config = ok("live_check_cmd = \"x\"\nclean_cmd = \"make clean\"\n");
+    assert_eq!(config.raw.clean_cmd.as_deref(), Some("make clean"));
+}
+
+#[test]
+fn explicit_clean_cmd_wins_over_the_preset_default() {
+    let config = ok("presets = [\"rust\"]\nclean_cmd = \"make clean\"\nlive_check_cmd = \"x\"\n");
+    assert_eq!(config.effective_clean_cmd(), Some("make clean"));
+}
+
+#[test]
+fn rust_preset_cleans_the_dev_profile_only() {
+    let config = ok("presets = [\"rust\"]\nlive_check_cmd = \"x\"\n");
+    assert_eq!(
+        config.effective_clean_cmd(),
+        Some("cargo clean --profile dev")
+    );
+    assert_eq!(
+        StackPreset::Rust.default_clean_cmd(),
+        Some("cargo clean --profile dev")
+    );
+}
+
+#[test]
+fn flutter_preset_default_is_flutter_clean() {
+    let config = ok("presets = [\"flutter\"]\nlive_check_cmd = \"x\"\n");
+    assert_eq!(config.effective_clean_cmd(), Some("flutter clean"));
+}
+
+#[test]
+fn python_and_node_presets_have_no_clean_default() {
+    assert_eq!(StackPreset::Python.default_clean_cmd(), None);
+    assert_eq!(StackPreset::Node.default_clean_cmd(), None);
+    let config = ok("presets = [\"python\", \"node\"]\nlive_check_cmd = \"x\"\n");
+    assert_eq!(config.effective_clean_cmd(), None);
+}
+
+#[test]
+fn first_preset_with_a_clean_default_is_used() {
+    let config = ok("presets = [\"python\", \"flutter\", \"rust\"]\nlive_check_cmd = \"x\"\n");
+    assert_eq!(config.effective_clean_cmd(), Some("flutter clean"));
+}
+
+#[test]
+fn no_preset_and_no_clean_cmd_gives_none() {
+    assert_eq!(ok(MINIMAL).effective_clean_cmd(), None);
+}
+
+#[test]
+fn empty_clean_cmd_falls_back_to_the_preset_default() {
+    let config = ok("presets = [\"rust\"]\nclean_cmd = \"  \"\nlive_check_cmd = \"x\"\n");
+    assert_eq!(
+        config.effective_clean_cmd(),
+        Some("cargo clean --profile dev")
+    );
+    let bare = ok("clean_cmd = \"\"\nlive_check_cmd = \"x\"\n");
+    assert_eq!(bare.effective_clean_cmd(), None);
+}

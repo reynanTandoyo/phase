@@ -180,6 +180,9 @@ pub struct PhaseConfig {
     pub open_tasks_cmd: Option<String>,
     /// Replaces the built-in check for unmerged worktrees.
     pub unmerged_cmd: Option<String>,
+    /// The command `phase run clean` runs in DONE or OFF. When unset or empty,
+    /// the default of the first preset that has one applies (DEC-024).
+    pub clean_cmd: Option<String>,
     /// Extra regexes of commands blocked in CODE, added to the presets' patterns.
     pub blocked_in_code: Vec<String>,
     /// Extra regexes of commands blocked in TEST, added to the presets' patterns.
@@ -206,6 +209,7 @@ impl Default for PhaseConfig {
             live_check_cmd: String::new(),
             open_tasks_cmd: None,
             unmerged_cmd: None,
+            clean_cmd: None,
             blocked_in_code: Vec::new(),
             blocked_in_test: Vec::new(),
             block_edits_in_live_test: true,
@@ -461,6 +465,25 @@ impl CompiledConfig {
             .runners
             .get(runner.as_str())
             .map_or(DEFAULT_LAUNCH_TEMPLATE, |config| config.launch.as_str())
+    }
+
+    /// The command `phase run clean` runs (DEC-024): `clean_cmd` when it is set
+    /// and not empty, else the default of the first preset in `presets` that has
+    /// one, else `None`.
+    pub fn effective_clean_cmd(&self) -> Option<&str> {
+        let configured = self
+            .raw
+            .clean_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty());
+        configured.or_else(|| {
+            self.raw
+                .presets
+                .iter()
+                .filter_map(|name| StackPreset::from_name(name))
+                .find_map(StackPreset::default_clean_cmd)
+        })
     }
 
     /// The first CODE pattern that matches `command`, if any.

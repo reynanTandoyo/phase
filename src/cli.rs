@@ -90,6 +90,7 @@ impl Command {
                 RunTarget::Test => "run test",
                 RunTarget::Build => "run build",
                 RunTarget::LiveCheck => "run live-check",
+                RunTarget::Clean => "run clean",
             },
             Self::Advance(_) => "advance",
             Self::Back(_) => "back",
@@ -166,6 +167,8 @@ pub enum RunTarget {
     Build,
     /// Run live_check_cmd and record the outcome.
     LiveCheck,
+    /// Run the effective clean command; only in DONE or OFF.
+    Clean,
 }
 
 /// Arguments of `phase advance`.
