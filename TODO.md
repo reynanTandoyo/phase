@@ -1386,16 +1386,14 @@
 - note (2026-12-15, phase-T-066-claude): done — Fallback now matches a linked worktree by folder name or branch last segment (folder wins); tests added for branch match, case, folder preference and near misses; README bullet added. cargo fmt and clippy -D warnings pass; tests not run (CODE phase).
 
 ### T-067 · LIVE_TEST -> DONE gate requires a linked dossier finding for every task filed during LIVE_TEST (DEC-027)
-- status: claimed
+- status: done
 - owner: phase-T-067-claude
-- claimed: 2026-12-15T21:55+01:00
-- session: b7de105c-8427-4cf3-83a2-efd0e5f3cec6
 - priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-064
 - why: DEC-027: the owner wants every bug found in LIVE_TEST recorded in both todo and the dossier, enforced by phase rather than left to the agent.
 - summary: phase refuses to reach DONE while a bug filed during LIVE_TEST has no dossier finding linked to it.
 - final: dossier client, DEC-027 DONE gate, wiring and tests
-- files: src/dossier_cli.rs, src/lib.rs, src/gates.rs, src/cmd/lifecycle.rs, src/cmd/status.rs, tests/gates_tests.rs, tests/lifecycle_tests.rs, tests/dossier_cli_tests.rs
+- files: src/dossier_cli.rs, src/lib.rs, src/gates.rs, src/cmd/lifecycle.rs, src/cmd/status.rs, tests/gates_tests.rs, tests/lifecycle_tests.rs, tests/dossier_cli_tests.rs, tests/e2e_lifecycle.rs
 - read: DOSSIER/decisions/DEC-027-every-live-test-bug-is-filed-in-todo-and-recorded.md, src/todo_cli.rs, src/prereq.rs, src/error.rs
 - steps:
   1. Add src/dossier_cli.rs (export it in src/lib.rs): a `DossierCli` like `TodoCli` (runs the `dossier` program directly, no shell, cwd = repo root) with `findings_for_task(id) -> Result<Vec<String>, PhaseError>` returning the IDs of dossier findings linked to that todo task, from `dossier list --kind finding --task <id> --json` (envelope `{ok, data: [ {id, kind, status, ...} ]}`). Findings of any status count, drafts included: check `dossier list --help` and pass whatever flag makes drafts appear if they are hidden by default. A missing `dossier` program or a non-zero exit is a PhaseError (fail closed in the gate).
@@ -1406,7 +1404,11 @@
   6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
 - accept: phase advance from LIVE_TEST to DONE is refused while a task filed during LIVE_TEST lacks a linked dossier finding, and allowed once `dossier found ... --task` links one; clippy clean.
 - verify: cargo test --test gates_tests --test lifecycle_tests --test dossier_cli_tests
+- commit: feb5da7
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-067-claude)
+- note (2026-12-15, phase-T-067-claude): done — Gate blocks LIVE_TEST-filed tasks without a linked dossier finding (dossier list --all, fails closed); DossierCli + DossierInspector; lifecycle/status wired; tests added incl. dossier_cli_tests and e2e fake dossier list/found. fmt+clippy clean; tests not run (CODE).
 
 ### T-068 · Playbooks, skill, README and LIVE_TEST next steps say to record every bug in todo and as a linked dossier finding (DEC-027)
 - status: done

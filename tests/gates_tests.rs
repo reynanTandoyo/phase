@@ -1530,8 +1530,12 @@ fn live_test_to_done_fails_closed_when_the_dossier_query_fails() {
     let err = validate_advance(&state, &base_config(), &git, &todo, &dossier).unwrap_err();
     assert_eq!(err.code(), "command_failed", "{err:?}");
     assert!(err.to_string().contains("NO_DOSSIER"), "{err}");
-    assert!(check_advance(&state, &base_config(), &git, &todo, &dossier).is_err());
     assert_eq!(dossier.queried(), vec!["T-041".to_string()]);
+    assert!(check_advance(&state, &base_config(), &git, &todo, &dossier).is_err());
+    assert_eq!(
+        dossier.queried(),
+        vec!["T-041".to_string(), "T-041".to_string()]
+    );
 }
 
 // ---------------------------------------------------------------------------
