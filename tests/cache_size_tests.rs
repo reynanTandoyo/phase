@@ -229,3 +229,157 @@ fn no_preset_folders_gives_zero() {
     assert_eq!(cache["over"], false);
     assert!(!report.human.contains("Warning: build cache"));
 }
+
+// --- T-063: a recent measurement is reused instead of walking every time ---
+
+use phase::cmd::status::run_in_with;
+
+const RUST_CONFIG: &str = "presets = [\"rust\"]\nlive_check_cmd = \"echo ok\"\n";
+
+fn cache_file(fixture: &TestRepo) -> PathBuf {
+    fixture.repo.phase_dir().join("build-cache.json")
+}
+
+/// Writes (or rewrites in place) `<checkout>/target/debug/<name>` with `len` bytes.
+fn write_cache_file(checkout: &Path, name: &str, len: usize) {
+    let dir = checkout.join("target").join("debug");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), vec![0u8; len]).unwrap();
+}
+
+#[test]
+fn second_status_within_window_reuses_stored_size() {
+    let fixture = TestRepo::new();
+    fixture.write_config(RUST_CONFIG);
+    let root = fixture.repo.root().to_path_buf();
+    write_cache_file(&root, "a.bin", 1_000);
+
+    let first = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(first.data["build_cache"]["bytes"], 1_000);
+    let measured_at = first.data["build_cache"]["measured_at"].clone();
+    assert!(measured_at.is_string());
+    assert!(cache_file(&fixture).is_file());
+
+    // The folder grows, but the stored size is still young: status reports the old number.
+    write_cache_file(&root, "a.bin", 5_000);
+    let second = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(second.data["build_cache"]["bytes"], 1_000);
+    assert_eq!(second.data["build_cache"]["measured_at"], measured_at);
+    assert!(second.human.contains("Build cache: 1.00 KB (limit 20 GB)"));
+}
+
+#[test]
+fn refresh_walks_again_and_rewrites_the_file() {
+    let fixture = TestRepo::new();
+    fixture.write_config(RUST_CONFIG);
+    let root = fixture.repo.root().to_path_buf();
+    write_cache_file(&root, "a.bin", 1_000);
+
+    let first = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    let first_at = first.data["build_cache"]["measured_at"].clone();
+
+    write_cache_file(&root, "a.bin", 5_000);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let refreshed = run_in_with(&fixture.repo, &EmptyTodo, true).unwrap();
+    assert_eq!(refreshed.data["build_cache"]["bytes"], 5_000);
+    assert_ne!(refreshed.data["build_cache"]["measured_at"], first_at);
+
+    // The new size is what the next plain status reuses.
+    write_cache_file(&root, "a.bin", 9_000);
+    let next = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(next.data["build_cache"]["bytes"], 5_000);
+}
+
+#[test]
+fn new_worktree_path_forces_a_walk() {
+    let fixture = TestRepo::new();
+    fixture.write_config(RUST_CONFIG);
+    let root = fixture.repo.root().to_path_buf();
+    write_cache_file(&root, "a.bin", 1_000);
+
+    let first = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(first.data["build_cache"]["bytes"], 1_000);
+
+    let wt = fixture.add_worktree("worker-new");
+    write_cache_file(&wt, "b.bin", 2_000);
+    // The main checkout also changed, which proves the walk is a new one.
+    write_cache_file(&root, "a.bin", 1_500);
+
+    let second = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(second.data["build_cache"]["bytes"], 3_500);
+}
+
+#[test]
+fn stored_size_older_than_ten_minutes_is_measured_again() {
+    let fixture = TestRepo::new();
+    fixture.write_config(RUST_CONFIG);
+    let root = fixture.repo.root().to_path_buf();
+    write_cache_file(&root, "a.bin", 1_000);
+    run_in(&fixture.repo, &EmptyTodo).unwrap();
+
+    // Age the stored measurement to 11 minutes.
+    let path = cache_file(&fixture);
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let old = chrono::Utc::now() - chrono::TimeDelta::minutes(11);
+    stored["measured_at"] = json!(old.to_rfc3339());
+    fs::write(&path, serde_json::to_string(&stored).unwrap()).unwrap();
+
+    write_cache_file(&root, "a.bin", 4_000);
+    let report = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(report.data["build_cache"]["bytes"], 4_000);
+    assert_ne!(
+        report.data["build_cache"]["measured_at"],
+        json!(old.to_rfc3339())
+    );
+}
+
+#[test]
+fn young_stored_size_is_reused_and_unreadable_file_means_walk() {
+    let fixture = TestRepo::new();
+    fixture.write_config(RUST_CONFIG);
+    let root = fixture.repo.root().to_path_buf();
+    write_cache_file(&root, "a.bin", 1_000);
+    run_in(&fixture.repo, &EmptyTodo).unwrap();
+
+    write_cache_file(&root, "a.bin", 4_000);
+    fs::write(cache_file(&fixture), "not json {").unwrap();
+    let report = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(report.data["build_cache"]["bytes"], 4_000);
+
+    // The garbage was replaced by a readable file.
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(cache_file(&fixture)).unwrap()).unwrap();
+    assert_eq!(stored["bytes"], 4_000);
+}
+
+#[test]
+fn removing_the_cache_folder_forces_a_walk() {
+    let fixture = TestRepo::new();
+    fixture.write_config(RUST_CONFIG);
+    let root = fixture.repo.root().to_path_buf();
+    write_cache_file(&root, "a.bin", 1_000);
+    let first = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(first.data["build_cache"]["bytes"], 1_000);
+
+    // A clean removes the folder; status must not keep reporting the old size.
+    fs::remove_dir_all(root.join("target")).unwrap();
+    let second = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(second.data["build_cache"]["bytes"], 0);
+}
+
+#[test]
+fn warning_uses_the_current_limit_with_a_reused_size() {
+    let fixture = TestRepo::new();
+    fixture.write_config(RUST_CONFIG);
+    let root = fixture.repo.root().to_path_buf();
+    write_cache_file(&root, "a.bin", 2_000);
+    let first = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(first.data["build_cache"]["over"], false);
+
+    fixture.write_config(&format!("{RUST_CONFIG}max_build_cache_gb = 0.000001\n"));
+    let second = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    assert_eq!(second.data["build_cache"]["bytes"], 2_000);
+    assert_eq!(second.data["build_cache"]["over"], true);
+    assert!(second.human.contains("Warning: build cache"));
+}

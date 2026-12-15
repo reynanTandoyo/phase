@@ -15,9 +15,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
 
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
+use crate::atomic;
 use crate::cli::StatusArgs;
 use crate::cmd::lifecycle::{is_active, scope_text};
 use crate::cmd::{Ctx, Report};
@@ -76,6 +78,9 @@ pub struct BuildCacheStatus {
     pub limit_gb: f64,
     /// True when `limit_gb > 0` and `bytes` exceeds the limit.
     pub over: bool,
+    /// When `bytes` was measured (RFC 3339); earlier than now when a recent
+    /// measurement was reused. `None` when no measurement was needed.
+    pub measured_at: Option<String>,
 }
 
 /// The frozen cycle scope.
@@ -195,10 +200,14 @@ pub struct IntegrityStatus {
 
 /// Runs `phase status` in the repository at `ctx.dir`, reading tasks from the
 /// `todo` CLI.
+///
+/// Setting the environment variable [`REFRESH_CACHE_ENV`] to anything but an
+/// empty value or `0` forces a new build-cache walk (see [`run_in_with`]).
 pub fn run(_args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let todo = TodoCli::default().with_cwd(repo.root());
-    run_in(&repo, &todo)
+    let refresh = std::env::var_os(REFRESH_CACHE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
+    run_in_with(&repo, &todo, refresh)
 }
 
 /// The status data plus what the next-step hints need: the frozen cycle state,
@@ -215,7 +224,16 @@ pub fn run_in<T>(repo: &Repo, todo: &T) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
-    let gathered = gather(repo, todo)?;
+    run_in_with(repo, todo, false)
+}
+
+/// Like [`run_in`]. With `refresh_cache` the build-cache size is walked again
+/// even when a recent measurement is stored (T-063).
+pub fn run_in_with<T>(repo: &Repo, todo: &T, refresh_cache: bool) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let gathered = gather(repo, todo, refresh_cache)?;
     let next = next_for(&gathered);
     let human = render_human(&gathered.data);
     let value = serde_json::to_value(&gathered.data)
@@ -228,10 +246,10 @@ pub fn collect<T>(repo: &Repo, todo: &T) -> Result<StatusData, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
-    gather(repo, todo).map(|gathered| gathered.data)
+    gather(repo, todo, false).map(|gathered| gathered.data)
 }
 
-fn gather<T>(repo: &Repo, todo: &T) -> Result<Gathered, PhaseError>
+fn gather<T>(repo: &Repo, todo: &T, refresh_cache: bool) -> Result<Gathered, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
@@ -281,7 +299,7 @@ where
         }
     };
 
-    let build_cache = build_cache_status(repo, config.as_ref());
+    let build_cache = build_cache_status(repo, config.as_ref(), refresh_cache);
 
     let integrity = match integrity::diagnose(&store) {
         Ok(mismatches) => IntegrityStatus {
@@ -709,10 +727,38 @@ fn config_lines(config: &ConfigStatus) -> Vec<String> {
 /// Bytes in one gigabyte (SI).
 const BYTES_PER_GB: f64 = 1_000_000_000.0;
 
+/// Environment variable that forces `phase status` to walk the build-cache
+/// folders again instead of reusing a recent measurement.
+pub const REFRESH_CACHE_ENV: &str = "PHASE_REFRESH_CACHE";
+
+/// File in `<git-common-dir>/phase/` holding the last build-cache measurement.
+/// It is a cache, not state: it sits outside the hash chain and may be deleted.
+const BUILD_CACHE_FILE: &str = "build-cache.json";
+
+/// A stored measurement this many seconds old or older is measured again.
+const BUILD_CACHE_MAX_AGE_SECS: i64 = 600;
+
+/// The stored build-cache measurement (`build-cache.json`).
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredBuildCache {
+    /// When the walk started (RFC 3339).
+    measured_at: String,
+    /// One entry per checked folder: its path and top-level modification time.
+    /// A new or removed checkout, or a clean of a folder, changes it.
+    fingerprint: Vec<String>,
+    /// The measured total in bytes.
+    bytes: u64,
+}
+
 /// Sums the preset build-cache folders across the main checkout and every
 /// linked worktree (DEC-024). Never fails `phase status`; unreadable entries
-/// and symlinks/junctions are skipped.
-fn build_cache_status(repo: &Repo, config: Option<&CompiledConfig>) -> BuildCacheStatus {
+/// and symlinks/junctions are skipped. A measurement younger than 10 minutes
+/// for the same set of checkouts is reused unless `refresh` is set (T-063).
+fn build_cache_status(
+    repo: &Repo,
+    config: Option<&CompiledConfig>,
+    refresh: bool,
+) -> BuildCacheStatus {
     let limit_gb = config.map_or(
         DEFAULT_MAX_BUILD_CACHE_GB,
         CompiledConfig::max_build_cache_gb,
@@ -725,6 +771,7 @@ fn build_cache_status(repo: &Repo, config: Option<&CompiledConfig>) -> BuildCach
             bytes: 0,
             limit_gb,
             over: false,
+            measured_at: None,
         };
     }
 
@@ -737,19 +784,79 @@ fn build_cache_status(repo: &Repo, config: Option<&CompiledConfig>) -> BuildCach
         Err(_) => BTreeSet::from([repo.root().to_path_buf()]),
     };
 
-    let mut total: u64 = 0;
-    for root in roots {
-        for dir in &dirs {
-            total = total.saturating_add(dir_size_no_follow(&root.join(dir)));
-        }
-    }
+    let now = Utc::now();
+    let fingerprint = cache_fingerprint(&roots, &dirs);
+    let cache_path = repo.phase_dir().join(BUILD_CACHE_FILE);
 
-    let over = (total as f64) > limit_gb * BYTES_PER_GB;
+    let reused = if refresh {
+        None
+    } else {
+        load_recent_measurement(&cache_path, &fingerprint, now)
+    };
+    let (bytes, measured_at) = match reused {
+        Some(stored) => (stored.bytes, stored.measured_at),
+        None => {
+            let mut total: u64 = 0;
+            for root in &roots {
+                for dir in &dirs {
+                    total = total.saturating_add(dir_size_no_follow(&root.join(dir)));
+                }
+            }
+            let stored = StoredBuildCache {
+                measured_at: now.to_rfc3339(),
+                fingerprint,
+                bytes: total,
+            };
+            // A cache that cannot be written only costs a walk next time.
+            if let Ok(json) = serde_json::to_string(&stored) {
+                let _ = atomic::write_atomic_str(&cache_path, &json);
+            }
+            (stored.bytes, stored.measured_at)
+        }
+    };
+
+    let over = (bytes as f64) > limit_gb * BYTES_PER_GB;
     BuildCacheStatus {
-        bytes: total,
+        bytes,
         limit_gb,
         over,
+        measured_at: Some(measured_at),
     }
+}
+
+/// One entry per checked folder: its path and top-level modification time.
+fn cache_fingerprint(roots: &BTreeSet<PathBuf>, dirs: &[&str]) -> Vec<String> {
+    let mut entries = Vec::new();
+    for root in roots {
+        for dir in dirs {
+            let path = root.join(dir);
+            let mtime = fs::symlink_metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or_else(|| "-".to_owned(), |age| age.as_nanos().to_string());
+            entries.push(format!("{}\t{mtime}", path.display()));
+        }
+    }
+    entries
+}
+
+/// The stored measurement when it is readable, younger than the limit, not
+/// from the future and taken for the same `fingerprint`; otherwise `None`.
+fn load_recent_measurement(
+    path: &Path,
+    fingerprint: &[String],
+    now: DateTime<Utc>,
+) -> Option<StoredBuildCache> {
+    let text = fs::read_to_string(path).ok()?;
+    let stored: StoredBuildCache = serde_json::from_str(&text).ok()?;
+    if stored.fingerprint != fingerprint {
+        return None;
+    }
+    let measured = DateTime::parse_from_rfc3339(&stored.measured_at).ok()?;
+    let age = now.signed_duration_since(measured);
+    (age >= TimeDelta::zero() && age < TimeDelta::seconds(BUILD_CACHE_MAX_AGE_SECS))
+        .then_some(stored)
 }
 
 /// Walks `root` iteratively and sums regular file sizes without following
