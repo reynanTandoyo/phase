@@ -158,6 +158,9 @@ pub struct TaskStatus {
     pub deferred: bool,
     /// The latest dispatch record for the task this cycle.
     pub dispatch: Option<DispatchRecord>,
+    /// The todo dependencies that are not finished yet; such a task is not
+    /// dispatched until they are.
+    pub waiting_on: Vec<String>,
 }
 
 /// Where the config shown and used by the gates came from.
@@ -292,6 +295,7 @@ where
                 let ready: Vec<TaskInfo> = in_scope
                     .iter()
                     .filter(|task| task.status.eq_ignore_ascii_case("open"))
+                    .filter(|task| task.waiting_on.is_empty())
                     .cloned()
                     .collect();
                 (task_statuses(&state, in_scope), None, ready)
@@ -516,6 +520,7 @@ fn task_statuses(state: &CycleState, tasks: Vec<TaskInfo>) -> Vec<TaskStatus> {
                 deferred: gates::is_deferred(&task.id, state),
                 level: task.difficulty,
                 dispatch,
+                waiting_on: task.waiting_on,
                 id: task.id,
                 title: task.title,
                 status: task.status,
@@ -673,6 +678,9 @@ fn task_lines(data: &StatusData) -> Vec<String> {
                         "dispatched: {} {} ({effort}) as {}",
                         record.runner, record.model, record.agent_name
                     )
+                }
+                None if !task.waiting_on.is_empty() => {
+                    format!("waiting for {}", task.waiting_on.join(", "))
                 }
                 None => "not dispatched".to_owned(),
             }

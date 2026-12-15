@@ -17,7 +17,8 @@ use crate::todo_cli::TaskInfo;
 ///
 /// Rules by phase:
 /// - `OFF`: `phase start`.
-/// - `CODE`: `phase dispatch <id>` for each ready in-scope, non-deferred task;
+/// - `CODE`: `phase dispatch <id>` for each ready in-scope, non-deferred task
+///   that waits for no unfinished todo dependency;
 ///   when none remain, any gate blocker fixes followed by `phase advance`.
 /// - `TEST`: gate blocker fixes (if any), `phase run test` (unless a passing
 ///   test stamp is already recorded with no blockers), then `phase advance`.
@@ -45,6 +46,11 @@ pub fn next_steps(
             let mut has_in_flight_dispatched = false;
             for task in ready_tasks {
                 if is_in_scope(task, state) && !is_deferred(&task.id, state) {
+                    if !task.waiting_on.is_empty() {
+                        // Its dependencies are not done, so a worker could not
+                        // claim it yet; the gate blocker names the dependency.
+                        continue;
+                    }
                     if is_dispatched(&task.id, state) {
                         has_in_flight_dispatched = true;
                     } else {

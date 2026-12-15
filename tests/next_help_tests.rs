@@ -180,6 +180,31 @@ fn next_field_in_json_for_every_phase() {
 }
 
 #[test]
+fn code_next_skips_tasks_waiting_on_a_dependency() {
+    let state = CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    };
+    let mut waiting = task("T-021", "open");
+    waiting.waiting_on = vec!["T-020".to_owned()];
+    let ready = vec![task("T-020", "open"), waiting.clone()];
+    assert_eq!(
+        json_next_for(&state, &[], &ready),
+        vec!["phase dispatch T-020"]
+    );
+
+    // Only the waiting task left: no dispatch hint; the gate fix and advance.
+    let blockers = vec![GateBlocker::new(
+        "in-scope task T-021 (Task T-021) is still open; it waits for T-020",
+        "todo show T-020",
+    )];
+    assert_eq!(
+        json_next_for(&state, &blockers, &[waiting]),
+        vec!["todo show T-020", "phase advance"]
+    );
+}
+
+#[test]
 fn gate_refusal_reasons_carry_exact_fix_commands_in_envelope() {
     let blockers = vec![
         GateBlocker::new("unmerged branch feat/x", "git merge feat/x"),
