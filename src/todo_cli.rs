@@ -40,6 +40,43 @@ pub struct TaskInfo {
     pub waiting_on: Vec<String>,
 }
 
+/// Outcome of running `todo verify --wave --json --agent <agent>` (DEC-029).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyWaveOutcome {
+    /// `todo verify --wave` ran and returned a wave summary.
+    Ran {
+        /// Number of tasks whose verify checks ran.
+        checked: usize,
+        /// Task IDs whose verify checks passed.
+        passed: Vec<String>,
+        /// Tasks whose verify checks failed.
+        failed: Vec<VerifyFailure>,
+        /// Task IDs that `todo` gave back as stuck.
+        given_back: Vec<String>,
+    },
+    /// Verification is disabled in `todo.toml` (`VERIFY_NOT_RUN`).
+    Off,
+}
+
+/// One failed task check reported by `todo verify --wave --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct VerifyFailure {
+    /// Task identifier, e.g. `"T-042"`.
+    pub task: String,
+    /// Process exit code, when available.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// Final line of output captured by `todo`.
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub last_line: String,
+    /// True when the verify command timed out.
+    #[serde(default)]
+    pub timed_out: bool,
+    /// Path to the captured log file, if `todo` wrote one.
+    #[serde(default)]
+    pub log: Option<String>,
+}
+
 /// Client that invokes the `todo` CLI directly without a shell.
 #[derive(Debug, Clone)]
 pub struct TodoCli {
@@ -126,6 +163,44 @@ impl TodoCli {
         Ok(max_id)
     }
 
+    /// Runs deferred task verification checks via
+    /// `todo verify --wave --json --agent <agent>` (DEC-029).
+    pub fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
+        let output = self.run(&["verify", "--wave", "--json", "--agent", agent])?;
+        let env: TodoEnvelope<RawVerifyWaveData> = parse_json_envelope(&output, None)?;
+        if env.ok {
+            let data = env.data.ok_or_else(|| {
+                PhaseError::command_failed("todo verify --wave returned ok=true without data")
+            })?;
+            return Ok(VerifyWaveOutcome::Ran {
+                checked: data.checked,
+                passed: data.passed,
+                failed: data.failed,
+                given_back: data.given_back,
+            });
+        }
+
+        let err_body = env.error.unwrap_or(TodoErrorBody {
+            code: String::new(),
+            message: "todo verify --wave failed without an error message".to_owned(),
+            task: None,
+            tasks: None,
+        });
+
+        match err_body.code.as_str() {
+            "VERIFY_NOT_RUN" => Ok(VerifyWaveOutcome::Off),
+            "ALREADY_CLAIMED" => Err(already_claimed_error(&err_body)),
+            _ => {
+                let msg = if err_body.message.trim().is_empty() {
+                    format!("todo verify --wave failed with code {}", err_body.code)
+                } else {
+                    err_body.message
+                };
+                Err(PhaseError::command_failed(msg))
+            }
+        }
+    }
+
     fn run(&self, args: &[&str]) -> Result<Output, PhaseError> {
         let mut cmd = Command::new(&self.program);
         cmd.args(args);
@@ -162,6 +237,12 @@ pub fn max_task_id() -> Result<u32, PhaseError> {
     TodoCli::default().max_task_id()
 }
 
+/// Runs deferred task verification checks via `todo verify --wave --json --agent <agent>`
+/// using `todo` on `PATH`.
+pub fn verify_wave(agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
+    TodoCli::default().verify_wave(agent)
+}
+
 #[derive(Deserialize)]
 struct TodoEnvelope<T> {
     ok: bool,
@@ -178,6 +259,20 @@ struct TodoErrorBody {
     message: String,
     #[serde(default)]
     task: Option<String>,
+    #[serde(default)]
+    tasks: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct RawVerifyWaveData {
+    #[serde(default)]
+    checked: usize,
+    #[serde(default)]
+    passed: Vec<String>,
+    #[serde(default)]
+    failed: Vec<VerifyFailure>,
+    #[serde(default)]
+    given_back: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -294,6 +389,53 @@ impl RawTask {
     }
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn already_claimed_error(err_body: &TodoErrorBody) -> PhaseError {
+    let mut ids: Vec<&str> = Vec::new();
+    if let Some(tasks) = &err_body.tasks {
+        for id in tasks {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                ids.push(trimmed);
+            }
+        }
+    }
+    if let Some(task) = err_body.task.as_deref() {
+        let trimmed = task.trim();
+        if !trimmed.is_empty() && !ids.contains(&trimmed) {
+            ids.push(trimmed);
+        }
+    }
+
+    let base = err_body.message.trim();
+    let missing_ids: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| !base.contains(id))
+        .collect();
+
+    let message = match (base.is_empty(), missing_ids.is_empty()) {
+        (true, true) => "cannot verify wave while tasks are claimed".to_owned(),
+        (true, false) => format!(
+            "cannot verify wave while tasks are claimed: {}",
+            missing_ids.join(", ")
+        ),
+        (false, true) => base.to_owned(),
+        (false, false) => format!("{base} ({})", missing_ids.join(", ")),
+    };
+
+    PhaseError::gate_refused(message)
+        .with_hint("finish or release the claimed tasks, then run `phase run test` again")
+        .with_fix("todo list")
+}
+
 fn deserialize_optional_u8<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -393,6 +535,7 @@ fn unwrap_envelope<T>(env: TodoEnvelope<T>, requested_id: Option<&str>) -> Resul
         code: String::new(),
         message: "todo command failed without an error message".to_owned(),
         task: None,
+        tasks: None,
     });
 
     if err_body.code == "NOT_FOUND" {

@@ -3,17 +3,58 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use phase::accepted;
 use phase::cli::{RunArgs, RunTarget};
 use phase::cmd::Ctx;
-use phase::cmd::run::run as run_cmd;
-use phase::error::EXIT_REFUSED;
+use phase::cmd::run::{WaveVerifier, run as run_cmd, run_with_verifier};
+use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::Repo;
 use phase::integrity;
 use phase::state::{JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
+use phase::todo_cli::{VerifyFailure, VerifyWaveOutcome};
 use serde_json::json;
 use tempfile::TempDir;
+
+type WaveOutcomeFn = Box<dyn Fn(&str) -> Result<VerifyWaveOutcome, PhaseError>>;
+
+struct FakeWave {
+    calls: AtomicUsize,
+    outcome: WaveOutcomeFn,
+}
+
+impl FakeWave {
+    fn new(outcome: impl Fn(&str) -> Result<VerifyWaveOutcome, PhaseError> + 'static) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            outcome: Box::new(outcome),
+        }
+    }
+
+    fn passing(checked: usize, passed: &[&str]) -> Self {
+        let passed: Vec<String> = passed.iter().map(|s| (*s).to_owned()).collect();
+        Self::new(move |_| {
+            Ok(VerifyWaveOutcome::Ran {
+                checked,
+                passed: passed.clone(),
+                failed: Vec::new(),
+                given_back: Vec::new(),
+            })
+        })
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl WaveVerifier for FakeWave {
+    fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        (self.outcome)(agent)
+    }
+}
 
 struct TestRepo {
     _tmp: TempDir,
@@ -126,16 +167,36 @@ fn run_test_stamps_head_on_success() {
     env.write_accepted_config("exit 0", "exit 0", "exit 0");
     env.set_state(|s| s.phase = PhaseKind::Test);
     let head = env.repo.head_sha().unwrap();
+    let wave = FakeWave::new(|agent| {
+        assert_eq!(agent, "phase");
+        Ok(VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-001".to_owned(), "T-002".to_owned()],
+            failed: Vec::new(),
+            given_back: Vec::new(),
+        })
+    });
 
-    let report = run_cmd(
+    let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
         },
         &env.ctx(),
+        &wave,
     )
     .unwrap();
+    assert_eq!(wave.call_count(), 1);
     assert_eq!(report.command, "run test");
     assert!(report.next.iter().any(|n| n == "phase advance"));
+    assert_eq!(
+        report.data["deferred_checks"],
+        json!({ "checked": 2, "passed": ["T-001", "T-002"] })
+    );
+    assert!(
+        report.human.contains("2 deferred task checks passed"),
+        "{}",
+        report.human
+    );
 
     let state = env.store.read_unlocked().unwrap();
     let stamp = state.test_stamp.expect("test_stamp should be recorded");
@@ -150,20 +211,154 @@ fn run_test_leaves_test_open_on_failure() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 1", "exit 0", "exit 0");
     env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(0, &[]);
 
-    let err = run_cmd(
+    let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
         },
         &env.ctx(),
+        &wave,
     )
     .unwrap_err();
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert!(!err.fixes().is_empty());
+    assert_eq!(
+        wave.call_count(),
+        0,
+        "failing test_cmd must never invoke the deferred wave"
+    );
 
     let state = env.store.read_unlocked().unwrap();
     assert_eq!(state.phase, PhaseKind::Test);
     assert!(state.test_stamp.is_none());
+}
+
+#[test]
+fn run_test_fails_without_stamp_when_deferred_checks_fail() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::new(|_| {
+        Ok(VerifyWaveOutcome::Ran {
+            checked: 3,
+            passed: vec!["T-001".to_owned()],
+            failed: vec![
+                VerifyFailure {
+                    task: "T-010".to_owned(),
+                    exit_code: Some(1),
+                    last_line: "test foo failed".to_owned(),
+                    timed_out: false,
+                    log: Some(".todo/logs/T-010.log".to_owned()),
+                },
+                VerifyFailure {
+                    task: "T-011".to_owned(),
+                    exit_code: Some(2),
+                    last_line: "assertion failed".to_owned(),
+                    timed_out: false,
+                    log: None,
+                },
+            ],
+            given_back: vec!["T-010".to_owned(), "T-011".to_owned()],
+        })
+    });
+
+    let err = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap_err();
+    assert_eq!(wave.call_count(), 1);
+    assert_eq!(err.code(), "command_failed");
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(
+        err.to_string(),
+        "deferred task checks failed: T-010 (test foo failed), T-011 (assertion failed); TEST remains open"
+    );
+    assert_eq!(
+        err.hint(),
+        Some(
+            "todo gave the failed tasks back as stuck: fix each one, reopen it with `todo unblock <id>`, finish it again, then run `phase run test`"
+        )
+    );
+    assert_eq!(
+        err.fixes(),
+        &[
+            "todo show T-010".to_owned(),
+            "todo show T-011".to_owned(),
+            "phase run test".to_owned(),
+        ]
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    assert_eq!(state.phase, PhaseKind::Test);
+    assert!(state.test_stamp.is_none());
+}
+
+#[test]
+fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::new(|_| {
+        Err(PhaseError::gate_refused("tasks still claimed: T-012")
+            .with_hint("finish or release the claimed tasks, then run `phase run test` again")
+            .with_fix("todo list"))
+    });
+
+    let err = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap_err();
+    assert_eq!(wave.call_count(), 1);
+    assert_eq!(err.code(), "gate_refused");
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert!(err.to_string().contains("T-012"), "{err}");
+    assert_eq!(err.fixes(), &["todo list".to_owned()]);
+
+    let state = env.store.read_unlocked().unwrap();
+    assert_eq!(state.phase, PhaseKind::Test);
+    assert!(state.test_stamp.is_none());
+}
+
+#[test]
+fn run_test_stamps_when_deferred_checks_are_off() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let head = env.repo.head_sha().unwrap();
+    let wave = FakeWave::new(|_| Ok(VerifyWaveOutcome::Off));
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(wave.call_count(), 1);
+    assert_eq!(report.data["deferred_checks"], json!("off"));
+    assert!(
+        report
+            .human
+            .contains("deferred task checks are off in todo.toml"),
+        "{}",
+        report.human
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    let stamp = state.test_stamp.expect("test_stamp should be recorded");
+    assert_eq!(stamp.sha, head);
+    assert_eq!(stamp.outcome, StampOutcome::Pass);
+    assert!(integrity::verify(&env.store).is_ok());
 }
 
 #[test]

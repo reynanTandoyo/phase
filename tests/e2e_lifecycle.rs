@@ -146,6 +146,7 @@ fn main() {
 /// - `show <id> --json`: reads TSV task file at `FAKE_TODO_TASKS`
 /// - `list [--status all] --json`: returns all tasks from `FAKE_TODO_TASKS`
 /// - `brief <id>`: returns a brief string for `<id>`
+/// - `verify --wave --json`: returns an empty passing `todo.verify.v1` wave
 ///
 /// TSV format per line: `ID\tTITLE\tSTATUS\tDIFFICULTY\tDONE_BY`
 const FAKE_TODO_SRC: &str = r#"
@@ -281,6 +282,11 @@ fn main() {
                 eprintln!("task {id} not found");
                 std::process::exit(1);
             }
+        }
+        "verify" => {
+            println!(
+                "{{\"schema\":\"todo.verify.v1\",\"ok\":true,\"data\":{{\"checked\":0,\"passed\":[],\"failed\":[],\"given_back\":[]}},\"warnings\":[]}}"
+            );
         }
         other => {
             eprintln!("fake todo: unsupported subcommand {other}");
