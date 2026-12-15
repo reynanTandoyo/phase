@@ -632,7 +632,7 @@
 - summary: Link every journal entry and the state file with fingerprints, so phase notices when they were changed by hand and stops the cycle until the owner repairs it.
 - final: the hash chain must fit the locking and atomic write design of the state store, which needs design choices inside the task
 - depends: T-013, T-034
-- files: src/integrity.rs, src/state.rs, src/cmd/repair.rs, src/cmd/mod.rs, tests/integrity_tests.rs
+- files: src/integrity.rs, src/state.rs, src/cmd/repair.rs, tests/integrity_tests.rs
 - read: DOSSIER/decisions/DEC-017-rules-frozen-per-cycle-loosening-needs-the-owner-t.md
 - steps:
   1. Create src/integrity.rs with sha2: entry_hash = sha256(prev_hash + canonical JSON of the entry without its hash fields); state_hash = sha256(canonical JSON of the state without journal_head).
@@ -644,6 +644,7 @@
 - verify: cargo test --test integrity_tests
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-036-antigravity): forced claim (files held by T-005)
+- note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-036-antigravity)
 
 ### T-037 · Detect whether the phase guard hook is installed, and whether an edit would remove it
 - status: done
