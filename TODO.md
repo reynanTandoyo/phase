@@ -338,9 +338,8 @@
 - note (2026-12-15, phase-T-017-claude): done — phase start/advance/back/set/off/log and status now work against the gates, the accepted config, the owner check and the journal, and start records open_at_start so the dispatch gate catches undispatched tasks even when the scope is all tasks; tests in tests/lifecycle_tests.rs wait for the TEST phase.
 
 ### T-018 · Implement phase run (test, build, live-check) with HEAD stamping and automatic build bounce-back
-- status: claimed
+- status: done
 - owner: phase-T-018-antigravity
-- claimed: 2026-12-15T01:17+01:00
 - priority: P1 · difficulty: 2 · type: feature · area: state-machine
 - milestone: T-014
 - why: Stamp test, build and live runs on HEAD so freshness follows DEC-019, bounce build failures to CODE, and record live outcomes for DEC-018.
@@ -355,7 +354,10 @@
   3. Add integration tests in tests/run_tests.rs verifying stamping, wrong-phase refusal, staleness refusal, a TODO.md commit not causing staleness, live Fail recording, and automatic BUILD -> CODE bounce-back.
 - accept: phase run test/build/live-check enforce phase preconditions, stamp current HEAD, bounce build failures to CODE, and pass all tests.
 - verify: cargo test --test run_tests
+- commit: 9e1d20a
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-018-antigravity): done — Implemented phase run (test, build, live-check) with HEAD stamping, DEC-019 freshness checks, DEC-018 live-check Pass/Fail recording, and automatic BUILD -> CODE bounce-back, plus integration tests in tests/run_tests.rs.
 
 ### T-019 · [M5] Fast phase guard PreToolUse hook engine
 - status: done
@@ -754,8 +756,8 @@
 - note (2026-12-15, phase-T-039-claude): done — Implemented phase defer in src/cmd/defer.rs: it moves an in-scope task that todo shows as blocked out of a CODE or TEST cycle, records a Deferral and a chained defer journal entry under the state lock, and refuses everything else with GateRefused; tests/defer_tests.rs covers the blocked, open, wrong-phase, scope, duplicate and journal cases.
 
 ### T-040 · Add next-step hints to every answer and phase help orchestrator|worker
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-040-antigravity
 - priority: P1 · difficulty: 2 · type: feature · area: cli
 - milestone: T-014
 - why: Agents operate phase, so each answer must name the exact next commands and each refusal the command that fixes every unmet condition (DEC-015).
@@ -772,7 +774,10 @@
   5. Add tests in tests/next_help_tests.rs: the next field for each phase in JSON, a fix command on every refusal reason, and both help topics.
 - accept: Every JSON answer carries exact next commands, every refusal names its fixes, both playbooks print, and the tests pass.
 - verify: cargo test --test next_help_tests
+- commit: 38e108a
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-040-antigravity): done — Implemented next_steps/blocker_fixes/next_from_error in src/next.rs, phase help [orchestrator|worker] with embedded playbooks under 80 lines, and integration tests in tests/next_help_tests.rs.
 
 ### T-041 · Implement worker selection per level: candidates, least-used runner, --runner and fallback order
 - status: done
@@ -820,3 +825,22 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-15, phase-T-042-claude): done — phase dispatch now starts a task's worker through Orca with the level's model and effort, falls back to the other runner when one is missing or fails (journaled), writes the work order and records the dispatch; phase model previews the choice; tests in tests/dispatch_tests.rs use a fake orca on PATH and wait for TEST.
+
+### T-043 · Wire next-step hints into every command answer and error
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature · area: cli
+- milestone: T-014
+- why: DEC-015 requires every answer to name the exact next commands; T-040 built the helpers but no command fills Report.next yet.
+- summary: Make every phase answer, success or refusal, end with the exact commands the agent should run next.
+- depends: T-040, T-017
+- files: src/cmd/mod.rs, src/cmd/status.rs, tests/next_wiring_tests.rs
+- read: src/next.rs, src/gates.rs, DOSSIER/decisions/DEC-015-phase-is-operated-by-the-orchestrator-agent-agent.md
+- steps:
+  1. In src/cmd/status.rs, build Report.next with next::next_steps(state, config, gate blockers, ready in-scope tasks from todo) instead of the minimal hints, reusing the data run_in already collects.
+  2. In src/cmd/mod.rs, after a successful start, advance, back, run, defer, dispatch, set or off whose Report.next is empty, fill it with the next field of status::run for the same Ctx; if that status call fails, keep the report unchanged.
+  3. In src/cmd/mod.rs report_error, pass next::next_from_error(error) to output::print_err instead of an empty list.
+  4. Add tests in tests/next_wiring_tests.rs running the compiled binary in a temp repo with fake todo and dossier scripts: status --json has a non-empty next in OFF (phase start) and in CODE, and a gate refusal prints its fix commands in the JSON error.
+- accept: Every cycle command answer and every refusal carries exact next commands in JSON and human output, and the tests pass.
+- verify: cargo test --test next_wiring_tests
+- note (2026-12-15, claude-opus-5.5): added
