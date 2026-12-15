@@ -260,12 +260,14 @@
 - note (2026-12-15, phase-T-013-antigravity): done — Implemented CycleState, JournalEntry, and StateStore with OS-locked atomic writes and JSONL journaling in git common dir, plus integration tests.
 
 ### T-014 · [M4] Deterministic state machine, command runner & gate transitions
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: state-machine
 - goal: Enforce CODE -> TEST -> BUILD -> LIVE_TEST -> DONE transitions with real command execution, HEAD SHA stamping, and owner escape hatches
 - summary: Implement the command runner, transition gate checks, lifecycle commands, and stamped test/build/live-check runners.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, claude-opus-5.5): done — State machine, runner, gates, lifecycle, run, defer, next hints and the todo adapter are coded and merged; their tests run in the TEST phase.
 
 ### T-015 · Implement cross-platform shell command runner with process-tree cleanup
 - status: done
@@ -513,9 +515,8 @@
 - note (2026-12-15, antigravity): added
 
 ### T-028 · Write full end-to-end delivery lifecycle and linked-worktree integration test suite
-- status: claimed
+- status: done
 - owner: phase-T-028-antigravity
-- claimed: 2026-12-15T01:44+01:00
 - priority: P2 · difficulty: 3 · type: feature · area: testing
 - milestone: T-027
 - why: Prove every command, gate, HEAD stamp, build bounce-back, and guard block works together as a real compiled binary.
@@ -530,11 +531,16 @@
   4. Assert journal.jsonl holds the complete ordered, hash-chained audit trail and no lock files are left over.
 - accept: Full compiled-binary e2e lifecycle test passes cleanly on Windows.
 - verify: cargo test --test e2e_lifecycle
+- commit: 3f3a0ea
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-028-antigravity): done — Added full end-to-end delivery lifecycle, linked-worktree, guard, config loosening, integrity, and owner-gate integration tests in tests/e2e_lifecycle.rs.
 
 ### T-029 · Expand README.md and write AGENTS.md and CLAUDE.md for phase repository
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-029-claude
+- claimed: 2026-12-15T01:48+01:00
+- session: f100cefa-148f-4c11-9dc7-bdfc395c56c2
 - priority: P2 · difficulty: 2 · type: chore · area: cli
 - milestone: T-027
 - why: Make phase self-documenting for both people and AI agents, matching sibling repos todo and dossier.
@@ -836,10 +842,8 @@
 - note (2026-12-15, phase-T-042-claude): done — phase dispatch now starts a task's worker through Orca with the level's model and effort, falls back to the other runner when one is missing or fails (journaled), writes the work order and records the dispatch; phase model previews the choice; tests in tests/dispatch_tests.rs use a fake orca on PATH and wait for TEST.
 
 ### T-043 · Wire next-step hints into every command answer and error
-- status: claimed
+- status: done
 - owner: phase-T-043-claude
-- claimed: 2026-12-15T01:44+01:00
-- session: a574a0fa-a0fb-4ba9-8e43-450a9d13a70e
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-014
 - why: DEC-015 requires every answer to name the exact next commands; T-040 built the helpers but no command fills Report.next yet.
@@ -854,4 +858,7 @@
   4. Add tests in tests/next_wiring_tests.rs running the compiled binary in a temp repo with fake todo and dossier scripts: status --json has a non-empty next in OFF (phase start) and in CODE, and a gate refusal prints its fix commands in the JSON error.
 - accept: Every cycle command answer and every refusal carries exact next commands in JSON and human output, and the tests pass.
 - verify: cargo test --test next_wiring_tests
+- commit: 3db8164
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-043-claude): done — status builds next from next_steps and the non-empty next flows into every state-changing answer and error; tests added but not yet run (TEST phase).
