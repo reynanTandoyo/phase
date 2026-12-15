@@ -1438,13 +1438,15 @@
 - note (2026-12-15, phase-T-068-antigravity): done — Updated playbooks, SKILL.md, README.md, LIVE_TEST next steps, and next_help_tests for DEC-027; cargo fmt and clippy pass.
 
 ### T-069 · [M13] Task checks run in TEST, not CODE
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: Workers close CODE tasks without running tests, the guard enforces it, every deferred verify check runs once in TEST, and the guard reads PowerShell commands with PowerShell quoting (GitHub issue #1, DEC-028)
 - why: GitHub issue #1: about 10 of 30 workers in one cycle got stuck because todo done ran their tests during CODE.
 - summary: During CODE, closing a task used to run its test check. After this milestone the checks wait for TEST, and the guard stops both the mistake and a false alarm on PowerShell commands.
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — Task checks now wait for TEST: the guard enforces it, phase run test runs them, and PowerShell commands are read with PowerShell quoting
 
 ### T-070 · Guard refuses todo done without a deferred check, and todo verify, in CODE (DEC-029)
 - status: done
@@ -1468,6 +1470,7 @@
   9. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
 - accept: In CODE phase guard denies todo verify and a todo done with neither --defer-verify nor --no-verify, with a hint naming the right command; the deferred forms and other todo commands stay allowed; other phases are unchanged; clippy is clean.
 - verify: cargo test --test guard_rules_tests --test guard_cmd_tests
+- verified: 2026-12-16
 - commit: 96a1902
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1495,6 +1498,7 @@
   7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
 - accept: With the PowerShell tool, quoted and here-string text that names a test runner no longer blocks in CODE, while real test runs from PowerShell still do; Bash behaviour is unchanged; clippy is clean.
 - verify: cargo test --test guard_shell_tests --test guard_rules_tests
+- verified: 2026-12-16
 - commit: c6918c2
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1521,6 +1525,7 @@
   7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase run test stamps HEAD only when test_cmd passes and todo verify --wave reports no failed check; a failed check keeps TEST open and names the task and the fix; clippy is clean.
 - verify: cargo test --test run_tests --test todo_cli_tests --test e2e_lifecycle
+- verified: 2026-12-16
 - commit: 9dd4130
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
@@ -1548,8 +1553,58 @@
   7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --no-verify --force --agent <your agent> --note "<result>"` (DEC-029: the check runs in TEST). Never run `cargo test` or `todo verify` in CODE.
 - accept: A dispatched work order finishes with the --defer-verify form when todo supports it and with --no-verify --force otherwise, and says to report failing checks with todo stuck; the gate fix, playbooks, README and CHANGELOG match; clippy is clean.
 - verify: cargo test --test dispatch_tests --test gates_tests --test next_help_tests --test skill_tests
+- verified: 2026-12-16
 - commit: 2767a57
 - by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
 - note (2026-12-16, phase-T-073-antigravity): forced done without verify
 - note (2026-12-16, phase-T-073-antigravity): done — Added TodoCli::supports_defer_verify, updated dispatch work order, gate fix, playbooks, docs, changelog, and tests; cargo fmt and clippy clean.
+
+### T-074 · [M14] Follow-ups from the M13 live test
+- status: open
+- owner: —
+- type: milestone
+- goal: The bugs found by hand while live-testing M13 are fixed: the LIVE_TEST guard leaves files outside the repository alone, and the deferred-check report reads correctly.
+- why: DEC-027: every bug found in LIVE_TEST is filed and fixed in the next cycle.
+- summary: Two small problems seen while checking the M13 work for real, fixed before the next release.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-075 · LIVE_TEST guard leaves edits to files outside the repository and its worktrees alone
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: guard
+- milestone: T-074
+- why: Found by hand in the M13 LIVE_TEST: a Write to a scratch script under AppData was refused as a source edit, so agents cannot keep notes or helper scripts outside the repository while live-testing.
+- summary: During the live test, the guard refused to let an agent write a scratch file in a folder that has nothing to do with the project. It now only protects files of the project itself.
+- final: one guard change across the rule helper and the guard command, with its tests
+- files: src/cmd/guard.rs, src/guard/rules.rs, tests/guard_cmd_tests.rs, tests/guard_rules_tests.rs
+- read: src/git.rs, src/guard/parse.rs, DOSSIER/decisions/DEC-019-five-state-cycle-with-head-stamps-that-stay-fresh.md
+- steps:
+  1. In src/guard/rules.rs add `pub fn is_inside(path: &str, root: &Path) -> bool`: true when the absolute `path` lies under `root`, using the same comparison as is_live_edit_allowed (repo_relative: `/` and `\` separators on Windows, names compared without case there, no `..` segment). A relative or empty path is never "inside" here.
+  2. In src/cmd/guard.rs, before rules::evaluate, when the phase is LIVE_TEST and the action is a FileEdit whose path is absolute: collect the checkout roots of the repository from repo.worktrees() (the main checkout and every linked worktree; on an error use only repo.root()). When the path is inside none of them, allow the edit: it is not a file of this repository. Relative and empty paths are judged exactly as today, and so is every path inside a checkout.
+  3. Update the LIVE_TEST lines of the module doc comment in src/guard/rules.rs to say that files outside the repository and its worktrees are never blocked.
+  4. In tests/guard_rules_tests.rs test is_inside: a path under the root, a path outside it, a path with `..`, a relative path, and (on Windows) a path that differs only in case and separators.
+  5. In tests/guard_cmd_tests.rs add end-to-end tests in LIVE_TEST following the existing ones: a Write to a file in a temporary folder outside the repository is allowed; a Write to `src/x.rs` of the repository is denied; a Write to `src/x.rs` inside a linked worktree made with `git worktree add` is denied; `TODO.md` stays allowed.
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --defer-verify --agent <your agent> --note "<result>"`, or `--no-verify --force` instead of `--defer-verify` on todo 1.3.0 (DEC-029). Never run `cargo test` or `todo verify` in CODE.
+- accept: In LIVE_TEST an edit to a file outside the repository and all its worktrees is allowed, while edits to source files in the main checkout or any linked worktree are still denied; clippy is clean.
+- verify: cargo test --test guard_cmd_tests --test guard_rules_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-076 · phase run test says '1 deferred task check passed' in the singular
+- status: open
+- owner: —
+- priority: P3 · difficulty: 1 · type: bug · area: cli
+- milestone: T-074
+- why: Found by hand in the M13 LIVE_TEST: the report line is read by people and should be correct English.
+- summary: The test report said '1 deferred task checks passed'; it now uses the singular for one check.
+- files: src/cmd/run.rs, tests/run_tests.rs
+- read: src/cmd/run.rs
+- steps:
+  1. In src/cmd/run.rs, in run_test where the human line for passed deferred checks is built, write "1 deferred task check passed" when exactly one check ran and "N deferred task checks passed" otherwise (also "0 deferred task checks passed").
+  2. In tests/run_tests.rs add a test with a fake wave of one passed check that asserts the human report holds "1 deferred task check passed", and keep the existing many-checks assertion.
+  3. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  4. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --defer-verify --agent <your agent> --note "<result>"`, or `--no-verify --force` instead of `--defer-verify` on todo 1.3.0 (DEC-029). Never run `cargo test` or `todo verify` in CODE.
+- accept: phase run test prints '1 deferred task check passed' for one check and 'N deferred task checks passed' otherwise; clippy is clean.
+- verify: cargo test --test run_tests
+- note (2026-12-16, claude-opus-5.5): added
