@@ -395,7 +395,7 @@ fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
             CliRunner::Antigravity,
             "antigravity",
             "gemini-4-neon",
-            "xhigh",
+            "high",
         ),
     ];
     for (level, runner, agent, model_id, effort) in cases {

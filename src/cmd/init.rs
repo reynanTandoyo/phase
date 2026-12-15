@@ -74,7 +74,7 @@ effort = "high"
 [[agents.levels.4]]
 runner = "antigravity"
 model = "gemini-4-neon"
-effort = "xhigh"
+effort = "high"
 
 # Optional keys. Uncomment one to change its default.
 # block_edits_in_live_test = true
