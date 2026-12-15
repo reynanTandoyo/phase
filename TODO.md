@@ -1160,17 +1160,15 @@
 - note (2026-12-15, phase-T-056-claude): done — clean_cmd key, preset defaults (rust: cargo clean --profile dev, flutter: flutter clean), phase run clean in DONE/OFF only; tests added, not run (CODE phase). Note: accepted.rs classify() does not yet list clean_cmd changes (file outside brief).
 
 ### T-057 · phase finish removes merged worktrees and branches, then cleans (DEC-024)
-- status: claimed
+- status: done
 - owner: phase-T-057-claude
-- claimed: 2026-12-15T20:49+01:00
-- session: acb2556e-8aa9-4ff3-9b72-182af3888ad2
 - priority: P1 · difficulty: 3 · type: feature · area: cli
 - milestone: T-055
 - why: Every cycle leaves one worktree and branch per dispatched worker; with Rust each holds its own target folder. Cleanup was manual every cycle.
 - summary: One command the orchestrator runs after DONE that safely removes merged worker checkouts and cleans build output.
 - final: new command with git and Orca removal paths
 - depends: T-056,T-060
-- files: src/state.rs, src/cmd/dispatch.rs, src/cli.rs, src/cmd/finish.rs, src/cmd/mod.rs, tests/finish_tests.rs, src/assets/orchestrator.md, README.md
+- files: src/state.rs, src/cmd/dispatch.rs, src/cli.rs, src/cmd/finish.rs, src/cmd/mod.rs, tests/finish_tests.rs, src/assets/orchestrator.md, README.md, tests/state_tests.rs, tests/gates_tests.rs, tests/lifecycle_tests.rs, tests/next_help_tests.rs, tests/cli_parse_tests.rs
 - read: DOSSIER/decisions/DEC-024-phase-finish-cleans-up-after-done-merged-worktrees.md, src/git.rs, src/cmd/run.rs
 - steps:
   1. In src/state.rs add optional worktree_path and branch fields to the dispatch record (serde default, so old state still loads). In src/cmd/dispatch.rs fill them after a successful launch: read the worktree path and branch from the launcher's JSON receipt when it names them; otherwise, after the launch, find the linked worktree (git worktree list --porcelain) whose folder name equals the task's id_lower (the default template passes --name {id_lower}) and record its path and branch; leave both empty when nothing matches.
@@ -1184,7 +1182,11 @@
   9. Document phase finish in src/assets/orchestrator.md (run it after DONE) and README.md, stating that only worktrees started by phase dispatch are ever removed.
 - accept: phase finish in DONE removes only merged, clean worktrees that phase dispatch started, with their branches and without force; every other worktree is left alone; the clean command runs; the tests pass.
 - verify: cargo test --test finish_tests
+- commit: 8f60146
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, claude-opus-5.5): forced set (owner was phase-T-057-claude)
+- note (2026-12-15, phase-T-057-claude): done — phase finish [--dry-run] in DONE: removes only dispatch-recorded worktrees whose recorded branch is merged and clean (orca worktree rm or git worktree remove + branch -d, never forced), lists not-phase/kept ones, then runs the effective clean cmd; exit 1 on a failed removal or clean. DispatchRecord gains worktree_path/branch filled by dispatch. Tests in tests/finish_tests.rs plus approved literal/list fixes in 5 existing test files. fmt, check and clippy --all-targets pass; tests not run (CODE phase).
 
 ### T-058 · phase status warns when build caches exceed max_build_cache_gb (DEC-024)
 - status: done
