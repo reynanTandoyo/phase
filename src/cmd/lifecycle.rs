@@ -6,8 +6,9 @@
 //! Every state change goes through [`StateStore::mutate_locked_with_journal`],
 //! so it holds the OS lock and extends the journal's hash chain.
 //!
-//! [`run`] talks to the real `todo` CLI; [`run_in`] takes any
-//! [`TodoInspector`] so tests can supply a fake task tracker.
+//! [`run`] talks to the real `todo` and `dossier` CLIs; [`run_in`] takes any
+//! [`TodoInspector`] so tests can supply a fake task tracker, and
+//! [`run_in_with_dossier`] also takes any [`DossierInspector`] (DEC-027).
 
 use std::collections::BTreeSet;
 
@@ -19,8 +20,9 @@ use crate::accepted::{self, AcceptOutcome, Change};
 use crate::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
+use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
-use crate::gates::{self, TodoInspector};
+use crate::gates::{self, DossierInspector, TodoInspector};
 use crate::git::Repo;
 use crate::integrity;
 use crate::owner;
@@ -54,21 +56,39 @@ pub enum Lifecycle<'a> {
 }
 
 /// Runs one lifecycle command in the repository at `ctx.dir`, reading tasks
-/// from the `todo` CLI.
+/// from the `todo` CLI and findings from the `dossier` CLI.
 pub fn run(command: &Lifecycle<'_>, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let todo = TodoCli::default().with_cwd(repo.root());
-    run_in(command, &repo, &todo)
+    let dossier = DossierCli::default().with_cwd(repo.root());
+    run_in_with_dossier(command, &repo, &todo, &dossier)
 }
 
-/// Runs one lifecycle command in `repo`, reading tasks from `todo`.
+/// Runs one lifecycle command in `repo`, reading tasks from `todo` and
+/// findings from the `dossier` CLI in the repository root.
 pub fn run_in<T>(command: &Lifecycle<'_>, repo: &Repo, todo: &T) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
+    let dossier = DossierCli::default().with_cwd(repo.root());
+    run_in_with_dossier(command, repo, todo, &dossier)
+}
+
+/// Runs one lifecycle command in `repo`, reading tasks from `todo` and the
+/// findings the `LIVE_TEST -> DONE` gate needs from `dossier` (DEC-027).
+pub fn run_in_with_dossier<T, D>(
+    command: &Lifecycle<'_>,
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
     match command {
         Lifecycle::Start(args) => start(args, repo, todo),
-        Lifecycle::Advance(_) => advance(repo, todo),
+        Lifecycle::Advance(_) => advance(repo, todo, dossier),
         Lifecycle::Back(args) => back(args, repo),
         Lifecycle::Set(args) => set(args, repo, todo),
         Lifecycle::Off(_) => off(repo),
@@ -342,16 +362,17 @@ pub struct AdvanceData {
     pub outcome: Option<CycleOutcome>,
 }
 
-fn advance<T>(repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+fn advance<T, D>(repo: &Repo, todo: &T, dossier: &D) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
 {
     let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
     refuse_without_cycle(state.phase)?;
     let config = cycle_config(repo)?;
 
-    let to = gates::validate_advance(&state, &config, repo, todo)?;
+    let to = gates::validate_advance(&state, &config, repo, todo, dossier)?;
     let live_start_max_task_id = if to == PhaseKind::LiveTest {
         Some(todo.max_task_id()?)
     } else {

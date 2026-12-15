@@ -71,20 +71,72 @@ fn compile_fake(dir: &Path, name: &str, source: &str) -> Vec<u8> {
     fs::read(&exe_path).expect("read compiled fake binary")
 }
 
-/// Fake `dossier` binary: answers `dossier where --json` based on whether the
-/// marker file in `FAKE_DOSSIER_READY` exists.
+/// Fake `dossier` binary, ready when the marker file in `FAKE_DOSSIER_READY`
+/// exists:
+/// - `found ... --task <id>`: records a finding linked to `<id>` in
+///   `findings.txt` next to the marker file
+/// - `list [--task <id>] ... --json`: lists the recorded findings (of `<id>`
+///   only, with `--task`) in a `dossier.list.v1` envelope
+/// - anything else (`where --json`): `{"ok":true}`
 const FAKE_DOSSIER_SRC: &str = r#"
+use std::fs;
+use std::io::Write;
 use std::path::Path;
 
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|arg| arg == flag)
+        .and_then(|index| args.get(index + 1))
+        .cloned()
+}
+
 fn main() {
-    let ready = std::env::var_os("FAKE_DOSSIER_READY")
-        .map(|path| Path::new(&path).is_file())
+    let marker = std::env::var_os("FAKE_DOSSIER_READY");
+    let ready = marker
+        .as_ref()
+        .map(|path| Path::new(path).is_file())
         .unwrap_or(false);
-    if ready {
-        println!("{{\"ok\":true}}");
-    } else {
+    if !ready {
         println!("{{\"ok\":false}}");
         std::process::exit(1);
+    }
+    let marker = marker.unwrap();
+    let findings = Path::new(&marker)
+        .parent()
+        .expect("marker has a parent")
+        .join("findings.txt");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("found") => {
+            let task = flag_value(&args, "--task").unwrap_or_default();
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&findings)
+                .expect("open findings file");
+            writeln!(file, "{task}").expect("record finding");
+            println!("{{\"ok\":true}}");
+        }
+        Some("list") => {
+            let wanted = flag_value(&args, "--task");
+            let recorded = fs::read_to_string(&findings).unwrap_or_default();
+            let entries: Vec<String> = recorded
+                .lines()
+                .enumerate()
+                .filter(|(_, task)| wanted.as_deref().map_or(true, |want| want == *task))
+                .map(|(index, _)| {
+                    format!(
+                        "{{\"id\":\"FND-{:03}\",\"kind\":\"finding\",\"status\":\"draft\"}}",
+                        index + 1
+                    )
+                })
+                .collect();
+            println!(
+                "{{\"data\":[{}],\"ok\":true,\"schema\":\"dossier.list.v1\",\"warnings\":[]}}",
+                entries.join(",")
+            );
+        }
+        _ => println!("{{\"ok\":true}}"),
     }
 }
 "#;
@@ -454,6 +506,19 @@ impl E2eEnv {
             .arg("--dir")
             .arg(dir);
         Ok(cmd)
+    }
+
+    /// Runs the fake `dossier` binary with `args` in the repository root.
+    fn dossier(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+        let exe = self
+            .bin_dir
+            .join(format!("dossier{}", std::env::consts::EXE_SUFFIX));
+        Ok(Process::new(exe)
+            .args(args)
+            .current_dir(&self.root)
+            .env("FAKE_DOSSIER_READY", &self.dossier_ready)
+            .stdin(Stdio::null())
+            .output()?)
     }
 
     fn phase_json(&self, args: &[&str]) -> Result<(i32, Value), Box<dyn Error>> {
@@ -965,7 +1030,8 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
     });
     assert_guard_allowed(&env.run_guard(&todo_edit)?, "TODO.md edit in LIVE_TEST");
 
-    // 10. live-check fails -> advance refused until a todo task is added -> advance to DONE (bugs_filed).
+    // 10. live-check fails -> advance refused until a todo task is added and linked to a
+    //     dossier finding -> advance to DONE (bugs_filed).
     env.set_script_fail("live", true)?;
     let (code, body) = env.phase_json(&["run", "live-check"])?;
     assert_eq!(code, EXIT_OK, "{body}");
@@ -975,7 +1041,29 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
     assert_eq!(code, EXIT_REFUSED, "{body}");
     assert_eq!(body["error"]["code"], "gate_refused", "{body}");
 
+    // A task filed in todo without a linked dossier finding still blocks DONE (DEC-027).
     env.add_task(FakeTask::open("T-004", "Fix live-check regression", 2))?;
+    let (code, body) = env.phase_json(&["advance"])?;
+    assert_eq!(code, EXIT_REFUSED, "{body}");
+    assert_eq!(body["error"]["code"], "gate_refused", "{body}");
+    let message = body["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains("task T-004 (Fix live-check regression) was filed during LIVE_TEST but has no dossier finding (DEC-027)"),
+        "{body}"
+    );
+
+    let found = env.dossier(&[
+        "found",
+        "live-check regression",
+        "--task",
+        "T-004",
+        "--topic",
+        "cli",
+        "--evidence",
+        "phase run live-check failed",
+    ])?;
+    assert!(found.status.success(), "{found:?}");
+
     let (code, body) = env.phase_json(&["advance"])?;
     assert_eq!(code, EXIT_OK, "{body}");
     assert_eq!(body["data"]["from"], "LIVE_TEST", "{body}");
