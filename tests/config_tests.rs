@@ -898,6 +898,35 @@ fn empty_launch_template_is_rejected() {
     assert!(message.contains("launch"), "{message}");
 }
 
+#[test]
+fn runner_installed_check_parses_and_defaults_to_none() {
+    let minimal = ok(MINIMAL);
+    for runner in Runner::ALL {
+        assert_eq!(minimal.installed_check(runner), None);
+        assert!(minimal.uses_default_launcher(runner));
+    }
+
+    let text = format!(
+        "{MINIMAL}[runners.claude]\nlaunch = \"my-claude --model {{model}} {{brief}}\"\ninstalled_check = \"my-claude --version\"\n"
+    );
+    let config = ok(&text);
+    assert_eq!(
+        config.installed_check(Runner::Claude),
+        Some("my-claude --version")
+    );
+    assert!(!config.uses_default_launcher(Runner::Claude));
+    assert_eq!(config.installed_check(Runner::Antigravity), None);
+    assert!(config.uses_default_launcher(Runner::Antigravity));
+}
+
+#[test]
+fn empty_runner_installed_check_is_rejected() {
+    let message = failure(&format!(
+        "{MINIMAL}[runners.claude]\nlaunch = \"my-launcher {{brief}}\"\ninstalled_check = \"  \"\n"
+    ));
+    assert!(message.contains("installed_check"), "{message}");
+}
+
 // ------------------------------------------------------- raw config compare
 
 #[test]

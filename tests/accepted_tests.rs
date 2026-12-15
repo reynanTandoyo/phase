@@ -101,6 +101,7 @@ fn classify_neutral_changes() {
         "claude".to_string(),
         RunnerConfig {
             launch: "custom-launcher --agent {runner} --model {model}".to_string(),
+            installed_check: None,
         },
     );
 

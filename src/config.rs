@@ -152,12 +152,17 @@ impl Default for AgentsConfig {
 pub struct RunnerConfig {
     /// The launch template, with the placeholders of [`LAUNCH_PLACEHOLDERS`].
     pub launch: String,
+    /// Optional shell command that checks whether this runner is installed
+    /// when `launch` is a custom template (exit 0 = installed; DEC-025).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_check: Option<String>,
 }
 
 impl Default for RunnerConfig {
     fn default() -> Self {
         Self {
             launch: DEFAULT_LAUNCH_TEMPLATE.to_string(),
+            installed_check: None,
         }
     }
 }
@@ -333,6 +338,20 @@ impl PhaseConfig {
             if let Err(problem) = check_launch_template(&runner.launch) {
                 return Err(src.error(line, format!("[runners.{name}] launch: {problem}")));
             }
+            if runner
+                .installed_check
+                .as_deref()
+                .is_some_and(|cmd| cmd.trim().is_empty())
+            {
+                return Err(src
+                    .error(
+                        line,
+                        format!("[runners.{name}] installed_check is set but empty"),
+                    )
+                    .with_hint(
+                        "remove installed_check to treat the runner as installed, or set it to a command",
+                    ));
+            }
         }
         Ok(())
     }
@@ -465,6 +484,20 @@ impl CompiledConfig {
             .runners
             .get(runner.as_str())
             .map_or(DEFAULT_LAUNCH_TEMPLATE, |config| config.launch.as_str())
+    }
+
+    /// True when `runner` uses the default Orca launch template rather than a
+    /// custom launch template (DEC-025).
+    pub fn uses_default_launcher(&self, runner: Runner) -> bool {
+        self.launch_template(runner) == DEFAULT_LAUNCH_TEMPLATE
+    }
+
+    /// The optional `installed_check` command of a runner (DEC-025).
+    pub fn installed_check(&self, runner: Runner) -> Option<&str> {
+        self.raw
+            .runners
+            .get(runner.as_str())
+            .and_then(|config| config.installed_check.as_deref())
     }
 
     /// The command `phase run clean` runs (DEC-024): `clean_cmd` when it is set

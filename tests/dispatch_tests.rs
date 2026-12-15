@@ -706,6 +706,105 @@ fn without_orca_dispatch_refuses_with_an_install_hint() {
     assert!(fx.state().dispatches.is_empty());
 }
 
+#[test]
+fn custom_launch_template_dispatches_without_orca_on_path() {
+    let config = format!(
+        "{}\n[runners.claude]\nlaunch = \"echo launched {{runner}} {{model}} {{id}}\"\n",
+        default_phase_toml()
+    );
+    let fx = Fixture::with_config(&config);
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let empty = TempDir::new().unwrap();
+    let args = DispatchArgs {
+        id: "T-001".to_string(),
+        runner: None,
+    };
+    let options = RunOptions::new().env("PATH", empty.path().as_os_str());
+
+    let report = run_in(&Dispatch::Dispatch(&args), &fx.repo(), &todo, &options).unwrap();
+
+    assert_eq!(report.data["record"]["runner"], "claude");
+    assert_eq!(report.data["record"]["model"], "claude-haiku-5-5");
+    assert!(report.data["orca_dispatch_id"].is_null());
+    assert!(!report.human.contains("Orca dispatch:"), "{}", report.human);
+    assert_eq!(fx.state().dispatches.len(), 1);
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn custom_installed_check_exit_one_falls_back_without_orca() {
+    let config = format!(
+        "{}\n[runners.claude]\nlaunch = \"echo launched claude {{id}}\"\ninstalled_check = \"exit 1\"\n\n[runners.antigravity]\nlaunch = \"echo launched antigravity {{id}}\"\ninstalled_check = \"exit 0\"\n",
+        default_phase_toml()
+    );
+    let fx = Fixture::with_config(&config);
+    let todo = FakeTodo::with(&[task("T-003", "open", Some(3))]);
+    fx.start(&todo, &[]);
+    let empty = TempDir::new().unwrap();
+    let args = DispatchArgs {
+        id: "T-003".to_string(),
+        runner: None,
+    };
+    let options = RunOptions::new().env("PATH", empty.path().as_os_str());
+
+    let report = run_in(&Dispatch::Dispatch(&args), &fx.repo(), &todo, &options).unwrap();
+
+    assert_eq!(report.data["record"]["runner"], "antigravity");
+    assert_eq!(
+        report.data["record"]["agent_name"],
+        "phase-T-003-antigravity"
+    );
+    assert!(report.data["orca_dispatch_id"].is_null());
+    let failed = report.data["failed_attempts"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["runner"], "claude");
+    let err = failed[0]["error"].as_str().unwrap();
+    assert!(err.contains("installed_check"), "{err}");
+    assert!(err.contains("exited with code 1"), "{err}");
+
+    let reason = fx.state().dispatches[0]
+        .fallback_reason
+        .clone()
+        .unwrap_or_default();
+    assert!(reason.contains("claude"), "{reason}");
+    assert!(reason.contains("installed_check"), "{reason}");
+    let actions = journal_actions(&fx);
+    let fallback_at = actions.iter().position(|a| a == "dispatch_fallback");
+    let dispatch_at = actions.iter().position(|a| a == "dispatch");
+    assert!(fallback_at < dispatch_at, "{actions:?}");
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn custom_installed_check_failure_for_all_candidates_refuses_without_orca_hint() {
+    let config = format!(
+        "{}\n[runners.claude]\nlaunch = \"echo launched claude {{id}}\"\ninstalled_check = \"exit 1\"\n",
+        default_phase_toml()
+    );
+    let fx = Fixture::with_config(&config);
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let empty = TempDir::new().unwrap();
+    let args = DispatchArgs {
+        id: "T-001".to_string(),
+        runner: None,
+    };
+    let options = RunOptions::new().env("PATH", empty.path().as_os_str());
+
+    let error = refusal(run_in(
+        &Dispatch::Dispatch(&args),
+        &fx.repo(),
+        &todo,
+        &options,
+    ));
+
+    assert_refused(&error, "no worker could be started for T-001");
+    assert!(error.to_string().contains("installed_check"), "{error}");
+    assert!(!error.hint().unwrap_or_default().contains("orca"));
+    assert!(fx.state().dispatches.is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // Refusals
 // ---------------------------------------------------------------------------

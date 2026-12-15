@@ -34,7 +34,7 @@ Workers are dispatched agents that each finish one task. Run `phase help orchest
 
 `phase` never reads the files of the other two tools. It calls their commands (`todo where --json`, `dossier where --json`, `todo list --json`, `todo show --json`) and refuses every command except `version`, `help`, `completions` and `guard` with exit code 2 if either tool is missing or not initialized in the repository. Fix it with `todo init` or `dossier init --code <CODE>`.
 
-Workers are started through Orca (`orca orchestration worker-start`). `phase dispatch` needs `orca` on `PATH`.
+Workers are started through Orca (`orca orchestration worker-start`) by default, or through a custom launch template per runner (see [Custom launchers](#custom-launchers)). `phase dispatch` needs `orca` on `PATH` only for runners using the default Orca template.
 
 ## Install
 
@@ -150,6 +150,7 @@ effort = "high"
 | `[agents] enforce` | `true` | Whether an advance refuses a finished task that has no matching dispatch record. |
 | `[[agents.levels.N]]` | none | The allowed workers of todo difficulty level `N` (1 to 4). |
 | `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |
+| `[runners.<name>] installed_check` | unset | Optional shell command to check whether a custom-launched runner is installed (exit 0 = installed). |
 
 The commands of `phase.toml` run through `cmd /D /S /C` on Windows and `/bin/sh -c` elsewhere. If you need PowerShell, write `pwsh -NoProfile -Command "..."` inside the command.
 
@@ -191,6 +192,22 @@ orca orchestration worker-start --agent {runner} --model {model} --effort {effor
 ```
 
 Override it per runner with `[runners.claude] launch = "..."`. The placeholders are `{runner}`, `{model}`, `{effort}`, `{brief}`, `{id}`, `{id_lower}` and `{title}`.
+
+### Custom launchers
+
+Orca is the default launcher, not a requirement. When a runner sets a custom `[runners.<name>] launch` template, `phase dispatch` never calls `orca` for that runner:
+
+- If `installed_check` is set, `phase dispatch` runs it first (exit 0 means installed; any other exit code records a failed attempt and falls back to the next candidate).
+- If `installed_check` is unset, the runner counts as installed.
+- `orca_dispatch_id` is optional and stays unset when a custom launcher's output contains no dispatch ID.
+
+Example non-Orca setup running `claude` directly:
+
+```toml
+[runners.claude]
+installed_check = "claude --version"
+launch = "claude --model {model} --print \"Read and follow {brief}\""
+```
 
 ### Changing phase.toml
 

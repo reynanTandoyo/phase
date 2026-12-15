@@ -369,20 +369,22 @@ where
     let level = task.difficulty.unwrap_or_default();
     let brief_text = todo.brief(&task.id)?;
 
-    let installed = installed_runners(options)?;
+    let needs_orca = candidates
+        .iter()
+        .any(|spec| config.uses_default_launcher(spec.runner));
+    let orca_installed = if needs_orca {
+        Some(installed_runners(options)?)
+    } else {
+        None
+    };
     let brief = brief_path(repo, &task.id);
     let mut failed: Vec<FailedAttempt> = Vec::new();
 
     for (index, spec) in candidates.iter().enumerate() {
         let name = agent_name(&task.id, spec.runner);
-        let attempt = if installed.iter().any(|id| id == spec.runner.as_str()) {
-            launch(&config, spec, &task, &name, &brief, &brief_text, options)
-        } else {
-            Err(format!(
-                "runner {} is not listed by `orca agent installed`",
-                spec.runner
-            ))
-        };
+        let attempt =
+            check_runner_installed(&config, spec.runner, orca_installed.as_deref(), options)
+                .and_then(|()| launch(&config, spec, &task, &name, &brief, &brief_text, options));
         match attempt {
             Ok(started) => {
                 let data = DispatchData {
@@ -416,7 +418,47 @@ where
         }
     }
 
-    Err(all_failed_error(&task.id, &failed))
+    Err(all_failed_error(&task.id, &failed, needs_orca))
+}
+
+/// Checks whether `runner` is installed (DEC-025):
+/// - Default Orca template: `runner` must appear in `orca agent installed`.
+/// - Custom launch template: runs `installed_check` through the shell runner
+///   when set (exit 0 = installed), and counts as installed when unset.
+fn check_runner_installed(
+    config: &CompiledConfig,
+    runner: Runner,
+    orca_installed: Option<&[String]>,
+    options: &RunOptions,
+) -> Result<(), String> {
+    if config.uses_default_launcher(runner) {
+        let installed = orca_installed.unwrap_or_default();
+        if installed.iter().any(|id| id == runner.as_str()) {
+            return Ok(());
+        }
+        return Err(format!(
+            "runner {runner} is not listed by `orca agent installed`"
+        ));
+    }
+    let Some(command) = config.installed_check(runner) else {
+        return Ok(());
+    };
+    let outcome = run_shell(command, options)
+        .map_err(|error| format!("installed_check for {runner} failed: {error}"))?;
+    if outcome.command_not_found() {
+        return Err(format!(
+            "installed_check for {runner} was not found (exit code {})",
+            outcome.exit_code
+        ));
+    }
+    if !outcome.success() {
+        return Err(format!(
+            "installed_check for {runner} exited with code {}: {}",
+            outcome.exit_code,
+            last_output_line(&outcome)
+        ));
+    }
+    Ok(())
 }
 
 /// A worker that started: the launch command and the Orca dispatch ID.
@@ -562,7 +604,7 @@ fn fallback_reason(failed: &[FailedAttempt]) -> Option<String> {
     )
 }
 
-fn all_failed_error(task_id: &str, failed: &[FailedAttempt]) -> PhaseError {
+fn all_failed_error(task_id: &str, failed: &[FailedAttempt], needs_orca: bool) -> PhaseError {
     let mut message = format!("no worker could be started for {task_id}:");
     for attempt in failed {
         message.push_str(&format!(
@@ -570,8 +612,13 @@ fn all_failed_error(task_id: &str, failed: &[FailedAttempt]) -> PhaseError {
             attempt.runner, attempt.model, attempt.effort, attempt.error
         ));
     }
+    let hint = if needs_orca {
+        "check `orca agent installed` and the launch errors above, then dispatch again"
+    } else {
+        "check the installed_check and launch errors above, then dispatch again"
+    };
     PhaseError::gate_refused(message)
-        .with_hint("check `orca agent installed` and the launch errors above, then dispatch again")
+        .with_hint(hint)
         .with_fix(format!("phase dispatch {task_id}"))
 }
 
