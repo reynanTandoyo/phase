@@ -509,7 +509,10 @@ where
             );
             let fix = match (task.status.as_str(), task.waiting_on.first()) {
                 ("blocked", _) => format!("phase defer {} --reason \"<why>\"", task.id),
-                ("claimed", _) => format!("todo done {} --commit HEAD --agent <agent>", task.id),
+                ("claimed", _) => format!(
+                    "todo done {} --commit HEAD --no-verify --force --agent <agent>",
+                    task.id
+                ),
                 // A task that waits for an unfinished dependency cannot be
                 // claimed yet, so dispatching it would start an idle worker.
                 ("open", Some(first)) => {

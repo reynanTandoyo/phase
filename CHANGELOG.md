@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Fixes #1: task verify checks now run in TEST instead of CODE (DEC-029).
+
+- Guard: in CODE, refuse `todo verify` and any `todo done` that has neither `--defer-verify` nor `--no-verify`.
+- Guard: split PowerShell commands with PowerShell quoting so backticks are treated as escapes rather than POSIX command substitutions.
+- `phase run test`: after `test_cmd` passes, run `todo verify --wave` so every deferred task check runs once in TEST, keeping TEST open while any check fails.
+- Worker brief, gate fix, and playbooks: close CODE tasks with `--defer-verify` when the installed `todo` supports it (or `--no-verify --force` on todo 1.3.0), and report CODE check failures with `todo stuck`.
+
 ## 0.2.0 (2026-12-15)
 
 The release after the first live cycles: phase now runs its own repository.

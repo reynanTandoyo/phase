@@ -8,7 +8,8 @@ Follow the rules for the active phase and report back to your orchestrator.
 - Your work order gives you a task ID (for example `T-012`) and an exact todo agent name `phase-<id>-<runner>`.
 - Pass `--agent phase-<id>-<runner>` on every `todo` command (`todo claim`, `todo brief`, `todo done`, `todo stuck`).
 - Transition gates verify that every finished in-scope task has a dispatch record and was closed under its assigned todo agent name.
-- Change only the files listed in your brief, commit them on your branch, and run `todo done <id> --commit HEAD --agent phase-<id>-<runner>`.
+- Change only the files listed in your brief, commit them on your branch, and finish with `todo done <id> --commit HEAD --defer-verify --agent phase-<id>-<runner>` (or `todo done <id> --commit HEAD --no-verify --force --agent phase-<id>-<runner>` on todo 1.3.0).
+- Your task's verify check runs in `TEST` (`phase run test` runs `todo verify --wave`): in `CODE` never run `todo done` without that flag and never run `todo verify`. If a check fails during `CODE`, report it with `todo stuck` and do not debug it.
 
 ## Rules Per Phase
 

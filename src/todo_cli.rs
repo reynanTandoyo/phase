@@ -201,6 +201,19 @@ impl TodoCli {
         }
     }
 
+    /// Returns true when `todo done --help` lists `--defer-verify` (DEC-029),
+    /// and false on any error.
+    pub fn supports_defer_verify(&self) -> bool {
+        let Ok(output) = self.run(&["done", "--help"]) else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        String::from_utf8_lossy(&output.stdout).contains("--defer-verify")
+            || String::from_utf8_lossy(&output.stderr).contains("--defer-verify")
+    }
+
     fn run(&self, args: &[&str]) -> Result<Output, PhaseError> {
         let mut cmd = Command::new(&self.program);
         cmd.args(args);

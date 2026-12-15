@@ -10,9 +10,10 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started).
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`.
+   - If you close a task by hand in `CODE`, use the deferred form (`todo done <id> --commit HEAD --defer-verify --agent <agent>`, or `--no-verify --force` on todo 1.3.0); never run `todo verify` in `CODE`.
    - Wait for workers to finish, merge every worker branch into the target branch, then run `phase advance`.
 5. In `TEST`:
-   - Run `phase run test`. Fix failures and re-run until green, then run `phase advance`.
+   - Run `phase run test`. After `test_cmd` passes, it also runs `todo verify --wave` for deferred task checks. Fix failures and re-run until green; if a task is given back as stuck, fix it, unblock it with `todo unblock <id>`, finish it again, then run `phase run test` again. When green, run `phase advance`.
 6. In `BUILD`:
    - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, run `phase advance`.
 7. In `LIVE_TEST`:

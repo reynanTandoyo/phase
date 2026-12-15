@@ -6,8 +6,8 @@
 CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 ```
 
-- **CODE**: finish the in-scope tasks and merge every branch into the target branch. Test runners and builds are blocked.
-- **TEST**: run the unit tests and fix until green. A pass is stamped with the exact git `HEAD` SHA.
+- **CODE**: finish the in-scope tasks (with `--defer-verify`, or `--no-verify --force` on todo 1.3.0) and merge every branch into the target branch. Test runners, builds, `todo verify`, and un-deferred `todo done` are blocked.
+- **TEST**: run the unit tests and deferred task verify checks (`todo verify --wave`) through `phase run test`, and fix until green. A pass is stamped with the exact git `HEAD` SHA.
 - **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
 - **LIVE_TEST**: run the project for real without editing source code. File every bug with `todo add` and record it as a linked dossier finding with `dossier found --task <id>`; the `LIVE_TEST -> DONE` gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027).
 - **DONE**: the cycle is complete. `phase start` opens the next one.
@@ -104,8 +104,8 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
-| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...). | Test runners and builds (`blocked_in_code`). |
-| TEST | `phase run test`, fixing code. | Release and app builds (`blocked_in_test`). |
+| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), closing tasks with `--defer-verify` (or `--no-verify --force`). | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. |
+| TEST | `phase run test` (runs `test_cmd` then `todo verify --wave`), fixing code. | Release and app builds (`blocked_in_test`). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
 | DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
