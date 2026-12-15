@@ -537,10 +537,8 @@
 - note (2026-12-15, phase-T-028-antigravity): done — Added full end-to-end delivery lifecycle, linked-worktree, guard, config loosening, integrity, and owner-gate integration tests in tests/e2e_lifecycle.rs.
 
 ### T-029 · Expand README.md and write AGENTS.md and CLAUDE.md for phase repository
-- status: claimed
+- status: done
 - owner: phase-T-029-claude
-- claimed: 2026-12-15T01:48+01:00
-- session: f100cefa-148f-4c11-9dc7-bdfc395c56c2
 - priority: P2 · difficulty: 2 · type: chore · area: cli
 - milestone: T-027
 - why: Make phase self-documenting for both people and AI agents, matching sibling repos todo and dossier.
@@ -554,7 +552,10 @@
   3. Write CLAUDE.md referencing @AGENTS.md and session-start commands.
 - accept: README.md, AGENTS.md, and CLAUDE.md accurately reflect all implemented commands and pass phase agents check.
 - verify: cargo test && cargo clippy --all-targets -- -D warnings
+- commit: c6e7eb1
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, antigravity): added
+- note (2026-12-15, phase-T-029-claude): done — README.md now documents the tool as implemented, and AGENTS.md and CLAUDE.md give agents the build rules, house style and session-start commands.
 
 ### T-030 · Build release phase.exe, verify live hooks, dispatch and owner check, and write the MusicDownloader example config
 - status: open
