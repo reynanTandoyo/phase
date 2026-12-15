@@ -383,6 +383,55 @@ impl StateStore {
         Ok(result)
     }
 
+    /// Acquires the exclusive OS lock, loads the current [`CycleState`], runs
+    /// `mutate`, computes the hash-chained [`JournalEntry`] (`prev_hash`,
+    /// `state_hash`, `hash`), updates `state.journal_head`, appends the entry
+    /// to `journal.jsonl`, and atomically writes `state.json` — all under the
+    /// same lock (DEC-017).
+    ///
+    /// If `mutate` returns `Err`, neither `journal.jsonl` nor `state.json` is
+    /// modified.
+    pub fn mutate_locked_with_journal<F, R>(
+        &self,
+        mut entry: JournalEntry,
+        mutate: F,
+    ) -> Result<R, PhaseError>
+    where
+        F: FnOnce(&mut CycleState) -> Result<R, PhaseError>,
+    {
+        let _lock = FileLock::acquire(&self.lock_path)?;
+        let mut state = self.read_unlocked()?;
+        let prev_hash = state.journal_head.clone();
+        let result = mutate(&mut state)?;
+
+        let state_hash = crate::integrity::hash_state(&state)?;
+        let entry_hash = crate::integrity::hash_entry(prev_hash.as_deref(), &entry)?;
+        entry.prev_hash = prev_hash;
+        entry.state_hash = Some(state_hash);
+        entry.hash = Some(entry_hash.clone());
+        state.journal_head = Some(entry_hash);
+
+        fs::create_dir_all(&self.phase_dir)?;
+        let mut line = serde_json::to_string(&entry).map_err(|err| {
+            PhaseError::integrity_error(format!("failed to serialize journal entry: {err}"))
+        })?;
+        line.push('\n');
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.journal_path)?;
+        file.write_all(line.as_bytes())?;
+        file.sync_all()?;
+
+        let mut serialized = serde_json::to_string_pretty(&state).map_err(|err| {
+            PhaseError::integrity_error(format!("failed to serialize phase state: {err}"))
+        })?;
+        serialized.push('\n');
+        write_atomic_str(&self.state_path, &serialized)?;
+        Ok(result)
+    }
+
     /// Appends a single [`JournalEntry`] as one JSONL line to
     /// `<git-common-dir>/phase/journal.jsonl` under the exclusive OS lock.
     pub fn append_journal(&self, entry: &JournalEntry) -> Result<(), PhaseError> {
