@@ -15,13 +15,13 @@
 //! command.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{CompiledConfig, Runner};
 use crate::error::PhaseError;
-use crate::git::{Repo, UnmergedWorktree, is_clean_ignored};
+use crate::git::{Repo, UnmergedWorktree, is_clean_ignored, normalize_path};
 use crate::hookcheck::{self, Harness};
 use crate::integrity;
 use crate::runner::{RunOptions, run_shell};
@@ -45,6 +45,16 @@ impl GateBlocker {
             fix: fix.into(),
         }
     }
+}
+
+/// Result of evaluating transition gates: blocking conditions and non-blocking notes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateReport {
+    /// Unmet conditions that refuse the phase transition.
+    pub blockers: Vec<GateBlocker>,
+    /// Non-blocking informational notes (for example, unmerged linked worktrees
+    /// not started by `phase dispatch`, DEC-026).
+    pub notes: Vec<String>,
 }
 
 /// Git repository inspection surface required by transition gates.
@@ -206,28 +216,43 @@ where
     G: GitInspector + ?Sized,
     T: TodoInspector + ?Sized,
 {
-    let mut blockers = Vec::new();
+    Ok(check_advance_report(state, config, git, todo)?.blockers)
+}
+
+/// Evaluates all gate conditions for advancing out of `state.phase` and returns
+/// both blocking conditions and non-blocking notes in a [`GateReport`].
+pub fn check_advance_report<G, T>(
+    state: &CycleState,
+    config: &CompiledConfig,
+    git: &G,
+    todo: &T,
+) -> Result<GateReport, PhaseError>
+where
+    G: GitInspector + ?Sized,
+    T: TodoInspector + ?Sized,
+{
+    let mut report = GateReport::default();
 
     // 1. Universal prerequisites: integrity hash chain and installed guard hooks (DEC-017).
     check_integrity(git.common_dir())?;
-    check_hooks(git.root(), config, &mut blockers);
+    check_hooks(git.root(), config, &mut report.blockers);
 
     // 2. Phase-specific transition gates.
     match state.phase {
         PhaseKind::Off => {
-            blockers.push(GateBlocker::new(
+            report.blockers.push(GateBlocker::new(
                 "no active cycle; current phase is OFF",
                 "phase start",
             ));
         }
         PhaseKind::Done => {
-            blockers.push(GateBlocker::new(
+            report.blockers.push(GateBlocker::new(
                 "cycle is already DONE; cannot advance further",
                 "phase start",
             ));
         }
         PhaseKind::Code => {
-            check_code_to_test(state, config, git, todo, &mut blockers)?;
+            check_code_to_test(state, config, git, todo, &mut report)?;
         }
         PhaseKind::Test => {
             check_stamp_gate(
@@ -236,7 +261,7 @@ where
                 "phase run test",
                 config,
                 git,
-                &mut blockers,
+                &mut report.blockers,
             );
         }
         PhaseKind::Build => {
@@ -246,15 +271,15 @@ where
                 "phase run build",
                 config,
                 git,
-                &mut blockers,
+                &mut report.blockers,
             );
         }
         PhaseKind::LiveTest => {
-            check_live_test_to_done(state, config, git, todo, &mut blockers)?;
+            check_live_test_to_done(state, config, git, todo, &mut report.blockers)?;
         }
     }
 
-    Ok(blockers)
+    Ok(report)
 }
 
 /// Checks `state.json` and `journal.jsonl` hash-chain integrity (DEC-017).
@@ -351,18 +376,19 @@ fn config_uses_antigravity(config: &CompiledConfig) -> bool {
         .any(|spec| spec.runner == Runner::Antigravity)
 }
 
-/// Validates all `CODE -> TEST` boundary conditions (DEC-015, DEC-016, DEC-019).
+/// Validates all `CODE -> TEST` boundary conditions (DEC-015, DEC-016, DEC-019, DEC-026).
 fn check_code_to_test<G, T>(
     state: &CycleState,
     config: &CompiledConfig,
     git: &G,
     todo: &T,
-    blockers: &mut Vec<GateBlocker>,
+    report: &mut GateReport,
 ) -> Result<(), PhaseError>
 where
     G: GitInspector + ?Sized,
     T: TodoInspector + ?Sized,
 {
+    let blockers = &mut report.blockers;
     let target = config.target_branch();
 
     // 1. Current branch must equal target_branch.
@@ -398,7 +424,7 @@ where
         ));
     }
 
-    // 3. No unmerged worktrees (via custom unmerged_cmd or built-in git check).
+    // 3. No unmerged worktrees (via custom unmerged_cmd or built-in git check, DEC-026).
     if let Some(cmd) = config.raw.unmerged_cmd.as_deref() {
         check_custom_command(
             "unmerged_cmd",
@@ -408,15 +434,39 @@ where
             blockers,
         );
     } else {
+        let dispatched_paths: Vec<PathBuf> = state
+            .dispatches
+            .iter()
+            .filter_map(|record| {
+                let raw = record.worktree_path.as_deref()?.trim();
+                if raw.is_empty() {
+                    None
+                } else {
+                    Some(normalize_path(Path::new(raw)))
+                }
+            })
+            .collect();
+
         for wt in git.unmerged_worktree_branches(target)? {
             let label = wt.branch.as_deref().unwrap_or_else(|| short_sha(&wt.head));
-            blockers.push(GateBlocker::new(
-                format!(
-                    "worktree at {} ({label}) has commits not merged into `{target}`",
+            let wt_path = normalize_path(&wt.path);
+            let is_dispatched = dispatched_paths
+                .iter()
+                .any(|recorded| same_worktree_path(&wt_path, recorded));
+            if is_dispatched {
+                blockers.push(GateBlocker::new(
+                    format!(
+                        "worktree at {} ({label}) has commits not merged into `{target}`",
+                        wt.path.display()
+                    ),
+                    format!("git merge {label}"),
+                ));
+            } else {
+                report.notes.push(format!(
+                    "unmerged worktree at {} ({label}) was not started by phase dispatch; ignored",
                     wt.path.display()
-                ),
-                format!("git merge {label}"),
-            ));
+                ));
+            }
         }
     }
 
@@ -756,6 +806,21 @@ pub fn is_deferred(task_id: &str, state: &CycleState) -> bool {
 
 fn short_sha(sha: &str) -> &str {
     sha.get(..8).unwrap_or(sha)
+}
+
+/// Compares two normalized worktree paths, case-insensitively on Windows (DEC-026).
+fn same_worktree_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        let key = |path: &Path| {
+            path.to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase()
+        };
+        key(a) == key(b)
+    } else {
+        a == b
+    }
 }
 
 fn first_lines_summary(text: &str) -> String {

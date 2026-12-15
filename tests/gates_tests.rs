@@ -10,7 +10,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, PhaseError};
-use phase::gates::{GitInspector, TodoInspector, check_advance, next_phase, validate_advance};
+use phase::gates::{
+    GitInspector, TodoInspector, check_advance, check_advance_report, next_phase, validate_advance,
+};
 use phase::git::{Repo, UnmergedWorktree};
 use phase::hookcheck::ANTIGRAVITY_USER_HOOKS_ENV;
 use phase::state::{
@@ -702,21 +704,84 @@ fn code_to_test_refuses_dirty_tree_outside_clean_ignore() {
 #[test]
 fn code_to_test_refuses_unmerged_worktree_branch() {
     let mut git = FakeGit::new();
+    let wt_path = if cfg!(windows) {
+        r"C:\wt\t-016"
+    } else {
+        "/wt/t-016"
+    };
+    let recorded_path = if cfg!(windows) {
+        // Different casing and separator to verify case-insensitive matching on Windows.
+        r"c:/WT/T-016"
+    } else {
+        "/wt/t-016"
+    };
     git.unmerged = vec![UnmergedWorktree {
-        path: PathBuf::from("/wt/t-016"),
+        path: PathBuf::from(wt_path),
         branch: Some("reynan/t-016".to_string()),
         head: "deadbeef12345678".to_string(),
     }];
+    let mut dispatch = make_dispatch("T-016", "phase-T-016-antigravity");
+    dispatch.worktree_path = Some(recorded_path.to_string());
     let state = git.persist_state(&CycleState {
         phase: PhaseKind::Code,
+        dispatches: vec![dispatch],
         ..CycleState::default()
     });
+    let todo = FakeTodo::default().with_task(make_task(
+        "T-016",
+        "done",
+        Some("phase-T-016-antigravity"),
+        None,
+    ));
 
-    let err = assert_gate_refused(
-        validate_advance(&state, &base_config(), &git, &FakeTodo::default()).unwrap_err(),
-    );
+    let err =
+        assert_gate_refused(validate_advance(&state, &base_config(), &git, &todo).unwrap_err());
     assert!(err.to_string().contains("reynan/t-016"), "{err}");
     assert!(err.fixes().contains(&"git merge reynan/t-016".to_string()));
+}
+
+#[test]
+fn code_to_test_ignores_unmerged_worktree_not_in_dispatch_records_and_lists_note() {
+    let mut git = FakeGit::new();
+    git.unmerged = vec![UnmergedWorktree {
+        path: PathBuf::from("/wt/owner-side-work"),
+        branch: Some("owner/unrelated".to_string()),
+        head: "deadbeef12345678".to_string(),
+    }];
+    // Also include a dispatch record without worktree_path: it must not match or guess.
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        dispatches: vec![make_dispatch("T-016", "phase-T-016-antigravity")],
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_task(make_task(
+        "T-016",
+        "done",
+        Some("phase-T-016-antigravity"),
+        None,
+    ));
+
+    let report = check_advance_report(&state, &base_config(), &git, &todo).unwrap();
+    assert!(
+        report.blockers.is_empty(),
+        "expected no blockers for unrecorded worktree, got {:?}",
+        report.blockers
+    );
+    assert_eq!(
+        report.notes.len(),
+        1,
+        "expected one note: {:?}",
+        report.notes
+    );
+    assert!(
+        report.notes[0].contains("owner/unrelated"),
+        "expected note to mention branch: {}",
+        report.notes[0]
+    );
+    assert_eq!(
+        validate_advance(&state, &base_config(), &git, &todo).unwrap(),
+        PhaseKind::Test
+    );
 }
 
 #[test]
