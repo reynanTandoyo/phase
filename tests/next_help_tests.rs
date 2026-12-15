@@ -285,6 +285,9 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase defer"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase repair"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("dossier found"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("--defer-verify"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("todo verify --wave"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("todo unblock"));
 
     // `phase help worker` prints embedded worker playbook (case-insensitive)
     let worker = help::run(
@@ -300,6 +303,9 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     assert!(WORKER_PLAYBOOK.contains("phase-<id>-<runner>"));
     assert!(WORKER_PLAYBOOK.contains("LIVE_TEST"));
     assert!(WORKER_PLAYBOOK.contains("dossier found"));
+    assert!(WORKER_PLAYBOOK.contains("--defer-verify"));
+    assert!(WORKER_PLAYBOOK.contains("--no-verify --force"));
+    assert!(WORKER_PLAYBOOK.contains("todo stuck"));
 
     // Unknown topic returns InvalidArgs with fix
     let err = help::run(

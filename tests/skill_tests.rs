@@ -85,6 +85,7 @@ fn skill_text_has_frontmatter_the_five_states_and_both_playbooks() {
     }
     assert!(SKILL_MD.contains(ORCHESTRATOR_PLAYBOOK));
     assert!(SKILL_MD.contains(WORKER_PLAYBOOK));
+    assert!(SKILL_MD.contains("todo verify --wave"));
 
     // Header first, then the orchestrator playbook, then the worker playbook.
     let orchestrator = SKILL_MD.find(ORCHESTRATOR_PLAYBOOK).unwrap();

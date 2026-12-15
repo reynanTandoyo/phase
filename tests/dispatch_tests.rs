@@ -141,6 +141,7 @@ fn write_file(dir: &Path, relative: &str, content: &str) {
 #[derive(Default)]
 struct FakeTodo {
     tasks: RefCell<BTreeMap<String, TaskInfo>>,
+    defer_verify: bool,
 }
 
 impl FakeTodo {
@@ -152,6 +153,11 @@ impl FakeTodo {
                 .insert(task.id.to_ascii_uppercase(), task.clone());
         }
         todo
+    }
+
+    fn with_defer_verify(mut self, enabled: bool) -> Self {
+        self.defer_verify = enabled;
+        self
     }
 
     fn lookup(&self, id: &str) -> Result<TaskInfo, PhaseError> {
@@ -196,6 +202,10 @@ impl DispatchTodo for FakeTodo {
             task.title,
             task.id.to_ascii_lowercase()
         ))
+    }
+
+    fn supports_defer_verify(&self) -> bool {
+        self.defer_verify
     }
 }
 
@@ -1227,11 +1237,47 @@ fn the_work_order_holds_the_rules_the_agent_name_and_the_brief() {
         "{text}"
     );
     assert!(text.contains("never run tests"), "{text}");
+    assert!(
+        text.contains(
+            "todo done T-002 --commit HEAD --no-verify --force --agent phase-T-002-claude --note \"<result>\""
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("--defer-verify"), "{text}");
+    assert!(text.contains("todo verify --wave"), "{text}");
+    assert!(
+        text.contains("report it with `todo stuck` and do not debug it"),
+        "{text}"
+    );
     assert!(text.contains("Files you may change (files):"), "{text}");
     assert!(text.contains("src/t-002.rs"), "{text}");
     let rules_at = text.find("Worker rules").unwrap();
     let brief_at = text.find("Files you may change").unwrap();
     assert!(rules_at < brief_at, "{text}");
+}
+
+#[test]
+fn the_work_order_uses_defer_verify_when_todo_supports_it() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-002", "open", Some(2))]).with_defer_verify(true);
+    fx.start(&todo, &[]);
+
+    dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+
+    let text = fs::read_to_string(brief_path(&fx.repo(), "T-002")).unwrap();
+    assert!(
+        text.contains(
+            "todo done T-002 --commit HEAD --defer-verify --agent phase-T-002-claude --note \"<result>\""
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("--no-verify --force"), "{text}");
+    assert!(text.contains("todo verify --wave"), "{text}");
+    assert!(
+        text.contains("report it with `todo stuck` and do not debug it"),
+        "{text}"
+    );
 }
 
 #[test]
