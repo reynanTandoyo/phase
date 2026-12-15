@@ -550,9 +550,10 @@ fn windows_paths_accept_either_separator_and_ignore_case() {
 
 #[test]
 fn a_bare_phase_command_is_allowed_even_when_a_pattern_matches_it() {
+    // The patterns match where the command starts, so they name the program.
     let config = compiled(PhaseConfig {
-        blocked_in_code: vec![r"run\s+test".to_string()],
-        blocked_in_test: vec![r"run\s+build".to_string()],
+        blocked_in_code: vec![r"phase\S*\s+run\s+test".to_string()],
+        blocked_in_test: vec![r"phase\S*\s+run\s+build".to_string()],
         ..base()
     });
     let state = CycleState::default();
@@ -575,8 +576,9 @@ fn a_bare_phase_command_is_allowed_even_when_a_pattern_matches_it() {
 
 #[test]
 fn a_phase_path_or_a_lookalike_program_is_not_a_phase_command() {
+    // A path-qualified program is also matched by its file name (T-054).
     let config = compiled(PhaseConfig {
-        blocked_in_code: vec![r"run\s+test".to_string()],
+        blocked_in_code: vec![r"phase\S*\s+run\s+test".to_string()],
         ..base()
     });
     let state = CycleState::default();
@@ -629,6 +631,136 @@ fn a_phase_word_does_not_exempt_a_chained_command() {
         &state,
         false
     )));
+}
+
+// ---- patterns match where a command starts (T-054) ----
+
+fn code_blocks(command: &str) -> bool {
+    blocked(&decide(
+        &shell(command),
+        PhaseKind::Code,
+        &CycleState::default(),
+        false,
+    ))
+}
+
+#[test]
+fn code_still_blocks_test_runs_wherever_a_command_starts() {
+    for command in [
+        "cargo test",
+        "cd x && cargo test",
+        "cargo fmt; cargo test --all",
+        "FOO=1 cargo test",
+        "sudo -u ci cargo test",
+        "time cargo build",
+        "bash -c 'cargo test'",
+        "sh -lc \"cd x && cargo test\"",
+        "cmd /c \"cargo test\"",
+        "cmd.exe /s /c \"cargo build\"",
+        "pwsh -Command \"cargo test\"",
+        "powershell -NoProfile -c cargo test",
+        "echo \"$(cargo test)\"",
+        "echo $(cargo test)",
+        "echo \"`cargo test`\"",
+        "ls | cargo test",
+        "(cargo test)",
+        "if cargo test; then echo ok; fi",
+        "/usr/bin/cargo test",
+        "\"C:\\tools\\cargo.exe\" test",
+        "cat <<EOF\n$(cargo test)\nEOF",
+    ] {
+        assert!(code_blocks(command), "CODE should block `{command}`");
+    }
+}
+
+#[test]
+fn code_blocks_the_whole_text_when_the_command_cannot_be_split() {
+    for command in [
+        "echo \"unterminated && cargo test",
+        "echo 'it is cargo test",
+        "(cargo test",
+        "echo $(cargo test",
+        "echo cargo test )",
+    ] {
+        assert!(code_blocks(command), "CODE should block `{command}`");
+    }
+}
+
+#[test]
+fn code_allows_test_commands_inside_arguments_of_other_programs() {
+    for command in [
+        "todo add \"Fix it\" --verify \"cargo test --test x\"",
+        "git commit -m \"needs cargo test\"",
+        "echo 'cargo test'",
+        "echo cargo test",
+        "grep -n \"cargo test\" README.md",
+        "echo '$(cargo test)'",
+        "git commit -m \"$(cat <<'EOF'\nT-054: guard\n\ncargo test runs in TEST; don't run it now\nEOF\n)\"",
+        "echo done # cargo test later",
+    ] {
+        assert!(!code_blocks(command), "CODE should allow `{command}`");
+    }
+}
+
+#[test]
+fn code_keeps_allowing_static_checks_in_chains() {
+    for command in [
+        "cargo check --all-targets",
+        "cargo fmt && cargo clippy --all-targets -- -D warnings",
+        "cargo check 2>&1 | tee check.log",
+    ] {
+        assert!(!code_blocks(command), "CODE should allow `{command}`");
+    }
+}
+
+#[test]
+fn block_reason_names_the_original_command_and_the_pattern() {
+    let decision = decide(
+        &shell("cd x && cargo test"),
+        PhaseKind::Code,
+        &CycleState::default(),
+        false,
+    );
+    let text = reason(&decision);
+    assert!(text.contains("`cd x && cargo test`"), "{text}");
+    assert!(text.contains(r"blocked_in_code `\bcargo\s+test"), "{text}");
+}
+
+#[test]
+fn test_and_build_match_release_builds_where_a_command_starts() {
+    let state = CycleState::default();
+    let check =
+        |command: &str, phase: PhaseKind| blocked(&decide(&shell(command), phase, &state, false));
+    assert!(check("cd x && cargo build --release", PhaseKind::Test));
+    assert!(check("bash -c 'cargo build --release'", PhaseKind::Test));
+    assert!(!check(
+        "git commit -m \"run cargo build --release in BUILD\"",
+        PhaseKind::Test
+    ));
+    assert!(check("cmd /c \"cargo build --release\"", PhaseKind::Build));
+    assert!(!check("echo 'cargo build --release'", PhaseKind::Build));
+}
+
+#[test]
+fn anchored_custom_patterns_match_each_command_start() {
+    let config = compiled(PhaseConfig {
+        blocked_in_code: vec![r"^make\s+test\b".to_string()],
+        ..base()
+    });
+    let state = CycleState::default();
+    let check = |command: &str| {
+        blocked(&evaluate(
+            &shell(command),
+            PhaseKind::Code,
+            &config,
+            &state,
+            false,
+            &root(),
+        ))
+    };
+    assert!(check("make test"));
+    assert!(check("cd x && make test"));
+    assert!(!check("echo make test"));
 }
 
 // ---- configuration merging ----

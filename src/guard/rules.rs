@@ -1,4 +1,4 @@
-//! Per-phase guard decisions (T-021, DEC-009, DEC-019).
+//! Per-phase guard decisions (T-021, T-054, DEC-009, DEC-019).
 //!
 //! [`evaluate`] decides one tool call for the phase the cycle is in. It does no
 //! I/O: the caller reads the cycle state, computes whether the test stamp is
@@ -17,14 +17,24 @@
 //! * `LIVE_TEST`: a file edit is blocked unless `block_edits_in_live_test` is
 //!   off or the path is in `live_edit_allowlist`.
 //!
+//! The `blocked_in_code` and `blocked_in_test` patterns are matched only where
+//! a command starts (T-054): a pattern blocks when it matches one of the texts
+//! from [`crate::guard::shell::command_starts`] at its beginning. So
+//! `git commit -m "needs cargo test"` or `echo 'cargo test'` is allowed in
+//! CODE, while `cd x && cargo test` or `bash -c 'cargo test'` is not. When the
+//! command cannot be split, the whole text is matched as before.
+//!
 //! A bare `phase` invocation with no shell operators is always allowed; the
 //! owner-only subcommands are refused earlier by `guard::protect` (T-038).
 //! Subagent launches and other tools are never blocked here.
 
 use std::path::Path;
 
+use regex::Regex;
+
 use crate::config::CompiledConfig;
 use crate::guard::parse::HookAction;
+use crate::guard::shell;
 use crate::state::{CycleState, PhaseKind, StampOutcome};
 
 /// The guard's answer for one tool call.
@@ -91,7 +101,7 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     let Some(command) = judged_command(action) else {
         return Decision::Allow;
     };
-    match config.blocked_in_code_match(command) {
+    match first_match(&config.blocked_in_code, command) {
         Some(pattern) => block(
             format!(
                 "CODE blocks test runs and builds: `{command}` matches blocked_in_code `{pattern}`"
@@ -106,7 +116,7 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     let Some(command) = judged_command(action) else {
         return Decision::Allow;
     };
-    match config.blocked_in_test_match(command) {
+    match first_match(&config.blocked_in_test, command) {
         Some(pattern) => block(
             format!(
                 "TEST blocks release and app builds: `{command}` matches blocked_in_test `{pattern}`"
@@ -126,7 +136,7 @@ fn build_rule(
     let Some(command) = judged_command(action) else {
         return Decision::Allow;
     };
-    let Some(pattern) = config.blocked_in_test_match(command) else {
+    let Some(pattern) = first_match(&config.blocked_in_test, command) else {
         return Decision::Allow;
     };
     match test_stamp_problem(state, test_stamp_fresh) {
@@ -173,6 +183,25 @@ fn test_stamp_problem(state: &CycleState, test_stamp_fresh: bool) -> Option<&'st
         }
         Some(_) => None,
     }
+}
+
+/// The first of `patterns` that matches `command` where a command starts: at
+/// the beginning of one of its command-start texts. When the command cannot be
+/// split into command starts, the pattern may match anywhere in the whole text.
+fn first_match<'p>(patterns: &'p [Regex], command: &str) -> Option<&'p str> {
+    let starts = shell::command_starts(command);
+    let matches = |regex: &Regex| match &starts {
+        Some(starts) => starts.iter().any(|start| {
+            regex
+                .find(start.trim())
+                .is_some_and(|found| found.start() == 0)
+        }),
+        None => regex.is_match(command),
+    };
+    patterns
+        .iter()
+        .find(|regex| matches(regex))
+        .map(Regex::as_str)
 }
 
 /// The command of a shell tool call that the phase rules judge. `None` for every
