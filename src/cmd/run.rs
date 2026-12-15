@@ -1,9 +1,12 @@
 //! Implementation of `phase run test|build|live-check|clean` (DEC-018, DEC-019,
-//! DEC-024).
+//! DEC-024, DEC-029).
 //!
 //! Executes the configured command from the frozen accepted `phase.toml`,
-//! streams output to the terminal while capturing it, stamps `HEAD` on
+//! streams output to the terminal while capturing it, runs deferred task checks
+//! via `todo verify --wave` after `test_cmd` passes, stamps `HEAD` on
 //! completion, and bounces failed builds back to `CODE`.
+
+use std::io::{self, Write};
 
 use chrono::Utc;
 use serde_json::json;
@@ -16,24 +19,73 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
+use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
+
+/// Runs deferred task verification checks (`todo verify --wave`) after
+/// `test_cmd` passes (DEC-029).
+///
+/// Implemented for [`TodoCli`] in production; tests can supply a fake.
+pub trait WaveVerifier {
+    /// Runs the deferred task checks as `agent`.
+    fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError>;
+}
+
+impl WaveVerifier for TodoCli {
+    fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
+        TodoCli::verify_wave(self, agent)
+    }
+}
 
 /// Runs `phase run`.
 pub fn run(args: &RunArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
-    let config = accepted::load_accepted(&repo)?.ok_or_else(|| {
+    let verifier = TodoCli::default().with_cwd(repo.root());
+    run_in_repo(&repo, args, ctx, &verifier)
+}
+
+/// Runs `phase run` using a caller-supplied [`WaveVerifier`] for deferred task
+/// checks in `phase run test`.
+pub fn run_with_verifier<W>(args: &RunArgs, ctx: &Ctx, verifier: &W) -> Result<Report, PhaseError>
+where
+    W: WaveVerifier + ?Sized,
+{
+    let repo = Repo::discover(&ctx.dir)?;
+    run_in_repo(&repo, args, ctx, verifier)
+}
+
+fn run_in_repo<W>(
+    repo: &Repo,
+    args: &RunArgs,
+    ctx: &Ctx,
+    verifier: &W,
+) -> Result<Report, PhaseError>
+where
+    W: WaveVerifier + ?Sized,
+{
+    let config = accepted::load_accepted(repo)?.ok_or_else(|| {
         PhaseError::gate_refused("no accepted phase.toml found for the current cycle")
             .with_hint("start a cycle first to freeze phase.toml")
             .with_fix("phase start")
     })?;
-    let store = StateStore::from_repo(&repo);
+    let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
 
     match args.target {
-        RunTarget::Test => run_test(&repo, &config, &store, &state, ctx),
-        RunTarget::Build => run_build(&repo, &config, &store, &state, ctx),
-        RunTarget::LiveCheck => run_live_check(&repo, &config, &store, &state, ctx),
-        RunTarget::Clean => run_clean(&repo, &config, &store, &state, ctx),
+        RunTarget::Test => run_test(repo, &config, &store, &state, ctx, verifier),
+        RunTarget::Build => run_build(repo, &config, &store, &state, ctx),
+        RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx),
+        RunTarget::Clean => run_clean(repo, &config, &store, &state, ctx),
     }
+}
+
+fn echo_line(ctx: &Ctx, line: &str) {
+    let _ = if ctx.json {
+        let mut err = io::stderr().lock();
+        writeln!(err, "{line}").and_then(|()| err.flush())
+    } else {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{line}").and_then(|()| out.flush())
+    };
 }
 
 fn run_options(repo: &Repo, ctx: &Ctx) -> RunOptions {
@@ -101,13 +153,30 @@ fn short_sha(sha: &str) -> &str {
     sha.get(..8).unwrap_or(sha)
 }
 
-fn run_test(
+fn format_verify_failure(failure: &VerifyFailure) -> String {
+    let detail = failure.last_line.trim();
+    if !detail.is_empty() {
+        format!("{} ({detail})", failure.task)
+    } else if failure.timed_out {
+        format!("{} (timed out)", failure.task)
+    } else if let Some(code) = failure.exit_code {
+        format!("{} (exit {code})", failure.task)
+    } else {
+        failure.task.clone()
+    }
+}
+
+fn run_test<W>(
     repo: &Repo,
     config: &CompiledConfig,
     store: &StateStore,
     state: &CycleState,
     ctx: &Ctx,
-) -> Result<Report, PhaseError> {
+    verifier: &W,
+) -> Result<Report, PhaseError>
+where
+    W: WaveVerifier + ?Sized,
+{
     if state.phase != PhaseKind::Test {
         return Err(wrong_phase_error("test", PhaseKind::Test, state.phase));
     }
@@ -135,6 +204,51 @@ fn run_test(
         .with_fix("phase run test"));
     }
 
+    echo_line(
+        ctx,
+        "Running deferred task checks (`todo verify --wave`)...",
+    );
+    let wave = verifier.verify_wave("phase")?;
+
+    let (deferred_checks, deferred_human) = match wave {
+        VerifyWaveOutcome::Ran {
+            checked,
+            passed,
+            failed,
+            ..
+        } => {
+            if !failed.is_empty() {
+                let summary = failed
+                    .iter()
+                    .map(format_verify_failure)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut err = PhaseError::command_failed(format!(
+                    "deferred task checks failed: {summary}; TEST remains open"
+                ))
+                .with_hint(
+                    "todo gave the failed tasks back as stuck: fix each one, reopen it with `todo unblock <id>`, finish it again, then run `phase run test`",
+                );
+                for item in &failed {
+                    err = err.with_fix(format!("todo show {}", item.task));
+                }
+                err = err.with_fix("phase run test");
+                return Err(err);
+            }
+            (
+                json!({
+                    "checked": checked,
+                    "passed": passed,
+                }),
+                format!("{checked} deferred task checks passed"),
+            )
+        }
+        VerifyWaveOutcome::Off => (
+            json!("off"),
+            "deferred task checks are off in todo.toml".to_owned(),
+        ),
+    };
+
     let sha = repo.head_sha()?;
     let stamp = Stamp {
         sha: sha.clone(),
@@ -153,6 +267,7 @@ fn run_test(
             "exit_code": outcome.exit_code,
             "outcome": StampOutcome::Pass,
             "duration_ms": outcome.duration_ms,
+            "deferred_checks": deferred_checks,
         }),
     );
 
@@ -162,7 +277,7 @@ fn run_test(
     })?;
 
     let human = format!(
-        "Tests passed (exit 0) in {} ms. Stamped HEAD {}.",
+        "Tests passed (exit 0) in {} ms. Stamped HEAD {}.\n{deferred_human}",
         outcome.duration_ms,
         short_sha(&stamp.sha)
     );
@@ -173,6 +288,7 @@ fn run_test(
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
         "stamp": stamp,
+        "deferred_checks": deferred_checks,
     });
 
     Ok(Report::new("run test", data, human).with_next(vec!["phase advance".to_string()]))

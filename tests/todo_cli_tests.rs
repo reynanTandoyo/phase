@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use phase::error::PhaseError;
-use phase::todo_cli::{TaskInfo, TodoCli};
+use phase::todo_cli::{TaskInfo, TodoCli, VerifyFailure, VerifyWaveOutcome};
 use tempfile::TempDir;
 
 struct FakeTodo {
@@ -281,4 +281,114 @@ fn task_without_dependencies_waits_for_nothing() {
     let fake = FakeTodo::new(SHOW_CLAIMED_SAMPLE, "", 0);
     let info = fake.cli().task("T-033").expect("parse claimed task");
     assert!(info.waiting_on.is_empty(), "{:?}", info.waiting_on);
+}
+
+const VERIFY_WAVE_PASS_SAMPLE: &str = r#"{"schema":"todo.verify.v1","ok":true,"data":{"checked":2,"passed":["T-001","T-002"],"failed":[],"given_back":[]},"warnings":[]}"#;
+
+const VERIFY_WAVE_FAIL_SAMPLE: &str = r#"{"schema":"todo.verify.v1","ok":true,"data":{"checked":2,"passed":["T-001"],"failed":[{"task":"T-002","exit_code":1,"last_line":"test foo failed","timed_out":false,"log":".todo/logs/T-002.log"}],"given_back":["T-002"]},"warnings":[]}"#;
+
+const VERIFY_WAVE_OFF_SAMPLE: &str = r#"{"schema":"todo.verify.v1","ok":false,"error":{"code":"VERIFY_NOT_RUN","message":"verify is disabled in todo.toml"},"warnings":[]}"#;
+
+const VERIFY_WAVE_CLAIMED_SAMPLE: &str = r#"{"schema":"todo.verify.v1","ok":false,"error":{"code":"ALREADY_CLAIMED","message":"tasks still claimed: T-010, T-011"},"warnings":[]}"#;
+
+const VERIFY_WAVE_OTHER_ERROR_SAMPLE: &str = r#"{"schema":"todo.verify.v1","ok":false,"error":{"code":"NO_FILE","message":"TODO.md not found"},"warnings":[]}"#;
+
+#[test]
+fn verify_wave_parses_passing_envelope() {
+    let fake = FakeTodo::new(VERIFY_WAVE_PASS_SAMPLE, "", 0);
+    let outcome = fake
+        .cli()
+        .verify_wave("phase")
+        .expect("parse passing verify wave");
+
+    assert_eq!(
+        outcome,
+        VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-001".to_owned(), "T-002".to_owned()],
+            failed: Vec::new(),
+            given_back: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn verify_wave_parses_failing_envelope_on_exit_one() {
+    let fake = FakeTodo::new(VERIFY_WAVE_FAIL_SAMPLE, "", 1);
+    let outcome = fake
+        .cli()
+        .verify_wave("phase")
+        .expect("parse failing verify wave");
+
+    assert_eq!(
+        outcome,
+        VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-001".to_owned()],
+            failed: vec![VerifyFailure {
+                task: "T-002".to_owned(),
+                exit_code: Some(1),
+                last_line: "test foo failed".to_owned(),
+                timed_out: false,
+                log: Some(".todo/logs/T-002.log".to_owned()),
+            }],
+            given_back: vec!["T-002".to_owned()],
+        }
+    );
+}
+
+#[test]
+fn verify_wave_maps_verify_not_run_to_off() {
+    let fake = FakeTodo::new(VERIFY_WAVE_OFF_SAMPLE, "", 5);
+    let outcome = fake
+        .cli()
+        .verify_wave("phase")
+        .expect("map VERIFY_NOT_RUN to Off");
+
+    assert_eq!(outcome, VerifyWaveOutcome::Off);
+}
+
+#[test]
+fn verify_wave_maps_already_claimed_to_gate_refused() {
+    let fake = FakeTodo::new(VERIFY_WAVE_CLAIMED_SAMPLE, "", 1);
+    let err = fake
+        .cli()
+        .verify_wave("phase")
+        .expect_err("ALREADY_CLAIMED must fail");
+
+    assert!(
+        matches!(err, PhaseError::GateRefused { .. }),
+        "expected GateRefused, got {err:?}"
+    );
+    assert!(err.to_string().contains("T-010"), "{err}");
+    assert!(err.to_string().contains("T-011"), "{err}");
+    assert_eq!(
+        err.hint(),
+        Some("finish or release the claimed tasks, then run `phase run test` again")
+    );
+    assert_eq!(err.fixes(), &["todo list".to_owned()]);
+}
+
+#[test]
+fn verify_wave_maps_other_errors_and_bad_json_to_command_failed() {
+    let fake = FakeTodo::new(VERIFY_WAVE_OTHER_ERROR_SAMPLE, "", 4);
+    let err = fake
+        .cli()
+        .verify_wave("phase")
+        .expect_err("other error must fail");
+    assert!(
+        matches!(err, PhaseError::CommandFailed { .. }),
+        "expected CommandFailed, got {err:?}"
+    );
+    assert!(err.to_string().contains("TODO.md not found"), "{err}");
+
+    let bad_json = FakeTodo::new("not json", "", 0);
+    let err = bad_json
+        .cli()
+        .verify_wave("phase")
+        .expect_err("bad json must fail closed");
+    assert!(
+        matches!(err, PhaseError::CommandFailed { .. }),
+        "expected CommandFailed, got {err:?}"
+    );
 }
