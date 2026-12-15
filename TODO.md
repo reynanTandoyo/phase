@@ -646,10 +646,8 @@
 - note (2026-12-15, phase-T-036-antigravity): forced claim (files held by T-005)
 
 ### T-037 · Detect whether the phase guard hook is installed, and whether an edit would remove it
-- status: claimed
+- status: done
 - owner: phase-T-037-claude
-- claimed: 2026-12-15T01:03+01:00
-- session: afbd557c-3d74-49ed-8b07-e504ec35fea1
 - priority: P1 · difficulty: 1 · type: feature · area: hooks
 - milestone: T-019
 - why: Every gate refuses unless the phase guard hook is installed, and the guard blocks edits that remove it (DEC-017).
@@ -664,7 +662,10 @@
   4. Add tests in tests/hookcheck_tests.rs: installed and missing in both harness formats, malformed JSON, an Edit that only changes another hook (false), and an Edit or Write that drops the phase guard entry (true).
 - accept: hookcheck reports the phase guard hook correctly for both harnesses and detects edits that would remove it, and the tests pass.
 - verify: cargo test --test hookcheck_tests
+- commit: b2233b1
+- by: Reynan Henry Tandoyo
 - note (2026-12-15, claude-opus-5.5): added
+- note (2026-12-15, phase-T-037-claude): done — Added hookcheck::is_installed for Claude Code and Antigravity PreToolUse hooks (nested and flat shapes, malformed JSON reported as a config error) and hookcheck::removes_guard, which flags Edit and Write changes that would drop the phase guard entry, with tests for both.
 
 ### T-038 · Add guard protection rules: owner-only commands, direct worker launches, phase.toml, state folder and hook configs
 - status: open
