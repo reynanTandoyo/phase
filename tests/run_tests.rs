@@ -207,6 +207,34 @@ fn run_test_stamps_head_on_success() {
 }
 
 #[test]
+fn run_test_uses_singular_noun_for_one_deferred_check() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(1, &["T-001"]);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(wave.call_count(), 1);
+    assert!(
+        report.human.contains("1 deferred task check passed"),
+        "{}",
+        report.human
+    );
+    assert!(
+        !report.human.contains("1 deferred task checks passed"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
 fn run_test_leaves_test_open_on_failure() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 1", "exit 0", "exit 0");
