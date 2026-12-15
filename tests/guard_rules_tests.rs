@@ -901,3 +901,83 @@ fn todo_check_blocks_name_dec_029_and_the_deferred_finish() {
     assert!(reason.contains("DEC-029"), "{reason}");
     assert!(hint.contains("todo verify --wave"), "{hint}");
 }
+
+// ---- PowerShell quoting (T-071, DEC-029) ----
+
+/// The Python preset with the default allowlist.
+fn python_config() -> CompiledConfig {
+    compiled(PhaseConfig {
+        presets: vec!["python".to_string()],
+        ..base()
+    })
+}
+
+/// Whether CODE blocks `command` run by the shell tool `tool` under the Python preset.
+fn python_code_blocks(tool: &str, command: &str) -> bool {
+    let action = HookAction::ShellCommand {
+        tool: tool.to_string(),
+        command: command.to_string(),
+    };
+    blocked(&evaluate(
+        &action,
+        PhaseKind::Code,
+        &python_config(),
+        &CycleState::default(),
+        false,
+        &root(),
+    ))
+}
+
+/// A `todo add` whose summary holds a backtick pair around `uv run pytest`:
+/// a substitution in POSIX, an escaped text in PowerShell.
+const BACKTICK_PAIR_SUMMARY: &str = "todo add --title \"x\" --summary \"run `uv run pytest` in TEST\" --verify \"uv run pytest -q\"";
+
+#[test]
+fn powershell_code_allows_quoted_test_commands_in_todo_arguments() {
+    for command in [
+        "todo add --title \"x\" --verify \"uv run pytest tests/test_x.py -q\"",
+        BACKTICK_PAIR_SUMMARY,
+        "todo add --title \"x\" --summary \"first`nsecond\" --verify \"uv run pytest -q\"",
+        "@'\nuv run pytest tests/test_x.py -q\n'@ | todo add --from -",
+    ] {
+        for tool in ["PowerShell", "pwsh", "power_shell"] {
+            assert!(
+                !python_code_blocks(tool, command),
+                "CODE should allow `{command}` from {tool}"
+            );
+        }
+    }
+}
+
+#[test]
+fn powershell_code_blocks_test_runs_where_a_command_starts() {
+    for command in [
+        "uv run pytest",
+        "cd x; uv run pytest -q",
+        "& uv run pytest",
+        "pwsh -Command \"uv run pytest\"",
+    ] {
+        assert!(
+            python_code_blocks("PowerShell", command),
+            "CODE should block `{command}` from PowerShell"
+        );
+    }
+}
+
+#[test]
+fn bash_code_still_reads_a_backtick_pair_as_a_substitution() {
+    assert!(python_code_blocks("Bash", BACKTICK_PAIR_SUMMARY));
+    assert!(python_code_blocks("run_command", BACKTICK_PAIR_SUMMARY));
+}
+
+#[test]
+fn powershell_todo_check_runs_are_judged_with_powershell_quoting() {
+    assert!(python_code_blocks(
+        "PowerShell",
+        "todo add --title \"x\" --summary \"a`nb\"; todo done T-1"
+    ));
+    assert!(!python_code_blocks(
+        "PowerShell",
+        "todo done T-1 --commit HEAD --no-verify --force --note \"ran `uv run pytest` later\""
+    ));
+}

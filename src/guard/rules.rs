@@ -27,6 +27,11 @@
 //! CODE, while `cd x && cargo test` or `bash -c 'cargo test'` is not. When the
 //! command cannot be split, the whole text is matched as before.
 //!
+//! The command is split in the dialect of the shell tool (DEC-029): the
+//! PowerShell tool (`PowerShell`, `pwsh`) reads PowerShell quoting, where a
+//! backtick escapes the next character; every other shell tool reads POSIX
+//! quoting, where a backtick pair is a command substitution.
+//!
 //! A bare `phase` invocation with no shell operators is always allowed; the
 //! owner-only subcommands are refused earlier by `guard::protect` (T-038).
 //! Subagent launches and other tools are never blocked here.
@@ -37,7 +42,7 @@ use regex::Regex;
 
 use crate::config::CompiledConfig;
 use crate::guard::parse::HookAction;
-use crate::guard::shell;
+use crate::guard::shell::{self, Dialect};
 use crate::state::{CycleState, PhaseKind, StampOutcome};
 
 /// The guard's answer for one tool call.
@@ -101,13 +106,13 @@ pub fn is_live_edit_allowed(path: &str, repo_root: &Path, allowlist: &[String]) 
 }
 
 fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
-    let Some(command) = judged_command(action) else {
+    let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    if let Some(blocked) = todo_check_run(command) {
+    if let Some(blocked) = todo_check_run(command, dialect) {
         return blocked;
     }
-    match first_match(&config.blocked_in_code, command) {
+    match first_match(&config.blocked_in_code, command, dialect) {
         Some(pattern) => block(
             format!(
                 "CODE blocks test runs and builds: `{command}` matches blocked_in_code `{pattern}`"
@@ -119,10 +124,10 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
 }
 
 fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
-    let Some(command) = judged_command(action) else {
+    let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    match first_match(&config.blocked_in_test, command) {
+    match first_match(&config.blocked_in_test, command, dialect) {
         Some(pattern) => block(
             format!(
                 "TEST blocks release and app builds: `{command}` matches blocked_in_test `{pattern}`"
@@ -139,10 +144,10 @@ fn build_rule(
     state: &CycleState,
     test_stamp_fresh: bool,
 ) -> Decision {
-    let Some(command) = judged_command(action) else {
+    let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    let Some(pattern) = first_match(&config.blocked_in_test, command) else {
+    let Some(pattern) = first_match(&config.blocked_in_test, command, dialect) else {
         return Decision::Allow;
     };
     match test_stamp_problem(state, test_stamp_fresh) {
@@ -194,12 +199,13 @@ fn test_stamp_problem(state: &CycleState, test_stamp_fresh: bool) -> Option<&'st
 /// The CODE block for a `todo` run that would run a task's verify check
 /// (DEC-029), or `None` when `command` starts no such run.
 ///
-/// Every command start of `command` is judged; when the command cannot be split
+/// Every command start of `command`, read in `dialect`, is judged; when the command cannot be split
 /// into command starts, the whole text is judged as one start. `todo verify`
 /// always runs a check, and `todo done` runs one unless it has
 /// `--defer-verify` or `--no-verify`.
-fn todo_check_run(command: &str) -> Option<Decision> {
-    let starts = shell::command_starts(command).unwrap_or_else(|| vec![command.to_string()]);
+fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
+    let starts =
+        shell::command_starts_in(command, dialect).unwrap_or_else(|| vec![command.to_string()]);
     starts.iter().find_map(|start| {
         let words: Vec<&str> = start
             .split_whitespace()
@@ -249,10 +255,11 @@ fn todo_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
 }
 
 /// The first of `patterns` that matches `command` where a command starts: at
-/// the beginning of one of its command-start texts. When the command cannot be
-/// split into command starts, the pattern may match anywhere in the whole text.
-fn first_match<'p>(patterns: &'p [Regex], command: &str) -> Option<&'p str> {
-    let starts = shell::command_starts(command);
+/// the beginning of one of its command-start texts, split in `dialect`. When
+/// the command cannot be split into command starts, the pattern may match
+/// anywhere in the whole text.
+fn first_match<'p>(patterns: &'p [Regex], command: &str, dialect: Dialect) -> Option<&'p str> {
+    let starts = shell::command_starts_in(command, dialect);
     let matches = |regex: &Regex| match &starts {
         Some(starts) => starts.iter().any(|start| {
             regex
@@ -267,14 +274,31 @@ fn first_match<'p>(patterns: &'p [Regex], command: &str) -> Option<&'p str> {
         .map(Regex::as_str)
 }
 
-/// The command of a shell tool call that the phase rules judge. `None` for every
-/// other action and for a bare `phase` invocation, which is always allowed.
-fn judged_command(action: &HookAction) -> Option<&str> {
+/// The command of a shell tool call that the phase rules judge, with the
+/// dialect of its shell tool. `None` for every other action and for a bare
+/// `phase` invocation, which is always allowed.
+fn judged_command(action: &HookAction) -> Option<(&str, Dialect)> {
     match action {
-        HookAction::ShellCommand { command, .. } if !is_phase_command(command) => {
-            Some(command.as_str())
+        HookAction::ShellCommand { tool, command } if !is_phase_command(command) => {
+            Some((command.as_str(), tool_dialect(tool)))
         }
         _ => None,
+    }
+}
+
+/// The dialect a shell tool reads (DEC-029): PowerShell for a tool named
+/// `powershell` or `pwsh` once lowercased without `_` and `-`, POSIX for every
+/// other tool (`Bash`, `run_command`, ...).
+fn tool_dialect(tool: &str) -> Dialect {
+    let name: String = tool
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    if name == "powershell" || name == "pwsh" {
+        Dialect::PowerShell
+    } else {
+        Dialect::Posix
     }
 }
 
