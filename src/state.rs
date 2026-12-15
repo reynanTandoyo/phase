@@ -45,11 +45,11 @@ pub enum PhaseKind {
     Off,
     /// Writing code and tests; test/build execution is blocked.
     Code,
-    /// Running the configured test suite; production code edits are blocked.
+    /// Running the configured test suite; edits are allowed to fix failures, release builds are blocked.
     Test,
-    /// Building the configured artifact; production code edits are blocked.
+    /// Building the configured artifact; edits are allowed to fix build failures.
     Build,
-    /// Running the live verification check; code edits are blocked.
+    /// Running the live verification check; source edits are blocked (only allowlisted files may be edited).
     LiveTest,
     /// Cycle completed; ready for a new cycle or off.
     Done,
@@ -369,26 +369,6 @@ impl StateStore {
             ))
             .with_hint("run `phase repair` from an interactive owner terminal to recover state")
         })
-    }
-
-    /// Acquires the exclusive OS lock, loads the current [`CycleState`], runs
-    /// `mutate`, and atomically writes the updated state back to `state.json`.
-    ///
-    /// If `mutate` returns `Err`, the state file is left untouched and the lock
-    /// is released on drop.
-    pub fn mutate_locked<F, R>(&self, mutate: F) -> Result<R, PhaseError>
-    where
-        F: FnOnce(&mut CycleState) -> Result<R, PhaseError>,
-    {
-        let _lock = FileLock::acquire(&self.lock_path)?;
-        let mut state = self.read_unlocked()?;
-        let result = mutate(&mut state)?;
-        let mut serialized = serde_json::to_string_pretty(&state).map_err(|err| {
-            PhaseError::integrity_error(format!("failed to serialize phase state: {err}"))
-        })?;
-        serialized.push('\n');
-        write_atomic_str(&self.state_path, &serialized)?;
-        Ok(result)
     }
 
     /// Acquires the exclusive OS lock, loads the current [`CycleState`], runs

@@ -116,14 +116,20 @@ fn round_trip_full_cycle_state() {
     };
 
     store
-        .mutate_locked(|state| {
-            *state = expected.clone();
-            Ok(())
-        })
-        .expect("mutate_locked should succeed");
+        .mutate_locked_with_journal(
+            JournalEntry::new("test", "round_trip", json!({})),
+            |state| {
+                *state = expected.clone();
+                Ok(())
+            },
+        )
+        .expect("mutate_locked_with_journal should succeed");
 
     let loaded = store.read_unlocked().expect("read_unlocked should succeed");
-    assert_eq!(loaded, expected);
+    assert!(loaded.journal_head.is_some());
+    let mut expected_with_head = expected;
+    expected_with_head.journal_head = loaded.journal_head.clone();
+    assert_eq!(loaded, expected_with_head);
 }
 
 #[test]
@@ -132,14 +138,14 @@ fn mutate_locked_does_not_persist_when_closure_returns_err() {
     let store = StateStore::open(tmp.path());
 
     store
-        .mutate_locked(|state| {
+        .mutate_locked_with_journal(JournalEntry::new("test", "start", json!({})), |state| {
             state.phase = PhaseKind::Code;
             Ok(())
         })
         .expect("initial write");
 
     let err = store
-        .mutate_locked(|state| {
+        .mutate_locked_with_journal(JournalEntry::new("test", "advance", json!({})), |state| {
             state.phase = PhaseKind::Test;
             Err::<(), PhaseError>(PhaseError::gate_refused("open tasks remain"))
         })
@@ -223,37 +229,36 @@ fn shared_visibility_between_main_repo_and_linked_worktree() {
 
     // Mutate from main repo and observe from linked worktree.
     main_store
-        .mutate_locked(|state| {
-            state.phase = PhaseKind::Code;
-            state.cycle_id = Some("cyc-shared-1".to_string());
-            Ok(())
-        })
+        .mutate_locked_with_journal(
+            JournalEntry::new("orchestrator", "start", json!({"to": "CODE"})),
+            |state| {
+                state.phase = PhaseKind::Code;
+                state.cycle_id = Some("cyc-shared-1".to_string());
+                Ok(())
+            },
+        )
         .expect("mutate from main");
 
     let observed_in_wt = wt_store.read_unlocked().expect("read from worktree");
     assert_eq!(observed_in_wt.phase, PhaseKind::Code);
     assert_eq!(observed_in_wt.cycle_id.as_deref(), Some("cyc-shared-1"));
 
-    // Mutate state and append journal from linked worktree and observe from main repo.
+    // Mutate state and journal from linked worktree and observe from main repo.
     wt_store
-        .mutate_locked(|state| {
-            state.phase = PhaseKind::Test;
-            Ok(())
-        })
+        .mutate_locked_with_journal(
+            JournalEntry::new("worker-wt", "advance", json!({"to": "TEST"})),
+            |state| {
+                state.phase = PhaseKind::Test;
+                Ok(())
+            },
+        )
         .expect("mutate from worktree");
-    wt_store
-        .append_journal(&JournalEntry::new(
-            "worker-wt",
-            "advance",
-            json!({"to": "TEST"}),
-        ))
-        .expect("append journal from worktree");
 
     let observed_in_main = main_store.read_unlocked().expect("read from main");
     assert_eq!(observed_in_main.phase, PhaseKind::Test);
 
     let journal_in_main = main_store.read_journal().expect("read journal from main");
-    assert_eq!(journal_in_main.len(), 1);
-    assert_eq!(journal_in_main[0].agent, "worker-wt");
-    assert_eq!(journal_in_main[0].action, "advance");
+    assert_eq!(journal_in_main.len(), 2);
+    assert_eq!(journal_in_main[1].agent, "worker-wt");
+    assert_eq!(journal_in_main[1].action, "advance");
 }
