@@ -1,22 +1,233 @@
 # phase
 
-> **Status: planning.** No code yet. The plan lives in [`TODO.md`](TODO.md) and the design decisions in [`DOSSIER/`](DOSSIER/).
-
 `phase` is a small Rust CLI that enforces a deterministic software-delivery cycle in any git repository, so AI coding agents can't skip steps:
 
 ```
 CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 ```
 
-- **CODE**: finish the in-scope tasks and merge every branch into the target branch. Tests and builds are blocked.
-- **TEST**: run unit tests and fix until green. A pass is stamped with the exact git `HEAD` SHA.
-- **BUILD**: build only when the test stamp matches the current `HEAD`. A failed build bounces back to CODE.
-- **LIVE_TEST**: run live tests without editing source code; file bugs in the task tracker instead.
-- **DONE**: the cycle is complete.
+- **CODE**: finish the in-scope tasks and merge every branch into the target branch. Test runners and builds are blocked.
+- **TEST**: run the unit tests and fix until green. A pass is stamped with the exact git `HEAD` SHA.
+- **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
+- **LIVE_TEST**: run the project for real without editing source code, and file bugs in the task tracker instead of fixing them.
+- **DONE**: the cycle is complete. `phase start` opens the next one.
 
-State is shared across all linked git worktrees, so parallel agents see the same phase. A fast `PreToolUse` hook (`phase guard`) for Claude Code and Antigravity blocks out-of-phase commands and edits before they run.
+State is shared across all linked git worktrees, so parallel agents see the same phase. A fast `PreToolUse` hook (`phase guard`) for Claude Code and Antigravity blocks out-of-phase commands and edits before they run. The gates behind `phase advance` do not depend on the hook: they check stamps, merged branches, open tasks and dispatch records.
 
-`phase` is a sibling of the `todo` (task tracker) and `dossier` (project memory) tools. It works with them through configurable shell commands in a per-repo `phase.toml`, never through their internals.
+## Who runs phase
+
+The primary user is the **orchestrator agent**, not the person. The orchestrator starts the cycle, dispatches a worker for every task, runs the tests, build and live check, and advances the phase. Every answer of `phase --json` has a `next` field with the exact commands to run next, and every refusal lists each unmet condition with the command that fixes it. `phase status --json` is the orchestrator's single source of truth.
+
+The person is needed only to set the project up once and for the **owner-only** commands, which loosen rules or bypass enforcement (see [What needs the owner](#what-needs-the-owner)).
+
+Workers are dispatched agents that each finish one task. Run `phase help orchestrator` or `phase help worker` to print the playbook for your role.
+
+## phase, todo and dossier
+
+`phase` is a sibling of two other tools, and a repository needs all three:
+
+| Tool | What it keeps | Phase uses it for |
+| --- | --- | --- |
+| `todo` | Tasks in `TODO.md`: who works on what, difficulty levels, milestones. | The in-scope tasks, the open-task gate, the level of each task, filing bugs in LIVE_TEST. |
+| `dossier` | Project memory in `DOSSIER/`: decisions, assumptions, findings. | A repository must have one; decisions in force bind agents. |
+| `phase` | The delivery cycle: the current phase, stamps, gates, dispatch records. | It enforces the order of the work. |
+
+`phase` never reads the files of the other two tools. It calls their commands (`todo where --json`, `dossier where --json`, `todo list --json`, `todo show --json`) and refuses every command except `version`, `help`, `completions` and `guard` with exit code 2 if either tool is missing or not initialized in the repository. Fix it with `todo init` or `dossier init --code <CODE>`.
+
+Workers are started through Orca (`orca orchestration worker-start`). `phase dispatch` needs `orca` on `PATH`.
+
+## Install
+
+```sh
+cargo install --path .
+```
+
+This builds the release binary and puts `phase` on `PATH`. Shell completions: `phase completions powershell|bash|zsh|fish|elvish`.
+
+## Quick start
+
+Run these in the repository, which must already have `todo` and `dossier` initialized.
+
+```sh
+phase init                    # detect the stack and write phase.toml
+# edit phase.toml: set live_check_cmd, test_cmd and build_cmd
+phase hooks install           # add the guard and the session status to Claude Code and Antigravity
+phase skill install           # install the phase skill for both
+phase agents install          # add the phase block to AGENTS.md
+phase start                   # start a cycle and freeze its scope
+```
+
+Then the orchestrator loops:
+
+```sh
+phase status --json           # where are we, what blocks the next step, what to run
+phase dispatch T-012          # start the worker of a ready task (repeat per task)
+# ...workers finish, the orchestrator merges every worker branch into the target branch...
+phase advance                 # CODE -> TEST when the gates pass
+phase run test                # stamps HEAD on success; fix and re-run on failure
+phase advance                 # TEST -> BUILD
+phase run build               # a failed build returns the cycle to CODE
+phase advance                 # BUILD -> LIVE_TEST
+phase run live-check          # run the project for real; do not edit source
+phase advance                 # LIVE_TEST -> DONE
+```
+
+`phase init` leaves `live_check_cmd` empty on purpose, and `phase start` refuses until you set it. Every gate also refuses while the phase guard hook is not installed. `phase hooks install` and `phase agents install` are idempotent: they only touch the entries and the block they own. `--harness claude|antigravity|all` (default `all`) limits the hook and skill installers to one harness.
+
+### The commands
+
+| Command | What it does |
+| --- | --- |
+| `init [--force]` | Write a commented `phase.toml` with the detected presets. |
+| `status` | Phase, stamps and their freshness, gate blockers, in-scope tasks, deferrals. |
+| `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. |
+| `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. |
+| `model <id>` | Preview which worker `dispatch` would pick. |
+| `run test\|build\|live-check` | Run the configured command; test and build stamp `HEAD`, live-check records pass or fail. |
+| `advance` | Move to the next phase when every gate passes. |
+| `back [--reason ..]` | Return to CODE and clear the stamps. |
+| `defer <id> --reason ..` | Move a task that `todo` shows as blocked out of the cycle. |
+| `log [--limit N]` | Show the audit journal. |
+| `config diff` / `config accept` | Compare `phase.toml` with the accepted copy / accept it (owner). |
+| `hooks install\|uninstall\|status` | Manage the guard and status hooks. |
+| `skill install\|uninstall` | Manage the phase skill. |
+| `agents install\|check` | Manage the phase block in `AGENTS.md`. |
+| `set <phase> --force --reason ..`, `off`, `repair` | Owner-only escape hatches. |
+| `help [orchestrator\|worker]`, `completions <shell>`, `version` | Playbooks, completion scripts, version. |
+
+Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next` and `error`) and `--dir <PATH>` (the repository to work on).
+
+### Rules per phase
+
+| Phase | Allowed | Blocked by the guard |
+| --- | --- | --- |
+| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...). | Test runners and builds (`blocked_in_code`). |
+| TEST | `phase run test`, fixing code. | Release and app builds (`blocked_in_test`). |
+| BUILD | `phase run build`. | Builds while the test stamp is stale. |
+| LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add`. |
+| DONE | Reading. `phase start` for the next cycle. | |
+
+A stamp is fresh when the working tree is clean and no file outside `clean_ignore` changed between the stamped SHA and `HEAD`. Committing only `TODO.md`, `TODO-archive.md` or `DOSSIER/` keeps the stamps fresh.
+
+The guard is a guardrail against accidental premature tests, builds and edits. It matches command text and cannot stop a determined workaround such as a wrapper script. The `HEAD` stamps and the gates are the real enforcement.
+
+## phase.toml
+
+`phase init` writes the file at the repository root. It is the only configuration. Unknown keys are an error (exit code 2) that names the file and line. `phase start` copies it to `<git-common-dir>/phase/config.accepted.toml`, and from then on every command and the guard use that frozen copy, so editing it mid-cycle changes nothing.
+
+```toml
+presets = ["rust"]
+target_branch = "main"
+test_cmd = "cargo test"
+build_cmd = "cargo build --release"
+live_check_cmd = "target/release/myapp --help"
+
+[agents]
+enforce = true
+
+[[agents.levels.2]]
+runner = "claude"
+model = "claude-sonnet-5-5"
+effort = "high"
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `presets` | `[]` | Stack presets whose blocked patterns are merged in: `python`, `rust`, `flutter`, `node`. |
+| `target_branch` | `"main"` | The branch finished work must be merged into. |
+| `test_cmd` | unset | The command `phase run test` runs. |
+| `build_cmd` | unset | The command `phase run build` runs. |
+| `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. |
+| `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. |
+| `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. |
+| `blocked_in_code` | `[]` | Extra regexes of shell commands blocked in CODE, added to the presets'. |
+| `blocked_in_test` | `[]` | Extra regexes of shell commands blocked in TEST, added to the presets'. |
+| `block_edits_in_live_test` | `true` | Whether the guard blocks source edits in LIVE_TEST. |
+| `live_edit_allowlist` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that may be edited in LIVE_TEST. A trailing `/` names a directory. |
+| `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. |
+| `[agents] enforce` | `true` | Whether an advance refuses a finished task that has no matching dispatch record. |
+| `[[agents.levels.N]]` | none | The allowed workers of todo difficulty level `N` (1 to 4). |
+| `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |
+
+The commands of `phase.toml` run through `cmd /D /S /C` on Windows and `/bin/sh -c` elsewhere. If you need PowerShell, write `pwsh -NoProfile -Command "..."` inside the command.
+
+### Presets
+
+A preset blocks the test runners and builds of its stack in CODE and its release builds in TEST. It never blocks static checks. Presets are detected from marker files by `phase init`.
+
+| Preset | Detected from | Blocked in CODE | Blocked in TEST |
+| --- | --- | --- | --- |
+| `rust` | `Cargo.toml` | `cargo test`, `cargo nextest`, `cargo build` | `cargo build --release` |
+| `python` | `pyproject.toml` | `pytest`, `uv run pytest` | `python -m build`, `uv build`, `pyinstaller` |
+| `node` | `package.json` | `npm test`, `npm run test`, `vitest`, `jest`, `npm run build` | `npm run build` |
+| `flutter` | `pubspec.yaml`, `flutter_app/pubspec.yaml` | `flutter test`, `flutter build` | `flutter build` for a release target |
+
+Every preset also blocks `dev check` and `dev build` in CODE.
+
+### Agent levels
+
+`[agents]` lists, for each todo difficulty level, the workers `phase dispatch` may start. `phase init` writes these defaults:
+
+| Level | Runner | Model | Effort |
+| --- | --- | --- | --- |
+| 1 | `claude` | `claude-haiku-5-5` | `xhigh` |
+| 2 | `claude` | `claude-sonnet-5-5` | `high` |
+| 2 | `antigravity` | `gemini-4-neon` | `low` |
+| 3 | `claude` | `claude-opus-5-5` | `high` |
+| 3 | `antigravity` | `gemini-4-neon` | `medium` |
+| 4 | `claude` | `claude-fable-5-2` | `high` |
+| 4 | `antigravity` | `gemini-4-neon` | `xhigh` |
+
+Level 5 tasks are never dispatched: split them in `todo` first. `effort` is one of `low`, `medium`, `high`, `xhigh`, `max`.
+
+`phase dispatch <id>` reads the task's level from `todo`, picks the least-used runner of that level in the current cycle (ties alternate, so both harnesses get work) or the `--runner` you give if the level allows it, writes the work order, and starts the worker with the launch template. The worker's todo agent name is fixed as `phase-<id>-<runner>`. If a runner is not installed or its launch fails, `phase dispatch` falls back to the level's other worker and journals why. With `enforce = true`, `phase advance` refuses while a task finished in the cycle has no dispatch record, or was finished under a different todo agent name. The guard also denies direct worker launches that name a task ID and points to `phase dispatch`.
+
+The default launch template is:
+
+```
+orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title "{id}: {title}" --worktree new-child --name {id_lower} --json
+```
+
+Override it per runner with `[runners.claude] launch = "..."`. The placeholders are `{runner}`, `{model}`, `{effort}`, `{brief}`, `{id}`, `{id_lower}` and `{title}`.
+
+### Changing phase.toml
+
+Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `build_cmd` or `live_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing `[agents]` entries. `phase config diff` shows the difference.
+
+## What needs the owner
+
+These commands run only from an interactive terminal (a console on stdin, and the owner types a confirmation word). Agent shell tools have no console, so they are refused, and the guard also denies these commands anywhere in an agent's shell command. When an agent reaches one, `phase` prints the exact command for the owner to run.
+
+| Command | Why it needs the owner |
+| --- | --- |
+| `phase off` | Pauses enforcement. |
+| `phase set <phase> --force --reason ".."` | Overrides the gates. |
+| `phase repair` | Repairs a state or journal whose hash chain no longer verifies. |
+| `phase config accept` | Accepts a `phase.toml` that loosens the rules. |
+| `phase hooks uninstall` | Removes the guard hooks. |
+
+Everything else, including `init`, `start --only/--exclude`, `hooks install`, `skill install`, `agents install`, `dispatch`, `run`, `advance`, `back` and `defer`, is open to agents.
+
+The guard also stops agents from editing `phase.toml` during a cycle, `<git-common-dir>/phase/` (the state, the journal and the accepted config), and the hook entries in `.claude/settings.json` and `.agents/hooks.json`. An agent running as the same OS user can still forge state or obfuscate a command; the journal records what `phase` saw.
+
+## Exit codes
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `0` | Success. | Follow `next`. |
+| `1` | A gate refused the change, a rule blocked it, the action needs the owner, the state failed its integrity check, or git or an external command failed. | Read `error.fixes` and run them, or hand the owner command to the owner. |
+| `2` | Invalid arguments, an invalid `phase.toml`, or a missing prerequisite (`todo`, `dossier`, `orca`). | Fix the input or install and initialize the tool. |
+| `3` | The lock is busy. | Run the same command again. |
+
+**`phase guard` is the one exception.** It runs as a `PreToolUse` hook, and Claude Code treats exit code 1 of a hook as a non-blocking error, so the codes above would either not block or, on a broken `phase.toml`, block every tool call. The guard therefore never exits with 1, 2 or 3:
+
+- It **blocks** in the harness-native way: exit 0 with a `hookSpecificOutput` JSON whose `permissionDecision` is `deny` and a reason.
+- It **allows** with exit 0 and no output.
+- It **fails open** (exit 0 and one line on stderr) when there is no accepted config, no git work tree, the phase is OFF or DONE, or anything goes wrong inside the guard itself, such as an invalid config, unreadable state or malformed input. The guard never traps a session; the gates fail closed instead.
+
+## Development
+
+See [`AGENTS.md`](AGENTS.md) for the build commands, the house style and the source layout. The design decisions are in [`DOSSIER/`](DOSSIER/) and the plan is in [`TODO.md`](TODO.md).
 
 ## License
 
