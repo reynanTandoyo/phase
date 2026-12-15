@@ -1570,10 +1570,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-075 · LIVE_TEST guard leaves edits to files outside the repository and its worktrees alone
-- status: claimed
+- status: done
 - owner: phase-T-075-claude
-- claimed: 2026-12-16T00:44+01:00
-- session: 2f21813f-ceda-4f8f-a3b2-a43999bc87f6
 - priority: P1 · difficulty: 3 · type: bug · area: guard
 - milestone: T-074
 - why: Found by hand in the M13 LIVE_TEST: a Write to a scratch script under AppData was refused as a source edit, so agents cannot keep notes or helper scripts outside the repository while live-testing.
@@ -1591,7 +1589,11 @@
   7. Commit with a message starting with the task ID, then finish with `todo done <id> --commit HEAD --defer-verify --agent <your agent> --note "<result>"`, or `--no-verify --force` instead of `--defer-verify` on todo 1.3.0 (DEC-029). Never run `cargo test` or `todo verify` in CODE.
 - accept: In LIVE_TEST an edit to a file outside the repository and all its worktrees is allowed, while edits to source files in the main checkout or any linked worktree are still denied; clippy is clean.
 - verify: cargo test --test guard_cmd_tests --test guard_rules_tests
+- commit: 352e247
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-075-claude): forced done without verify
+- note (2026-12-16, phase-T-075-claude): done — LIVE_TEST guard allows absolute edit paths outside every checkout (rules::is_inside + worktree roots in cmd/guard.rs); relative/empty/in-checkout paths unchanged; tests added in guard_rules_tests and guard_cmd_tests; fmt+clippy clean, tests run in TEST
 
 ### T-076 · phase run test says '1 deferred task check passed' in the singular
 - status: done
