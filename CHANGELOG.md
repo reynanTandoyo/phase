@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-17)
 
 M23: `phase test-changed` runs exactly the tests whose inputs changed since they last passed, for Rust, Python, JS/TS and Dart/Flutter. The choice is a deterministic function of git blob ids and each language's import graph, with no LLM and no coverage data (DEC-043).
 
@@ -11,6 +11,14 @@ M23: `phase test-changed` runs exactly the tests whose inputs changed since they
 - `[test_select]` in `phase.toml`: `ignore`, `global`, `separate`, `python_roots`, `python_runner`, `js_runner` and `dart_integration_tests` (T-179).
 - README gets a Test selection section, and both playbooks tell agents to use `phase test-changed` and `--explain` instead of whole-suite commands (T-190).
 
+M24: fixes from the M23 live test.
+
+- Untracked `__pycache__` files are never test inputs, so a Python run no longer reselects every unit the next time (T-194).
+- A unit whose last run failed is listed as `failed last run` instead of `new` (T-195).
+- phase's own tests no longer echo fixture output past the test capture, so the outer `phase run test` no longer counts fixture `PHASE-STEP` lines as steps (T-196). `phase run test` clears the `PHASE_*` run variables it inherited before setting its own.
+
+Known limit of `phase test-changed` in this release: it selects from the import graph, so a test that reaches files without importing them (for example one that runs ruff over `src/`) can be skipped when such a file changes. Traced selection, which records what each test really opened, replaces it in a later release (DEC-044). Until then, keep the full test suite as the TEST gate.
+
 Fixes #5 to #8: TEST runs get step results, durations and the changed files, failures that were already there before the cycle can be accepted as a baseline, and whole-suite test commands are refused under the default `test_scope`.
 
 - Fixes #5: `phase baseline` records the steps that fail on the cycle's start commit, and the owner accepts them with `phase baseline accept`. Once accepted, `phase run test` passes when only those steps fail and names any new failure; `phase status` shows the baseline (T-172, T-173, T-174, T-175, DEC-042).
@@ -18,6 +26,14 @@ Fixes #5 to #8: TEST runs get step results, durations and the changed files, fai
 - Fixes #7: every run of `phase run test`, `build` and `live-check` records its duration, and `phase status` shows the last run of each target in the Runs block. `phase run test` warns about a rerun that repeats passed steps, a run much slower than the one before, and a run over the new `max_test_minutes` key. The warnings never change the outcome (T-163, T-167, T-169, DEC-040).
 - Fixes #8: `phase run test` gives `test_cmd` the cycle's changed files and the files changed since the last run (`PHASE_CHANGED_FILES`, `PHASE_CHANGED_SINCE_LAST_RUN` and their `_PATH` and `_TRUNCATED` variables). The new `test_scope` key, `"changed"` by default, makes the guard refuse whole-suite test commands in TEST for the rust, node, python and flutter presets. `phase start` and `phase status` warn when `test_cmd` runs the whole suite (T-163, T-168, T-170, T-171, DEC-041).
 - Tasks added to `todo` during a cycle count as the cycle's tasks, so `phase run test` checks their deferred checks and `phase status` lists them (T-161, DEC-039).
+
+Fixes #9 to #13: status and run test say what they mean, and live-check keeps the app running.
+
+- Fixes #9: `phase status --deferred` clears the checks of earlier tasks with `todo verify --mark-verified --only <ids>` (at most 100 ids per command), never with `--before`, which also covered tasks of the running cycle (T-212).
+- Fixes #12: `phase status` shows deferred checks as counts; `phase status --deferred` lists the ids, only the pending ones (T-212, T-219).
+- Fixes #10: `phase run test` prints one result line after the given-back retry and after the deferred checks (run, passed, given back, scope tasks with no pending check), and each failure with its exit code and log path (T-213).
+- Fixes #11: processes that `live_check_cmd` starts keep running after it ends. Their output goes to a log file, so they neither keep the caller waiting nor break on a closed pipe when phase exits; test, build and check commands still have their leftover processes killed (T-214, T-218).
+- Fixes #13: in LIVE_TEST, `phase status` names the one command that closes each deferred live-check task after the hand check (T-215).
 
 ## 0.4.0 (2026-12-16)
 

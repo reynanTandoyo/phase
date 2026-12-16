@@ -324,6 +324,8 @@ A baseline belongs to one cycle (DEC-042). Recording again makes a new proposal,
 
 `phase test-changed` runs exactly the tests whose inputs changed since they last passed. The choice is a deterministic function of the git content of the checkout and of each language's import graph: no LLM and no coverage data (DEC-043). It supports Rust, Python, JS/TS and Dart/Flutter, and one repository may mix them.
 
+Known limit: the import graph cannot see files a test reaches without importing them, for example a test that runs ruff over `src/` or reads a file by a path it builds at run time. Such a test can be skipped when one of those files changes. Traced selection, which records what each test really opened, replaces the import graph in a later release (DEC-044). Until then, keep the full test suite as the TEST gate and use `phase test-changed` for fast local feedback.
+
 ### The rule
 
 A test unit is one independently runnable group of tests: a Rust integration test target, binary, doc test or unit-test module, or one Python, JS/TS or Dart test file. A unit runs when one of these holds:
