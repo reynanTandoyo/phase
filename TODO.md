@@ -4779,13 +4779,15 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-217 · [M27] M26 live-test follow-ups: live-check survivors never block or break, status lists only pending cycle checks
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: After phase run live-check, the app it started keeps running without holding the caller's output open and without a pipe that breaks when phase exits, also when phase runs inside an agent's shell tool; phase status --deferred lists only the cycle tasks whose check is still pending.
 - why: Found in the M26 live test of GitHub #11 and #12 on a scratch repo (2026-12-16).
 - summary: Two fixes found while live-testing M26.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): done — T-218, T-219 landed; tests green, build, live check; hands-on: live-check through a pipe and PowerShell returns at once, the started app keeps running and keeps writing to its log after phase exits; --deferred list matches its count.
 
 ### T-218 · live-check survivors hold no phase handle: output through a log file, own std handles not inherited
 - status: done
