@@ -5,6 +5,24 @@ use phase::error::PhaseError;
 use phase::todo_cli::{TaskInfo, TodoCli, VerifyFailure, VerifyWaveOutcome};
 use tempfile::TempDir;
 
+/// What the fake `todo` prints on stdout and stderr, and the code it exits with.
+#[derive(Clone)]
+struct Reply {
+    stdout: String,
+    stderr: String,
+    exit_code: i32,
+}
+
+impl Reply {
+    fn new(stdout: &str, stderr: &str, exit_code: i32) -> Self {
+        Self {
+            stdout: stdout.to_owned(),
+            stderr: stderr.to_owned(),
+            exit_code,
+        }
+    }
+}
+
 struct FakeTodo {
     _dir: TempDir,
     script: PathBuf,
@@ -12,19 +30,35 @@ struct FakeTodo {
 
 impl FakeTodo {
     fn new(stdout: &str, stderr: &str, exit_code: i32) -> Self {
+        let reply = Reply::new(stdout, stderr, exit_code);
+        Self::by_fields(reply.clone(), reply)
+    }
+
+    /// A fake whose reply depends on its arguments: `with_fields` when the
+    /// call carries `--fields`, `plain` otherwise.
+    fn by_fields(with_fields: Reply, plain: Reply) -> Self {
         let dir = TempDir::new().expect("create temp dir");
-        let stdout_path = dir.path().join("stdout.txt");
-        let stderr_path = dir.path().join("stderr.txt");
-        fs::write(&stdout_path, stdout).expect("write stdout fixture");
-        fs::write(&stderr_path, stderr).expect("write stderr fixture");
+        let write = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, body).expect("write fixture");
+            path
+        };
+        let with_out = write("with_stdout.txt", &with_fields.stdout);
+        let with_err = write("with_stderr.txt", &with_fields.stderr);
+        let plain_out = write("plain_stdout.txt", &plain.stdout);
+        let plain_err = write("plain_stderr.txt", &plain.stderr);
 
         #[cfg(windows)]
         let script = {
             let path = dir.path().join("fake_todo.cmd");
             let content = format!(
-                "@echo off\r\ntype \"{}\"\r\ntype \"{}\" 1>&2\r\nexit /b {exit_code}\r\n",
-                stdout_path.display(),
-                stderr_path.display()
+                "@echo off\r\necho %* | findstr /C:\"--fields\" >nul\r\nif errorlevel 1 goto plain\r\ntype \"{}\"\r\ntype \"{}\" 1>&2\r\nexit /b {}\r\n:plain\r\ntype \"{}\"\r\ntype \"{}\" 1>&2\r\nexit /b {}\r\n",
+                with_out.display(),
+                with_err.display(),
+                with_fields.exit_code,
+                plain_out.display(),
+                plain_err.display(),
+                plain.exit_code
             );
             fs::write(&path, content).expect("write fake_todo.cmd");
             path
@@ -35,9 +69,13 @@ impl FakeTodo {
             use std::os::unix::fs::PermissionsExt;
             let path = dir.path().join("fake_todo.sh");
             let content = format!(
-                "#!/bin/sh\ncat \"{}\"\ncat \"{}\" >&2\nexit {exit_code}\n",
-                stdout_path.display(),
-                stderr_path.display()
+                "#!/bin/sh\ncase \"$*\" in\n*--fields*)\ncat \"{}\"\ncat \"{}\" >&2\nexit {}\n;;\nesac\ncat \"{}\"\ncat \"{}\" >&2\nexit {}\n",
+                with_out.display(),
+                with_err.display(),
+                with_fields.exit_code,
+                plain_out.display(),
+                plain_err.display(),
+                plain.exit_code
             );
             fs::write(&path, content).expect("write fake_todo.sh");
             let mut perms = fs::metadata(&path).expect("metadata").permissions();
@@ -142,6 +180,107 @@ fn open_tasks_filters_to_active_work_tasks_only() {
 
     let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, vec!["T-004", "T-005", "T-006"]);
+}
+
+/// `todo list --json --fields milestone` (todo 1.4+): the milestone sits in `values`.
+const LIST_VALUES_MILESTONE_SAMPLE: &str = r#"{"schema":"todo.list.v1","ok":true,"data":{"archive":false,"count":4,"tasks":[
+  {"id":"T-104","title":"Top-level milestone","status":"open","difficulty":"1","type":"feature","milestone":"T-090"},
+  {"id":"T-127","title":"Milestone in values","status":"open","difficulty":"1","type":"feature","values":{"milestone":"T-105","priority":2}},
+  {"id":"T-128","title":"Empty milestone in values","status":"open","type":"feature","values":{"milestone":null}},
+  {"id":"T-129","title":"Top-level wins over values","status":"open","type":"feature","milestone":"T-105","values":{"milestone":"T-106"}}
+]},"warnings":[]}"#;
+
+/// The same rows as `todo list --json` gives without `--fields`: no milestone anywhere.
+const LIST_WITHOUT_FIELDS_SAMPLE: &str = r#"{"schema":"todo.list.v1","ok":true,"data":{"archive":false,"count":4,"tasks":[
+  {"id":"T-104","title":"Top-level milestone","status":"open","difficulty":"1","type":"feature"},
+  {"id":"T-127","title":"Milestone in values","status":"open","difficulty":"1","type":"feature"},
+  {"id":"T-128","title":"Empty milestone in values","status":"open","type":"feature"},
+  {"id":"T-129","title":"Top-level wins over values","status":"open","type":"feature"}
+]},"warnings":[]}"#;
+
+/// What an argument parser prints for a flag it does not know (todo 1.3).
+const FIELDS_REJECTED_STDERR: &str =
+    "error: unexpected argument '--fields' found\n\nUsage: todo list [OPTIONS]\n";
+
+#[test]
+fn open_tasks_reads_milestone_from_values_or_top_level() {
+    let fake = FakeTodo::new(LIST_VALUES_MILESTONE_SAMPLE, "", 0);
+    let tasks = fake.cli().open_tasks().expect("list open tasks");
+
+    let milestones: Vec<(&str, Option<&str>)> = tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.milestone.as_deref()))
+        .collect();
+    assert_eq!(
+        milestones,
+        vec![
+            ("T-104", Some("T-090")),
+            ("T-127", Some("T-105")),
+            ("T-128", None),
+            ("T-129", Some("T-105")),
+        ]
+    );
+}
+
+#[test]
+fn open_tasks_asks_todo_for_the_milestone_column() {
+    // Without `--fields milestone` the fake answers with no milestones at all,
+    // so a milestone here proves the flag was sent.
+    let fake = FakeTodo::by_fields(
+        Reply::new(LIST_VALUES_MILESTONE_SAMPLE, "", 0),
+        Reply::new(LIST_WITHOUT_FIELDS_SAMPLE, "", 0),
+    );
+    let tasks = fake.cli().open_tasks().expect("list open tasks");
+
+    let t127 = tasks
+        .iter()
+        .find(|t| t.id == "T-127")
+        .expect("T-127 is listed");
+    assert_eq!(t127.milestone.as_deref(), Some("T-105"));
+}
+
+#[test]
+fn open_tasks_retries_without_fields_when_todo_is_too_old() {
+    let fake = FakeTodo::by_fields(
+        Reply::new("", FIELDS_REJECTED_STDERR, 2),
+        Reply::new(LIST_OPEN_SAMPLE, "", 0),
+    );
+    let tasks = fake
+        .cli()
+        .open_tasks()
+        .expect("fall back to the call without --fields");
+
+    let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, vec!["T-004", "T-005", "T-006"]);
+    assert_eq!(tasks[0].milestone.as_deref(), Some("T-001"));
+}
+
+#[test]
+fn open_tasks_does_not_retry_for_other_failures() {
+    let body = r#"{"schema":"todo.list.v1","ok":false,"error":{"code":"NO_FILE","message":"TODO.md not found in this repository"},"warnings":[]}"#;
+    let fake = FakeTodo::by_fields(Reply::new(body, "", 4), Reply::new(LIST_OPEN_SAMPLE, "", 0));
+    let err = fake
+        .cli()
+        .open_tasks()
+        .expect_err("a failure unrelated to --fields must not be retried");
+
+    assert!(
+        matches!(err, PhaseError::CommandFailed { .. }),
+        "expected CommandFailed, got {err:?}"
+    );
+}
+
+#[test]
+fn max_task_id_retries_without_fields_when_todo_is_too_old() {
+    let fake = FakeTodo::by_fields(
+        Reply::new("", FIELDS_REJECTED_STDERR, 2),
+        Reply::new(LIST_ALL_SAMPLE, "", 0),
+    );
+    let max_id = fake
+        .cli()
+        .max_task_id()
+        .expect("fall back to the call without --fields");
+    assert_eq!(max_id, 42);
 }
 
 #[test]
