@@ -4325,6 +4325,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command).
 - accept: A file under any __pycache__ directory is never a test input.
 - verify: cargo test --test select_engine_tests --lib select::files
+- verified: 2026-12-16
 - commit: 777c3b1d6c2a0dd28a45c4a78b10d29f9b18ab16
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -4346,6 +4347,7 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say.
 - accept: A unit whose last run failed is listed as 'failed last run'.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
+- verified: 2026-12-16
 - commit: bc479f21e87474baff1a4e145840c9d867403d02
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -4369,6 +4371,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say.
 - accept: A full phase run test of the phase repo reports no step names that come from test fixtures.
 - verify: cargo test --test run_tests --test baseline_tests --test test_changed_tests
+- verified: 2026-12-16
 - commit: bc41a8ae13a63a31f45359d9392235b717e5a773
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
