@@ -2192,10 +2192,8 @@
 - note (2026-12-16, phase-T-107-claude): done — Added land_check_cmd to PhaseConfig (validated like unmerged_cmd), StackPreset::default_land_check_cmd (Rust cargo check --all-targets, Flutter flutter analyze, Python/Node none) and CompiledConfig::effective_land_check_cmd; tests added in tests/config_tests.rs. cargo fmt --check clean and cargo clippy --all-targets -- -D warnings passes; cargo test --test config_tests deferred to TEST. Gap for follow-up: src/accepted.rs classify() does not classify land_check_cmd changes, so a loosening change to it is not caught by the accept gate.
 
 ### T-108 · A change to land_check_cmd needs the owner, like clean_cmd
-- status: claimed
+- status: done
 - owner: phase-T-108-claude
-- claimed: 2026-12-16T12:58+01:00
-- session: a0e320f6-daa7-4d1e-a230-bd74df4334f4
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2210,7 +2208,10 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Every change to land_check_cmd is classified as Loosening; clippy is clean.
 - verify: cargo test --test accepted_tests
+- commit: 5f767a5
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-108-claude): done — classify() now marks any land_check_cmd change Loosening with key land_check_cmd and format_opt_change summary, next to clean_cmd; the Loosening key comment lists it. tests/accepted_tests.rs adds classify_land_check_cmd_change_is_loosening covering set, replace and remove. cargo fmt --check clean and cargo clippy --all-targets -- -D warnings passes; cargo test --test accepted_tests deferred to TEST via todo verify --wave. phase land/leave not in this branch (src/cmd/land.rs absent), so todo done was used.
 
 ### T-109 · The phase.toml template mentions land_check_cmd
 - status: done
@@ -2256,8 +2257,10 @@
 - note (2026-12-16, phase-T-110-claude): done — Added git::Repo::rebase_onto and RebaseOutcome (Rebased, Conflict(files)); conflicts are read before git rebase --abort, non-conflict failures return git_error. Three integration tests in tests/git_tests.rs cover clean rebase, conflict with clean worktree, and missing/option-like target. cargo fmt and cargo clippy --all-targets -- -D warnings are clean; cargo test deferred to TEST via todo verify --wave.
 
 ### T-111 · git helpers: fast-forward the target in the main checkout, find its upstream, push
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-111-claude
+- claimed: 2026-12-16T12:59+01:00
+- session: 63f17f0c-5f06-4f23-9cc0-fadc008f4b8c
 - priority: P1 · difficulty: 1 · type: feature · area: git
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2301,8 +2304,10 @@
 - note (2026-12-16, phase-T-112-claude): done — Added LandRecord (task_id, sha, at, left_at) and CycleState.lands with land_for/land_for_mut; empty lands is skipped in JSON so existing state hashes do not change. Tests cover round-trip without the key, last-record lookup ignoring case, and left_at round-trip; cargo fmt and clippy -D warnings pass; tests run in TEST.
 
 ### T-113 · todo_cli can finish a task with a given commit and agent
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-113-claude
+- claimed: 2026-12-16T12:59+01:00
+- session: 48b5ea05-71e6-4e0a-acf7-94b9babac876
 - priority: P1 · difficulty: 1 · type: feature · area: todo
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2342,8 +2347,10 @@
 - note (2026-12-16, phase-T-114-claude): done — Added Command::Land and Command::Leave with LandArgs/LeaveArgs in src/cli.rs, and src/cmd/land.rs with run_land and run_leave stubs routed from src/cmd/mod.rs. cargo fmt is clean and cargo clippy --all-targets -- -D warnings passes; cargo test and todo verify were not run (CODE). phase land and phase leave still return not-implemented, so the task is finished with todo done and the deferred check.
 
 ### T-115 · phase land finds the task worktree and refuses outside CODE or with uncommitted work
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-115-claude
+- claimed: 2026-12-16T12:59+01:00
+- session: 2d923400-0a0c-45b9-bc99-f285c2e64cf8
 - priority: P1 · difficulty: 1 · type: feature · area: land
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2489,8 +2496,10 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-122 · phase dispatch removes worktrees of tasks that landed but could not leave
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-122-claude
+- claimed: 2026-12-16T12:59+01:00
+- session: 54ce38d1-25ba-46e7-9a03-a20a7f7a7864
 - priority: P1 · difficulty: 1 · type: feature · area: dispatch
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2531,8 +2540,10 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-124 · phase status shows which dispatched tasks have landed and left
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-124-claude
+- claimed: 2026-12-16T12:59+01:00
+- session: 640812e9-83f1-409d-97f9-64c8d88559ba
 - priority: P2 · difficulty: 1 · type: feature · area: status
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
