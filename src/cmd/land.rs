@@ -12,12 +12,15 @@
 //! reported to its orchestrator. When Orca manages the worktree it does the
 //! removal and ends the worker's session (T-120). Otherwise git removes it
 //! (T-121). When the folder is still in use, a detached `phase leave --wait`
-//! retries in the background for up to 30 minutes.
+//! retries in the background for up to 30 minutes. `phase leave` takes the
+//! folder from the path recorded at dispatch (T-130), so a folder that git only
+//! half removed is finished, and a second leave reports that the task already
+//! left.
 
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,7 +33,7 @@ use crate::cli::{LandArgs, LeaveArgs};
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
-use crate::git::{FfOutcome, RebaseOutcome, Repo};
+use crate::git::{FfOutcome, RebaseOutcome, Repo, normalize_path};
 use crate::lock::FileLock;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
@@ -375,33 +378,42 @@ pub fn run_leave(args: &LeaveArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
 /// Runs `phase leave <id>` (DEC-037), looking for `orca` only in the directories
 /// of `search_path` (a `PATH`-style list; `None` means Orca is not available).
 ///
-/// It refuses unless the task has landed (a `land` record exists). It runs in
-/// any cycle phase and skips the dirty check: a landed worktree may only hold
-/// build output. When Orca manages the worktree, it records `left_at` and a
+/// It refuses unless the task has landed (a `land` record exists). A task whose
+/// land record already has `left_at` is reported as already left, and nothing
+/// else happens. The worktree is the folder recorded at dispatch, whether or not
+/// that folder still exists or is still a git worktree (see [`leave_path`]). It
+/// runs in any cycle phase and skips the dirty check: a landed worktree may only
+/// hold build output. When Orca manages the worktree, it records `left_at` and a
 /// `leave` journal entry first, prints the line before the removal, then runs
-/// `orca worktree rm --delete-branch`. Orca stops this process after its
-/// checks, so nothing may be left to do after the removal starts. Without Orca
-/// the git removal runs (see [`leave_with_git`]).
+/// `orca worktree rm --delete-branch`. Orca stops this process after its checks,
+/// so nothing may be left to do after the removal starts. Without Orca the git
+/// removal runs (see [`leave_with_git`]).
 pub fn run_leave_in(
     args: &LeaveArgs,
     ctx: &Ctx,
     search_path: Option<&OsStr>,
 ) -> Result<Report, PhaseError> {
     let cycle = read_cycle(&ctx.dir)?;
-    let site = find_task(&args.task, &cycle)?;
-    let task = site.record.task_id.clone();
-    if cycle.state.land_for(&task).is_none() {
-        return Err(
-            PhaseError::gate_refused(format!("{task} has not landed yet"))
-                .with_fix(format!("phase land {task}")),
-        );
+    let (record, branch) = find_dispatch(&args.task, &cycle)?;
+    let task = record.task_id.clone();
+    let land = cycle.state.land_for(&task).ok_or_else(|| {
+        PhaseError::gate_refused(format!("{task} has not landed yet"))
+            .with_fix(format!("phase land {task}"))
+    })?;
+    if land.left_at.is_some() {
+        return Ok(already_left_report(&task));
     }
+    let path = leave_path(&task, &record, &branch, &cycle)?;
+    let site = LeaveSite {
+        record,
+        branch,
+        path,
+    };
 
-    let worktree = site.worktree.root().to_path_buf();
     let main_root = cycle.main.root().to_path_buf();
     let orca = search_path
         .and_then(find_orca)
-        .filter(|orca| orca_manages(orca, &worktree, &main_root));
+        .filter(|orca| orca_manages(orca, &site.path, &main_root));
     let Some(orca) = orca else {
         return leave_with_git(args, &cycle, &site);
     };
@@ -427,7 +439,7 @@ pub fn run_leave_in(
     match remove(
         RemovalMethod::Orca,
         Some(orca.as_path()),
-        &worktree,
+        &site.path,
         &site.branch,
         &main_root,
     ) {
@@ -441,6 +453,12 @@ pub fn run_leave_in(
     }
 }
 
+/// The report of a `phase leave` for a task that already left: nothing was done.
+fn already_left_report(task: &str) -> Report {
+    let data = json!({ "task": task, "already_left": true });
+    Report::new("leave", data, format!("{task} already left."))
+}
+
 /// Removes the worktree and branch of a landed task with git, when Orca does not
 /// manage it (DEC-037, T-121).
 ///
@@ -450,11 +468,16 @@ pub fn run_leave_in(
 /// detached `phase leave --wait` that does the same in the background. Both
 /// record `left_at` once the removal succeeds, and the removal of a worktree that
 /// is still in use is reported as scheduled, not as a failure.
-fn leave_with_git(args: &LeaveArgs, cycle: &Cycle, site: &TaskSite) -> Result<Report, PhaseError> {
+fn leave_with_git(args: &LeaveArgs, cycle: &Cycle, site: &LeaveSite) -> Result<Report, PhaseError> {
     let task = site.record.task_id.clone();
-    let worktree = site.worktree.root();
     let main_root = cycle.main.root();
-    match remove(RemovalMethod::Git, None, worktree, &site.branch, main_root) {
+    match remove(
+        RemovalMethod::Git,
+        None,
+        &site.path,
+        &site.branch,
+        main_root,
+    ) {
         Ok(()) => {
             journal_leave(
                 cycle,
@@ -511,7 +534,7 @@ fn leave_with_git(args: &LeaveArgs, cycle: &Cycle, site: &TaskSite) -> Result<Re
 /// normally: the worktree is then left for `phase dispatch` or `phase finish`.
 fn wait_for_git_removal(
     cycle: &Cycle,
-    site: &TaskSite,
+    site: &LeaveSite,
     first_error: String,
 ) -> Result<Report, PhaseError> {
     let task = site.record.task_id.clone();
@@ -522,7 +545,7 @@ fn wait_for_git_removal(
         match remove(
             RemovalMethod::Git,
             None,
-            site.worktree.root(),
+            &site.path,
             &site.branch,
             cycle.main.root(),
         ) {
@@ -568,7 +591,7 @@ fn git_removed_report(task: &str, human: String) -> Report {
 /// When `left` is true, it also sets `left_at` on the task's land record.
 fn journal_leave(
     cycle: &Cycle,
-    site: &TaskSite,
+    site: &LeaveSite,
     action: &str,
     details: Value,
     left: bool,
@@ -695,6 +718,19 @@ struct TaskSite {
     worktree: Repo,
 }
 
+/// What `phase leave` removes for a landed task (T-130). The folder is a plain
+/// path: it may be gone or no longer a git worktree, so nothing asks git about
+/// it. Only the main checkout is read for git state.
+#[derive(Debug)]
+struct LeaveSite {
+    /// The last dispatch record of the task in this cycle.
+    record: DispatchRecord,
+    /// The task branch, without `refs/heads/`.
+    branch: String,
+    /// The worktree folder: the recorded one, or the current linked worktree.
+    path: PathBuf,
+}
+
 /// Reads the cycle state of the repository that holds `dir`. It does not check
 /// the phase.
 fn read_cycle(dir: &Path) -> Result<Cycle, PhaseError> {
@@ -717,6 +753,18 @@ fn read_cycle(dir: &Path) -> Result<Cycle, PhaseError> {
 /// Finds the last dispatch record of `task` in the cycle and its worktree. It
 /// does not check the phase or the dirty state.
 fn find_task(task: &str, cycle: &Cycle) -> Result<TaskSite, PhaseError> {
+    let (record, branch) = find_dispatch(task, cycle)?;
+    let worktree = find_worktree(task, &record, &branch, &cycle.here, &cycle.main)?;
+    Ok(TaskSite {
+        record,
+        branch,
+        worktree,
+    })
+}
+
+/// Finds the last dispatch record of `task` in the cycle and the branch it names.
+/// It looks at no folder and no git state.
+fn find_dispatch(task: &str, cycle: &Cycle) -> Result<(DispatchRecord, String), PhaseError> {
     let record = cycle
         .state
         .dispatches
@@ -734,12 +782,42 @@ fn find_task(task: &str, cycle: &Cycle) -> Result<TaskSite, PhaseError> {
         PhaseError::gate_refused(format!("the dispatch record of {task} names no branch"))
             .with_fix("phase status")
     })?;
-    let worktree = find_worktree(task, &record, &branch, &cycle.here, &cycle.main)?;
-    Ok(TaskSite {
-        record,
-        branch,
-        worktree,
-    })
+    Ok((record, branch))
+}
+
+/// The folder `phase leave` removes for a landed task (DEC-037, T-130).
+///
+/// It is the folder recorded at dispatch, whether or not that folder still
+/// exists or is still a git worktree: git may have removed the files and the
+/// registration and left the folder behind. Without a recorded folder it is the
+/// checkout `phase leave` runs in, when that is a linked worktree on `branch`.
+/// The main checkout is never a task folder.
+fn leave_path(
+    task: &str,
+    record: &DispatchRecord,
+    branch: &str,
+    cycle: &Cycle,
+) -> Result<PathBuf, PhaseError> {
+    let not_found = || {
+        PhaseError::gate_refused(format!("cannot find the worktree of {task}"))
+            .with_hint("run phase leave from the task worktree, or from the main checkout when the worktree folder was recorded")
+            .with_fix("phase status")
+    };
+    let path = match record.worktree_path.as_deref() {
+        Some(recorded) => PathBuf::from(recorded),
+        None => {
+            let linked = cycle.here.root() != cycle.main.root();
+            if linked && cycle.here.current_branch()?.as_deref() == Some(branch) {
+                cycle.here.root().to_path_buf()
+            } else {
+                return Err(not_found());
+            }
+        }
+    };
+    if normalize_path(&path) == normalize_path(cycle.main.root()) {
+        return Err(not_found());
+    }
+    Ok(path)
 }
 
 /// Returns the linked worktree of `task` that has `branch` checked out.

@@ -1,5 +1,6 @@
 //! Integration tests for `phase land` (T-115, T-116, T-117, T-118, T-119, DEC-037),
-//! `phase leave` through Orca (T-120) and `phase leave` with git (T-121).
+//! `phase leave` through Orca (T-120), `phase leave` with git (T-121) and the
+//! leave of a half-removed worktree (T-130).
 //!
 //! Every test uses a temporary repository. A land that resolves, rebases, passes
 //! the land check and fast-forwards records the landed commit, runs `todo done`
@@ -997,4 +998,77 @@ fn leave_without_orca_removes_the_worktree_and_branch_with_git_from_the_main_che
     assert_eq!(entry["details"]["method"], "git");
     assert!(entry["details"]["scheduled"].is_null(), "{entry}");
     assert!(entry["details"]["waited"].is_null(), "{entry}");
+}
+
+#[test]
+fn leave_from_the_main_checkout_finishes_a_worktree_that_git_only_half_removed() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    env.land("T-001", &path).unwrap();
+
+    // git lost the worktree: its .git file is gone and the main checkout pruned
+    // the entry, but the folder with the worker's files is still there.
+    fs::remove_file(path.join(".git")).unwrap();
+    git(env.root(), &["worktree", "prune"]);
+    assert!(path.join("t-001.txt").is_file());
+
+    let report = env
+        .leave("T-001", env.root(), Some(env.no_orca.as_os_str()))
+        .unwrap();
+
+    assert_eq!(report.data["task"].as_str(), Some("T-001"));
+    assert_eq!(report.data["method"].as_str(), Some("git"));
+    assert_eq!(report.data["removed"].as_bool(), Some(true));
+    assert!(!path.exists(), "the folder is removed");
+    assert_eq!(git_stdout(env.root(), &["branch", "--list", "t-001"]), "");
+
+    // The task counts as left, which is what phase status reports.
+    let state = env.store.read_unlocked().unwrap();
+    let land_record = state.land_for("T-001").expect("the land is still recorded");
+    assert!(land_record.left_at.is_some(), "left_at is set");
+}
+
+#[test]
+fn leave_deletes_the_branch_when_the_folder_and_the_registration_are_already_gone() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    env.land("T-001", &path).unwrap();
+
+    fs::remove_dir_all(&path).unwrap();
+    git(env.root(), &["worktree", "prune"]);
+
+    let report = env
+        .leave("T-001", env.root(), Some(env.no_orca.as_os_str()))
+        .unwrap();
+
+    assert_eq!(report.data["removed"].as_bool(), Some(true));
+    assert!(!path.exists());
+    assert_eq!(git_stdout(env.root(), &["branch", "--list", "t-001"]), "");
+    let state = env.store.read_unlocked().unwrap();
+    let land_record = state.land_for("T-001").expect("the land is still recorded");
+    assert!(land_record.left_at.is_some(), "left_at is set");
+}
+
+#[test]
+fn a_second_leave_after_a_successful_one_reports_already_left_and_changes_nothing() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    env.land("T-001", &path).unwrap();
+    env.leave("T-001", env.root(), Some(env.no_orca.as_os_str()))
+        .unwrap();
+    let journal_before = fs::read_to_string(env.store.journal_path()).unwrap();
+
+    let report = env
+        .leave("T-001", env.root(), Some(env.no_orca.as_os_str()))
+        .unwrap();
+
+    assert_eq!(report.command, "leave");
+    assert_eq!(report.data["task"].as_str(), Some("T-001"));
+    assert_eq!(report.data["already_left"].as_bool(), Some(true));
+    assert_eq!(report.human, "T-001 already left.");
+    let journal_after = fs::read_to_string(env.store.journal_path()).unwrap();
+    assert_eq!(journal_before, journal_after, "no journal entry is written");
 }
