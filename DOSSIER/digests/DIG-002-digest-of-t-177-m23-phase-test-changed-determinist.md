@@ -2,13 +2,16 @@
 # DIG-002 · Digest of T-177: [M23] phase test-changed: deterministic test selection for Rust, Python, JS/TS and Dart/Flutter
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-16T23:41:06+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-177
 - tasks: T-177, T-178, T-179, T-180, T-181, T-182, T-183, T-184, T-185, T-186, T-187, T-188, T-189, T-190, T-192
+- approved: 2026-12-17T00:23:27+01:00 by reyna
+- valid-from: 2026-12-17T00:23:27+01:00
 - history: 2026-12-16T23:41:06+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T00:23:27+01:00 reyna via reyna - claude: approved
 
 ## Summary
 

@@ -2,13 +2,16 @@
 # DIG-003 · Digest of T-193: [M24] phase test-changed follow-ups from the M23 live test
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-16T23:41:06+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-193
 - tasks: T-193, T-194, T-195, T-196
+- approved: 2026-12-17T00:23:27+01:00 by reyna
+- valid-from: 2026-12-17T00:23:27+01:00
 - history: 2026-12-16T23:41:06+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T00:23:27+01:00 reyna via reyna - claude: approved
 
 ## Summary
 

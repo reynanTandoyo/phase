@@ -2,13 +2,16 @@
 # DIG-001 · Digest of T-160: [M22] Faster, fairer TEST runs: steps, durations, changed files, baseline
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-16T23:40:57+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-160
 - tasks: T-160, T-161, T-162, T-163, T-164, T-165, T-166, T-167, T-168, T-169, T-170, T-171, T-172, T-173, T-174, T-175, T-176, T-191
+- approved: 2026-12-17T00:23:27+01:00 by reyna
+- valid-from: 2026-12-17T00:23:27+01:00
 - history: 2026-12-16T23:40:57+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T00:23:27+01:00 reyna via reyna - claude: approved
 
 ## Summary
 

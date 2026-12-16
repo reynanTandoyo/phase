@@ -2,13 +2,16 @@
 # DIG-004 · Digest of T-211: [M26] GitHub #9-#13: status and run test say what they mean, live-check keeps the app running
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-17T00:15:31+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-211
 - tasks: T-211, T-212, T-213, T-214, T-215
+- approved: 2026-12-17T00:23:27+01:00 by reyna
+- valid-from: 2026-12-17T00:23:27+01:00
 - history: 2026-12-17T00:15:31+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T00:23:27+01:00 reyna via reyna - claude: approved
 
 ## Summary
 

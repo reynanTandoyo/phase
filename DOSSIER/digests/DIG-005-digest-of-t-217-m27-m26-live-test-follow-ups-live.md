@@ -2,13 +2,16 @@
 # DIG-005 · Digest of T-217: [M27] M26 live-test follow-ups: live-check survivors never block or break, status lists only pending cycle checks
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-17T00:15:31+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-217
 - tasks: T-217, T-218, T-219
+- approved: 2026-12-17T00:23:27+01:00 by reyna
+- valid-from: 2026-12-17T00:23:27+01:00
 - history: 2026-12-17T00:15:31+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T00:23:27+01:00 reyna via reyna - claude: approved
 
 ## Summary
 
