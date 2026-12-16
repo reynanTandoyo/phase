@@ -4650,13 +4650,15 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-211 · [M26] GitHub #9-#13: status and run test say what they mean, live-check keeps the app running
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase status shows deferred checks as counts with a safe clear command that never touches the running cycle, phase run test reports the result of each deferred-check step, phase run live-check leaves the app it started running, and LIVE_TEST names the one command that closes each deferred live-check task.
 - why: GitHub issues #9, #10, #11, #12 and #13, filed by the owner on 2026-12-16.
 - summary: Fixes for GitHub issues #9 to #13.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): done — T-212..T-215 landed; tests green, build, live check; hands-on checks: #9 --only names only the earlier task, #12 counts by default, #10 result lines, #13 close command with --from-blocked; #11 works in a terminal, pipe case and a list mismatch filed as M27 (T-217).
 
 ### T-212 · status: deferred checks as counts; the clear hint names only earlier tasks (GitHub #9, #12)
 - status: done
@@ -4775,3 +4777,48 @@
 - accept: Units run in parallel; clashes and tracer-only failures are detected and handled without failing or skipping a test.
 - verify: cargo test --test test_changed_tests --test config_tests
 - note (2026-12-16, claude-opus-5.5): added
+
+### T-217 · [M27] M26 live-test follow-ups: live-check survivors never block or break, status lists only pending cycle checks
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: After phase run live-check, the app it started keeps running without holding the caller's output open and without a pipe that breaks when phase exits, also when phase runs inside an agent's shell tool; phase status --deferred lists only the cycle tasks whose check is still pending.
+- why: Found in the M26 live test of GitHub #11 and #12 on a scratch repo (2026-12-16).
+- summary: Two fixes found while live-testing M26.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-218 · live-check survivors hold no phase handle: output through a log file, own std handles not inherited
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: cli
+- milestone: T-217
+- why: M26 live test of GitHub #11: with phase's output going to a real file, phase run live-check returned after 2 s and the started app kept running; with phase's output going into a pipe (an agent's shell tool, PowerShell capture) the caller waited 120 s until the app ended, because the app inherited phase's own stdout/stderr handles (Rust spawns with bInheritHandles and the standard handles phase got are inheritable). The app also writes into phase's capture pipe, which breaks when phase exits (a Python app that prints then gets BrokenPipeError).
+- summary: An app started by live_check_cmd no longer keeps the caller waiting and cannot crash on a broken pipe after phase exits.
+- files: src/runner.rs, tests/runner_tests.rs, README.md
+- read: src/cmd/run.rs
+- steps:
+  1. src/runner.rs, keep_survivors only: give the shell stdout and stderr a log file in a temp folder (both to the same file, opened for append with share read/write), not pipes. While the shell runs, a reader thread tails the file and echoes new bytes as Echo says; when the shell exits, read the rest once, close phase's handle and return the whole text as stdout (stderr empty). Survivors keep writing to the file, which never breaks or blocks. Delete the file only when no survivor holds it (ignore the failure otherwise).
+  2. Windows, every run (not only keep_survivors): before spawning, clear HANDLE_FLAG_INHERIT on phase's own standard input, output and error handles (GetStdHandle + SetHandleInformation; ignore invalid handles and errors), so no child inherits them; the child's own stdio stays as Command sets it.
+  3. Update the module doc and the README live-check paragraph: started processes keep running and write to a log file phase no longer reads.
+  4. Tests (Windows): a keep_survivors run whose command starts 'start "" /b ping -n 20 127.0.0.1' and echoes a line returns within 5 s with that line captured while the test's own stdout is a pipe (run the phase-like call in a child test process whose stdout is piped to the test and time it), and the ping process is still alive afterwards (kill it at the end); a normal run still kills the tree.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: With phase's output in a pipe, phase run live-check returns in seconds and the started app keeps running and can still write output.
+- verify: cargo test --test runner_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-219 · status --deferred lists only cycle tasks whose check is pending
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: bug · area: cli
+- milestone: T-217
+- why: M26 live test of GitHub #12: phase status --deferred said '1 from this cycle' but listed 'T-002, T-003'; T-003 was blocked and had no pending check, because the list prints checks.cycle_tasks (the whole cycle scope) instead of the cycle tasks among the pending checks.
+- summary: The 'from this cycle' list matches its count.
+- files: src/cmd/status.rs, tests/lifecycle_tests.rs
+- read: src/cmd/lifecycle.rs
+- steps:
+  1. src/cmd/status.rs, the human --deferred list 'from this cycle (phase run test runs them)': print only the ids of checks.cycle_tasks that are also in checks.pending (compare ignoring case), so the list length equals the from-this-cycle count; keep the JSON fields as they are.
+  2. tests/lifecycle_tests.rs: a cycle with one done task with a pending check and one blocked task lists only the done task, and the count is 1.
+  3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: The from-this-cycle list names exactly the pending cycle checks.
+- verify: cargo test --test lifecycle_tests
+- note (2026-12-17, claude-opus-5.5): added
