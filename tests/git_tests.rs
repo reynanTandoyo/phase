@@ -477,6 +477,96 @@ fn a_change_that_is_reverted_leaves_the_stamp_fresh() {
 }
 
 #[test]
+fn line_ending_only_rewrite_keeps_the_stamp_fresh() {
+    let fx = Fixture::new();
+    let repo = fx.repo();
+    write(&fx.main, "a.txt", "a\nb\n");
+    let stamp = commit_all(&fx.main, "add a.txt");
+
+    write(&fx.main, "a.txt", "a\r\nb\r\n");
+    assert!(repo.stale_paths(&stamp, &ignore()).unwrap().is_empty());
+    assert!(repo.is_fresh(&stamp, &ignore()));
+
+    commit_all(&fx.main, "crlf rewrite");
+    assert_eq!(repo.changed_paths(&stamp).unwrap(), vec!["a.txt"]);
+    assert!(repo.stale_paths(&stamp, &ignore()).unwrap().is_empty());
+    assert!(repo.is_fresh(&stamp, &ignore()));
+}
+
+#[test]
+fn content_change_and_untracked_file_are_listed_next_to_a_line_ending_rewrite() {
+    let fx = Fixture::new();
+    let repo = fx.repo();
+    write(&fx.main, "a.txt", "a\nb\n");
+    let stamp = commit_all(&fx.main, "add a.txt");
+
+    write(&fx.main, "a.txt", "a\r\nc\r\n");
+    assert_eq!(repo.stale_paths(&stamp, &ignore()).unwrap(), vec!["a.txt"]);
+
+    write(&fx.main, "new.txt", "untracked\n");
+    assert_eq!(
+        repo.stale_paths(&stamp, &ignore()).unwrap(),
+        vec!["a.txt", "new.txt"]
+    );
+    assert!(!repo.is_fresh(&stamp, &ignore()));
+}
+
+#[test]
+fn deleted_tracked_file_is_listed_even_after_a_line_ending_rewrite() {
+    let fx = Fixture::new();
+    let repo = fx.repo();
+    write(&fx.main, "a.txt", "a\nb\n");
+    let stamp = commit_all(&fx.main, "add a.txt");
+
+    write(&fx.main, "a.txt", "a\r\nb\r\n");
+    fs::remove_file(fx.main.join("a.txt")).unwrap();
+    assert_eq!(repo.stale_paths(&stamp, &ignore()).unwrap(), vec!["a.txt"]);
+
+    fs::remove_file(fx.main.join("README.md")).unwrap();
+    assert_eq!(
+        repo.stale_paths(&stamp, &ignore()).unwrap(),
+        vec!["README.md", "a.txt"]
+    );
+}
+
+#[test]
+fn line_ending_check_compares_names_with_glob_characters_literally() {
+    let fx = Fixture::new();
+    let repo = fx.repo();
+    write(&fx.main, "a[1].txt", "a\nb\n");
+    write(&fx.main, "a1.txt", "a\nb\n");
+    let stamp = commit_all(&fx.main, "two similar names");
+
+    // `a[1].txt` has a real change; `a1.txt` only its line endings. A glob
+    // match of `a[1].txt` would wrongly read the line-ending file instead.
+    write(&fx.main, "a[1].txt", "changed\n");
+    write(&fx.main, "a1.txt", "a\r\nb\r\n");
+    assert_eq!(
+        repo.stale_paths(&stamp, &ignore()).unwrap(),
+        vec!["a[1].txt"]
+    );
+}
+
+#[test]
+fn line_ending_check_runs_for_at_most_fifty_paths() {
+    let fx = Fixture::new();
+    let repo = fx.repo();
+    for index in 0..51 {
+        write(&fx.main, &format!("crlf/f{index:02}.txt"), "x\ny\n");
+    }
+    let stamp = commit_all(&fx.main, "51 files");
+
+    for index in 0..50 {
+        write(&fx.main, &format!("crlf/f{index:02}.txt"), "x\r\ny\r\n");
+    }
+    assert!(repo.stale_paths(&stamp, &ignore()).unwrap().is_empty());
+
+    // With 51 candidates the check does not run, so every path is listed.
+    write(&fx.main, "crlf/f50.txt", "x\r\ny\r\n");
+    assert_eq!(repo.stale_paths(&stamp, &ignore()).unwrap().len(), 51);
+}
+
+#[test]
 fn unknown_stamp_sha_counts_as_stale() {
     let fx = Fixture::new();
     let repo = fx.repo();

@@ -30,6 +30,11 @@ const GIT_REDIRECT_ENV: [&str; 5] = [
     "GIT_PREFIX",
 ];
 
+/// Largest number of candidate paths for which the line-ending check of
+/// [`Repo::stale_paths`] runs (DEC-033). Each path costs two git calls, so a
+/// longer change list is reported as it is.
+const LINE_ENDING_CHECK_LIMIT: usize = 50;
+
 /// A git checkout: either the main checkout or a linked worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {
@@ -170,7 +175,10 @@ impl Repo {
 
     /// The paths that make a stamp taken at `stamp_sha` stale: everything
     /// dirty now plus everything committed since, minus the paths under
-    /// `clean_ignore`. An empty result means the stamp is fresh (DEC-019).
+    /// `clean_ignore`. A path that differs from its version at `stamp_sha`
+    /// only in line endings is not a change (DEC-033); that check runs only
+    /// when at most [`LINE_ENDING_CHECK_LIMIT`] candidates are left. An empty
+    /// result means the stamp is fresh (DEC-019).
     pub fn stale_paths(
         &self,
         stamp_sha: &str,
@@ -178,19 +186,46 @@ impl Repo {
     ) -> Result<Vec<String>, PhaseError> {
         let changed = self.changed_paths(stamp_sha)?;
         let dirty = self.dirty_paths()?;
-        let paths: BTreeSet<String> = changed
+        let mut paths: BTreeSet<String> = changed
             .into_iter()
             .chain(dirty)
             .filter(|path| !is_clean_ignored(path, clean_ignore))
             .collect();
+        if paths.len() <= LINE_ENDING_CHECK_LIMIT {
+            paths.retain(|path| !self.differs_only_in_line_endings(stamp_sha, path));
+        }
         Ok(paths.into_iter().collect())
+    }
+
+    /// True when `path` existed at `stamp_sha` and its work-tree content
+    /// differs from that version only in line endings (DEC-033). Any git
+    /// failure answers false, so the path stays listed (fail closed).
+    fn differs_only_in_line_endings(&self, stamp_sha: &str, path: &str) -> bool {
+        let object = format!("{stamp_sha}:{path}");
+        self.git_exits_zero(&["cat-file", "-e", &object])
+            && self.git_exits_zero(&[
+                "--literal-pathspecs",
+                "diff",
+                "--quiet",
+                "--ignore-cr-at-eol",
+                stamp_sha,
+                "--",
+                path,
+            ])
+    }
+
+    /// Runs git in this work tree and returns true only when it exits 0.
+    /// A git that cannot be started counts as a failure.
+    fn git_exits_zero(&self, args: &[&str]) -> bool {
+        matches!(run_raw(&self.root, args), Ok(out) if out.code == Some(0))
     }
 
     /// True when a stamp taken at `stamp_sha` is still fresh: the work tree
     /// has no dirty path and no commit since `stamp_sha` touched a path
-    /// outside `clean_ignore`. Fails closed: when git cannot answer (unknown
-    /// SHA, git error) the stamp counts as stale. Use [`Repo::stale_paths`]
-    /// to see the reason.
+    /// outside `clean_ignore`. A line-ending-only difference from the stamp
+    /// is not a change (DEC-033). Fails closed: when git cannot answer
+    /// (unknown SHA, git error) the stamp counts as stale. Use
+    /// [`Repo::stale_paths`] to see the reason.
     pub fn is_fresh(&self, stamp_sha: &str, clean_ignore: &[String]) -> bool {
         self.stale_paths(stamp_sha, clean_ignore)
             .map(|paths| paths.is_empty())
