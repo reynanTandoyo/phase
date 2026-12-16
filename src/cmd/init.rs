@@ -67,6 +67,7 @@ live_check_cmd = ""
 # js_runner = "npm test"  # JS/TS test command (default: detected from the project)
 # dart_integration_tests = false  # also select the tests under integration_test/
 # python_roots = ["src"]  # extra Python import roots, as repository-relative folders
+# separate = ["mobile/"]  # folders kept apart: files on one side are not inputs of projects on the other
 
 # Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
 # the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.

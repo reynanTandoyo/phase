@@ -386,7 +386,8 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
         .replace("# python_runner = ", "python_runner = ")
         .replace("# js_runner = ", "js_runner = ")
         .replace("# dart_integration_tests = ", "dart_integration_tests = ")
-        .replace("# python_roots = ", "python_roots = ");
+        .replace("# python_roots = ", "python_roots = ")
+        .replace("# separate = ", "separate = ");
     let config = PhaseConfig::from_toml(&uncommented, "phase.toml")
         .expect("the uncommented [test_select] example should parse");
     assert_eq!(config.test_select.ignore, vec!["docs/**".to_string()]);
@@ -398,4 +399,5 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
     assert_eq!(config.test_select.js_runner.as_deref(), Some("npm test"));
     assert!(!config.test_select.dart_integration_tests);
     assert_eq!(config.test_select.python_roots, vec!["src".to_string()]);
+    assert_eq!(config.test_select.separate, vec!["mobile/".to_string()]);
 }

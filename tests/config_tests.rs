@@ -1495,6 +1495,7 @@ fn test_select_defaults_when_the_table_is_missing() {
     assert_eq!(config.js_runner(), None);
     assert!(!config.dart_integration_tests());
     assert!(config.python_roots().is_empty());
+    assert!(config.test_select_separate().is_empty());
 }
 
 #[test]
@@ -1506,7 +1507,8 @@ fn test_select_table_is_read_field_by_field() {
          python_runner = \"pytest -q\"\n\
          js_runner = \"npm test --\"\n\
          dart_integration_tests = true\n\
-         python_roots = [\"backend/src\"]\n"
+         python_roots = [\"backend/src\"]\n\
+         separate = [\"mobile/\", \"native/ffi\"]\n"
     );
     let config = ok(&text);
     let select = &config.raw.test_select;
@@ -1516,12 +1518,17 @@ fn test_select_table_is_read_field_by_field() {
     assert_eq!(select.js_runner.as_deref(), Some("npm test --"));
     assert!(select.dart_integration_tests);
     assert_eq!(select.python_roots, strings(&["backend/src"]));
+    assert_eq!(select.separate, strings(&["mobile/", "native/ffi"]));
 
     assert_eq!(config.test_select_ignore(), strings(&["docs/**", "*.md"]));
     assert_eq!(config.test_select_global(), strings(&["Cargo.lock"]));
     assert_eq!(config.js_runner(), Some("npm test --"));
     assert!(config.dart_integration_tests());
     assert_eq!(config.python_roots(), strings(&["backend/src"]));
+    assert_eq!(
+        config.test_select_separate(),
+        strings(&["mobile/", "native/ffi"])
+    );
 }
 
 #[test]
@@ -1553,10 +1560,29 @@ fn test_select_rejects_an_empty_entry_with_its_line() {
         ("ignore", "[\"docs/\", \" \"]"),
         ("global", "[\"\"]"),
         ("python_roots", "[\" \"]"),
+        ("separate", "[\"mobile/\", \"\"]"),
     ] {
         let message = failure(&format!("{MINIMAL}[test_select]\n{key} = {value}\n"));
         assert!(message.contains(&format!("test_select.{key}")), "{message}");
         assert!(message.contains("line 3"), "{message}");
+    }
+}
+
+#[test]
+fn test_select_separate_rejects_absolute_and_root_entries_with_the_line() {
+    for value in [
+        r#""/mobile/""#,
+        r#""\\mobile""#,
+        r#""C:/work/mobile""#,
+        r#"".""#,
+        r#""./""#,
+    ] {
+        let message = failure(&format!("{MINIMAL}[test_select]\nseparate = [{value}]\n"));
+        assert!(
+            message.contains("test_select.separate entry"),
+            "{value}: {message}"
+        );
+        assert!(message.contains("line 3"), "{value}: {message}");
     }
 }
 

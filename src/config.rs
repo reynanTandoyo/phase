@@ -169,6 +169,10 @@ pub struct TestSelectConfig {
     pub dart_integration_tests: bool,
     /// Extra Python import roots, as repository-relative folders.
     pub python_roots: Vec<String>,
+    /// Repository-relative folders (`"mobile/"`) kept apart: a project inside
+    /// one does not take the files outside it as inputs, and a project outside
+    /// it does not take the files inside it.
+    pub separate: Vec<String>,
 }
 
 /// One allowed worker for a todo level: the runner, the exact model id and an
@@ -419,12 +423,32 @@ impl PhaseConfig {
             ("ignore", &select.ignore),
             ("global", &select.global),
             ("python_roots", &select.python_roots),
+            ("separate", &select.separate),
         ] {
             if list.iter().any(|entry| entry.trim().is_empty()) {
                 return Err(src.error(
                     src.key_line(key),
                     format!("test_select.{key} contains an empty entry"),
                 ));
+            }
+        }
+        for entry in &select.separate {
+            let entry = entry.trim();
+            let bytes = entry.as_bytes();
+            let absolute = entry.starts_with('/')
+                || entry.starts_with('\\')
+                || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+            if absolute || crate::select::normalize_dir(entry).is_empty() {
+                return Err(src
+                    .error(
+                        src.key_line("separate"),
+                        format!(
+                            "test_select.separate entry `{entry}` must be a repository-relative folder such as \"mobile/\""
+                        ),
+                    )
+                    .with_hint(
+                        "name a folder below the repository root; an absolute path or the root itself is not allowed",
+                    ));
             }
         }
         for (key, value) in [
@@ -793,6 +817,11 @@ impl CompiledConfig {
     /// The extra Python import roots of `[test_select] python_roots`.
     pub fn python_roots(&self) -> &[String] {
         &self.raw.test_select.python_roots
+    }
+
+    /// The `[test_select] separate` folders, as written (repository-relative).
+    pub fn test_select_separate(&self) -> &[String] {
+        &self.raw.test_select.separate
     }
 
     /// The first CODE pattern that matches `command`, if any.

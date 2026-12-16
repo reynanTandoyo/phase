@@ -434,6 +434,18 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         "added global pattern",
         "removed global pattern",
     );
+    // A separate folder removes files from the inputs of the projects on the
+    // other side, so adding one selects fewer tests (Loosening, owner).
+    classify_set_diff(
+        &mut changes,
+        "test_select.separate",
+        &old.test_select.separate,
+        &new.test_select.separate,
+        ChangeKind::Loosening,
+        ChangeKind::Stricter,
+        "added separate folder",
+        "removed separate folder",
+    );
     // Runners and Python import roots only say how tests run and where imports
     // resolve, so any change is Neutral.
     for (key, old_cmd, new_cmd) in [

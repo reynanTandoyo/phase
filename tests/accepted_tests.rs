@@ -822,8 +822,48 @@ fn classify_test_select_dart_integration_tests_off_loosens_and_on_tightens() {
 }
 
 #[test]
+fn classify_test_select_separate_added_loosens_and_removed_tightens() {
+    let old = base_config();
+
+    let mut added = old.clone();
+    added.test_select.separate.push("mobile/".to_string());
+    let changes = classify(&old, &added);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.separate");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "added separate folder `mobile/`");
+
+    let changes = classify(&added, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.separate");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+    assert_eq!(changes[0].summary, "removed separate folder `mobile/`");
+}
+
+#[test]
+fn test_select_separate_addition_refuses_start_until_owner_accepts() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    accept_for_start(&repo).expect("first accept");
+
+    let with_separate = format!("{BASE_TOML}\n[test_select]\nseparate = [\"mobile/\"]\n");
+    write_phase_toml(repo.root(), &with_separate);
+    let err = accept_for_start(&repo).expect_err("separate addition must refuse");
+    assert!(matches!(err, PhaseError::GateRefused { .. }));
+    assert!(
+        err.to_string().contains("test_select.separate"),
+        "message missing test_select.separate key: {err}"
+    );
+    let loaded = load_accepted(&repo)
+        .expect("load_accepted")
+        .expect("accepted config");
+    assert!(loaded.raw.test_select.separate.is_empty());
+}
+
+#[test]
 fn classify_test_select_unchanged_reports_nothing() {
     let mut old = base_config();
+    old.test_select.separate = vec!["mobile/".to_string()];
     old.test_select.ignore = vec!["docs/**".to_string()];
     old.test_select.python_runner = Some("pytest -q".to_string());
     old.test_select.dart_integration_tests = true;

@@ -3,12 +3,15 @@
 //!
 //! The inputs of a unit are:
 //!
-//! 1. its [`Deps`]: the listed files, or every file of its project for
-//!    [`Deps::Global`] (ignored files excluded);
+//! 1. its [`Deps`]: the listed files, or every file of its project directory
+//!    for [`Deps::Global`] (ignored files excluded);
 //! 2. the project's `global_files`;
-//! 3. every file in the project directory whose kind no stack knows (not a
-//!    source file of any stack and not ignored): fixtures, data, assets, which
-//!    a test may read at run time without any import naming them.
+//! 3. every other non-ignored file of the repository, except the source files
+//!    of the project's own stack inside the project directory (the stack
+//!    graph resolves those through [`Deps`]) and the files that the
+//!    `[test_select] separate` folders keep apart. That covers fixtures and
+//!    data a test reads at run time, source files of other stacks (FFI, a
+//!    binary built from another language) and files outside the project.
 //!
 //! A file listed explicitly in [`Deps::Files`] or `global_files` stays an
 //! input even when it matches the ignore list: the stack resolved it as a
@@ -27,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 use crate::select::files::{FileUniverse, is_ignored};
 use crate::select::store::PassStore;
-use crate::select::{Deps, Project, Stack, TestUnit, id_path, is_source_file};
+use crate::select::{Deps, Project, Stack, TestUnit, id_path, in_dir, normalize_dir};
 
 /// How many changed paths a [`Reason::Changed`] names before `and N more`.
 pub const CHANGED_PATHS_SHOWN: usize = 3;
@@ -135,11 +138,22 @@ impl Selection {
 }
 
 /// The inputs every unit of `project` shares: its `global_files` and every
-/// project file whose kind no stack knows, excluding ignored files.
+/// non-ignored file of the whole universe, except
+///
+/// - the source files of the project's own stack inside the project
+///   directory: the stack graph resolves those exactly and they enter only
+///   through [`Deps`];
+/// - the files `separate` keeps apart from the project (see
+///   [`is_separated`]).
+///
+/// Source files of other stacks and files outside the project directory are
+/// inputs: a Dart test may call Rust code through FFI, and a Python test may
+/// run a Rust binary, and no import names either.
 pub fn project_inputs(
     project: &Project,
     universe: &FileUniverse,
     ignore: &[String],
+    separate: &[String],
 ) -> BTreeMap<String, String> {
     let mut inputs = BTreeMap::new();
     for path in &project.global_files {
@@ -147,12 +161,43 @@ pub fn project_inputs(
             inputs.insert(path.clone(), blob.to_string());
         }
     }
-    for (path, blob) in universe.under(&project.dir) {
-        if !is_source_file(path) && !is_ignored(path, ignore) {
-            inputs.insert(path.to_string(), blob.to_string());
+    let separate: Vec<String> = separate
+        .iter()
+        .map(|dir| normalize_dir(dir.trim()))
+        .collect();
+    let own_extensions = project.stack.source_extensions();
+    for (path, blob) in universe.iter() {
+        if is_ignored(path, ignore) || is_separated(path, &project.dir, &separate) {
+            continue;
         }
+        if in_dir(path, &project.dir) && has_extension(path, own_extensions) {
+            continue;
+        }
+        inputs.insert(path.to_string(), blob.to_string());
     }
     inputs
+}
+
+/// True when `path` is kept apart from the project in `project_dir` by one of
+/// the `separate` folders (normalized as by [`normalize_dir`]): a project
+/// inside a folder takes no file outside it, a project outside a folder takes
+/// no file inside it.
+fn is_separated(path: &str, project_dir: &str, separate: &[String]) -> bool {
+    separate
+        .iter()
+        .any(|folder| !folder.is_empty() && in_dir(project_dir, folder) != in_dir(path, folder))
+}
+
+/// True when the file name of `path` has one of `extensions` (case-insensitive).
+fn has_extension(path: &str, extensions: &[&str]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => {
+            let ext = ext.to_ascii_lowercase();
+            extensions.contains(&ext.as_str())
+        }
+        _ => false,
+    }
 }
 
 /// The inputs of `unit` in `project`: path -> blob id, sorted by path.
@@ -161,8 +206,9 @@ pub fn unit_inputs(
     unit: &TestUnit,
     universe: &FileUniverse,
     ignore: &[String],
+    separate: &[String],
 ) -> BTreeMap<String, String> {
-    let base = project_inputs(project, universe, ignore);
+    let base = project_inputs(project, universe, ignore, separate);
     with_deps(base, project, unit, universe, ignore)
 }
 
@@ -226,12 +272,13 @@ pub fn select(
     projects: &[Project],
     universe: &FileUniverse,
     ignore: &[String],
+    separate: &[String],
     store: &PassStore,
     all: bool,
 ) -> Selection {
     let mut selection = Selection::default();
     for project in projects {
-        let base = project_inputs(project, universe, ignore);
+        let base = project_inputs(project, universe, ignore, separate);
         let toolchain = project.toolchain.trim().to_string();
         for unit in &project.units {
             let inputs = with_deps(base.clone(), project, unit, universe, ignore);
