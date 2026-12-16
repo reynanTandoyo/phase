@@ -211,7 +211,9 @@ where
     };
     let mut open_at_start: Vec<String> = Vec::new();
     for task in todo.open_tasks()? {
-        if gates::is_in_scope(&task, &scope_probe)
+        // A milestone has no check and no worker; only tasks are the cycle's.
+        if !task.is_milestone
+            && gates::is_in_scope(&task, &scope_probe)
             && !open_at_start
                 .iter()
                 .any(|seen| seen.eq_ignore_ascii_case(&task.id))
