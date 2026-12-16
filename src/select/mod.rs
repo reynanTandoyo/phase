@@ -27,6 +27,7 @@ pub mod rust;
 pub mod rust_run;
 
 pub mod python;
+pub mod python_run;
 
 pub mod js;
 pub mod jsonc;
@@ -279,7 +280,6 @@ impl StackEntry {
 /// lines keep the edits apart, so tasks landing in any order do not conflict.
 #[allow(clippy::vec_init_then_push)]
 pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
-    let _ = config;
     let mut entries: Vec<StackEntry> = Vec::new();
     entries.push(StackEntry::new(
         Stack::Rust,
@@ -287,7 +287,14 @@ pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
         rust_run::RustRunner,
     ));
 
-    // registry: python (T-186)
+    entries.push(StackEntry::new(
+        Stack::Python,
+        python::PythonGraph::new(
+            config.python_roots().to_vec(),
+            config.raw.test_select.python_runner.clone(),
+        ),
+        python_run::PythonRunner::new(config.raw.test_select.python_runner.clone()),
+    ));
 
     // registry: js (T-187)
 
