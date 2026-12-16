@@ -3082,13 +3082,15 @@
 - note (2026-12-16, phase-T-141-claude): done — Guard allows todo done --help, todo done -h and todo verify --help in CODE; tests cover allowed help runs and still-blocked todo done and todo verify; fmt and clippy clean; verify deferred to TEST.
 
 ### T-142 · [M20] Release v0.3.0
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: phase 0.3.0 is versioned and its CHANGELOG section is dated, so v0.3.0 can be tagged and released for Windows and Linux.
 - why: Requested by reyna on 2026-12-16 after M15 to M19.
 - summary: Prepare the v0.3.0 release.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — v0.3.0 versioned, built and installed 2026-12-16
 
 ### T-143 · Version 0.3.0 in Cargo.toml and Cargo.lock, dated CHANGELOG section
 - status: done
