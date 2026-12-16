@@ -2920,13 +2920,15 @@
 - note (2026-12-16, phase-T-133-claude): done — README launch template and placeholder list gain --repo path:{repo}; CHANGELOG Unreleased notes the dispatch --repo and leave half-removed fixes; orchestrator playbook says who commits TODO.md after lands (T-128 milestone)
 
 ### T-134 · [M18] Milestones in a cycle's scope
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: A milestone in scope is never treated as a task: --only <milestone> covers tasks at any depth, closing a milestone during CODE does not block the CODE to TEST gate, phase dispatch refuses a milestone, and phase land checks todo done before it moves the target.
 - why: Found while running M15 on 2026-12-16.
 - summary: Makes milestones work cleanly in phase's cycle scope and gates.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — M18 delivered; live-tested 2026-12-16 (nested scope, milestone dispatch refused, land dry-run refusal, sub-milestone closed in CODE)
 
 ### T-135 · TaskInfo knows whether an entry is a milestone and lists all its parent milestones
 - status: done
@@ -2947,6 +2949,7 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TaskInfo has is_milestone and ancestors filled from todo show and todo list; all targets compile; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- verified: 2026-12-16
 - commit: 766c1e65edcd531342c2b908ca98ba9aa85a7802
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -2970,6 +2973,7 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Scope entries match any ancestor milestone; done or open milestones never block the CODE to TEST gate; clippy is clean.
 - verify: cargo test --test gates_tests
+- verified: 2026-12-16
 - commit: 801ac9c8c1e7818045b3a534603ebc0fdb117c91
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -2992,6 +2996,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase dispatch refuses milestones with a fix that lists their tasks; clippy is clean.
 - verify: cargo test --test dispatch_tests
+- verified: 2026-12-16
 - commit: ce2532a3d5ffe55c72193252292a5acb9f9ca906
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3014,6 +3019,7 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land refuses before the fast-forward when todo done --dry-run fails; clippy is clean.
 - verify: cargo test --test land_tests
+- verified: 2026-12-16
 - commit: 4f18016f2291aa0d71c60396b9fa4d0b36cbc617
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3036,7 +3042,35 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The docs describe nested scope, milestone handling and the land pre-check.
 - verify: phase help orchestrator
+- verified: 2026-12-16
 - commit: d6413495cb71d8fff244c9a1081692cfdba760ae
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-139-claude): done — Docs for M18: README start --only covers nested milestones and milestones are never dispatched; CHANGELOG unreleased entries; orchestrator playbook scopes with a top milestone and closes sub-milestones with todo done --defer-verify. Only the three listed files changed.
+
+### T-140 · [M19] Guard nits
+- status: open
+- owner: —
+- type: milestone
+- goal: The CODE guard never blocks a todo command that only prints help.
+- why: Reported by the T-139 worker on 2026-12-16.
+- summary: Small guard false positives.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-141 · The CODE guard allows todo done --help and todo verify --help
+- status: open
+- owner: —
+- priority: P3 · difficulty: 1 · type: bug · area: guard
+- milestone: T-140
+- why: M18 run, 2026-12-16: the T-139 worker could not run todo done --help in CODE, because the DEC-029 rule in src/guard/rules.rs blocks every todo done without --defer-verify or --no-verify, and every todo verify, although --help runs no check. Decision: DEC-029.
+- summary: Asking todo for help is never blocked in CODE.
+- files: src/guard/rules.rs, tests/guard_rules_tests.rs
+- read: src/guard/shell.rs
+- steps:
+  1. In todo_check_run in src/guard/rules.rs, return None when the args contain -h or --help (for both verify and done), before the verify and done arms.
+  2. In tests/guard_rules_tests.rs, in CODE: todo done --help, todo done -h and todo verify --help are allowed; todo done T-1 --commit HEAD and todo verify T-1 are still blocked.
+  3. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
+- accept: todo done --help and todo verify --help are allowed in CODE; real runs stay blocked; clippy is clean.
+- verify: cargo test --test guard_rules_tests
+- note (2026-12-16, claude-opus-5.5): added
