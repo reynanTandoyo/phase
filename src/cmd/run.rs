@@ -7,17 +7,18 @@
 //! `test_cmd` (DEC-030), stamps `HEAD` on completion, and bounces failed builds
 //! back to `CODE`.
 
+use std::collections::HashSet;
 use std::io::{self, Write};
 
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cli::{RunArgs, RunTarget};
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
-use crate::git::Repo;
+use crate::git::{Repo, is_clean_ignored};
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
 use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
@@ -173,6 +174,44 @@ fn short_sha(sha: &str) -> &str {
     sha.get(..8).unwrap_or(sha)
 }
 
+/// The paths that a run command changed or created (DEC-033): the paths that
+/// are dirty after it and were not dirty before it, minus the `clean_ignore`
+/// paths. Sorted and unique.
+fn changed_by_command(before: &[String], after: &[String], clean_ignore: &[String]) -> Vec<String> {
+    let before: HashSet<&str> = before.iter().map(String::as_str).collect();
+    let mut changed: Vec<String> = after
+        .iter()
+        .filter(|path| !before.contains(path.as_str()) && !is_clean_ignored(path, clean_ignore))
+        .cloned()
+        .collect();
+    changed.sort();
+    changed.dedup();
+    changed
+}
+
+/// Adds the files a run command changed to its report (DEC-033): the
+/// `changed_by_command` data field, a line of human text, and `git restore`
+/// as the first next step. The stamp is still recorded by the caller. Does
+/// nothing when the command changed no file.
+fn report_changed_files(
+    changed: &[String],
+    data: &mut Value,
+    human: &mut String,
+    next: &mut Vec<String>,
+) {
+    if changed.is_empty() {
+        return;
+    }
+    data["changed_by_command"] = json!(changed);
+    let line = format!(
+        "The command changed or created files: {}. The stamp is stale until they are restored or committed.",
+        changed.join(", ")
+    );
+    human.push('\n');
+    human.push_str(&line);
+    next.insert(0, format!("git restore {}", changed.join(" ")));
+}
+
 fn format_verify_failure(failure: &VerifyFailure) -> String {
     let detail = failure.last_line.trim();
     if !detail.is_empty() {
@@ -297,7 +336,10 @@ where
         None => deferred_human,
     };
 
+    let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let after = repo.dirty_paths().unwrap_or_default();
+    let changed = changed_by_command(&before, &after, config.clean_ignore());
 
     if !outcome.success() {
         return Err(PhaseError::command_failed(format!(
@@ -335,12 +377,12 @@ where
         Ok(())
     })?;
 
-    let human = format!(
+    let mut human = format!(
         "{deferred_human}\nTests passed (exit 0) in {} ms. Stamped HEAD {}.",
         outcome.duration_ms,
         short_sha(&stamp.sha)
     );
-    let data = json!({
+    let mut data = json!({
         "target": "test",
         "command": cmd,
         "exit_code": outcome.exit_code,
@@ -349,8 +391,10 @@ where
         "stamp": stamp,
         "deferred_checks": deferred_checks,
     });
+    let mut next = vec!["phase advance".to_string()];
+    report_changed_files(&changed, &mut data, &mut human, &mut next);
 
-    Ok(Report::new("run test", data, human).with_next(vec!["phase advance".to_string()]))
+    Ok(Report::new("run test", data, human).with_next(next))
 }
 
 fn run_build(
@@ -384,7 +428,10 @@ fn run_build(
                 .with_fix("phase config accept")
         })?;
 
+    let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let after = repo.dirty_paths().unwrap_or_default();
+    let changed = changed_by_command(&before, &after, config.clean_ignore());
 
     if !outcome.success() {
         let entry = JournalEntry::new(
@@ -441,12 +488,12 @@ fn run_build(
         Ok(())
     })?;
 
-    let human = format!(
+    let mut human = format!(
         "Build passed (exit 0) in {} ms. Stamped HEAD {}.",
         outcome.duration_ms,
         short_sha(&stamp.sha)
     );
-    let data = json!({
+    let mut data = json!({
         "target": "build",
         "command": cmd,
         "exit_code": outcome.exit_code,
@@ -454,8 +501,10 @@ fn run_build(
         "duration_ms": outcome.duration_ms,
         "stamp": stamp,
     });
+    let mut next = vec!["phase advance".to_string()];
+    report_changed_files(&changed, &mut data, &mut human, &mut next);
 
-    Ok(Report::new("run build", data, human).with_next(vec!["phase advance".to_string()]))
+    Ok(Report::new("run build", data, human).with_next(next))
 }
 
 fn run_live_check(
@@ -482,7 +531,10 @@ fn run_live_check(
     )?;
 
     let cmd = config.raw.live_check_cmd.trim();
+    let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let after = repo.dirty_paths().unwrap_or_default();
+    let changed = changed_by_command(&before, &after, config.clean_ignore());
     let stamp_outcome = if outcome.success() {
         StampOutcome::Pass
     } else {
@@ -515,7 +567,7 @@ fn run_live_check(
         Ok(())
     })?;
 
-    let (human, next) = match stamp_outcome {
+    let (mut human, mut next) = match stamp_outcome {
         StampOutcome::Pass => (
             format!(
                 "Live check passed (exit 0) in {} ms. Stamped HEAD {}.",
@@ -538,7 +590,7 @@ fn run_live_check(
         ),
     };
 
-    let data = json!({
+    let mut data = json!({
         "target": "live-check",
         "command": cmd,
         "exit_code": outcome.exit_code,
@@ -546,6 +598,7 @@ fn run_live_check(
         "duration_ms": outcome.duration_ms,
         "stamp": stamp,
     });
+    report_changed_files(&changed, &mut data, &mut human, &mut next);
 
     Ok(Report::new("run live-check", data, human).with_next(next))
 }

@@ -168,6 +168,16 @@ fn marker_cmd() -> &'static str {
     }
 }
 
+/// A `test_cmd` that appends a line to `app.txt`, the tracked file the fixture
+/// commits, so the command changes a tracked file (DEC-033).
+fn append_cmd() -> &'static str {
+    if cfg!(windows) {
+        "echo x>> app.txt"
+    } else {
+        "echo x >> app.txt"
+    }
+}
+
 #[test]
 fn run_refuses_without_accepted_config() {
     let env = TestRepo::new();
@@ -569,6 +579,97 @@ fn run_test_retries_nothing_without_retry_support_or_when_checks_are_off() {
     .unwrap();
     assert_eq!(report.data["deferred_checks"], json!("off"));
     assert!(!report.human.contains("Retried"), "{}", report.human);
+}
+
+#[test]
+fn run_test_reports_the_tracked_file_its_command_changed() {
+    let env = TestRepo::new();
+    env.write_accepted_config(append_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(0, &[]);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(report.data["changed_by_command"], json!(["app.txt"]));
+    assert!(
+        report.human.contains(
+            "The command changed or created files: app.txt. The stamp is stale until they are restored or committed."
+        ),
+        "{}",
+        report.human
+    );
+    assert_eq!(report.next[0], "git restore app.txt", "{:?}", report.next);
+    assert!(report.next.iter().any(|n| n == "phase advance"));
+
+    let state = env.store.read_unlocked().unwrap();
+    assert!(
+        state.test_stamp.is_some(),
+        "the stamp is still recorded when the command changed files"
+    );
+}
+
+#[test]
+fn run_test_reports_no_changed_files_when_its_command_changes_nothing() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(0, &[]);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert!(
+        report.data.get("changed_by_command").is_none(),
+        "{}",
+        report.data
+    );
+    assert!(
+        !report.human.contains("The command changed"),
+        "{}",
+        report.human
+    );
+    assert!(report.next.iter().all(|n| !n.starts_with("git restore")));
+}
+
+#[test]
+fn run_test_does_not_report_a_clean_ignored_file() {
+    let env = TestRepo::new();
+    env.write_accepted_toml(&format!(
+        "test_cmd = \"{}\"\nbuild_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\nclean_ignore = [\"app.txt\"]\n",
+        append_cmd()
+    ));
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(0, &[]);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert!(
+        report.data.get("changed_by_command").is_none(),
+        "{}",
+        report.data
+    );
+    assert!(
+        !report.human.contains("The command changed"),
+        "{}",
+        report.human
+    );
 }
 
 #[test]
