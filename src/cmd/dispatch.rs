@@ -130,6 +130,12 @@ pub fn brief_path(repo: &Repo, task_id: &str) -> PathBuf {
 /// `effort` (DEC-023).
 pub const DEFAULT_EFFORT_LABEL: &str = "default";
 
+/// How long after `phase land` a dispatch leaves the task worktree to its
+/// worker (DEC-037). In that time the worker reports and runs `phase leave`
+/// itself, and a detached `phase leave --wait` may still be retrying; removing
+/// the worktree earlier would close a worker that is still writing its report.
+pub const LAND_SWEEP_GRACE: chrono::Duration = chrono::Duration::minutes(30);
+
 /// The values a launch template's placeholders are replaced with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchValues<'a> {
@@ -473,11 +479,18 @@ fn main_checkout_root(repo: &Repo) -> Result<PathBuf, PhaseError> {
         .map_or_else(|| repo.root().to_path_buf(), |main| main.path.clone()))
 }
 
+/// Is a land at `at` (RFC 3339) younger than [`LAND_SWEEP_GRACE`] at `now`? A
+/// time that cannot be read counts as old, so its worktree is still cleaned up.
+pub fn landed_recently(at: &str, now: chrono::DateTime<Utc>) -> bool {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .is_ok_and(|at| now.signed_duration_since(at) < LAND_SWEEP_GRACE)
+}
+
 /// Removes the worktrees of landed tasks that their workers did not leave
 /// (DEC-037), before a new worker starts.
 ///
-/// A land record without `left_at` is cleaned up when its task's last dispatch
-/// record names a worktree folder that still exists, is neither the checkout
+/// A land record without `left_at` that is older than [`LAND_SWEEP_GRACE`] is
+/// cleaned up when its task's last dispatch record names a worktree folder that still exists, is neither the checkout
 /// this runs in nor the main checkout, and has a branch. The worktree and its
 /// branch are removed from the main checkout: through Orca when it manages the
 /// worktree, else with git (never forced). A removal that fails is ignored and
@@ -496,8 +509,9 @@ fn clean_up_landed(
         .map_or_else(|| repo.root().to_path_buf(), |main| main.path.clone());
     let orca = orca_on_path(options);
     let mut cleaned = Vec::new();
+    let now = Utc::now();
     for (index, land) in state.lands.iter().enumerate() {
-        if land.left_at.is_some() {
+        if land.left_at.is_some() || landed_recently(&land.at, now) {
             continue;
         }
         let Some(record) = state

@@ -1255,14 +1255,20 @@ fn a_dispatch_is_recorded_in_state_and_journal() {
 }
 
 /// Records a landed `id` in the cycle state, as `phase land` does, with no
-/// `left_at` yet.
+/// `left_at` yet, landed long enough ago for a dispatch to clean it up.
 fn landed(fx: &Fixture, id: &str) {
+    landed_at(fx, id, "2020-01-01T00:00:00+00:00");
+}
+
+/// Records a landed `id` at the RFC 3339 time `at`, with no `left_at` yet.
+fn landed_at(fx: &Fixture, id: &str, at: &str) {
     let id = id.to_string();
+    let at = at.to_string();
     fx.edit_state(|state| {
         state.lands.push(LandRecord {
             task_id: id,
             sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-            at: "2026-12-16T12:00:00+00:00".to_string(),
+            at,
             left_at: None,
         });
     });
@@ -1305,6 +1311,44 @@ fn a_landed_tasks_worktree_is_removed_by_the_next_dispatch() {
         report.human
     );
     assert_eq!(report.data["cleaned_up"][0], "T-001");
+}
+
+#[test]
+fn a_task_that_landed_just_now_keeps_its_worktree_for_its_worker() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(1)),
+        task("T-002", "open", Some(1)),
+    ]);
+    fx.start(&todo, &[]);
+    let worktree = add_worktree(&fx, "wt-t-001", "feat/t-001");
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+    landed_at(&fx, "T-001", &chrono::Utc::now().to_rfc3339());
+
+    let report = dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+
+    assert!(
+        worktree.exists(),
+        "the worktree of a fresh land was removed"
+    );
+    assert!(fx.state().land_for("T-001").unwrap().left_at.is_none());
+    assert!(
+        report.data["cleaned_up"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+}
+
+#[test]
+fn landed_recently_uses_the_sweep_grace() {
+    use phase::cmd::dispatch::{LAND_SWEEP_GRACE, landed_recently};
+    let now = chrono::Utc::now();
+    let fresh = (now - chrono::Duration::minutes(1)).to_rfc3339();
+    let old = (now - LAND_SWEEP_GRACE - chrono::Duration::minutes(1)).to_rfc3339();
+    assert!(landed_recently(&fresh, now));
+    assert!(!landed_recently(&old, now));
+    assert!(!landed_recently("not a time", now));
 }
 
 #[test]
