@@ -9,8 +9,12 @@
 //! worktree under the worker's agent name.
 //!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
-//! reported to its orchestrator. It is still a stub.
+//! reported to its orchestrator. When Orca manages the worktree it does the
+//! removal and ends the worker's session (T-120); the git removal without Orca
+//! is not implemented yet (T-121), so `phase leave` refuses without Orca.
 
+use std::env;
+use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::Path;
 use std::thread;
@@ -27,8 +31,9 @@ use crate::error::PhaseError;
 use crate::git::{FfOutcome, RebaseOutcome, Repo};
 use crate::lock::FileLock;
 use crate::runner::{self, Echo, RunOptions};
-use crate::state::{DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
+use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
 use crate::todo_cli::TodoCli;
+use crate::worktree_ops::{RemovalMethod, find_orca, orca_manages, remove};
 
 /// The note `todo done` gets when `phase land` was run without `--note`.
 const DEFAULT_DONE_NOTE: &str = "landed by phase land";
@@ -344,11 +349,88 @@ fn echo_line(ctx: &Ctx, line: &str) {
     };
 }
 
-/// Runs `phase leave <id>` (DEC-037). Not implemented yet.
-pub fn run_leave(_args: &LeaveArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    Err(PhaseError::command_failed(
-        "phase leave is not implemented yet",
-    ))
+/// Runs `phase leave <id>` (DEC-037), looking for `orca` on the process `PATH`.
+pub fn run_leave(args: &LeaveArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let search_path = env::var_os("PATH");
+    run_leave_in(args, ctx, search_path.as_deref())
+}
+
+/// Runs `phase leave <id>` (DEC-037), looking for `orca` only in the directories
+/// of `search_path` (a `PATH`-style list; `None` means Orca is not available).
+///
+/// It refuses unless the task has landed (a `land` record exists). It runs in
+/// any cycle phase and skips the dirty check: a landed worktree may only hold
+/// build output. When Orca manages the worktree, it records `left_at` and a
+/// `leave` journal entry first, prints the line before the removal, then runs
+/// `orca worktree rm --delete-branch`. Orca stops this process after its
+/// checks, so nothing may be left to do after the removal starts. Without Orca
+/// the removal is refused: the git removal is T-121.
+pub fn run_leave_in(
+    args: &LeaveArgs,
+    ctx: &Ctx,
+    search_path: Option<&OsStr>,
+) -> Result<Report, PhaseError> {
+    let cycle = read_cycle(&ctx.dir)?;
+    let site = find_task(&args.task, &cycle)?;
+    let task = site.record.task_id.clone();
+    if cycle.state.land_for(&task).is_none() {
+        return Err(
+            PhaseError::gate_refused(format!("{task} has not landed yet"))
+                .with_fix(format!("phase land {task}")),
+        );
+    }
+
+    let worktree = site.worktree.root().to_path_buf();
+    let main_root = cycle.main.root().to_path_buf();
+    let orca = search_path
+        .and_then(find_orca)
+        .filter(|orca| orca_manages(orca, &worktree, &main_root));
+    let Some(orca) = orca else {
+        return Err(PhaseError::command_failed(format!(
+            "phase leave removes the worktree of {task} with git when Orca does not manage it; that is not implemented yet"
+        ))
+        .with_hint(format!(
+            "remove it by hand: git -C \"{}\" worktree remove \"{}\", then git -C \"{}\" branch -d {}",
+            main_root.display(),
+            worktree.display(),
+            main_root.display(),
+            site.branch
+        )));
+    };
+
+    let entry = JournalEntry::new(
+        site.record.agent_name.clone(),
+        "leave",
+        json!({ "task": task, "method": RemovalMethod::Orca.as_str() }),
+    );
+    cycle.store.mutate_locked_with_journal(entry, |state| {
+        let land = state.land_for_mut(&task).ok_or_else(|| {
+            PhaseError::gate_refused(format!("{task} has not landed yet"))
+                .with_fix(format!("phase land {task}"))
+        })?;
+        land.left_at = Some(Utc::now().to_rfc3339());
+        Ok(())
+    })?;
+    echo_line(
+        ctx,
+        &format!("Leaving {task}: Orca removes the worktree and branch and ends this session."),
+    );
+
+    match remove(
+        RemovalMethod::Orca,
+        Some(orca.as_path()),
+        &worktree,
+        &site.branch,
+        &main_root,
+    ) {
+        Ok(()) => {
+            let data =
+                json!({ "task": task, "method": RemovalMethod::Orca.as_str(), "removed": true });
+            let human = format!("Removed the worktree and branch of {task} through Orca.");
+            Ok(Report::new("leave", data, human))
+        }
+        Err(error) => Err(PhaseError::command_failed(error).with_fix("phase finish")),
+    }
 }
 
 /// Finds the task worktree and the target branch for `task`, seen from `dir`
@@ -358,6 +440,68 @@ pub fn run_leave(_args: &LeaveArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
 /// in this cycle, its worktree still has the recorded branch checked out, and
 /// that worktree has no uncommitted path.
 pub fn resolve(task: &str, dir: &Path) -> Result<LandContext, PhaseError> {
+    let cycle = read_cycle(dir)?;
+    if cycle.state.phase != PhaseKind::Code {
+        return Err(PhaseError::gate_refused(format!(
+            "phase land runs in CODE; the cycle is in {}",
+            cycle.state.phase
+        ))
+        .with_fix("phase status"));
+    }
+    let site = find_task(task, &cycle)?;
+
+    let dirty = site.worktree.dirty_paths()?;
+    if !dirty.is_empty() {
+        return Err(PhaseError::gate_refused(format!(
+            "commit your work first: {}",
+            dirty.join(", ")
+        ))
+        .with_hint("commit the changes in the task worktree, then run phase land again"));
+    }
+
+    let config = accepted::load_accepted(&cycle.main)?.ok_or_else(|| {
+        PhaseError::gate_refused("no accepted phase.toml found for the current cycle")
+            .with_hint("phase land needs the accepted target_branch")
+            .with_fix("phase status")
+    })?;
+    let target = config.target_branch().trim().to_owned();
+
+    Ok(LandContext {
+        main: cycle.main,
+        worktree: site.worktree,
+        branch: site.branch,
+        target,
+        record: site.record,
+        config,
+        store: cycle.store,
+    })
+}
+
+/// The cycle state read from the repository that holds `dir`, with its checkouts.
+struct Cycle {
+    /// The checkout the command runs in: the main checkout or a worktree.
+    here: Repo,
+    /// The main checkout, the first worktree git lists.
+    main: Repo,
+    /// The state store of the cycle, shared by every worktree of the repository.
+    store: StateStore,
+    /// The cycle state as it is on disk.
+    state: CycleState,
+}
+
+/// Where one task's work is: its last dispatch record, the branch and the worktree.
+struct TaskSite {
+    /// The last dispatch record of the task in this cycle.
+    record: DispatchRecord,
+    /// The task branch, without `refs/heads/`.
+    branch: String,
+    /// The task worktree, which has `branch` checked out.
+    worktree: Repo,
+}
+
+/// Reads the cycle state of the repository that holds `dir`. It does not check
+/// the phase.
+fn read_cycle(dir: &Path) -> Result<Cycle, PhaseError> {
     let here = Repo::discover(dir)?;
     let main_path = here
         .worktrees()?
@@ -366,15 +510,19 @@ pub fn resolve(task: &str, dir: &Path) -> Result<LandContext, PhaseError> {
     let main = Repo::discover(&main_path)?;
     let store = StateStore::from_repo(&main);
     let state = store.read_unlocked()?;
-    if state.phase != PhaseKind::Code {
-        return Err(PhaseError::gate_refused(format!(
-            "phase land runs in CODE; the cycle is in {}",
-            state.phase
-        ))
-        .with_fix("phase status"));
-    }
+    Ok(Cycle {
+        here,
+        main,
+        store,
+        state,
+    })
+}
 
-    let record = state
+/// Finds the last dispatch record of `task` in the cycle and its worktree. It
+/// does not check the phase or the dirty state.
+fn find_task(task: &str, cycle: &Cycle) -> Result<TaskSite, PhaseError> {
+    let record = cycle
+        .state
         .dispatches
         .iter()
         .rev()
@@ -390,33 +538,11 @@ pub fn resolve(task: &str, dir: &Path) -> Result<LandContext, PhaseError> {
         PhaseError::gate_refused(format!("the dispatch record of {task} names no branch"))
             .with_fix("phase status")
     })?;
-
-    let worktree = find_worktree(task, &record, &branch, &here, &main)?;
-
-    let dirty = worktree.dirty_paths()?;
-    if !dirty.is_empty() {
-        return Err(PhaseError::gate_refused(format!(
-            "commit your work first: {}",
-            dirty.join(", ")
-        ))
-        .with_hint("commit the changes in the task worktree, then run phase land again"));
-    }
-
-    let config = accepted::load_accepted(&main)?.ok_or_else(|| {
-        PhaseError::gate_refused("no accepted phase.toml found for the current cycle")
-            .with_hint("phase land needs the accepted target_branch")
-            .with_fix("phase status")
-    })?;
-    let target = config.target_branch().trim().to_owned();
-
-    Ok(LandContext {
-        main,
-        worktree,
-        branch,
-        target,
+    let worktree = find_worktree(task, &record, &branch, &cycle.here, &cycle.main)?;
+    Ok(TaskSite {
         record,
-        config,
-        store,
+        branch,
+        worktree,
     })
 }
 
