@@ -9,11 +9,13 @@
 
 use std::collections::HashSet;
 use std::io::{self, Write};
+use std::path::Path;
 
 use chrono::Utc;
 use serde_json::{Value, json};
 
 use crate::accepted;
+use crate::atomic::write_atomic_str;
 use crate::cli::{RunArgs, RunTarget};
 use crate::cmd::lifecycle::cycle_check_ids;
 use crate::cmd::{Ctx, Report};
@@ -469,6 +471,116 @@ fn max_minutes_warning(duration_ms: u64, max_test_minutes: Option<f64>) -> Optio
     })
 }
 
+/// Most characters of the joined changed-file list that go into an environment
+/// variable (T-168). A longer list is not set; its file still lists every path.
+const MAX_CHANGED_ENV_CHARS: usize = 8000;
+
+/// The file and environment variables of one changed-file list that `test_cmd`
+/// receives (T-168).
+struct ChangedListVars {
+    /// File name under `<phase_dir>/run/`.
+    file: &'static str,
+    /// Variable holding the path of the file.
+    path_var: &'static str,
+    /// Variable holding the paths joined by single spaces.
+    list_var: &'static str,
+    /// Variable set to `1` when the joined list was too long for `list_var`.
+    truncated_var: &'static str,
+}
+
+/// The files changed in the cycle, since its start commit (T-168).
+const CYCLE_CHANGED: ChangedListVars = ChangedListVars {
+    file: "changed-files.txt",
+    path_var: "PHASE_CHANGED_FILES_PATH",
+    list_var: "PHASE_CHANGED_FILES",
+    truncated_var: "PHASE_CHANGED_FILES_TRUNCATED",
+};
+
+/// The files changed since the last test run (T-168).
+const SINCE_LAST_RUN_CHANGED: ChangedListVars = ChangedListVars {
+    file: "changed-since-last-run.txt",
+    path_var: "PHASE_CHANGED_SINCE_LAST_RUN_PATH",
+    list_var: "PHASE_CHANGED_SINCE_LAST_RUN",
+    truncated_var: "PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED",
+};
+
+/// The two changed-file lists of one `phase run test` (T-168).
+struct ChangedFiles {
+    /// The files changed since the cycle's start commit.
+    cycle: Vec<String>,
+    /// The files changed since the last test run, or `cycle` when there is none.
+    since_last_run: Vec<String>,
+}
+
+/// The value of a changed-file environment variable (T-168): `paths` joined by
+/// single spaces, or empty when that text is longer than 8000 characters. The
+/// flag is true in that second case.
+pub fn changed_list_env(paths: &[String]) -> (String, bool) {
+    let joined = paths.join(" ");
+    if joined.chars().count() <= MAX_CHANGED_ENV_CHARS {
+        (joined, false)
+    } else {
+        (String::new(), true)
+    }
+}
+
+/// Drops the `clean_ignore` paths from a changed-file list (T-168).
+fn without_clean_ignored(paths: Vec<String>, clean_ignore: &[String]) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| !is_clean_ignored(path, clean_ignore))
+        .collect()
+}
+
+/// The cycle's changed files and the files changed since the last test run,
+/// without the `clean_ignore` paths (T-168). `None` when the state has no
+/// `start_sha` (a state from an older phase), and then no variable is set. A git
+/// error refuses the run, so `test_cmd` never receives a wrong list.
+fn changed_files_for_run(
+    repo: &Repo,
+    state: &CycleState,
+    clean_ignore: &[String],
+) -> Result<Option<ChangedFiles>, PhaseError> {
+    let Some(start) = state.start_sha.as_deref() else {
+        return Ok(None);
+    };
+    let cycle = without_clean_ignored(repo.changed_paths(start)?, clean_ignore);
+    let since_last_run = match &state.runs.test {
+        Some(last) => without_clean_ignored(repo.changed_paths(&last.sha)?, clean_ignore),
+        None => cycle.clone(),
+    };
+    Ok(Some(ChangedFiles {
+        cycle,
+        since_last_run,
+    }))
+}
+
+/// Writes one changed-file list to `<run_dir>/<vars.file>`, one path per line,
+/// and adds its variables to `options` (T-168).
+fn changed_list_options(
+    options: RunOptions,
+    run_dir: &Path,
+    vars: &ChangedListVars,
+    paths: &[String],
+) -> Result<RunOptions, PhaseError> {
+    let path = run_dir.join(vars.file);
+    let mut content = String::new();
+    for changed in paths {
+        content.push_str(changed);
+        content.push('\n');
+    }
+    write_atomic_str(&path, &content)?;
+
+    let (text, truncated) = changed_list_env(paths);
+    let mut options = options
+        .env(vars.path_var, path.as_os_str())
+        .env(vars.list_var, text);
+    if truncated {
+        options = options.env(vars.truncated_var, "1");
+    }
+    Ok(options)
+}
+
 fn run_test<W>(
     repo: &Repo,
     config: &CompiledConfig,
@@ -527,6 +639,19 @@ where
         options = options.env("PHASE_CHANGED_SINCE", &last.sha);
     }
     options = options.env("PHASE_RERUN_STEPS", rerun_steps);
+
+    // T-168: test_cmd receives the changed files, so it need not compute them.
+    let changed_files = changed_files_for_run(repo, state, config.clean_ignore())?;
+    if let Some(files) = &changed_files {
+        let run_dir = store.phase_dir().join("run");
+        options = changed_list_options(options, &run_dir, &CYCLE_CHANGED, &files.cycle)?;
+        options = changed_list_options(
+            options,
+            &run_dir,
+            &SINCE_LAST_RUN_CHANGED,
+            &files.since_last_run,
+        )?;
+    }
 
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &options)?;
@@ -645,6 +770,9 @@ where
         "steps": steps,
         "warnings": warnings,
     });
+    if let Some(files) = &changed_files {
+        data["changed_files"] = json!(files.cycle.len());
+    }
     let mut next = vec!["phase advance".to_string()];
     report_changed_files(&changed, &mut data, &mut human, &mut next);
 
