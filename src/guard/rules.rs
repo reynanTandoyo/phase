@@ -45,9 +45,11 @@ use std::path::Path;
 
 use regex::Regex;
 
-use crate::config::CompiledConfig;
+use crate::config::{CompiledConfig, TestScope};
 use crate::guard::parse::HookAction;
 use crate::guard::shell::{self, Dialect};
+use crate::guard::whole_suite;
+use crate::presets::StackPreset;
 use crate::state::{CycleState, PhaseKind, StampOutcome};
 
 /// The guard's answer for one tool call.
@@ -143,15 +145,36 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    match first_match(&config.blocked_in_test, command, dialect) {
-        Some(pattern) => block(
+    if let Some(pattern) = first_match(&config.blocked_in_test, command, dialect) {
+        return block(
             format!(
                 "TEST blocks release and app builds: `{command}` matches blocked_in_test `{pattern}`"
             ),
             "builds run in BUILD once the tests pass: finish the test fixes, then `phase advance`",
-        ),
-        None => Decision::Allow,
+        );
     }
+    if config.test_scope() == TestScope::Changed {
+        let presets: Vec<StackPreset> = config
+            .raw
+            .presets
+            .iter()
+            .filter_map(|name| StackPreset::from_name(name))
+            .collect();
+        if !presets.is_empty() {
+            let starts = shell::command_starts_in(command, dialect)
+                .unwrap_or_else(|| vec![command.to_string()]);
+            if let Some(reason) = starts
+                .iter()
+                .find_map(|start| whole_suite::whole_suite_reason(start, &presets))
+            {
+                return block(
+                    format!("whole-suite test command in TEST (test_scope = changed): {reason}"),
+                    "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); the owner can set test_scope = \"all\"",
+                );
+            }
+        }
+    }
+    Decision::Allow
 }
 
 fn build_rule(

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use phase::config::{CompiledConfig, PhaseConfig};
+use phase::config::{CompiledConfig, PhaseConfig, TestScope};
 use phase::guard::parse::{EditContent, HookAction};
 use phase::guard::rules::{Decision, evaluate, is_inside, is_live_edit_allowed};
 use phase::state::{CycleState, PhaseKind, Stamp, StampOutcome};
@@ -134,7 +134,7 @@ fn matrix_covers_every_phase_and_action() {
     // states have their own tests below.
     let state = state_with(Some(stamp(StampOutcome::Pass)));
     let actions: [(&str, HookAction); 9] = [
-        ("test run", shell("cargo test")),
+        ("test run", shell("cargo test --test foo")),
         ("release build", shell("cargo build --release")),
         ("debug build", shell("cargo build")),
         (
@@ -281,8 +281,8 @@ fn block_reason_names_the_matched_pattern() {
 fn test_allows_test_runs_debug_builds_and_edits() {
     let state = CycleState::default();
     for command in [
-        "cargo test",
-        "cargo nextest run",
+        "cargo test --test foo",
+        "cargo nextest run -p x",
         "cargo build",
         "cargo check --all-targets",
     ] {
@@ -297,6 +297,60 @@ fn test_allows_test_runs_debug_builds_and_edits() {
         &state,
         false
     )));
+}
+
+#[test]
+fn test_blocks_whole_suite_commands_under_test_scope_changed() {
+    let state = CycleState::default();
+    let decision = decide(&shell("cargo test"), PhaseKind::Test, &state, false);
+    match decision {
+        Decision::Block { reason, hint } => {
+            assert!(
+                reason.starts_with("whole-suite test command in TEST (test_scope = changed): "),
+                "unexpected reason: {reason}"
+            );
+            assert_eq!(
+                hint,
+                "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); the owner can set test_scope = \"all\""
+            );
+        }
+        Decision::Allow => {
+            panic!("TEST should block whole-suite `cargo test` under test_scope = changed")
+        }
+    }
+    assert!(
+        !blocked(&decide(
+            &shell("phase run test"),
+            PhaseKind::Test,
+            &state,
+            false
+        )),
+        "`phase run test` is never refused"
+    );
+}
+
+#[test]
+fn test_allows_whole_suite_commands_under_test_scope_all() {
+    let config = compiled(PhaseConfig {
+        presets: vec!["rust".to_string()],
+        test_scope: TestScope::All,
+        ..base()
+    });
+    let state = CycleState::default();
+    for command in ["cargo test", "cargo test --workspace", "cargo nextest run"] {
+        let decision = evaluate(
+            &shell(command),
+            PhaseKind::Test,
+            &config,
+            &state,
+            false,
+            &root(),
+        );
+        assert!(
+            !blocked(&decision),
+            "TEST with test_scope = all should allow `{command}`"
+        );
+    }
 }
 
 #[test]

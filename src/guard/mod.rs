@@ -5,3 +5,4 @@ pub mod parse;
 pub mod protect;
 pub mod rules;
 pub mod shell;
+pub mod whole_suite;
