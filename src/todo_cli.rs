@@ -122,7 +122,7 @@ impl TodoCli {
     /// dependency counts as unfinished when its ID appears in the same list
     /// (milestones included, before the work-task filter).
     pub fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
-        let output = self.run(&["list", "--json"])?;
+        let output = self.list_json(&["list", "--json"])?;
         let env: TodoEnvelope<RawListData> = parse_json_envelope(&output, None)?;
         let data = unwrap_envelope(env, None)?;
         let listed: Vec<String> = data.tasks.iter().map(|task| task.id.clone()).collect();
@@ -151,7 +151,7 @@ impl TodoCli {
     /// Returns the highest numeric task ID across all statuses (e.g. `33` for `T-033`),
     /// or `0` if there are no numbered tasks.
     pub fn max_task_id(&self) -> Result<u32, PhaseError> {
-        let output = self.run(&["list", "--status", "all", "--json"])?;
+        let output = self.list_json(&["list", "--status", "all", "--json"])?;
         let env: TodoEnvelope<RawListData> = parse_json_envelope(&output, None)?;
         let data = unwrap_envelope(env, None)?;
         let max_id = data
@@ -212,6 +212,22 @@ impl TodoCli {
         }
         String::from_utf8_lossy(&output.stdout).contains("--defer-verify")
             || String::from_utf8_lossy(&output.stderr).contains("--defer-verify")
+    }
+
+    /// Runs `todo list` for `base` with the milestone column (`--fields
+    /// milestone`). Todo 1.4+ leaves the parent milestone out of a list row
+    /// unless it is asked for, and then returns it in the row's `values`.
+    ///
+    /// A todo too old to know `--fields` (1.3) rejects that flag; the call is
+    /// retried once without it, so its rows carry no milestone, as before.
+    fn list_json(&self, base: &[&str]) -> Result<Output, PhaseError> {
+        const MILESTONE_FIELDS: &[&str] = &["--fields", "milestone"];
+        let with_fields = [base, MILESTONE_FIELDS].concat();
+        let output = self.run(&with_fields)?;
+        if output.status.success() || !rejects_fields_flag(&output) {
+            return Ok(output);
+        }
+        self.run(base)
     }
 
     fn run(&self, args: &[&str]) -> Result<Output, PhaseError> {
@@ -312,6 +328,14 @@ struct RawDependency {
     satisfied: Option<bool>,
 }
 
+/// The `values` object of a `todo list --fields` row. Only `milestone` is read;
+/// other columns are ignored, whatever their JSON type.
+#[derive(Deserialize)]
+struct RawValues {
+    #[serde(default)]
+    milestone: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct RawTask {
     id: String,
@@ -321,8 +345,12 @@ struct RawTask {
     owner: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_u8")]
     difficulty: Option<u8>,
+    /// Top-level milestone, as `todo show --json` returns it.
     #[serde(default)]
     milestone: Option<String>,
+    /// Column values, as `todo list --json --fields milestone` returns them.
+    #[serde(default)]
+    values: Option<RawValues>,
     #[serde(default, rename = "type")]
     task_type: Option<String>,
     #[serde(default)]
@@ -389,6 +417,9 @@ impl RawTask {
 
     fn into_task_info(self, waiting_on: Vec<String>) -> TaskInfo {
         let done_by = extract_done_by(&self.notes);
+        let milestone = self
+            .milestone
+            .or_else(|| self.values.and_then(|values| values.milestone));
         TaskInfo {
             id: self.id,
             title: self.title,
@@ -396,10 +427,30 @@ impl RawTask {
             owner: self.owner,
             done_by,
             difficulty: self.difficulty,
-            milestone: self.milestone,
+            milestone,
             waiting_on,
         }
     }
+}
+
+/// True when a failed `todo list` says that its argument parser does not know
+/// `--fields`, as opposed to failing for any other reason.
+fn rejects_fields_flag(output: &Output) -> bool {
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    )
+    .to_ascii_lowercase();
+    text.contains("--fields")
+        && [
+            "unexpected argument",
+            "unknown argument",
+            "unrecognized",
+            "wasn't expected",
+        ]
+        .into_iter()
+        .any(|marker| text.contains(marker))
 }
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
