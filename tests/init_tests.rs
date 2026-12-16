@@ -187,6 +187,15 @@ fn rendered_file_documents_land_check_cmd_and_still_parses() {
 }
 
 #[test]
+fn rendered_file_documents_deferred_checks_and_still_parses() {
+    let text = render_config(&[]);
+
+    assert!(text.contains("# deferred_checks = \"cycle\""), "{text}");
+    PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("the rendered file should still parse with a live check set");
+}
+
+#[test]
 fn rendered_file_shows_the_preset_clean_command_and_the_gate_contract() {
     let text = render_config(&[StackPreset::Rust, StackPreset::Node]);
 

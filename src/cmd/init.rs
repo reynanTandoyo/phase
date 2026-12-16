@@ -92,6 +92,8 @@ model = "gemini-4-neon-xhigh"
 # unmerged_cmd = "<command>"
 # land_check_cmd runs in the worker worktree after phase land rebases it, before the merge; presets: cargo check --all-targets (Rust), flutter analyze (Flutter) (DEC-037).
 # land_check_cmd = "<command>"
+# deferred_checks: "cycle" lets phase run test check only the tasks of this cycle; "all" checks every task (DEC-038).
+# deferred_checks = "cycle"
 
 # Launch templates default to the Orca worker-start command (DEC-016).
 # Override one per runner with [runners.<name>] and launch = "...".
