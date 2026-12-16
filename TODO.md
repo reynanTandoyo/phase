@@ -3432,7 +3432,26 @@
   2. tests/todo_cli_tests.rs: replace the two retries_without_fields tests with one that expects a rejected --fields to fail as CommandFailed without a second call.
 - accept: No todo call is retried for an old todo.
 - verify: cargo test --test todo_cli_tests
+- verified: 2026-12-16
 - commit: af03ce6
+- by: Reynan Henry Tandoyo
+- note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done
+
+### T-159 · phase init lists deferred_checks with the optional keys
+- status: done
+- owner: claude-opus-5.5
+- priority: P2 · difficulty: 1 · type: bug · area: cli
+- milestone: T-144
+- why: Live test of M21: the phase.toml written by phase init lists the optional keys but not deferred_checks (T-148), so a user cannot see the cycle/all switch.
+- summary: The phase.toml template from phase init shows the deferred_checks key and its default.
+- files: src/cmd/init.rs, tests/init_tests.rs
+- steps:
+  1. src/cmd/init.rs: add '# deferred_checks = "cycle"' with a one-line comment (cycle checks only this cycle's tasks, all checks every task; DEC-038) to the optional keys.
+  2. tests/init_tests.rs: assert the written phase.toml contains the commented deferred_checks key.
+- accept: phase init writes a commented deferred_checks key.
+- verify: cargo test --test init_tests
+- commit: 0179002
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): done
