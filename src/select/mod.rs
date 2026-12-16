@@ -29,7 +29,7 @@ pub mod store;
 
 // stack: js (T-183: js and jsonc, T-187: js_run)
 
-// stack: dart (T-184: dart, T-188: dart_run)
+pub mod dart;
 
 use std::collections::BTreeSet;
 use std::fmt;
