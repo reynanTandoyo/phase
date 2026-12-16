@@ -4,8 +4,9 @@
 //! task branch onto the target branch, runs `land_check_cmd` in the worktree,
 //! fast-forwards the target branch in the main checkout (rebasing and checking
 //! again when the target moved, up to three rounds), and pushes the target when
-//! the main checkout tracks it on an upstream. It reports the landed commit.
-//! Recording the land and `todo done` are not implemented yet.
+//! the main checkout tracks it on an upstream. It records the landed commit in
+//! the cycle state and the journal, then runs `todo done` for the task from the
+//! worktree under the worker's agent name.
 //!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
 //! reported to its orchestrator. It is still a stub.
@@ -15,6 +16,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use chrono::Utc;
 use serde_json::json;
 
 use crate::accepted;
@@ -25,7 +27,11 @@ use crate::error::PhaseError;
 use crate::git::{FfOutcome, RebaseOutcome, Repo};
 use crate::lock::FileLock;
 use crate::runner::{self, Echo, RunOptions};
-use crate::state::{DispatchRecord, PhaseKind, StateStore};
+use crate::state::{DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
+use crate::todo_cli::TodoCli;
+
+/// The note `todo done` gets when `phase land` was run without `--note`.
+const DEFAULT_DONE_NOTE: &str = "landed by phase land";
 
 /// How long `phase land` waits for another land to release the land lock.
 const LAND_LOCK_TIMEOUT: Duration = Duration::from_secs(600);
@@ -59,17 +65,30 @@ pub struct LandContext {
     pub store: StateStore,
 }
 
-/// Runs `phase land <id>` (DEC-037). It holds the land lock while it checks that
-/// the main checkout is on the target branch, then rebases the task branch,
-/// runs the land check in the worktree and fast-forwards the target in the main
-/// checkout. When the target moved in between, it rebases and checks again, up
-/// to [`MAX_LAND_ATTEMPTS`] rounds. Then it pushes the target when the main
-/// checkout tracks an upstream of that branch.
+/// Runs `phase land <id>` (DEC-037) with the `todo` on `PATH` for `todo done`.
+pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    run_land_with_todo(args, ctx, &TodoCli::default())
+}
+
+/// Runs `phase land <id>` (DEC-037), with `todo` as the program that runs `todo done`.
+///
+/// It holds the land lock while it checks that the main checkout is on the
+/// target branch, then rebases the task branch, runs the land check in the
+/// worktree and fast-forwards the target in the main checkout. When the target
+/// moved in between, it rebases and checks again, up to [`MAX_LAND_ATTEMPTS`]
+/// rounds. Then it pushes the target when the main checkout tracks an upstream
+/// of that branch, records the landed commit in the cycle state and the journal,
+/// and runs `todo done` from the task worktree under the worker's agent name.
 ///
 /// A rebase conflict and a failing land check are refused and nothing is
 /// changed: the orchestrator resolves a conflict, so the worker only reports it
-/// with `todo stuck`. The recording and `todo done` steps follow in a later change.
-pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+/// with `todo stuck`. A failing `todo done` comes after the land is recorded, so
+/// its error names the `todo done` command to run by hand.
+pub fn run_land_with_todo(
+    args: &LandArgs,
+    ctx: &Ctx,
+    todo: &TodoCli,
+) -> Result<Report, PhaseError> {
     let land = resolve(&args.task, &ctx.dir)?;
     // Held until this function returns, so lands never overlap (DEC-037).
     let _land_lock =
@@ -108,24 +127,86 @@ pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     }
 
     let sha = land.worktree.head_sha()?;
-    let (pushed, push_warning) = push_target(&land);
+    let push = push_target(&land);
+    record_land(&land, &sha, &push)?;
+    let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
+    finish_task(&land, &sha, note, todo)?;
+
+    let task = land.record.task_id.as_str();
     let short = sha.get(..8).unwrap_or(&sha);
-    let mut human = format!(
-        "Landed {}: {} is now at {short}.",
-        land.record.task_id, land.target
+    let human = format!(
+        "Landed {task}: {} is now at {short} ({}). todo done ok.\nReport to the orchestrator now (Orca: worker_done), then run `phase leave {task}` as your last command.",
+        land.target,
+        push.describe(&land.target)
     );
-    if let Some(warning) = &push_warning {
-        human.push_str(&format!("\nWarning: {warning}"));
-    }
+    let push_warning = match &push {
+        Push::Failed(warning) => Some(warning.as_str()),
+        Push::Pushed { .. } | Push::NoUpstream => None,
+    };
     let data = json!({
-        "task": land.record.task_id,
+        "task": task,
         "branch": land.branch,
         "target": land.target,
         "sha": sha,
-        "pushed": pushed,
+        "pushed": matches!(push, Push::Pushed { .. }),
         "push_warning": push_warning,
     });
-    Ok(Report::new("land", data, human))
+    Ok(Report::new("land", data, human).with_next(vec![format!("phase leave {task}")]))
+}
+
+/// Appends the landed commit to the cycle state as a [`LandRecord`] and writes a
+/// `land` journal entry under the worker's agent name (DEC-037). `phase leave`
+/// sets `left_at` on the record later.
+fn record_land(land: &LandContext, sha: &str, push: &Push) -> Result<(), PhaseError> {
+    let entry = JournalEntry::new(
+        land.record.agent_name.clone(),
+        "land",
+        json!({
+            "task": land.record.task_id,
+            "branch": land.branch,
+            "target": land.target,
+            "sha": sha,
+            "pushed": matches!(push, Push::Pushed { .. }),
+        }),
+    );
+    land.store.mutate_locked_with_journal(entry, |state| {
+        state.lands.push(LandRecord {
+            task_id: land.record.task_id.clone(),
+            sha: sha.to_owned(),
+            at: Utc::now().to_rfc3339(),
+            left_at: None,
+        });
+        Ok(())
+    })
+}
+
+/// Runs `todo done` for the task from its worktree, with the landed commit and
+/// the worker's agent name, and the deferred check (DEC-030). A failure is
+/// returned with the `todo done` command to run by hand: the land itself stays
+/// recorded.
+fn finish_task(
+    land: &LandContext,
+    sha: &str,
+    note: &str,
+    todo: &TodoCli,
+) -> Result<(), PhaseError> {
+    let todo = todo.clone().with_cwd(land.worktree.root());
+    let defer_verify = todo.supports_defer_verify();
+    let task = land.record.task_id.as_str();
+    let agent = land.record.agent_name.as_str();
+    todo.done(task, sha, agent, note, defer_verify)
+        .map_err(|err| err.with_fix(todo_done_command(task, sha, agent, note, defer_verify)))
+}
+
+/// The `todo done` command that finishes the task by hand, with the same
+/// arguments as [`TodoCli::done`].
+fn todo_done_command(task: &str, sha: &str, agent: &str, note: &str, defer_verify: bool) -> String {
+    let check = if defer_verify {
+        "--defer-verify"
+    } else {
+        "--no-verify --force"
+    };
+    format!("todo done {task} --commit {sha} --agent {agent} --note \"{note}\" {check}")
 }
 
 /// Refuses unless the main checkout has the target branch checked out. The
@@ -212,19 +293,42 @@ fn fast_forward(ctx: &Ctx, land: &LandContext) -> Result<FfOutcome, PhaseError> 
     }
 }
 
+/// What `phase land` did with the target branch on its upstream (DEC-037).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Push {
+    /// The target was pushed to `remote`.
+    Pushed { remote: String },
+    /// The push failed. The local target is landed anyway; the text is the warning.
+    Failed(String),
+    /// The main checkout tracks no upstream of the target branch.
+    NoUpstream,
+}
+
+impl Push {
+    /// The part of the report that says where the target went, for example
+    /// `pushed to origin/main`.
+    fn describe(&self, target: &str) -> String {
+        match self {
+            Self::Pushed { remote } => format!("pushed to {remote}/{target}"),
+            Self::Failed(warning) => format!("not pushed: {warning}"),
+            Self::NoUpstream => "no upstream".to_owned(),
+        }
+    }
+}
+
 /// Pushes the target branch when the main checkout tracks it on its upstream
 /// (DEC-037). A failed push is only a warning: the local target is already
-/// fast-forwarded. Returns whether it pushed, and the warning when it did not.
-fn push_target(land: &LandContext) -> (bool, Option<String>) {
+/// fast-forwarded.
+fn push_target(land: &LandContext) -> Push {
     let Some((remote, branch)) = land.main.upstream(&land.target) else {
-        return (false, None);
+        return Push::NoUpstream;
     };
     if branch != land.target {
-        return (false, None);
+        return Push::NoUpstream;
     }
     match land.main.push(&remote, &land.target) {
-        Ok(()) => (true, None),
-        Err(message) => (false, Some(format!("push to {remote} failed: {message}"))),
+        Ok(()) => Push::Pushed { remote },
+        Err(message) => Push::Failed(format!("push to {remote} failed: {message}")),
     }
 }
 

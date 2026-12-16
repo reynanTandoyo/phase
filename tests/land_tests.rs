@@ -1,8 +1,9 @@
-//! Integration tests for `phase land` (T-115, T-116, T-117, T-118, DEC-037).
+//! Integration tests for `phase land` (T-115, T-116, T-117, T-118, T-119, DEC-037).
 //!
 //! Every test uses a temporary repository. A land that resolves, rebases, passes
-//! the land check and fast-forwards returns the land report. The recording and
-//! `todo done` steps are not implemented yet.
+//! the land check and fast-forwards records the landed commit, runs `todo done`
+//! and returns the land report. `todo` is a fake script, passed to the land as
+//! the `TodoCli` program, so no test runs the real `todo`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,13 +11,20 @@ use std::process::Command;
 
 use phase::accepted;
 use phase::cli::LandArgs;
-use phase::cmd::land::{resolve, run_land};
+use phase::cmd::land::{resolve, run_land_with_todo};
 use phase::cmd::{Ctx, Report};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::{Repo, normalize_path};
 use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
+use phase::todo_cli::TodoCli;
 use serde_json::json;
 use tempfile::TempDir;
+
+/// The reply of a `todo done` that succeeds.
+const DONE_OK: &str = r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-001"},"warnings":[]}"#;
+
+/// The reply of a `todo done` that refuses the task.
+const DONE_REFUSED: &str = r#"{"schema":"todo.done.v1","ok":false,"error":{"code":"NOT_CLAIMED","message":"T-001 is not claimed by phase-T-001-claude","task":"T-001"},"warnings":[]}"#;
 
 /// A land check that commits an empty commit to main the first time it runs and
 /// does nothing after that. It runs after the rebase and before the
@@ -31,6 +39,8 @@ struct TestRepo {
     tmp: TempDir,
     repo: Repo,
     store: StateStore,
+    /// The fake `todo` script the land runs for `todo done`.
+    todo: PathBuf,
 }
 
 impl TestRepo {
@@ -48,7 +58,33 @@ impl TestRepo {
         let repo = Repo::discover(&root).unwrap();
         let store = StateStore::from_repo(&repo);
         accepted::write_accepted_bytes(&repo, accepted_toml("exit 0").as_bytes()).unwrap();
-        Self { tmp, repo, store }
+        let todo = install_fake_todo(tmp.path(), DONE_OK, 0);
+        Self {
+            tmp,
+            repo,
+            store,
+            todo,
+        }
+    }
+
+    /// Makes the fake `todo` answer later `todo done` calls with `reply` and `exit_code`.
+    fn set_todo_done_reply(&mut self, reply: &str, exit_code: i32) {
+        self.todo = install_fake_todo(self.tmp.path(), reply, exit_code);
+    }
+
+    /// The arguments of every call the fake `todo` received, one call per line.
+    fn todo_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.tmp.path().join(TODO_ARGS_FILE))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The working directory the fake `todo` ran in on its last call.
+    fn todo_cwd(&self) -> PathBuf {
+        let text = fs::read_to_string(self.tmp.path().join(TODO_CWD_FILE)).unwrap();
+        PathBuf::from(text.trim())
     }
 
     fn root(&self) -> &Path {
@@ -126,20 +162,71 @@ impl TestRepo {
         git_stdout(self.root(), &["rev-parse", "main"])
     }
 
-    /// Runs `phase land <task>` from `dir`.
+    /// Runs `phase land <task>` from `dir`, with the fake `todo`.
     fn land(&self, task: &str, dir: &Path) -> Result<Report, PhaseError> {
         let ctx = Ctx {
             json: false,
             dir: dir.to_path_buf(),
         };
-        run_land(
+        run_land_with_todo(
             &LandArgs {
                 task: task.to_owned(),
                 note: None,
             },
             &ctx,
+            &TodoCli::new(&self.todo),
         )
     }
+}
+
+/// The file the fake `todo` appends each call's arguments to.
+const TODO_ARGS_FILE: &str = "todo_args.txt";
+/// The file the fake `todo` writes its working directory to on every call.
+const TODO_CWD_FILE: &str = "todo_cwd.txt";
+
+/// Writes a fake `todo` script into `dir` and returns its path. The script
+/// appends each call's arguments to `todo_args.txt` and writes its working
+/// directory to `todo_cwd.txt`. `todo done --help` lists `--defer-verify`. Any
+/// other call prints `reply` and exits with `exit_code`.
+fn install_fake_todo(dir: &Path, reply: &str, exit_code: i32) -> PathBuf {
+    let args_log = dir.join(TODO_ARGS_FILE);
+    let cwd_log = dir.join(TODO_CWD_FILE);
+    let reply_file = dir.join("todo_reply.txt");
+    fs::write(&reply_file, reply).unwrap();
+
+    #[cfg(windows)]
+    let script = {
+        let path = dir.join("fake_todo.cmd");
+        let content = format!(
+            "@echo off\r\necho %*>> \"{args}\"\r\ncd > \"{cwd}\"\r\necho %* | findstr /C:\"--help\" >nul\r\nif errorlevel 1 goto reply\r\necho usage: todo done [--defer-verify]\r\nexit /b 0\r\n:reply\r\ntype \"{reply}\"\r\nexit /b {code}\r\n",
+            args = args_log.display(),
+            cwd = cwd_log.display(),
+            reply = reply_file.display(),
+            code = exit_code,
+        );
+        fs::write(&path, content).unwrap();
+        path
+    };
+
+    #[cfg(unix)]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake_todo.sh");
+        let content = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{args}\"\npwd > \"{cwd}\"\ncase \"$*\" in\n*--help*)\necho 'usage: todo done [--defer-verify]'\nexit 0\n;;\nesac\ncat \"{reply}\"\nexit {code}\n",
+            args = args_log.display(),
+            cwd = cwd_log.display(),
+            reply = reply_file.display(),
+            code = exit_code,
+        );
+        fs::write(&path, content).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+        path
+    };
+
+    script
 }
 
 /// The accepted phase.toml of the fixture, with `land_check_cmd` set to `land_check`.
@@ -475,7 +562,10 @@ fn a_branch_lands_in_the_main_checkout_and_is_pushed_to_origin() {
     assert!(landed.data["push_warning"].is_null());
     assert_eq!(
         landed.human,
-        format!("Landed T-001: main is now at {}.", &branch_sha[..8])
+        format!(
+            "Landed T-001: main is now at {} (pushed to origin/main). todo done ok.\nReport to the orchestrator now (Orca: worker_done), then run `phase leave T-001` as your last command.",
+            &branch_sha[..8]
+        )
     );
 }
 
@@ -576,7 +666,13 @@ fn a_push_failure_still_lands_and_sets_the_push_warning() {
         .as_str()
         .expect("a push warning");
     assert!(warning.starts_with("push to origin failed: "), "{warning}");
-    assert!(landed.human.contains("\nWarning: push to origin failed: "));
+    assert!(
+        landed
+            .human
+            .contains("(not pushed: push to origin failed: "),
+        "{}",
+        landed.human
+    );
 }
 
 #[test]
@@ -592,5 +688,88 @@ fn main_checkout_is_never_the_task_worktree() {
         err.to_string()
             .contains("cannot find the worktree of T-001"),
         "{err}"
+    );
+}
+
+#[test]
+fn a_land_records_the_commit_runs_todo_done_and_puts_phase_leave_first() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let branch_sha = git_stdout(&path, &["rev-parse", "HEAD"]);
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(landed.next, vec!["phase leave T-001".to_owned()]);
+    assert_eq!(
+        landed.human,
+        format!(
+            "Landed T-001: main is now at {} (no upstream). todo done ok.\nReport to the orchestrator now (Orca: worker_done), then run `phase leave T-001` as your last command.",
+            &branch_sha[..8]
+        )
+    );
+
+    // state.json holds one land record with the landed commit, not yet left.
+    let state = env.store.read_unlocked().unwrap();
+    assert_eq!(state.lands.len(), 1);
+    let land_record = state.land_for("T-001").expect("the land is recorded");
+    assert_eq!(land_record.sha, branch_sha);
+    assert!(land_record.left_at.is_none());
+    chrono::DateTime::parse_from_rfc3339(&land_record.at).expect("an RFC 3339 time");
+
+    // The journal has one land entry, written under the worker's agent name.
+    let journal = fs::read_to_string(env.store.journal_path()).unwrap();
+    let entry = journal
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|entry| entry["action"] == "land")
+        .expect("a land journal entry");
+    assert_eq!(entry["agent"], "phase-T-001-claude");
+    assert_eq!(entry["details"]["task"], "T-001");
+    assert_eq!(entry["details"]["branch"], "t-001");
+    assert_eq!(entry["details"]["target"], "main");
+    assert_eq!(entry["details"]["sha"], branch_sha.as_str());
+    assert_eq!(entry["details"]["pushed"], false);
+
+    // todo done ran from the worktree, with the commit, the agent name and the deferred check.
+    let calls = env.todo_calls();
+    let done = calls
+        .iter()
+        .find(|call| call.starts_with("done T-001 "))
+        .expect("todo done was run");
+    assert!(done.contains(&format!("--commit {branch_sha}")), "{done}");
+    assert!(done.contains("--agent phase-T-001-claude"), "{done}");
+    assert!(done.contains("landed by phase land"), "{done}");
+    assert!(done.contains("--defer-verify"), "{done}");
+    assert_eq!(
+        fs::canonicalize(env.todo_cwd()).unwrap(),
+        fs::canonicalize(&path).unwrap()
+    );
+}
+
+#[test]
+fn a_refused_todo_done_keeps_the_land_and_names_the_todo_done_command() {
+    let mut env = TestRepo::new();
+    env.set_todo_done_reply(DONE_REFUSED, 1);
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let branch_sha = git_stdout(&path, &["rev-parse", "HEAD"]);
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    let expected = format!(
+        "todo done T-001 --commit {branch_sha} --agent phase-T-001-claude --note \"landed by phase land\" --defer-verify"
+    );
+    assert!(
+        err.fixes().iter().any(|fix| fix == &expected),
+        "{:?}",
+        err.fixes()
+    );
+    // The commit is already on main and recorded, so only todo done is left to run.
+    assert_eq!(env.main_sha(), branch_sha);
+    let state = env.store.read_unlocked().unwrap();
+    assert_eq!(
+        state.land_for("T-001").map(|land| land.sha.as_str()),
+        Some(branch_sha.as_str())
     );
 }
