@@ -4423,9 +4423,10 @@
   1. src/select/store.rs: STORE_VERSION 2. A PassRecord holds the traced observations with their digests, the env digest, the toolchain line and the static dependency digest. A version-1 file loads as empty (every unit runs once). Keep the failed set (T-195).
   2. src/select/engine.rs decide(): Unchanged only when the toolchain line, the env digest and the static dependencies are equal and every recorded observation has the same digest now (recompute with trace.rs; outside-repo files are stat-ed). Otherwise Changed naming the first paths that differ.
   3. With a traced record, the static graph adds only its resolved files: Deps::Global and the cross-language/unknown-file project inputs (project_inputs) no longer apply, because the trace saw what the test really read. Units without a traced record keep today's rules.
-  4. A record whose trace is untraceable never counts as unchanged: Reason::Untraceable shown as 'always runs: <reason>'.
-  5. Tests: a changed read file, a changed listed folder (file added), a missing path that now exists, a changed outside-repo file, a changed env and an untraceable record each select the unit; nothing changed skips it; a v1 store selects everything.
-  6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+  4. Trace validity (a broken tracer must never cause a skip): before a pass is recorded as traced, its trace must contain the unit's own test file as opened (Python, JS/TS, Dart) or the unit's test executable (Rust: an exec or P line naming it); otherwise record it untraceable with 'the trace does not contain the unit itself'.
+  5. A record whose trace is untraceable never counts as unchanged: Reason::Untraceable shown as 'always runs: <reason>'.
+  6. Tests: a changed read file, a changed listed folder (file added), a missing path that now exists, a changed outside-repo file, a changed env, an untraceable record and a trace without the unit's own file each select the unit; nothing changed skips it; a v1 store selects everything.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: Selection compares the observations of the last passing run; untraceable units always run.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
 - note (2026-12-16, claude-opus-5.5): added
@@ -4449,24 +4450,25 @@
 - verify: cargo test --test config_tests --test init_tests --test select_trace_tests
 - note (2026-12-16, claude-opus-5.5): added
 
-### T-201 · Linux tracer with strace
+### T-201 · Linux tracer: our own ptrace + seccomp tracer, no strace
 - status: open
 - owner: —
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
-- why: M25: strace follows every child process through ptrace and reports failed lookups and folder listings, which a complete selection needs.
-- summary: On Linux, phase runs each test under strace -f and records every file, folder and missing path the process tree touched.
+- why: M25 option B (owner, 2026-12-16): our own tracer instead of strace. ptrace follows every child process (ruff, git, esbuild) and sees failed lookups and folder listings; a seccomp filter makes only the file calls stop, so the test runs at near full speed.
+- summary: On Linux, phase traces each test with its own small tracer built in Rust: only file system calls pause the test, every child process is followed, nothing to install.
 - depends: T-200
 - files: src/select/trace_linux.rs, src/select/trace.rs, src/select/mod.rs, tests/select_trace_linux_tests.rs
 - read: src/runner.rs, src/select/trace.rs
 - steps:
-  1. src/select/trace_linux.rs (cfg(target_os = "linux")): check() runs 'strace -V' and fails with 'strace is not installed (install it with your package manager, for example dnf install strace or apt install strace)'.
-  2. run(): wrap the command as 'strace -f -qq -y -s 4096 -o <log_dir>/trace -e trace=%file,%process,getdents64,chdir,fchdir -- sh -c <command>' (write each pid with -ff into <log_dir>/trace.<pid> to avoid interleaving) through runner::run_shell with the same options.
-  3. Parse each trace file: join '<unfinished ...>' and '<... resumed>' lines; track the cwd per pid (chdir/fchdir, inherited on clone/fork/vfork); resolve relative paths and dirfd paths (-y prints them as <path>); open/openat/openat2/creat with O_WRONLY, O_RDWR, O_CREAT or O_TRUNC -> written, else opened; a result of -1 ENOENT or ENOTDIR on open, stat-family, access-family, readlink, execve -> absent; a successful stat-family/access/readlink/execve -> opened; getdents64 on fd <path> -> listed.
-  4. Wire it into tracer() from T-200 on Linux.
-  5. tests/select_trace_linux_tests.rs (cfg linux; skip with a printed note when strace is missing): parse fixed strace text samples for every rule above; and a live run of 'sh -c "cat a.txt; ls d; test -e missing; sh -c \"cat b.txt\""' that reports a.txt and b.txt as opened, d as listed, missing as absent.
-  6. cargo fmt and cargo clippy --all-targets -- -D warnings (also check the linux target compiles: cargo check --target x86_64-unknown-linux-gnu if the target is installed, else say so in the report); commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
-- accept: On Linux a traced run reports files opened, written, listed and looked up by the whole process tree.
+  1. src/select/trace_linux.rs (cfg(target_os = "linux"), libc only, no new crate): run() forks; the child calls PTRACE_TRACEME, installs a seccomp-bpf filter that returns SECCOMP_RET_TRACE for open, openat, openat2, creat, stat, lstat, newfstatat, statx, access, faccessat, faccessat2, readlink, readlinkat, getdents64, execve, execveat, chdir, fchdir and SECCOMP_RET_ALLOW for everything else, then execs 'sh -c <command>' with the RunOptions env and cwd.
+  2. The tracer loop uses PTRACE_O_TRACESECCOMP, TRACEFORK, TRACEVFORK, TRACECLONE, TRACEEXEC and EXITKILL; at each seccomp stop read the path argument with process_vm_readv (fall back to PTRACE_PEEKDATA), let the call run to its syscall-exit stop to read the result, and keep a per-pid cwd (inherited on fork/clone) to resolve relative and dirfd paths (/proc/<pid>/fd/<n> for dirfds and getdents64 fds).
+  3. Classify as T-198 defines: open with write/create/truncate flags -> written; other successful file calls -> opened; ENOENT or ENOTDIR -> absent; getdents64 -> listed. Deduplicate per run in a HashSet so a path is stored once.
+  4. Fail safe: the tracer never changes a call (no register or result edits); stdout/stderr pass through as with runner::run_shell; if ptrace or seccomp setup fails (for example in a container that forbids ptrace) check() reports it and the caller runs every unit; any tracer-internal error marks the TraceLog untraceable with the reason, so the unit is never skipped on a broken trace.
+  5. Wire it into tracer() from T-200 on Linux.
+  6. tests/select_trace_linux_tests.rs (cfg linux): a traced 'cat a.txt; ls d; test -e missing; sh -c "cat b.txt"; echo x > out.txt' reports a.txt and b.txt opened, d listed, missing absent, out.txt written; a relative path after cd is resolved; the exit code is passed through.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings, and cargo clippy --target x86_64-unknown-linux-gnu if that target is installed (else say so in the report); commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: On Linux phase traces the whole process tree with its own tracer, with nothing to install.
 - verify: cargo test --test select_trace_linux_tests
 - note (2026-12-16, claude-opus-5.5): added
 
@@ -4482,11 +4484,11 @@
 - read: src/runner.rs, src/select/trace.rs
 - steps:
   1. Vendor Microsoft Detours v4.0.1 (https://github.com/microsoft/Detours, tag v4.0.1) into tracer/windows/detours/: src/*.cpp, src/*.h and LICENSE.md unchanged, plus a README line naming the source and tag.
-  2. build.rs: only when CARGO_CFG_TARGET_OS is windows and the target env is msvc, compile Detours and tracer/windows/hook.cpp into phase_trace.dll and tracer/windows/launch.cpp into phase_trace_launch.exe with the cc crate (build-dependency) and the MSVC linker; put both into OUT_DIR; rerun-if-changed on tracer/. Other targets build nothing (the Linux musl release must still build).
-  3. hook.cpp (first version): DllMain attaches a Detours hook on NtCreateFile that appends 'O <full path>' for each successful open to <log dir>/<pid>.log (log dir from the PHASE_TRACE_DIR variable), unbuffered, one line per call, UTF-8. Export ordinal 1 as Detours requires.
-  4. launch.cpp: 'phase_trace_launch.exe <dll> <log dir> <command line>' sets PHASE_TRACE_DIR, starts the command with DetourCreateProcessWithDllExW, waits, and exits with its exit code; on an injection failure it writes 'U <reason>' to <log dir>/launch.log and still runs the command.
-  5. src/select/trace_windows.rs (cfg windows): embed both files with include_bytes!(concat!(env!("OUT_DIR"), ...)), extract them once to <phase_dir>/tracer/<sha256-prefix>/ (atomic write), check() fails when extraction fails; run() wraps the command as 'phase_trace_launch.exe <dll> <log dir> cmd.exe /d /s /c "<command>"' through runner::run_shell and parses the .log files into a TraceLog (O lines only for now). Wire it into tracer() on Windows.
-  6. tests/select_trace_windows_tests.rs (cfg windows): a traced 'type a.txt' reports a.txt as opened.
+  2. build.rs: only when CARGO_CFG_TARGET_OS is windows and the target env is msvc, compile Detours and tracer/windows/hook.cpp into phase_trace64.dll, and also into phase_trace32.dll for 32-bit child processes (cc crate with the x86 MSVC toolchain; if the x86 toolchain is missing, build only the 64-bit DLL and print a cargo:warning), and tracer/windows/launch.cpp into phase_trace_launch.exe; put them into OUT_DIR; rerun-if-changed on tracer/. Other targets build nothing (the Linux musl release must still build).
+  3. hook.cpp (first version): DllMain writes 'P <pid> <parent pid> <exe path>' first, then hooks NtCreateFile and appends 'O <full path>' for each successful open to <log dir>/<pid>.log (log dir from PHASE_TRACE_DIR). Export ordinal 1 as Detours requires. Launch-time injection only (DetourCreateProcessWithDllEx edits the import table of a suspended process; no remote threads), which is the method build systems use and the least likely to trouble antivirus software.
+  4. launch.cpp: 'phase_trace_launch.exe <dll64> <dll32> <log dir> <command line>' sets PHASE_TRACE_DIR, starts the command with DetourCreateProcessWithDllsExW, writes 'C <child pid>' to <log dir>/launch.log, waits, and exits with its exit code; on an injection failure it writes 'U <reason>' and still runs the command.
+  5. src/select/trace_windows.rs (cfg windows): embed the files with include_bytes!(concat!(env!("OUT_DIR"), ...)), extract them once to <phase_dir>/tracer/<sha256-prefix>/ (atomic write), check() fails when extraction fails; run() wraps the command as 'phase_trace_launch.exe <dll64> <dll32> <log dir> cmd.exe /d /s /c "<command>"' through runner::run_shell and parses the .log files into a TraceLog (P, C and O lines for now).
+  6. tests/select_trace_windows_tests.rs (cfg windows): a traced 'type a.txt' reports a.txt as opened and has a P line for cmd.exe.
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: On Windows phase starts a command with its own tracing DLL and reads back the files it opened.
 - verify: cargo test --test select_trace_windows_tests
@@ -4503,11 +4505,11 @@
 - files: tracer/windows/hook.cpp, tracer/windows/launch.cpp, src/select/trace_windows.rs, tests/select_trace_windows_tests.rs
 - read: tracer/windows/detours, src/select/trace.rs
 - steps:
-  1. hook.cpp: hook NtCreateFile and NtOpenFile (log 'O' for a read-only success, 'W' when the access mask asks for write/append/delete or the disposition creates or overwrites, 'A' for STATUS_OBJECT_NAME_NOT_FOUND or STATUS_OBJECT_PATH_NOT_FOUND), NtQueryAttributesFile and NtQueryFullAttributesFile ('O' on success, 'A' on not found), NtQueryDirectoryFile and NtQueryDirectoryFileEx ('L' with the folder path from GetFinalPathNameByHandleW, once per handle), and NtCreateUserProcess or CreateProcessInternalW so every child starts with the DLL (DetourCreateProcessWithDllExW semantics); a child that cannot get the DLL (for example a 32-bit process) logs 'U <reason>'.
-  2. Paths: turn NT paths (\\??\, \\Device\\HarddiskVolumeN) into drive paths with QueryDosDeviceW, resolve paths relative to a RootDirectory handle, and skip named pipes, consoles and devices.
-  3. Guard against re-entry (a thread-local flag) so logging never traces itself.
-  4. src/select/trace_windows.rs: parse O, W, A, L and U lines into the TraceLog fields.
-  5. tests/select_trace_windows_tests.rs: one traced command line 'type a.txt & dir /b d & if exist missing.txt echo x & cmd /c type b.txt & echo x> out.txt' reports a.txt and b.txt opened, d listed, missing.txt absent and out.txt written; a traced Python one-liner (skip when python is missing) that runs a subprocess reading c.txt reports c.txt.
+  1. hook.cpp: hook NtCreateFile and NtOpenFile (log 'O' for a read-only success, 'W' when the access mask asks for write/append/delete or the disposition creates or overwrites, 'A' for STATUS_OBJECT_NAME_NOT_FOUND or STATUS_OBJECT_PATH_NOT_FOUND), NtQueryAttributesFile and NtQueryFullAttributesFile ('O' on success, 'A' on not found), NtQueryDirectoryFile and NtQueryDirectoryFileEx ('L' with the folder path from GetFinalPathNameByHandleW, once per handle), and CreateProcessInternalW so every child starts with the DLL of its bitness (DetourCreateProcessWithDllsExW semantics); log 'C <child pid>' for each child and 'U <reason>' when a child cannot get the DLL.
+  2. Fail safe and fast: every hook calls the original first and returns its result unchanged, saving and restoring GetLastError and the NTSTATUS; a thread-local re-entry flag keeps logging from tracing itself; each process keeps a hash set and logs a path once per kind; lines go to a per-process buffer written with WriteFile when it fills, every 200 ms from a timer thread, and at DLL_PROCESS_DETACH; if a log write fails, the next line written is 'U log write failed'.
+  3. Paths: turn NT paths (\\??\, \\Device\\HarddiskVolumeN) into drive paths with QueryDosDeviceW, resolve paths relative to a RootDirectory handle, skip named pipes, consoles and devices.
+  4. src/select/trace_windows.rs: parse P, C, O, W, A, L and U lines into the TraceLog; every C pid must have its own P line, else the TraceLog is untraceable ('child <pid> was not traced').
+  5. tests/select_trace_windows_tests.rs: one traced command line 'type a.txt & dir /b d & if exist missing.txt echo x & cmd /c type b.txt & echo x> out.txt' reports a.txt and b.txt opened, d listed, missing.txt absent and out.txt written, with P lines for both cmd.exe processes; a traced Python one-liner (skip when python is missing) that runs a subprocess reading c.txt reports c.txt; a traced loop that opens the same file 10000 times logs it once.
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: On Windows a traced run reports files opened, written, listed and looked up by the whole process tree, and marks children it could not follow.
 - verify: cargo test --test select_trace_windows_tests
@@ -4615,7 +4617,7 @@
 - milestone: T-197
 - why: M25: proves the guarantee on the cases the import graph missed (FND-026).
 - summary: End-to-end tests that change a file a test reaches without importing it, and check the test is selected again.
-- depends: T-201,T-203,T-204,T-205
+- depends: T-201,T-203,T-204,T-205,T-216
 - files: tests/select_completeness_tests.rs
 - read: src/cmd/test_changed.rs, tests/test_changed_tests.rs
 - steps:
@@ -4634,7 +4636,7 @@
 - milestone: T-197
 - why: M25: users need to know that selection is by observed files, that Linux needs strace, and which inputs are out of scope.
 - summary: README and CHANGELOG describe traced selection, its prerequisites and what it does not cover.
-- depends: T-207,T-208,T-209
+- depends: T-207,T-208,T-209,T-216
 - files: README.md, CHANGELOG.md, src/assets/orchestrator.md
 - read: src/select/trace.rs, src/cmd/test_changed.rs
 - steps:
@@ -4730,4 +4732,25 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: In LIVE_TEST the status names each deferred task and one command that closes it without running its manual verify.
 - verify: cargo test --test lifecycle_tests --test skill_tests --test next_help_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-216 · Traced runs: retry ladder, parallel by default, conflicts found from the trace
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: select
+- milestone: T-197
+- why: M25 option B, fixing its downsides: per-unit processes make a full run slower unless units run in parallel, but parallel tests can clash and a tracer bug could break a test. The trace shows which units write what, so clashes are found from data, not guessed.
+- summary: Units run in parallel by default; a failure is retried alone and then without the tracer, so neither a parallel clash nor a tracer problem can fail or skip a test.
+- depends: T-204,T-205,T-206
+- files: src/cmd/test_changed.rs, src/select/store.rs, src/config.rs, tests/test_changed_tests.rs, tests/config_tests.rs
+- read: src/select/trace.rs, src/select/engine.rs
+- steps:
+  1. src/config.rs: [test_select] jobs default becomes the number of logical CPUs (std::thread::available_parallelism), still overridable; 1 means one at a time.
+  2. src/cmd/test_changed.rs retry ladder for a unit that failed in a parallel batch: (a) run it again alone, traced; if it passes, it clashed with another unit: record the pass and mark it serial in the store; (b) if it fails alone traced, run it alone without the tracer; if that passes, record 'untraceable: fails only under the tracer' (it always runs, and a warning names it), and count the run as passed; (c) if it also fails untraced, it is a real failure.
+  3. Clash detection from traces: after a parallel batch, two units clash when one wrote a path the other opened, listed, looked up or wrote (paths under the system temp dir excluded); mark both serial in the store. Serial units run after the parallel batch, one at a time.
+  4. src/select/store.rs keeps the serial set (serde default), cleared for a unit when its recorded observations change.
+  5. Tests with a fake tracer: a clash marks both units serial and the next run runs them one at a time; the ladder outcomes (clash, tracer-only failure, real failure); jobs default equals available_parallelism.
+  6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: Units run in parallel; clashes and tracer-only failures are detected and handled without failing or skipping a test.
+- verify: cargo test --test test_changed_tests --test config_tests
 - note (2026-12-16, claude-opus-5.5): added
