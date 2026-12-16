@@ -2305,10 +2305,8 @@
 - note (2026-12-16, phase-T-112-claude): done — Added LandRecord (task_id, sha, at, left_at) and CycleState.lands with land_for/land_for_mut; empty lands is skipped in JSON so existing state hashes do not change. Tests cover round-trip without the key, last-record lookup ignoring case, and left_at round-trip; cargo fmt and clippy -D warnings pass; tests run in TEST.
 
 ### T-113 · todo_cli can finish a task with a given commit and agent
-- status: claimed
+- status: done
 - owner: phase-T-113-claude
-- claimed: 2026-12-16T12:59+01:00
-- session: 48b5ea05-71e6-4e0a-acf7-94b9babac876
 - priority: P1 · difficulty: 1 · type: feature · area: todo
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2323,7 +2321,10 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TodoCli::done runs todo done with the commit, agent, note and the right verify flags, and reports todo errors; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- commit: 7c72c47
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-113-claude): done — Added TodoCli::done: todo done with --commit, --agent and --note, plus --defer-verify or --no-verify --force (DEC-030), mapping an error envelope to the same PhaseError as the other calls. The fake todo in tests/todo_cli_tests.rs records its arguments; new tests cover both modes, a refused done and NOT_FOUND. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test not run in CODE, verify deferred to TEST.
 
 ### T-114 · phase land and phase leave commands exist
 - status: done
