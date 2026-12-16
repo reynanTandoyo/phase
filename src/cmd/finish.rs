@@ -447,12 +447,32 @@ fn check_candidate(
     // An untracked file is never a line-ending change: it keeps the worktree.
     let untracked = status.stdout.lines().any(|line| line.starts_with("??"));
     if changed && (untracked || !only_line_endings_changed(&worktree.path)) {
-        return Err("it has uncommitted changes".to_owned());
+        return Err(uncommitted_reason(&status.stdout));
     }
     Ok(Candidate {
         branch,
         line_endings_only: changed,
     })
+}
+
+/// The reason a worktree with uncommitted changes is kept: the first five
+/// changed paths of `git status --porcelain` output, then how many more there
+/// are. `porcelain` must be the untrimmed output, since a status column can
+/// start with a space.
+fn uncommitted_reason(porcelain: &str) -> String {
+    const SHOWN: usize = 5;
+    // Each line is a 3-character status prefix, then the path.
+    let paths: Vec<&str> = porcelain.lines().filter_map(|line| line.get(3..)).collect();
+    let shown = paths
+        .iter()
+        .take(SHOWN)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match paths.len().saturating_sub(SHOWN) {
+        0 => format!("it has uncommitted changes: {shown}"),
+        more => format!("it has uncommitted changes: {shown} ... ({more} more)"),
+    }
 }
 
 /// True when `git diff` and `git diff --cached`, both ignoring carriage

@@ -414,3 +414,43 @@ fn line_ending_changes_with_an_untracked_file_keep_the_worktree() {
         "the line endings of a kept worktree must not be restored"
     );
 }
+
+#[test]
+fn kept_worktree_names_its_two_uncommitted_files() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-109");
+    fs::write(path.join("a.txt"), "not committed\n").unwrap();
+    fs::write(path.join("b.txt"), "not committed\n").unwrap();
+    env.merge("t-109");
+    env.set_state(PhaseKind::Done, vec![record("T-109", &path, "t-109")]);
+
+    let data = env.finish(false).unwrap();
+
+    let kept = data["kept"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "{data}");
+    assert_eq!(
+        kept[0]["reason"], "it has uncommitted changes: a.txt, b.txt",
+        "{data}"
+    );
+}
+
+#[test]
+fn kept_worktree_names_five_uncommitted_files_and_counts_the_rest() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-110");
+    for n in 1..=7 {
+        fs::write(path.join(format!("f{n}.txt")), "not committed\n").unwrap();
+    }
+    env.merge("t-110");
+    env.set_state(PhaseKind::Done, vec![record("T-110", &path, "t-110")]);
+
+    let data = env.finish(false).unwrap();
+
+    let kept = data["kept"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "{data}");
+    assert_eq!(
+        kept[0]["reason"],
+        "it has uncommitted changes: f1.txt, f2.txt, f3.txt, f4.txt, f5.txt ... (2 more)",
+        "{data}"
+    );
+}
