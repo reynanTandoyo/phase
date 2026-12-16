@@ -25,7 +25,7 @@ pub mod store;
 // tasks landing in any order do not conflict.
 // stack: rust (T-180: rust, T-181: rust_run)
 
-// stack: python (T-182: python, T-186: python_run)
+pub mod python;
 
 // stack: js (T-183: js and jsonc, T-187: js_run)
 
