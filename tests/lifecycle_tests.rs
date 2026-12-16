@@ -1213,6 +1213,43 @@ fn start_report_prints_human_and_json() {
     assert_eq!(envelope["next"], json!(["phase status"]));
 }
 
+#[test]
+fn start_names_deferred_checks_pending_from_earlier_tasks() {
+    let fx = Fixture::new();
+    let mut todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    todo.pending = vec!["T-004".to_string()];
+
+    let report = start(&fx, &todo, &[], &[]).unwrap();
+
+    let text = human_output(&report);
+    assert!(
+        text.contains(
+            "Deferred checks pending from tasks finished before this cycle (1): T-004; phase run test runs them in TEST, so check their verify lines now (todo show T-004)"
+        ),
+        "{text}"
+    );
+
+    let envelope = json_envelope(&report);
+    assert_eq!(
+        envelope["data"]["deferred_checks_pending"],
+        json!(["T-004"])
+    );
+}
+
+#[test]
+fn start_has_no_deferred_checks_line_when_none_are_pending() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+
+    let report = start(&fx, &todo, &[], &[]).unwrap();
+
+    let text = human_output(&report);
+    assert!(!text.contains("Deferred checks pending"), "{text}");
+
+    let envelope = json_envelope(&report);
+    assert_eq!(envelope["data"]["deferred_checks_pending"], json!([]));
+}
+
 // ---------------------------------------------------------------------------
 // set and off: owner only
 // ---------------------------------------------------------------------------
