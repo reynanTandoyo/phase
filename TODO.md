@@ -3124,8 +3124,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-145 · phase refuses to run with a todo older than 1.6.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-145-claude
 - priority: P1 · difficulty: 1 · type: bug · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3141,11 +3141,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase refuses with prereq_missing when todo is older than 1.6.0 or reports no version; 1.6.0 and newer pass; clippy is clean.
 - verify: cargo test --test prereq_tests
+- commit: bb0fb31cb507c32bdc5d6f14835e32dde23b9ee0
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-145-claude): done — prereq requires todo 1.6.0: running_version parsed, older or missing version refused with prereq_missing; unit and integration cases added; clippy clean
 
 ### T-146 · Test fakes of todo report running_version 1.6.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-146-claude
 - priority: P1 · difficulty: 1 · type: chore · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3159,11 +3162,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The fake todo tools in these tests report running_version 1.6.0; clippy is clean.
 - verify: cargo test --test e2e_lifecycle --test hooks_tests --test next_wiring_tests
+- commit: b8f27e6a3772b4a1232342262d4b8d116560076f
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-146-claude): done — Fake todo and dossier where answers now include data.running_version 1.6.0 in e2e_lifecycle, hooks_tests and next_wiring_tests; fmt and clippy clean; tests run in TEST via the verify check.
 
 ### T-147 · todo_cli can run the wave and the retry for a given list of tasks
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-147-claude
 - priority: P1 · difficulty: 1 · type: bug · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3177,11 +3183,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TodoCli has verify_wave_only and retry_given_back_only that pass --only; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- commit: a7cd2a2948d0fcb493b3e4ee715190fe515f992f
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-147-claude): done — Added todo_cli verify_wave_only and retry_given_back_only (todo verify with --only), with fake-todo tests; empty ids run nothing
 
 ### T-148 · phase.toml gets deferred_checks = "cycle" | "all"
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-148-claude
 - priority: P1 · difficulty: 1 · type: bug · area: config
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3195,11 +3204,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase.toml accepts deferred_checks = cycle|all, defaulting to cycle; clippy is clean.
 - verify: cargo test --test config_tests
+- commit: 1fafd72d4362298005dbe75eb3ac94e9d4b3aea9
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-148-claude): done — Added deferred_checks (cycle default, all) to phase.toml with DeferredChecks enum, CompiledConfig accessor, and three config tests; fmt and clippy clean
 
 ### T-149 · Changing deferred_checks from all to cycle needs the owner
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-149-claude
 - priority: P1 · difficulty: 1 · type: bug · area: config
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3214,11 +3226,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: deferred_checks all->cycle is loosening, cycle->all stricter; clippy is clean.
 - verify: cargo test --test accepted_tests
+- commit: f47740874f8f8ba50fc4ab434faf6dfaa5f80be1
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-149-claude): done — classify deferred_checks: all to cycle (or key removed) is Loosening, cycle to all is Stricter; three tests in accepted_tests; fmt and clippy clean
 
 ### T-150 · phase run test limits the retry and the wave to the cycle's tasks
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-150-claude
 - priority: P1 · difficulty: 1 · type: bug · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3235,11 +3250,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase run test passes the cycle's task IDs to the retry and the wave by default, every task with deferred_checks = all, and skips both with no cycle tasks; clippy is clean.
 - verify: cargo test --test run_tests
+- commit: 3072f3e81d60e33116cb09c3b96bca8693d7bc8b
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-150-claude): done — phase run test passes only the cycle's tasks to the retry and the wave (todo verify --only), with deferred_checks = all as the whole-wave option; the fake WaveVerifier tests cover Cycle, All and no cycle tasks
 
 ### T-151 · phase land always finishes the task with --defer-verify
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-151-claude
 - priority: P2 · difficulty: 1 · type: chore · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3253,11 +3271,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land always runs todo done with --defer-verify; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: 1b3fe303574cee7aeb3f75677a02b0f40b7715d4
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-151-claude): done — phase land always finishes with --defer-verify; dropped the supports_defer_verify fallback in land.rs; added a no --no-verify assertion to tests/land_tests.rs; clippy -D warnings clean
 
 ### T-152 · Gate and guard texts name only the --defer-verify finish
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-152-claude
 - priority: P2 · difficulty: 1 · type: chore · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3272,11 +3293,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Gate fixes and guard hints name only --defer-verify; clippy is clean.
 - verify: cargo test --test gates_tests
+- commit: 85038f33c527a103b16419150be74fc5e0e64f39
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-152-claude): done — Gate fix text and guard hint now name only --defer-verify; fake-free assertion in gates_tests updated; clippy clean. guard_rules_tests.rs:959 still asserts the old hint and is reported, not edited.
 
 ### T-153 · todo_cli drops the capability probes that todo 1.6.0 makes unnecessary
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-153-claude
 - priority: P3 · difficulty: 1 · type: chore · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3291,11 +3315,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The capability probes are gone and everything compiles; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- commit: 8fa6a769f0149a69ec9fe4f1f9d6ebe8c4d0954c
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-153-claude): done — removed TodoCli::supports_defer_verify and supports_retry_given_back and their two tests; the old-todo wording in done's doc is gone; cargo check, fmt and clippy -D warnings clean; cargo test left to TEST (verify: cargo test --test todo_cli_tests)
 
 ### T-154 · phase status and phase start say the checks of earlier tasks are not run
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-154-claude
 - priority: P2 · difficulty: 1 · type: bug · area: verify
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3311,11 +3338,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: status and start describe before-cycle checks as not run (unless all); clippy is clean.
 - verify: cargo test --test lifecycle_tests
+- commit: 64e2c80848fb05bc5463d956cdac62b20a377936
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-154-claude): done — status and start word the pending deferred checks as not run by phase run test unless deferred_checks = all; status splits them with cycle_task_ids; tests cover cycle, dispatched and all modes. fmt and clippy pass; cargo test runs in TEST through the verify check.
 
 ### T-155 · Docs: todo 1.6.0 required, deferred checks only for the cycle's tasks
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-155-claude
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3330,11 +3360,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The docs describe the todo 1.6.0 minimum, deferred_checks and cycle-only checks.
 - verify: phase help orchestrator
+- commit: 37a2537a6f689259d3ad8b1f0b637f3c6e20cb04
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-155-claude): done — README: todo 1.6.0 minimum, deferred_checks key, cycle-only retry and wave, old unverified tasks cleared with todo verify --mark-verified --before. CHANGELOG: Unreleased section with Fixes #4 entries. orchestrator.md: todo 1.3.0 fallback removed, TEST limited to the cycle's tasks, before-cycle checks information only.
 
 ### T-156 · Worker playbook names only the --defer-verify finish
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-156-claude
 - priority: P3 · difficulty: 1 · type: docs · area: docs
 - milestone: T-144
 - why: GitHub issue #4: todo verify --wave ran every unverified done task, so a project with 396 checks from before phase was used could not pass TEST. todo 1.6.0 added --only (todo#5); phase now requires todo 1.6.0. Decision: DEC-038 (replaces DEC-030).
@@ -3347,4 +3380,28 @@
   3. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: worker.md names only --defer-verify.
 - verify: cargo test --test next_help_tests
+- commit: 07310c1fe15278c243bad499443bd2a2684c0da8
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-156-claude): done — Removed the todo 1.3.0 --no-verify --force text from the worker playbook phase land line; updated the next_help_tests assertion to check it is absent.
+
+### T-157 · TodoCli::done always finishes with --defer-verify
+- status: done
+- owner: phase-T-157-claude
+- priority: P2 · difficulty: 1 · type: chore · area: cli
+- milestone: T-144
+- why: Milestone goal: the old-todo fallbacks are gone. T-153's worker found TodoCli::done still takes a defer_verify flag with a --no-verify --force branch for todo 1.3.0; land.rs always passes true (T-151).
+- summary: The todo wrapper's done call loses its old-todo branch: it always finishes with --defer-verify.
+- files: src/todo_cli.rs, src/cmd/land.rs, tests/todo_cli_tests.rs
+- read: DOSSIER/decisions/DEC-038-phase-needs-todo-1-6-0-phase-run-test-checks-only.md, tests/land_tests.rs
+- steps:
+  1. src/todo_cli.rs: remove the defer_verify parameter from TodoCli::done; it always passes --defer-verify; drop the --no-verify --force branch and update the doc comment (DEC-038, no DEC-030).
+  2. src/cmd/land.rs: call todo.done without the last argument.
+  3. tests/todo_cli_tests.rs: update the done tests (around line 840-920) to the new signature; remove the test that expects --no-verify --force; keep one test asserting --defer-verify is passed and --no-verify is not.
+  4. cargo check --all-targets, cargo clippy --all-targets -- -D warnings, cargo fmt. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
+- accept: TodoCli::done has no defer_verify parameter and never passes --no-verify.
+- verify: cargo test --test todo_cli_tests --test land_tests
+- commit: c154fb3652b793d6b081c59f13a5f93724c4640c
+- by: Reynan Henry Tandoyo
+- note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-157-claude): done — TodoCli::done drops defer_verify and always passes --defer-verify; land.rs calls done without the flag; the done tests now assert --defer-verify and no --no-verify
