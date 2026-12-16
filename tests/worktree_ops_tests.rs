@@ -1,6 +1,7 @@
 //! Integration tests for `worktree_ops::remove` with git (T-129, DEC-037): a
 //! worktree that git no longer lists is finished, and a registered worktree is
-//! removed with its branch as before.
+//! removed with its branch as before. The detached temporary worktrees of
+//! T-164 (`add_detached`, `remove_temporary`) are tested at the end of the file.
 //!
 //! Every test uses a temporary repository on `main` with one linked worktree on
 //! the branch `t-001`, which is merged into `main` the way a land merges it.
@@ -10,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use phase::git::normalize_path;
-use phase::worktree_ops::{RemovalMethod, is_registered_worktree, remove};
+use phase::worktree_ops::{
+    RemovalMethod, add_detached, is_registered_worktree, remove, remove_temporary,
+};
 use tempfile::TempDir;
 
 struct TestRepo {
@@ -36,6 +39,23 @@ impl TestRepo {
 
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The commit checked out in the main checkout.
+    fn head(&self) -> String {
+        git_stdout(&self.root, &["rev-parse", "HEAD"])
+    }
+
+    /// Writes `content` to `name` in the main checkout and commits that file.
+    fn commit_file(&self, name: &str, content: &str, message: &str) {
+        fs::write(self.root.join(name), content).unwrap();
+        git(&self.root, &["add", name]);
+        git(&self.root, &["commit", "-m", message]);
+    }
+
+    /// The path of a temporary worktree that is not created yet.
+    fn temporary_path(&self, name: &str) -> PathBuf {
+        self.tmp.path().join("temp").join(name)
     }
 
     /// Adds the linked worktree `<tmp>/worktrees/t-001` on a new branch `t-001`
@@ -151,5 +171,142 @@ fn a_task_that_left_nothing_behind_is_finished_without_error() {
 
     assert!(!path.exists());
     assert_eq!(env.task_branch_listing(), "");
+    assert_eq!(env.listed_worktrees().len(), 1, "only main is listed");
+}
+
+#[test]
+fn a_detached_worktree_is_added_at_an_older_commit() {
+    let env = TestRepo::new();
+    let old = env.head();
+    env.commit_file("app.txt", "later\n", "later commit");
+    let path = env.temporary_path("start");
+
+    add_detached(env.root(), &path, &old).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(path.join("app.txt")).unwrap(),
+        "initial\n",
+        "the old content is checked out"
+    );
+    assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), old);
+    assert_eq!(
+        git_stdout(&path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD",
+        "the worktree is detached"
+    );
+    assert!(is_registered_worktree(env.root(), &path));
+    assert_eq!(
+        fs::read_to_string(env.root().join("app.txt")).unwrap(),
+        "later\n",
+        "the main checkout is unchanged"
+    );
+}
+
+#[test]
+fn a_temporary_worktree_is_removed_with_its_folder() {
+    let env = TestRepo::new();
+    let old = env.head();
+    let path = env.temporary_path("start");
+    add_detached(env.root(), &path, &old).unwrap();
+
+    remove_temporary(env.root(), &path).unwrap();
+
+    assert!(!path.exists(), "the folder is removed");
+    assert!(!is_registered_worktree(env.root(), &path));
+    assert_eq!(env.listed_worktrees().len(), 1, "only main is listed");
+}
+
+#[test]
+fn add_detached_replaces_a_leftover_folder() {
+    let env = TestRepo::new();
+    let old = env.head();
+    let path = env.temporary_path("start");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("leftover.txt"), "an earlier run\n").unwrap();
+
+    add_detached(env.root(), &path, &old).unwrap();
+
+    assert!(
+        !path.join("leftover.txt").exists(),
+        "the leftover file is gone"
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("app.txt")).unwrap(),
+        "initial\n"
+    );
+    assert!(is_registered_worktree(env.root(), &path));
+}
+
+#[test]
+fn add_detached_prunes_a_stale_registration_before_adding() {
+    let env = TestRepo::new();
+    let old = env.head();
+    let path = env.temporary_path("start");
+    add_detached(env.root(), &path, &old).unwrap();
+    // The folder is gone but git still lists the worktree, marked prunable.
+    fs::remove_dir_all(&path).unwrap();
+    assert!(!is_registered_worktree(env.root(), &path));
+
+    add_detached(env.root(), &path, &old).unwrap();
+
+    assert!(is_registered_worktree(env.root(), &path));
+    assert_eq!(
+        fs::read_to_string(path.join("app.txt")).unwrap(),
+        "initial\n"
+    );
+    assert_eq!(env.listed_worktrees().len(), 2, "main and the new worktree");
+}
+
+#[test]
+fn add_detached_rejects_a_value_that_is_not_a_commit_sha() {
+    let env = TestRepo::new();
+    let path = env.temporary_path("start");
+
+    assert!(add_detached(env.root(), &path, "--orphan").is_err());
+
+    assert!(!path.exists(), "no folder is created");
+    assert_eq!(env.listed_worktrees().len(), 1, "only main is listed");
+}
+
+#[test]
+fn remove_temporary_accepts_a_missing_folder() {
+    let env = TestRepo::new();
+    let path = env.temporary_path("never-created");
+
+    remove_temporary(env.root(), &path).unwrap();
+
+    assert!(!path.exists());
+    assert_eq!(env.listed_worktrees().len(), 1, "only main is listed");
+}
+
+#[test]
+fn remove_temporary_prunes_a_stale_registration() {
+    let env = TestRepo::new();
+    let old = env.head();
+    let path = env.temporary_path("start");
+    add_detached(env.root(), &path, &old).unwrap();
+    fs::remove_dir_all(&path).unwrap();
+    assert_eq!(
+        env.listed_worktrees().len(),
+        2,
+        "the stale entry is still listed"
+    );
+
+    remove_temporary(env.root(), &path).unwrap();
+
+    assert!(!path.exists());
+    assert_eq!(env.listed_worktrees().len(), 1, "the stale entry is pruned");
+}
+
+#[test]
+fn remove_temporary_deletes_a_leftover_folder_that_git_does_not_list() {
+    let env = TestRepo::new();
+    let path = env.temporary_path("start");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("leftover.txt"), "an earlier run\n").unwrap();
+
+    remove_temporary(env.root(), &path).unwrap();
+
+    assert!(!path.exists(), "the leftover folder is deleted");
     assert_eq!(env.listed_worktrees().len(), 1, "only main is listed");
 }

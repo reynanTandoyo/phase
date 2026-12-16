@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::error::PhaseError;
 use crate::git::normalize_path;
 use crate::runner::{self, RunOptions, RunOutcome};
 
@@ -343,6 +344,102 @@ where
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
+}
+
+/// Adds a temporary worktree at `path` with the commit `sha` checked out
+/// detached (T-164, GitHub #5). `path` belongs to phase: a folder left there by
+/// an earlier run is deleted first, and git's stale entries are pruned so that
+/// git accepts the path again.
+pub fn add_detached(repo_root: &Path, path: &Path, sha: &str) -> Result<(), PhaseError> {
+    check_commit_sha(sha)?;
+    if path.exists() {
+        std::fs::remove_dir_all(path).map_err(|error| {
+            PhaseError::git_error(format!(
+                "cannot delete the leftover temporary worktree folder {}: {error}",
+                path.display()
+            ))
+        })?;
+    }
+    prune_worktrees(repo_root)?;
+    let added = run_git(
+        repo_root,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("--detach"),
+            path.as_os_str(),
+            OsStr::new(sha),
+        ],
+    )?;
+    ensure_success(&added, "`git worktree add --detach`")
+}
+
+/// Removes the temporary worktree at `path` (T-164). git removes a worktree it
+/// still lists with `--force`; the folder is deleted when git leaves it behind,
+/// and stale entries are pruned last. A missing folder is not an error.
+pub fn remove_temporary(repo_root: &Path, path: &Path) -> Result<(), PhaseError> {
+    if is_registered_worktree(repo_root, path) {
+        let removed = run_git(
+            repo_root,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                path.as_os_str(),
+            ],
+        )?;
+        if removed.code != Some(0) && is_registered_worktree(repo_root, path) {
+            return ensure_success(&removed, "`git worktree remove --force`");
+        }
+    }
+    if path.exists() {
+        std::fs::remove_dir_all(path).map_err(|error| {
+            PhaseError::git_error(format!(
+                "cannot delete the temporary worktree folder {}: {error}",
+                path.display()
+            ))
+        })?;
+    }
+    prune_worktrees(repo_root)
+}
+
+/// Runs `git worktree prune` in `repo_root`.
+fn prune_worktrees(repo_root: &Path) -> Result<(), PhaseError> {
+    let pruned = run_git(repo_root, [OsStr::new("worktree"), OsStr::new("prune")])?;
+    ensure_success(&pruned, "`git worktree prune`")
+}
+
+/// Runs git in `dir`; a failure to start git becomes a `git_error`.
+fn run_git<I, S>(dir: &Path, args: I) -> Result<GitOut, PhaseError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    git(dir, args).map_err(PhaseError::git_error)
+}
+
+/// Fails with git's own message unless the command exited with status 0.
+fn ensure_success(out: &GitOut, command: &str) -> Result<(), PhaseError> {
+    if out.code == Some(0) {
+        Ok(())
+    } else {
+        Err(PhaseError::git_error(format!(
+            "{command} failed: {}",
+            out.message()
+        )))
+    }
+}
+
+/// Accepts a hex object name of 4 to 64 characters, so nothing else reaches git as an argument.
+fn check_commit_sha(sha: &str) -> Result<(), PhaseError> {
+    let valid = (4..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit());
+    if valid {
+        Ok(())
+    } else {
+        Err(PhaseError::git_error(format!(
+            "`{sha}` is not a valid commit SHA"
+        )))
+    }
 }
 
 #[cfg(test)]
