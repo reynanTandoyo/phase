@@ -30,6 +30,7 @@ pub mod python;
 pub mod python_run;
 
 pub mod js;
+pub mod js_run;
 pub mod jsonc;
 
 pub mod dart;
@@ -296,7 +297,11 @@ pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
         python_run::PythonRunner::new(config.raw.test_select.python_runner.clone()),
     ));
 
-    // registry: js (T-187)
+    entries.push(StackEntry::new(
+        Stack::Js,
+        js::JsGraph::new(),
+        js_run::JsRunner::new(config.raw.test_select.js_runner.clone()),
+    ));
 
     // registry: dart (T-188)
 
