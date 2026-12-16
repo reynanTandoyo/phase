@@ -37,6 +37,28 @@ target_branch = "main"
 # Required: phase start refuses until live_check_cmd is set to a non-empty command.
 live_check_cmd = ""
 
+# Optional keys. Uncomment one to change its default. They stay above the [agents]
+# table: a key written below a table header belongs to that table.
+# block_edits_in_live_test = true
+# live_edit_allowlist = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
+# clean_ignore = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
+# blocked_in_code = []
+# blocked_in_test = []
+{clean_cmd_line}
+# open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.
+# A custom check passes when it exits 0 and prints nothing on stdout; anything on stdout is shown as the
+# blocker, so write summaries to stderr. phase status runs them only with --gates (DEC-031, DEC-032).
+# open_tasks_cmd = "<command>"
+# unmerged_cmd = "<command>"
+# land_check_cmd runs in the worker worktree after phase land rebases it, before the merge; presets: cargo check --all-targets (Rust), flutter analyze (Flutter) (DEC-037).
+# land_check_cmd = "<command>"
+# deferred_checks: "cycle" lets phase run test check only the tasks of this cycle; "all" checks every task (DEC-038).
+# deferred_checks = "cycle"
+# test_scope: "changed" makes the guard refuse whole-suite test commands in TEST; "all" does not (DEC-041).
+# test_scope = "changed"
+# max_test_minutes: phase run test warns when a run takes longer than this many minutes (DEC-040).
+# max_test_minutes = 30
+
 # Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
 # the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.
 [agents]
@@ -77,27 +99,6 @@ effort = "high"
 [[agents.levels.4]]
 runner = "antigravity"
 model = "gemini-4-neon-xhigh"
-
-# Optional keys. Uncomment one to change its default.
-# block_edits_in_live_test = true
-# live_edit_allowlist = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
-# clean_ignore = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
-# blocked_in_code = []
-# blocked_in_test = []
-{clean_cmd_line}
-# open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.
-# A custom check passes when it exits 0 and prints nothing on stdout; anything on stdout is shown as the
-# blocker, so write summaries to stderr. phase status runs them only with --gates (DEC-031, DEC-032).
-# open_tasks_cmd = "<command>"
-# unmerged_cmd = "<command>"
-# land_check_cmd runs in the worker worktree after phase land rebases it, before the merge; presets: cargo check --all-targets (Rust), flutter analyze (Flutter) (DEC-037).
-# land_check_cmd = "<command>"
-# deferred_checks: "cycle" lets phase run test check only the tasks of this cycle; "all" checks every task (DEC-038).
-# deferred_checks = "cycle"
-# test_scope: "changed" makes the guard refuse whole-suite test commands in TEST; "all" does not (DEC-041).
-# test_scope = "changed"
-# max_test_minutes: phase run test warns when a run takes longer than this many minutes (DEC-040).
-# max_test_minutes = 30
 
 # Launch templates default to the Orca worker-start command (DEC-016).
 # Override one per runner with [runners.<name>] and launch = "...".

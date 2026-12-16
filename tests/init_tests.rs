@@ -342,3 +342,22 @@ fn force_overwrites_an_existing_phase_toml() {
         .expect("written config should be valid");
     assert_eq!(names(&config), ["rust"]);
 }
+
+#[test]
+fn every_optional_key_can_be_uncommented_and_stays_top_level() {
+    // A key written below a table header belongs to that table, so the
+    // optional keys must sit above [agents] (found in M22 TEST).
+    let text = with_live_check(&render_config(&[StackPreset::Rust]))
+        .replace(
+            "# block_edits_in_live_test = true",
+            "block_edits_in_live_test = false",
+        )
+        .replace("# deferred_checks = \"cycle\"", "deferred_checks = \"all\"")
+        .replace("# test_scope = \"changed\"", "test_scope = \"all\"")
+        .replace("# max_test_minutes = 30", "max_test_minutes = 30");
+    let config = PhaseConfig::from_toml(&text, "phase.toml")
+        .expect("the uncommented optional keys should parse as top-level keys");
+    assert!(!config.block_edits_in_live_test);
+    assert_eq!(config.test_scope, TestScope::All);
+    assert_eq!(config.max_test_minutes, Some(30.0));
+}
