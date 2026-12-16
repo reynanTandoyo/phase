@@ -1224,6 +1224,109 @@ fn empty_clean_cmd_falls_back_to_the_preset_default() {
     assert_eq!(bare.effective_clean_cmd(), None);
 }
 
+// ------------------------------------------------- effective_clean_cmd_in
+
+/// Writes an empty `Cargo.toml` at `root/relative`, creating its folders.
+fn manifest(root: &Path, relative: &str) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().expect("a parent folder")).expect("mkdir");
+    fs::write(path, "").expect("write Cargo.toml");
+}
+
+fn rust_config() -> CompiledConfig {
+    ok(&format!("{MINIMAL}presets = [\"rust\"]\n"))
+}
+
+#[test]
+fn clean_in_a_root_workspace_is_the_preset_default() {
+    let root = tempfile::tempdir().expect("tempdir");
+    manifest(root.path(), "Cargo.toml");
+    manifest(root.path(), "crates/Cargo.toml");
+    assert_eq!(
+        rust_config().effective_clean_cmd_in(root.path()),
+        Some("cargo clean --profile dev".to_string())
+    );
+}
+
+#[test]
+fn clean_in_sub_folder_workspaces_uses_manifest_paths() {
+    let root = tempfile::tempdir().expect("tempdir");
+    manifest(root.path(), "crates/Cargo.toml");
+    manifest(root.path(), "crates/sub/Cargo.toml");
+    manifest(root.path(), "tools/x/Cargo.toml");
+    assert_eq!(
+        rust_config().effective_clean_cmd_in(root.path()),
+        Some(
+            "cargo clean --profile dev --manifest-path crates/Cargo.toml && cargo clean --profile dev --manifest-path tools/x/Cargo.toml"
+                .to_string()
+        )
+    );
+}
+
+#[test]
+fn clean_ignores_target_node_modules_and_hidden_folders() {
+    let root = tempfile::tempdir().expect("tempdir");
+    manifest(root.path(), "target/Cargo.toml");
+    manifest(root.path(), "node_modules/pkg/Cargo.toml");
+    manifest(root.path(), ".cache/Cargo.toml");
+    manifest(root.path(), "app/.hidden/Cargo.toml");
+    assert_eq!(rust_config().effective_clean_cmd_in(root.path()), None);
+}
+
+#[test]
+fn clean_does_not_look_three_folders_deep() {
+    let root = tempfile::tempdir().expect("tempdir");
+    manifest(root.path(), "a/b/c/Cargo.toml");
+    assert_eq!(rust_config().effective_clean_cmd_in(root.path()), None);
+}
+
+#[test]
+fn clean_without_any_cargo_manifest_is_none_for_a_rust_only_config() {
+    let root = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(root.path().join("src")).expect("mkdir");
+    fs::write(root.path().join("src").join("main.rs"), "").expect("write");
+    assert_eq!(rust_config().effective_clean_cmd_in(root.path()), None);
+}
+
+#[test]
+fn a_manifest_path_with_spaces_is_quoted() {
+    let root = tempfile::tempdir().expect("tempdir");
+    manifest(root.path(), "my crates/Cargo.toml");
+    assert_eq!(
+        rust_config().effective_clean_cmd_in(root.path()),
+        Some("cargo clean --profile dev --manifest-path \"my crates/Cargo.toml\"".to_string())
+    );
+}
+
+#[test]
+fn a_later_preset_gives_the_clean_when_rust_finds_no_workspace() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let config = ok(&format!("{MINIMAL}presets = [\"rust\", \"flutter\"]\n"));
+    assert_eq!(
+        config.effective_clean_cmd_in(root.path()),
+        Some("flutter clean".to_string())
+    );
+}
+
+#[test]
+fn a_set_clean_cmd_always_wins_over_the_folder_search() {
+    let root = tempfile::tempdir().expect("tempdir");
+    manifest(root.path(), "Cargo.toml");
+    manifest(root.path(), "crates/Cargo.toml");
+    let config = ok(&format!(
+        "{MINIMAL}presets = [\"rust\"]\nclean_cmd = \"make clean\"\n"
+    ));
+    assert_eq!(
+        config.effective_clean_cmd_in(root.path()),
+        Some("make clean".to_string())
+    );
+    let empty = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        config.effective_clean_cmd_in(empty.path()),
+        Some("make clean".to_string())
+    );
+}
+
 // ------------------------------------------------------------ land_check_cmd
 
 #[test]

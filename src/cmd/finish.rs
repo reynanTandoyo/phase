@@ -181,7 +181,7 @@ pub fn run_in(
         kept: Vec::new(),
         not_phase: Vec::new(),
         clean: CleanData {
-            command: config.effective_clean_cmd().map(str::to_owned),
+            command: config.effective_clean_cmd_in(repo.root()),
             ran: false,
             exit_code: None,
             duration_ms: None,
@@ -504,7 +504,7 @@ fn render(data: &FinishData) -> String {
 
 fn render_clean(clean: &CleanData, dry_run: bool) -> String {
     let Some(command) = &clean.command else {
-        return "Clean: no clean command is configured (clean_cmd is not set and no preset has a default).".to_owned();
+        return "Clean: no clean command found (clean_cmd is not set and no preset default applies here, for example no Cargo.toml was found); set clean_cmd in phase.toml.".to_owned();
     };
     if dry_run {
         return format!("Clean: would run `{command}`.");

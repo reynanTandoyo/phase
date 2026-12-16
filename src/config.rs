@@ -549,6 +549,28 @@ impl CompiledConfig {
         })
     }
 
+    /// The command `phase finish` runs in the folder `root` (DEC-035):
+    /// `clean_cmd` when it is set and not empty, else the command of the first
+    /// preset in `presets` that gives one in `root`, else `None`. The Rust preset
+    /// cleans the Cargo workspaces at `root` or one or two folders below it; see
+    /// [`rust_clean_cmd_in`].
+    pub fn effective_clean_cmd_in(&self, root: &Path) -> Option<String> {
+        let configured = self
+            .raw
+            .clean_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty());
+        if let Some(cmd) = configured {
+            return Some(cmd.to_owned());
+        }
+        self.raw
+            .presets
+            .iter()
+            .filter_map(|name| StackPreset::from_name(name))
+            .find_map(|preset| preset_clean_cmd_in(preset, root))
+    }
+
     /// The command `phase land` runs in the worktree (DEC-037): `land_check_cmd`
     /// when it is set and not empty, else the default of the first preset in
     /// `presets` that has one, else `None`.
@@ -786,6 +808,103 @@ fn first_match<'a>(patterns: &'a [Regex], command: &str) -> Option<&'a str> {
         .iter()
         .find(|regex| regex.is_match(command))
         .map(Regex::as_str)
+}
+
+/// The clean command of `preset` in the folder `root` (DEC-035). Only the Rust
+/// preset depends on the folder; the others give their fixed default.
+fn preset_clean_cmd_in(preset: StackPreset, root: &Path) -> Option<String> {
+    match preset {
+        StackPreset::Rust => rust_clean_cmd_in(root),
+        other => other.default_clean_cmd().map(str::to_owned),
+    }
+}
+
+/// The Rust clean command for the folder `root` (DEC-035). With a `Cargo.toml`
+/// at `root` it is the preset default. Otherwise it cleans every Cargo workspace
+/// one or two folders below `root` with `--manifest-path`, joined by ` && `: a
+/// workspace inside another found one is dropped. `None` when none is found.
+fn rust_clean_cmd_in(root: &Path) -> Option<String> {
+    let base = StackPreset::Rust.default_clean_cmd()?;
+    if root.join("Cargo.toml").is_file() {
+        return Some(base.to_owned());
+    }
+    let folders = cargo_folders_below(root);
+    let commands: Vec<String> = folders
+        .iter()
+        .filter(|folder| {
+            !folders
+                .iter()
+                .any(|other| other != *folder && folder.starts_with(other))
+        })
+        .map(|folder| {
+            format!(
+                "{base} --manifest-path {}",
+                manifest_arg(&folder.join("Cargo.toml"))
+            )
+        })
+        .collect();
+    (!commands.is_empty()).then(|| commands.join(" && "))
+}
+
+/// The folders one or two levels below `root` that hold a `Cargo.toml`, as paths
+/// relative to `root`, sorted. Skipped folders are never entered.
+fn cargo_folders_below(root: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for first in subfolders(root, Path::new("")) {
+        for second in subfolders(root, &first) {
+            if has_cargo_manifest(root, &second) {
+                found.push(second);
+            }
+        }
+        if has_cargo_manifest(root, &first) {
+            found.push(first);
+        }
+    }
+    found.sort();
+    found
+}
+
+fn has_cargo_manifest(root: &Path, folder: &Path) -> bool {
+    root.join(folder).join("Cargo.toml").is_file()
+}
+
+/// The folders directly inside `root/relative` whose names are not skipped
+/// (`target`, `node_modules`, or starting with `.`), as paths relative to `root`,
+/// sorted. A folder that cannot be read has no sub-folders.
+fn subfolders(root: &Path, relative: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root.join(relative)) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let text = name.to_string_lossy();
+            let skipped = text == "target" || text == "node_modules" || text.starts_with('.');
+            (!skipped).then(|| relative.join(&name))
+        })
+        .collect();
+    folders.sort();
+    folders
+}
+
+/// A relative path as a command argument: `/` separators, and double quotes
+/// when it holds a character a shell could split or expand.
+fn manifest_arg(path: &Path) -> String {
+    let text = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    if text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+    {
+        text
+    } else {
+        format!("\"{text}\"")
+    }
 }
 
 /// A launch template must not be empty and may only use the known placeholders.
