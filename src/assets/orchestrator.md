@@ -13,7 +13,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
    - If you close a task by hand in `CODE`, use the deferred form (`todo done <id> --commit HEAD --defer-verify --agent <agent>`, or `--no-verify --force` on todo 1.3.0); never run `todo verify` in `CODE`.
    - Workers finish with `phase land` and `phase leave` (DEC-037), so you do not merge their branches. When a worker reports done, run `phase status` and dispatch the tasks that became ready right away, without waiting for the whole wave. When a worker reports a land conflict, open its worktree, run `git rebase <target>`, resolve the conflict, `git add` the files and run `git rebase --continue` (it commits each step), then run `phase land <id>` and `phase leave <id>` from the main checkout. When every in-scope task has landed, commit the `TODO.md` changes the lands left in the main checkout (see Landing and Leaving), then run `phase advance`.
 5. In `TEST`:
-   - Run `phase run test`. After `test_cmd` passes, it also runs `todo verify --wave` for deferred task checks. Fix failures and re-run until green; if a task is given back as stuck, fix it, unblock it with `todo unblock <id>`, finish it again, then run `phase run test` again. When green, run `phase advance`.
+   - Run `phase run test`. Before `test_cmd`, it retries the tasks a failed check gave back (`todo verify --retry-given-back`, todo 1.5.0) and runs the deferred task checks (`todo verify --wave`); a failed check refuses the run before the test command starts. If a task is given back as stuck, fix it, finish it again with `todo verify --retry-given-back --agent <agent>`, and run `phase run test` again. List the given-back tasks with `todo list --given-back`. Fix failures and re-run until green; when green, run `phase advance`.
 6. In `BUILD`:
    - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, run `phase advance`.
 7. In `LIVE_TEST`:
@@ -46,9 +46,16 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 ## Stamps, Deferral and Back
 
 - Test, build and live stamps bind to `HEAD` and stay fresh across commits touching only `clean_ignore` paths (`TODO.md`, `TODO-archive.md`, `DOSSIER/`).
+- A run command that changes tracked files is reported with `git restore` as the next step. A generated file that a build rewrites can go into `clean_ignore`; the owner accepts that change with `phase config accept`.
 - `phase defer <id> --reason "<why>"` moves an in-scope task out of the cycle only while `todo` shows it as `blocked`.
 - `phase back --reason "<why>"` returns to `CODE` and clears stamps.
 - `phase log [--limit N]` shows the audit journal.
+
+## Custom Gate Commands (DEC-031, DEC-032)
+
+- `open_tasks_cmd` and `unmerged_cmd` replace the built-in checks of CODE -> TEST. A custom command passes only when it exits 0 and prints nothing on stdout. Anything on stdout is the blocker: the refusal names the exit code (or says it exited 0 but printed), shows the first two and last three output lines, and gives the command itself as the fix.
+- Write progress and summaries to stderr, never to stdout.
+- `phase status` does not run them; it notes each one as not run. `phase status --gates` and `phase advance` run them.
 
 ## What Needs the Owner
 

@@ -7,7 +7,7 @@ CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 ```
 
 - **CODE**: finish the in-scope tasks. Each worker lands its branch with `phase land` (rebase, land check, fast-forward the target, `todo done` with the deferred check) and then leaves its worktree with `phase leave`. Test runners, builds, `todo verify`, and un-deferred `todo done` are blocked.
-- **TEST**: run the unit tests and deferred task verify checks (`todo verify --wave`) through `phase run test`, and fix until green. A pass is stamped with the exact git `HEAD` SHA.
+- **TEST**: `phase run test` first retries the tasks a failed check gave back (`todo verify --retry-given-back`, todo 1.5.0), then runs the deferred task checks (`todo verify --wave`), then the unit tests. Fix until green. A pass is stamped with the exact git `HEAD` SHA.
 - **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
 - **LIVE_TEST**: run the project for real without editing source code. File every bug with `todo add` and record it as a linked dossier finding with `dossier found --task <id>`; the `LIVE_TEST -> DONE` gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027).
 - **DONE**: the cycle is complete. `phase start` opens the next one.
@@ -92,13 +92,13 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | Command | What it does |
 | --- | --- |
 | `init [--force]` | Write a commented `phase.toml` with the detected presets. |
-| `status` | Phase, stamps and their freshness, gate blockers, in-scope tasks, deferrals. |
+| `status [--gates]` | Phase, stamps and their freshness, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). |
 | `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. |
 | `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. |
 | `model <id>` | Preview which worker `dispatch` would pick. |
 | `land <id> [--note ..]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
-| `run test\|build\|live-check` | Run the configured command; test and build stamp `HEAD`, live-check records pass or fail. |
+| `run test\|build\|live-check` | Run the configured command; `run test` first retries the given-back tasks and runs the deferred task checks. Test and build stamp `HEAD`, live-check records pass or fail. A file the command changes is reported. |
 | `advance` | Move to the next phase when every gate passes. |
 | `back [--reason ..]` | Return to CODE and clear the stamps. |
 | `defer <id> --reason ..` | Move a task that `todo` shows as blocked out of the cycle. |
@@ -118,7 +118,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
 | CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify` (or `--no-verify --force`). | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. |
-| TEST | `phase run test` (runs `test_cmd` then `todo verify --wave`), fixing code. | Release and app builds (`blocked_in_test`). |
+| TEST | `phase run test` (retries given-back tasks, runs `todo verify --wave`, then `test_cmd`), fixing code. | Release and app builds (`blocked_in_test`). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
 | DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
@@ -166,13 +166,13 @@ effort = "high"
 | `build_cmd` | unset | The command `phase run build` runs. |
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. |
 | `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after the rebase and before the fast-forward. Presets: `cargo check --all-targets` for Rust, `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
-| `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. |
-| `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. |
+| `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. It passes only when it exits 0 and prints nothing on stdout. Anything on stdout is shown as the blocker, so write progress and summaries to stderr. `phase status` runs it only with `--gates`; `phase advance` always runs it (DEC-031, DEC-032). |
+| `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. The same contract as `open_tasks_cmd`: exit 0 with nothing on stdout passes, and `phase status` runs it only with `--gates`. |
 | `blocked_in_code` | `[]` | Extra regexes of shell commands blocked in CODE, added to the presets'. |
 | `blocked_in_test` | `[]` | Extra regexes of shell commands blocked in TEST, added to the presets'. |
 | `block_edits_in_live_test` | `true` | Whether the guard blocks source edits in LIVE_TEST. |
 | `live_edit_allowlist` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that may be edited in LIVE_TEST. A trailing `/` names a directory. |
-| `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. |
+| `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. A generated file that a build or test command rewrites can go here, so its change does not stale the stamp; adding an entry loosens the rules, so the owner accepts it (`phase config accept`). |
 | `[agents] enforce` | `true` | Whether an advance refuses a finished task that has no matching dispatch record. |
 | `[[agents.levels.N]]` | none | The allowed workers of todo difficulty level `N` (1 to 4). |
 | `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |

@@ -287,7 +287,8 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     assert!(ORCHESTRATOR_PLAYBOOK.contains("dossier found"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("--defer-verify"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("todo verify --wave"));
-    assert!(ORCHESTRATOR_PLAYBOOK.contains("todo unblock"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("todo verify --retry-given-back"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("todo list --given-back"));
 
     // `phase help worker` prints embedded worker playbook (case-insensitive)
     let worker = help::run(

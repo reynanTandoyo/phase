@@ -11,6 +11,14 @@ Fixes #1: task verify checks now run in TEST instead of CODE (DEC-029).
 - Guard: in LIVE_TEST, edits to files outside the repository and its linked worktrees are no longer blocked, so agents can keep notes and helper scripts elsewhere while live-testing.
 - `phase dispatch` passes `--repo path:<main checkout>` to the default Orca launch (`{repo}` in the template), so Orca never creates a worker in another repository.
 - `phase leave` and its detached `--wait` retry find a worktree that git only half removed (from the recorded worktree path), and finish it instead of failing.
+- Fixes #2: a refused custom gate command (`unmerged_cmd`, `open_tasks_cmd`) names its exit code, or says it exited 0 but printed on stdout, shows the first two and last three output lines, gives the command itself as the fix, and is announced on stderr before it runs (T-078, DEC-031).
+- Fixes #2: `phase status` no longer runs `unmerged_cmd` and `open_tasks_cmd`; it notes each one as not run, and `phase status --gates` runs them on request. `phase advance` still runs them (T-079, DEC-032).
+- Fixes #3: `phase run test` retries the tasks a failed check gave back with `todo verify --retry-given-back` (todo 1.5.0) and runs the deferred task checks before `test_cmd`, so a broken check refuses the run without a full test run (T-080, DEC-030).
+- Fixes #3: `phase start` and `phase status` report the pending deferred checks, and those of tasks finished before the cycle, by task ID (T-081, DEC-030).
+- Fixes #3: `phase run test`, `build` and `live-check` report the tracked or new files their command changed; a path that differs from the stamp only in line endings no longer makes the stamp stale (T-082, DEC-033).
+- Fixes #3: a `live_check_cmd` that cannot be found is refused as a config error with no stamp; exit 2 is recorded as a failed live check with the command and a usage-error line (T-083, DEC-034).
+- Fixes #3: `phase finish` finds Cargo workspaces in sub-folders for the Rust clean default, exits 0 with a warning when only the clean step failed, removes worktrees whose only changes are line endings, and lists the changed paths of the worktrees it keeps (T-084, DEC-035).
+- Fixes #3: the owner-only guard judges `phase config accept` and the other owner-only commands where they run, not inside another program's quoted arguments (T-085, DEC-036).
 
 ### Added
 
