@@ -644,7 +644,7 @@ fn run_clean(
         .with_fix("phase status"));
     }
 
-    let Some(cmd) = config.effective_clean_cmd() else {
+    let Some(cmd) = config.effective_clean_cmd_in(repo.root()) else {
         let human = "No clean command is configured: clean_cmd is not set and no preset has a default. Nothing was run."
             .to_string();
         let data = json!({
@@ -657,7 +657,7 @@ fn run_clean(
         ]));
     };
 
-    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let outcome = runner::run_shell(&cmd, &run_options(repo, ctx))?;
 
     let entry = JournalEntry::new(
         "orchestrator",
