@@ -2290,6 +2290,7 @@
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
 - summary: phase can run todo done for a worker, with the landed commit, the worker's name and the deferred check.
+- depends: T-127
 - files: src/todo_cli.rs, tests/todo_cli_tests.rs
 - read: src/cmd/dispatch.rs, DOSSIER/decisions/DEC-037-workers-land-their-own-branch-with-phase-land-and.md
 - steps:
@@ -2566,4 +2567,24 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: README and CHANGELOG describe phase land, phase leave, land_check_cmd and the new worker flow; clippy is clean.
 - verify: cargo test --test skill_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-127 · phase reads the parent milestone from todo 1.5 list output, so --only <milestone> scopes work again
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug · area: todo
+- milestone: T-105
+- why: Found at phase start --only T-105 on 2026-12-16: phase reported no open in-scope tasks, because todo list --json (todo 1.4+) omits the milestone unless --fields milestone is given. phase status and the CODE to TEST open-task gate missed every task of the milestone.
+- summary: With todo 1.5, phase start --only <milestone> found no tasks because todo's task list no longer names each task's milestone unless asked. phase now asks for it.
+- files: src/todo_cli.rs, tests/todo_cli_tests.rs
+- read: src/gates.rs
+- steps:
+  1. In src/todo_cli.rs, TodoCli::open_tasks and TodoCli::max_task_id: call `todo list --json --fields milestone` (and `todo list --status all --json --fields milestone`) instead of the calls without --fields. todo 1.4+ no longer puts the parent milestone in a list row; with --fields it is in the row's `values` object as `values.milestone`.
+  2. In RawTask add `#[serde(default)] values: Option<BTreeMap<String, Option<String>>>` (or a small struct with `milestone: Option<String>`), and where RawTask becomes a TaskInfo use `self.milestone` when set, else `values.milestone`, so old and new todo output both work. todo show --json keeps the top-level `milestone`; leave task() as it is.
+  3. When a todo is too old for --fields (todo list exits non-zero with an unknown-argument error), retry once without --fields so phase still works with todo 1.3.
+  4. In tests/todo_cli_tests.rs, following the existing open_tasks tests with fake todo JSON: a row with values.milestone "T-105" gives TaskInfo.milestone Some("T-105"); a row with a top-level milestone still works; a fake todo that rejects --fields falls back to the plain call.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: TaskInfo.milestone is filled from todo 1.5 list output (values.milestone) and from older output; phase falls back when --fields is unknown; clippy is clean.
+- verify: cargo test --test todo_cli_tests
 - note (2026-12-16, claude-opus-5.5): added
