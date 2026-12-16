@@ -3,8 +3,9 @@
 //! It shows the phase, every stamp and whether it is still fresh (DEC-019),
 //! the gate blockers for the next transition with their fix commands, the
 //! in-scope tasks with their level, dispatch record (DEC-016) and whether they
-//! landed and left (DEC-037), the deferred tasks with their reasons, and how
-//! the working phase.toml differs from the accepted copy (DEC-017).
+//! landed and left (DEC-037), the deferred tasks with their reasons, the
+//! deferred verify checks still pending (DEC-030), and how the working
+//! phase.toml differs from the accepted copy (DEC-017).
 //!
 //! Status never changes state. Problems reading todo, the gates or the config
 //! are reported inside [`StatusData`] instead of failing the command, so the
@@ -62,12 +63,26 @@ pub struct StatusData {
     pub tasks_error: Option<String>,
     /// Tasks deferred out of the cycle, with their reasons.
     pub deferred: Vec<Deferral>,
+    /// The deferred verify checks still pending (DEC-030). `None` when there are
+    /// none, when the phase is OFF, or when todo cannot tell.
+    pub deferred_checks: Option<DeferredChecksStatus>,
     /// How the working phase.toml compares with the accepted copy.
     pub config: ConfigStatus,
     /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
     pub build_cache: BuildCacheStatus,
     /// Whether state and journal verify against the hash chain.
     pub integrity: IntegrityStatus,
+}
+
+/// The deferred verify checks still pending (DEC-030): done tasks whose check
+/// `phase run test` has not run yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeferredChecksStatus {
+    /// Every task ID with a pending deferred check, sorted.
+    pub pending: Vec<String>,
+    /// The pending IDs of tasks finished before this cycle: not open at its
+    /// start and not dispatched during it.
+    pub before_cycle: Vec<String>,
 }
 
 /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
@@ -378,6 +393,12 @@ where
         }
     };
 
+    let deferred_checks = if state.phase == PhaseKind::Off {
+        None
+    } else {
+        deferred_checks_status(&state, todo)
+    };
+
     let build_cache = build_cache_status(repo, config.as_ref(), refresh_cache);
 
     let integrity = match integrity::diagnose(&store) {
@@ -407,6 +428,7 @@ where
         tasks,
         tasks_error,
         deferred: state.deferred.clone(),
+        deferred_checks,
         config: config_status,
         build_cache,
         integrity,
@@ -553,6 +575,39 @@ where
     }
 }
 
+/// The deferred verify checks todo reports as pending (DEC-030), split into the
+/// ones from tasks finished before this cycle. `None` when todo cannot tell or
+/// none are pending.
+fn deferred_checks_status<T>(state: &CycleState, todo: &T) -> Option<DeferredChecksStatus>
+where
+    T: TodoInspector + ?Sized,
+{
+    let pending = todo
+        .pending_deferred_checks()
+        .ok()
+        .filter(|ids| !ids.is_empty())?;
+    let before_cycle: Vec<String> = pending
+        .iter()
+        .filter(|id| {
+            !state
+                .open_at_start
+                .iter()
+                .any(|open| open.eq_ignore_ascii_case(id))
+        })
+        .filter(|id| {
+            !state
+                .dispatches
+                .iter()
+                .any(|record| record.task_id.eq_ignore_ascii_case(id))
+        })
+        .cloned()
+        .collect();
+    Some(DeferredChecksStatus {
+        pending,
+        before_cycle,
+    })
+}
+
 /// The in-scope tasks, sorted by ID: open now, open at cycle start, or dispatched this cycle.
 fn in_scope_tasks<T>(state: &CycleState, todo: &T) -> Result<Vec<TaskInfo>, PhaseError>
 where
@@ -673,6 +728,19 @@ pub fn render_human(data: &StatusData) -> String {
         lines.push(format!("Deferred ({}):", data.deferred.len()));
         for deferral in &data.deferred {
             lines.push(format!("  {}: {}", deferral.task_id, deferral.reason));
+        }
+    }
+
+    if let Some(checks) = &data.deferred_checks {
+        lines.push(format!(
+            "Deferred checks pending: {} (phase run test runs them)",
+            checks.pending.len()
+        ));
+        if !checks.before_cycle.is_empty() {
+            lines.push(format!(
+                "  from tasks finished before this cycle: {}",
+                checks.before_cycle.join(", ")
+            ));
         }
     }
 

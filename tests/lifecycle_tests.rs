@@ -143,6 +143,8 @@ fn commit_all(dir: &Path, message: &str) -> String {
 struct FakeTodo {
     tasks: RefCell<BTreeMap<String, TaskInfo>>,
     max_id: Cell<u32>,
+    /// The IDs `pending_deferred_checks` returns.
+    pending: Vec<String>,
 }
 
 impl FakeTodo {
@@ -185,6 +187,10 @@ impl TodoInspector for FakeTodo {
 
     fn max_task_id(&self) -> Result<u32, PhaseError> {
         Ok(self.max_id.get())
+    }
+
+    fn pending_deferred_checks(&self) -> Result<Vec<String>, PhaseError> {
+        Ok(self.pending.clone())
     }
 }
 
@@ -869,6 +875,52 @@ fn log_of_an_empty_journal_says_so() {
 // ---------------------------------------------------------------------------
 // status: human and --json output
 // ---------------------------------------------------------------------------
+
+#[test]
+fn status_lists_pending_deferred_checks_and_those_from_before_the_cycle() {
+    let fx = Fixture::new();
+    let mut todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    todo.pending = vec!["T-001".to_string(), "T-009".to_string()];
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    let checks = &envelope["data"]["deferred_checks"];
+    assert_eq!(checks["pending"], json!(["T-001", "T-009"]));
+    assert_eq!(checks["before_cycle"], json!(["T-009"]));
+    assert!(
+        report
+            .human
+            .contains("Deferred checks pending: 2 (phase run test runs them)"),
+        "{}",
+        report.human
+    );
+    assert!(
+        report
+            .human
+            .contains("  from tasks finished before this cycle: T-009"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn status_has_no_deferred_checks_line_when_none_are_pending() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    assert!(envelope["data"]["deferred_checks"].is_null());
+    assert!(
+        !report.human.contains("Deferred checks pending"),
+        "{}",
+        report.human
+    );
+}
 
 #[test]
 fn status_reports_tasks_dispatches_deferrals_and_blockers_in_json() {
