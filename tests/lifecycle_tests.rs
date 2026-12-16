@@ -25,8 +25,8 @@ use phase::git::Repo;
 use phase::integrity;
 use phase::output;
 use phase::state::{
-    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind,
-    RunRecord, Stamp, StampOutcome, StateStore,
+    Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord,
+    PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
 use phase::steps::{StepResult, StepStatus};
 use phase::todo_cli::TaskInfo;
@@ -1415,6 +1415,134 @@ fn status_leaves_out_the_runs_block_when_nothing_ran() {
 
     assert!(!report.human.contains("Runs:"), "{}", report.human);
     assert_eq!(report.data["runs"], json!({}));
+}
+
+/// A baseline recorded on `sha` with the given failing steps, accepted or proposed.
+fn recorded_baseline(sha: &str, failed: &[&str], accepted: bool) -> Baseline {
+    Baseline {
+        sha: sha.to_string(),
+        at: "2026-12-16T10:00:00Z".to_string(),
+        failed_steps: ids(failed),
+        step_count: 4,
+        duration_ms: 90_000,
+        accepted_at: accepted.then(|| "2026-12-16T11:00:00Z".to_string()),
+    }
+}
+
+#[test]
+fn status_shows_a_proposed_baseline_with_its_failing_steps_and_next_commands() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let sha = fx.head();
+    fx.edit_state(|state| {
+        state.baseline = Some(recorded_baseline(&sha, &["api", "integration"], false));
+    });
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert!(
+        report.human.contains(&format!(
+            "Baseline at {}: not accepted (owner: phase baseline accept)\n2 failing steps: api, integration",
+            &sha[..8]
+        )),
+        "{}",
+        report.human
+    );
+    assert_eq!(report.data["baseline"]["sha"], sha.as_str());
+    assert_eq!(
+        report.data["baseline"]["failed_steps"],
+        json!(["api", "integration"])
+    );
+    assert!(report.data["baseline"]["accepted_at"].is_null());
+    assert!(
+        report.next.iter().any(|cmd| cmd == "phase baseline accept"),
+        "{:?}",
+        report.next
+    );
+    for step in ["api", "integration"] {
+        let hint = format!("todo add --title \"Fix {step}\" ...");
+        assert!(report.next.contains(&hint), "{:?}", report.next);
+    }
+}
+
+#[test]
+fn status_shows_an_accepted_baseline_without_the_accept_command() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let sha = fx.head();
+    fx.edit_state(|state| {
+        state.baseline = Some(recorded_baseline(&sha, &["api"], true));
+    });
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert!(
+        report.human.contains(&format!(
+            "Baseline at {}: accepted\n1 failing step: api",
+            &sha[..8]
+        )),
+        "{}",
+        report.human
+    );
+    assert!(!report.human.contains("not accepted"), "{}", report.human);
+    assert!(report.data["baseline"]["accepted_at"].is_string());
+    assert!(
+        !report.next.iter().any(|cmd| cmd == "phase baseline accept"),
+        "{:?}",
+        report.next
+    );
+    assert!(
+        report
+            .next
+            .contains(&"todo add --title \"Fix api\" ...".to_string()),
+        "{:?}",
+        report.next
+    );
+}
+
+#[test]
+fn status_leaves_out_the_baseline_when_none_was_recorded() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert!(!report.human.contains("Baseline at"), "{}", report.human);
+    assert!(!report.human.contains("failing step"), "{}", report.human);
+    assert!(report.data["baseline"].is_null(), "{:?}", report.data);
+    assert!(
+        !report
+            .next
+            .iter()
+            .any(|cmd| cmd == "phase baseline accept" || cmd.starts_with("todo add --title")),
+        "{:?}",
+        report.next
+    );
+}
+
+#[test]
+fn status_names_at_most_ten_failing_steps_and_counts_the_rest() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let sha = fx.head();
+    let names: Vec<String> = (1..=12).map(|n| format!("step{n:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    fx.edit_state(|state| {
+        state.baseline = Some(recorded_baseline(&sha, &refs, false));
+    });
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert!(
+        report.human.lines().any(|line| line
+            == "12 failing steps: step01, step02, step03, step04, step05, step06, step07, step08, step09, step10, and 2 more"),
+        "{}",
+        report.human
+    );
 }
 
 #[test]

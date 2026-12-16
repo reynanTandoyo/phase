@@ -1,7 +1,8 @@
 //! `phase status`: the orchestrator's single source of truth (DEC-015).
 //!
 //! It shows the phase, every stamp and whether it is still fresh (DEC-019),
-//! the last run of each target with its duration and steps (T-169), the gate
+//! the last run of each target with its duration and steps (T-169), the
+//! baseline failures of the start commit (T-175), the gate
 //! blockers for the next transition with their fix commands, the
 //! in-scope tasks with their level, dispatch record (DEC-016) and whether they
 //! landed and left (DEC-037), the deferred tasks with their reasons, the
@@ -35,8 +36,8 @@ use crate::git::Repo;
 use crate::integrity;
 use crate::next;
 use crate::state::{
-    CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord, RunRecords, Stamp,
-    StampOutcome, StateStore,
+    Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord, RunRecords,
+    Stamp, StampOutcome, StateStore,
 };
 use crate::steps::{StepList, StepResult};
 use crate::todo_cli::{TaskInfo, TodoCli};
@@ -61,6 +62,9 @@ pub struct StatusData {
     /// The last run of each target with its duration and steps (T-169). Empty
     /// when nothing ran this cycle.
     pub runs: RunRecords,
+    /// The failures already present on the cycle's start commit (T-172): proposed
+    /// until the owner accepts them (T-173). `None` when none was recorded.
+    pub baseline: Option<Baseline>,
     /// The highest todo task ID when LIVE_TEST began.
     pub live_start_max_task_id: Option<u32>,
     /// The gates for the next transition.
@@ -445,6 +449,7 @@ where
         open_at_start: state.open_at_start.clone(),
         stamps,
         runs: state.runs.clone(),
+        baseline: state.baseline.clone(),
         live_start_max_task_id: state.live_start_max_task_id,
         gates,
         tasks,
@@ -478,6 +483,7 @@ fn next_for(gathered: &Gathered) -> Vec<String> {
         ),
         None => fallback_next(&gathered.data),
     };
+    next.extend(baseline_next(gathered.data.baseline.as_ref()));
     if gathered.data.build_cache.over {
         let cleanup = match gathered.state.phase {
             PhaseKind::Done => Some("phase finish"),
@@ -488,6 +494,22 @@ fn next_for(gathered: &Gathered) -> Vec<String> {
             next.retain(|item| item != cmd);
             next.insert(0, cmd.to_owned());
         }
+    }
+    next
+}
+
+/// The baseline next commands (T-175): `phase baseline accept` while the baseline
+/// is proposed, then one `todo add` per failing step so the failures get filed.
+fn baseline_next(baseline: Option<&Baseline>) -> Vec<String> {
+    let Some(baseline) = baseline else {
+        return Vec::new();
+    };
+    let mut next = Vec::new();
+    if baseline.accepted_at.is_none() {
+        next.push("phase baseline accept".to_owned());
+    }
+    for step in &baseline.failed_steps {
+        next.push(format!("todo add --title \"Fix {step}\" ..."));
     }
     next
 }
@@ -737,6 +759,7 @@ pub fn render_human(data: &StatusData) -> String {
         lines.push(format!("  {label}: {}", stamp_text(stamp.as_ref())));
     }
     lines.extend(run_lines(&data.runs));
+    lines.extend(baseline_lines(data.baseline.as_ref()));
     if let Some(max) = data.live_start_max_task_id {
         lines.push(format!("LIVE_TEST began at task T-{max:03}"));
     }
@@ -832,6 +855,43 @@ fn run_lines(runs: &RunRecords) -> Vec<String> {
         lines.push(format!("  {label}: {}", run_text(run)));
     }
     lines
+}
+
+/// The most failing step names the baseline lines name before `and N more` (T-175).
+const BASELINE_STEPS_SHOWN: usize = 10;
+
+/// The baseline lines (T-175): the start commit it was recorded on, whether the
+/// owner accepted it, and the failing steps. Empty when no baseline was recorded.
+fn baseline_lines(baseline: Option<&Baseline>) -> Vec<String> {
+    let Some(baseline) = baseline else {
+        return Vec::new();
+    };
+    let short = baseline.sha.get(..8).unwrap_or(&baseline.sha);
+    let verdict = if baseline.accepted_at.is_some() {
+        "accepted"
+    } else {
+        "not accepted (owner: phase baseline accept)"
+    };
+    vec![
+        format!("Baseline at {short}: {verdict}"),
+        failing_steps_text(&baseline.failed_steps),
+    ]
+}
+
+/// `N failing steps: a, b, ...`, naming at most [`BASELINE_STEPS_SHOWN`] steps and
+/// then `and N more`. Without failures it reads `0 failing steps`.
+fn failing_steps_text(steps: &[String]) -> String {
+    let count = steps.len();
+    if count == 0 {
+        return "0 failing steps".to_owned();
+    }
+    let noun = if count == 1 { "step" } else { "steps" };
+    let shown = count.min(BASELINE_STEPS_SHOWN);
+    let mut names = steps[..shown].join(", ");
+    if count > shown {
+        names.push_str(&format!(", and {} more", count - shown));
+    }
+    format!("{count} failing {noun}: {names}")
 }
 
 /// One run: its outcome, duration, short SHA and, when it reported any, its steps.
