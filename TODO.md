@@ -2421,8 +2421,8 @@
 - note (2026-12-16, phase-T-117-claude): done — phase land runs land_check_cmd (effective_land_check_cmd) in the task worktree after the rebase; it prints Running land check, and a failing check is refused with the land check failed message, the hint and the phase land fix, leaving the target unchanged. tests/land_tests.rs sets land_check_cmd in the fixture (exit 0), and adds a failing exit 1 test that checks the target is unchanged and a passing test that proves the check runs in the task worktree. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests and todo verify were not run (CODE), so the deferred check runs in TEST.
 
 ### T-118 · phase land fast-forwards the target in the main checkout and pushes it
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-118-claude
 - priority: P1 · difficulty: 1 · type: feature · area: land
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2439,7 +2439,10 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land fast-forwards the target in the main checkout, retries when it moved, refuses on local changes, pushes when there is an upstream and only warns when the push fails; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: 8bb257a
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-118-claude): done — phase land now runs the rebase and land check, then ff_merge into the main checkout: NotFastForward repeats rebase, check and ff up to 3 rounds, Busy retries 5 times 2s apart, LocalChanges is refused with git status; a main checkout not on the target is refused; after Merged it pushes when the upstream is the target and a push failure becomes push_warning; the report is land with task, branch, target, sha, pushed, push_warning. tests/land_tests.rs covers a landed branch with origin, main moved after the rebase, the 3-round give-up, local changes refused, a push failure warning, and the wrong-branch refusal; the existing tests now expect success. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests was not run (CODE), so the deferred check runs in TEST via todo verify --wave. Busy retry is not covered by a test.
 
 ### T-119 · phase land records the landed commit and runs todo done for the worker
 - status: open
