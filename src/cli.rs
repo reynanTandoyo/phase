@@ -150,6 +150,10 @@ pub struct StatusArgs {
     /// younger than 10 minutes.
     #[arg(long)]
     pub refresh_cache: bool,
+    /// Also run the custom gate commands (unmerged_cmd, open_tasks_cmd); without
+    /// it phase status lists them as not run (DEC-032).
+    #[arg(long)]
+    pub gates: bool,
 }
 
 /// Arguments of `phase start`.

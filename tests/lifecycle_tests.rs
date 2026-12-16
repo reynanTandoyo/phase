@@ -20,7 +20,7 @@ use phase::cmd::lifecycle::{Lifecycle, run_in_with_dossier};
 use phase::cmd::status;
 use phase::config::{CompiledConfig, PhaseConfig};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
-use phase::gates::{DossierInspector, TodoInspector, check_advance};
+use phase::gates::{CustomCommands, DossierInspector, TodoInspector, check_advance};
 use phase::git::Repo;
 use phase::integrity;
 use phase::output;
@@ -1093,6 +1093,54 @@ fn status_without_a_cycle_points_to_start() {
     assert_eq!(report.data["config"]["source"], "working");
     assert_eq!(report.next, ["phase start".to_string()]);
     assert!(report.human.starts_with("Phase: OFF"), "{}", report.human);
+}
+
+#[test]
+fn status_skips_custom_gate_commands_unless_run_is_chosen() {
+    let fx = Fixture::new();
+    let cmd = if cfg!(windows) {
+        "type nul > marker.txt"
+    } else {
+        "touch marker.txt"
+    };
+    fx.write(
+        "phase.toml",
+        &format!("{PHASE_TOML}unmerged_cmd = \"{cmd}\"\n"),
+    );
+    fx.commit("configure unmerged_cmd");
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    let marker = fx.root.join("marker.txt");
+
+    // phase status does not run the custom command; it notes that it did not (DEC-032).
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    assert!(!marker.exists(), "phase status must not run unmerged_cmd");
+    let notes = report.data["gates"]["notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|note| note
+            .as_str()
+            .is_some_and(|text| text.starts_with("unmerged_cmd: not run"))),
+        "{notes:?}"
+    );
+    assert!(
+        report.human.contains("  note: unmerged_cmd: not run"),
+        "{}",
+        report.human
+    );
+
+    // phase status --gates runs it.
+    status::run_in_with_options(
+        &fx.repo(),
+        &todo,
+        &FakeDossier::default(),
+        false,
+        CustomCommands::Run,
+    )
+    .unwrap();
+    assert!(
+        marker.exists(),
+        "phase status --gates must run unmerged_cmd"
+    );
 }
 
 #[test]

@@ -26,7 +26,7 @@ use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB};
 use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
-use crate::gates::{self, DossierInspector, GateBlocker, TodoInspector};
+use crate::gates::{self, CustomCommands, DossierInspector, GateBlocker, TodoInspector};
 use crate::git::Repo;
 use crate::integrity;
 use crate::next;
@@ -136,6 +136,9 @@ pub struct GateStatus {
     pub can_advance: bool,
     /// Every unmet condition with its fix command.
     pub blockers: Vec<GateBlocker>,
+    /// Non-blocking notes from the gates, such as a custom gate command that
+    /// `phase status` did not run (DEC-032). Empty when the gates were not checked.
+    pub notes: Vec<String>,
     /// Why the gates could not be evaluated, if they could not.
     pub error: Option<String>,
 }
@@ -220,7 +223,12 @@ pub fn run(args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let dossier = DossierCli::default().with_cwd(repo.root());
     let refresh = args.refresh_cache
         || std::env::var_os(REFRESH_CACHE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
-    run_in_with_dossier(&repo, &todo, &dossier, refresh)
+    let custom = if args.gates {
+        CustomCommands::Run
+    } else {
+        CustomCommands::Skip
+    };
+    run_in_with_options(&repo, &todo, &dossier, refresh, custom)
 }
 
 /// The status data plus what the next-step hints need: the frozen cycle state,
@@ -252,7 +260,8 @@ where
 }
 
 /// Like [`run_in_with`], reading the findings the `LIVE_TEST -> DONE` gate
-/// needs from `dossier` (DEC-027).
+/// needs from `dossier` (DEC-027). The custom gate commands are not run
+/// (DEC-032); see [`run_in_with_options`].
 pub fn run_in_with_dossier<T, D>(
     repo: &Repo,
     todo: &T,
@@ -263,7 +272,24 @@ where
     T: TodoInspector + ?Sized,
     D: DossierInspector + ?Sized,
 {
-    let gathered = gather(repo, todo, dossier, refresh_cache)?;
+    run_in_with_options(repo, todo, dossier, refresh_cache, CustomCommands::Skip)
+}
+
+/// Like [`run_in_with_dossier`], with `custom` deciding whether the configured
+/// custom gate commands run or are only noted (DEC-032). `phase status --gates`
+/// passes [`CustomCommands::Run`].
+pub fn run_in_with_options<T, D>(
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+    refresh_cache: bool,
+    custom: CustomCommands,
+) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
+    let gathered = gather(repo, todo, dossier, refresh_cache, custom)?;
     let next = next_for(&gathered);
     let human = render_human(&gathered.data);
     let value = serde_json::to_value(&gathered.data)
@@ -291,7 +317,7 @@ where
     T: TodoInspector + ?Sized,
     D: DossierInspector + ?Sized,
 {
-    gather(repo, todo, dossier, false).map(|gathered| gathered.data)
+    gather(repo, todo, dossier, false, CustomCommands::Skip).map(|gathered| gathered.data)
 }
 
 fn gather<T, D>(
@@ -299,6 +325,7 @@ fn gather<T, D>(
     todo: &T,
     dossier: &D,
     refresh_cache: bool,
+    custom: CustomCommands,
 ) -> Result<Gathered, PhaseError>
 where
     T: TodoInspector + ?Sized,
@@ -333,7 +360,7 @@ where
             .map(|stamp| stamp_status(repo, stamp, &clean_ignore)),
     };
 
-    let gates = gate_status(&state, config.as_ref(), repo, todo, dossier);
+    let gates = gate_status(&state, config.as_ref(), repo, todo, dossier, custom);
     let (tasks, tasks_error, ready) = if state.phase == PhaseKind::Off {
         (Vec::new(), None, Vec::new())
     } else {
@@ -481,13 +508,16 @@ fn stamp_status(repo: &Repo, stamp: &Stamp, clean_ignore: &[String]) -> StampSta
     }
 }
 
-/// Evaluates the gates for the next transition while a cycle is active.
+/// Evaluates the gates for the next transition while a cycle is active. With
+/// `custom` set to [`CustomCommands::Skip`] the custom gate commands are noted,
+/// not run (DEC-032).
 fn gate_status<T, D>(
     state: &CycleState,
     config: Option<&CompiledConfig>,
     repo: &Repo,
     todo: &T,
     dossier: &D,
+    custom: CustomCommands,
 ) -> GateStatus
 where
     T: TodoInspector + ?Sized,
@@ -499,6 +529,7 @@ where
         next_phase,
         can_advance: false,
         blockers: Vec::new(),
+        notes: Vec::new(),
         error,
     };
     if !is_active(state.phase) {
@@ -509,12 +540,13 @@ where
             "no phase.toml is available, so the gates cannot be checked".to_owned(),
         ));
     };
-    match gates::check_advance(state, config, repo, todo, dossier) {
-        Ok(blockers) => GateStatus {
+    match gates::check_advance_report_with(state, config, repo, todo, dossier, custom) {
+        Ok(report) => GateStatus {
             checked: true,
             next_phase,
-            can_advance: blockers.is_empty(),
-            blockers,
+            can_advance: report.blockers.is_empty(),
+            blockers: report.blockers,
+            notes: report.notes,
             error: None,
         },
         Err(err) => unchecked(Some(err.to_string())),
@@ -690,13 +722,18 @@ fn gate_lines(data: &StatusData) -> Vec<String> {
             None => Vec::new(),
         };
     }
-    if gates.can_advance {
-        return vec![format!("{label}: ready")];
-    }
-    let mut lines = vec![format!("{label}: {} blocker(s)", gates.blockers.len())];
-    for blocker in &gates.blockers {
-        lines.push(format!("  - {}", blocker.reason));
-        lines.push(format!("    fix: {}", blocker.fix));
+    let mut lines = if gates.can_advance {
+        vec![format!("{label}: ready")]
+    } else {
+        let mut lines = vec![format!("{label}: {} blocker(s)", gates.blockers.len())];
+        for blocker in &gates.blockers {
+            lines.push(format!("  - {}", blocker.reason));
+            lines.push(format!("    fix: {}", blocker.fix));
+        }
+        lines
+    };
+    for note in &gates.notes {
+        lines.push(format!("  note: {note}"));
     }
     lines
 }
