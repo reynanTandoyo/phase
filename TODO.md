@@ -3901,8 +3901,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-178 · Selection engine: file contents, digests, pass store and the fixed rules
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-178-claude
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23 core. A test needs to run exactly when the content of one of its inputs differs from the last time it passed. Content (git blob ids) instead of history makes the answer deterministic and independent of rebases and reverts.
@@ -3920,11 +3920,14 @@
   8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: select() is a pure function of file contents, the pass store and the units, and follows every fixed rule.
 - verify: cargo test --test select_engine_tests
+- commit: 36d600f95d452ad0bb85933cd474bc65981543b7
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-178-claude): done — select module: FileUniverse from git blob ids, StackGraph/StackRunner interface, unit inputs + SHA-256 digest, pass store in <phase_dir>/test-select/passes.json, pure select() with new/toolchain changed/changed/unchanged reasons; tests in tests/select_engine_tests.rs (not run, CODE)
 
 ### T-179 · phase.toml gets a [test_select] table
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-179-claude
 - priority: P2 · difficulty: 1 · type: feature · area: select
 - milestone: T-177
 - why: M23: projects need to name files that never or always trigger tests and the runner of each stack.
@@ -3941,17 +3944,21 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: [test_select] parses with defaults, its changes are classified, phase init shows it.
 - verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- commit: 84ca5d81f5b5f8461e234f9d3585832ccea52271
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-179-claude): done — test_select table in phase.toml: ignore, global, python_runner, js_runner, dart_integration_tests, python_roots; accessors on CompiledConfig; accepted kinds; init template example; tests added (test run deferred to TEST); cargo fmt --check and clippy -D warnings pass
 
 ### T-180 · Rust import graph for test selection
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-180-antigravity
+- claimed: 2026-12-16T21:12+01:00
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each Rust test target can reach, from Cargo metadata and the module tree, without building. Conservative where Rust can reach code without naming its file.
 - summary: The Rust StackGraph: test units and their exact file dependencies.
 - depends: T-178
-- files: src/select/rust.rs, tests/select_rust_tests.rs
+- files: src/select/rust.rs, tests/select_rust_tests.rs, src/select/mod.rs
 - read: src/select/mod.rs, src/select/engine.rs
 - steps:
   1. Discover: every Cargo.toml in the universe that is a workspace root or a package not inside another workspace; `cargo metadata --format-version 1` (run once per workspace, offline: `--offline` and fall back to no flag) gives members, targets (kind, name, src_path, edition) and path dependencies between members.
@@ -3966,6 +3973,7 @@
 - accept: Each Rust test unit lists exactly the files it can reach, with every unresolvable case treated conservatively.
 - verify: cargo test --test select_rust_tests
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-180-antigravity)
 
 ### T-181 · Rust runner for phase test-changed
 - status: open
@@ -3975,7 +3983,7 @@
 - why: M23: run the selected Rust units and report each one's result.
 - summary: Runs selected Rust units with cargo and reports pass or fail per unit.
 - depends: T-180
-- files: src/select/rust_run.rs, tests/select_rust_run_tests.rs
+- files: src/select/rust_run.rs, tests/select_rust_run_tests.rs, src/select/mod.rs
 - read: src/select/rust.rs, src/runner.rs, src/steps.rs
 - steps:
   1. Build once: `cargo test --no-run` with `-p <pkg>` and `--test`, `--bin`, `--lib` for the selected targets (a build failure fails every selected unit and shows the output).
@@ -3989,14 +3997,15 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-182 · Python import graph for test selection
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-182-antigravity
+- claimed: 2026-12-16T21:12+01:00
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each pytest test file can reach, from its imports, conftest files and dotted strings, without running Python.
 - summary: The Python StackGraph: test files and their exact file dependencies.
 - depends: T-178
-- files: src/select/python.rs, tests/select_python_tests.rs
+- files: src/select/python.rs, tests/select_python_tests.rs, src/select/mod.rs
 - read: src/select/mod.rs, src/select/engine.rs
 - steps:
   1. Discover projects at pyproject.toml, setup.cfg, setup.py or pytest.ini (outermost wins for nested ones). Test files: pytest's defaults `test_*.py` and `*_test.py`, under `testpaths` when configured ([tool.pytest.ini_options], pytest.ini, setup.cfg, tox.ini). Units `python:<path>`.
@@ -4010,16 +4019,19 @@
 - accept: Each pytest test file lists exactly the local files it can reach, conservatively.
 - verify: cargo test --test select_python_tests
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-182-antigravity)
 
 ### T-183 · JS/TS import graph for test selection
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-183-claude
+- claimed: 2026-12-16T21:13+01:00
+- session: 2f55f55b-d2e9-4f40-9dd0-c77210ec214f
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each JS/TS test file can reach, from imports, requires, mocks, tsconfig paths and workspace packages, without running Node.
 - summary: The JS/TS StackGraph: test files and their exact file dependencies.
 - depends: T-178
-- files: src/select/js.rs, src/select/jsonc.rs, tests/select_js_tests.rs
+- files: src/select/js.rs, src/select/jsonc.rs, tests/select_js_tests.rs, src/select/mod.rs
 - read: src/select/mod.rs, src/select/engine.rs
 - steps:
   1. Discover projects at each package.json outside node_modules; a workspace root (package.json `workspaces` or pnpm-workspace.yaml) and its packages. Test files: `*.test.*` and `*.spec.*` with js, jsx, ts, tsx, mjs, cjs, mts, cts, and files under `__tests__/`. Units `js:<path>`.
@@ -4032,16 +4044,17 @@
 - accept: Each JS/TS test file lists exactly the files it can reach, conservatively.
 - verify: cargo test --test select_js_tests
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-183-claude)
 
 ### T-184 · Dart/Flutter import graph for test selection
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-184-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each Dart or Flutter test file can reach, from import, export and part directives and path packages, without running Dart.
 - summary: The Dart StackGraph: test files and their exact file dependencies.
 - depends: T-178
-- files: src/select/dart.rs, tests/select_dart_tests.rs
+- files: src/select/dart.rs, tests/select_dart_tests.rs, src/select/mod.rs
 - read: src/select/mod.rs, src/select/engine.rs
 - steps:
   1. Discover packages at each pubspec.yaml (name, path dependencies, whether it depends on flutter / flutter_test). Test files: `test/**/*_test.dart`; `integration_test/**/*_test.dart` only with [test_select] dart_integration_tests. Units `dart:<path>`.
@@ -4053,7 +4066,11 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Each Dart test file lists exactly the files it can reach, conservatively.
 - verify: cargo test --test select_dart_tests
+- commit: 5f7932d40b99135a6d621ac1296f30eb76aa30b0
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-184-antigravity)
+- note (2026-12-16, phase-T-184-antigravity): done — Dart/Flutter import graph (pubspec discovery, directive & golden parser, path deps, flutter_test_config chain, global_files, toolchain) and tests; clippy clean (tests deferred in CODE)
 
 ### T-185 · phase test-changed command
 - status: open
@@ -4062,7 +4079,7 @@
 - milestone: T-177
 - why: M23: the command a project puts in test_cmd. It selects with the engine, runs the selected units per stack, records the passes and prints PHASE-STEP lines for phase run test.
 - summary: New command phase test-changed with --all, --dry-run and --explain.
-- depends: T-179, T-181, T-172
+- depends: T-179, T-181, T-172, T-192
 - files: src/cli.rs, src/cmd/mod.rs, src/cmd/test_changed.rs, src/select/mod.rs, tests/test_changed_tests.rs, tests/cli_parse_tests.rs
 - read: src/select/engine.rs, src/select/rust.rs, src/select/rust_run.rs, src/config.rs, src/state.rs
 - steps:
@@ -4205,3 +4222,23 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-191-claude): done — dispatch refuses an open task its worker has not claimed (--again overrides); gate blocker says it waits for the worker; tests added, fmt and clippy clean
+
+### T-192 · Engine: other languages' files and files outside the project are inputs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: select
+- milestone: T-177
+- why: Found while reviewing T-184 (DEC-043 requires that a needed test is never skipped): project_inputs takes only files inside the project folder and drops source files of every stack, so a Dart test that calls Rust through FFI, or a Python test that runs a Rust binary, is not rerun when the Rust code changes.
+- summary: A unit's inputs include every non-ignored file of the repository except its own stack's source files inside its own project; [test_select] separate lets the owner declare independent folders.
+- files: src/select/engine.rs, src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/select_engine_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
+- read: src/select/mod.rs, src/select/files.rs, DOSSIER/decisions/DEC-043-deterministic-test-selection-content-of-the-import.md
+- steps:
+  1. src/select/engine.rs project_inputs: the project inputs are its global_files plus every non-ignored file of the whole universe except the source files of the project's own stack (Stack::source_extensions) that lie inside the project dir; those are resolved by the stack graph and enter only through Deps. Source files of other stacks, and files outside the project dir, are inputs. Deps::Global keeps meaning every file of the project dir (unchanged).
+  2. src/config.rs: [test_select] separate = ["<folder>/", ...] (repository-relative folders). For a project inside a listed folder, files outside that folder are not project inputs; for a project outside it, files inside it are not project inputs (graph Deps and global_files always stay). select() takes the list next to ignore. Accessor on CompiledConfig; an empty or absolute entry is a config error.
+  3. src/accepted.rs: adding a separate folder is loosening (owner), removing one is stricter. src/cmd/init.rs: a commented example line in the [test_select] block with a one-line comment.
+  4. Tests: a .rs change selects every unit of a Dart project in the same repo; a file outside the project dir selects its units; the project's own unreached source file still selects nothing; a separate folder stops both directions; config parse and accepted kinds; template still parses.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
+- accept: A change to another language's file or to a file outside the project selects the project's units unless the owner declared the folders separate.
+- verify: cargo test --test select_engine_tests --test config_tests --test accepted_tests --test init_tests
+- note (2026-12-16, claude-opus-5.5): added
