@@ -822,7 +822,7 @@ fn enforce_must_be_a_boolean() {
 fn launch_template_defaults_to_the_dec_016_worker_start_command() {
     assert_eq!(
         DEFAULT_LAUNCH_TEMPLATE,
-        "orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title \"{id}: {title}\" --worktree new-child --name {id_lower} --json"
+        "orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title \"{id}: {title}\" --worktree new-child --repo path:{repo} --name {id_lower} --json"
     );
     let config = ok(MINIMAL);
     for runner in Runner::ALL {
@@ -844,6 +844,22 @@ fn launch_template_can_be_overridden_per_runner() {
         config.launch_template(Runner::Claude),
         DEFAULT_LAUNCH_TEMPLATE,
         "the other runner keeps the default"
+    );
+}
+
+#[test]
+fn launch_template_can_use_the_repo_placeholder() {
+    let text = format!(
+        "{MINIMAL}[runners.antigravity]\nlaunch = \"my-launcher --repo path:{{repo}} {{brief}}\"\n"
+    );
+    let config = ok(&text);
+    assert_eq!(
+        config.launch_template(Runner::Antigravity),
+        "my-launcher --repo path:{repo} {brief}"
+    );
+    assert!(
+        LAUNCH_PLACEHOLDERS.contains(&"repo"),
+        "{LAUNCH_PLACEHOLDERS:?}"
     );
 }
 

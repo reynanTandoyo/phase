@@ -39,11 +39,15 @@ pub const DEFAULT_MAX_BUILD_CACHE_GB: f64 = 20.0;
 /// Launch template of every runner when `[runners.<name>]` does not set one
 /// (DEC-016). `phase dispatch` fills in the placeholders in
 /// [`LAUNCH_PLACEHOLDERS`].
-pub const DEFAULT_LAUNCH_TEMPLATE: &str = "orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title \"{id}: {title}\" --worktree new-child --name {id_lower} --json";
+pub const DEFAULT_LAUNCH_TEMPLATE: &str = "orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title \"{id}: {title}\" --worktree new-child --repo path:{repo} --name {id_lower} --json";
 
 /// The placeholders a launch template may contain, without the braces.
+///
+/// `{brief}` is the work order file. `{repo}` is the main checkout of the
+/// repository `phase dispatch` runs in, not the Orca workspace the caller sits
+/// in (DEC-016). Like `{brief}`, `{repo}` is quoted when its path needs quotes.
 pub const LAUNCH_PLACEHOLDERS: &[&str] = &[
-    "runner", "model", "effort", "brief", "id", "id_lower", "title",
+    "runner", "model", "effort", "brief", "repo", "id", "id_lower", "title",
 ];
 
 /// The difficulty levels that can be dispatched. Level 5 tasks must be split.
