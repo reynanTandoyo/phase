@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+M23: `phase test-changed` runs exactly the tests whose inputs changed since they last passed, for Rust, Python, JS/TS and Dart/Flutter. The choice is a deterministic function of git blob ids and each language's import graph, with no LLM and no coverage data (DEC-043).
+
+- `phase test-changed` selects a test unit when its inputs (its import-graph dependencies, the project's global files and every other non-ignored file of the checkout) differ from the last pass, or when it never passed, failed last time, or its toolchain changed. The pass store is `<git-common-dir>/phase/test-select/passes.json`, shared by every worktree (T-177, T-178).
+- Import graphs for Rust, Python, JS/TS and Dart/Flutter. Where an import cannot be resolved exactly, the affected units depend on every file of their project; files of unknown kind, source files of other stacks and files outside the project are inputs of every unit (T-180, T-182, T-183, T-184, T-192).
+- Runners per stack: `cargo test --no-run` followed by each selected target, pytest, Vitest or Jest, and `flutter test` or `dart test`. Each unit prints a `PHASE-STEP` line, and a skipped unit prints `skipped 0` (T-181, T-185, T-186, T-187, T-188).
+- `phase test-changed --dry-run`, `--explain <path>...` and `--all`. `--dry-run` and `--explain` work in every phase; the guard refuses `phase test-changed --all` for agents in TEST under the default `test_scope = "changed"` (T-185, T-189).
+- `[test_select]` in `phase.toml`: `ignore`, `global`, `separate`, `python_roots`, `python_runner`, `js_runner` and `dart_integration_tests` (T-179).
+- README gets a Test selection section, and both playbooks tell agents to use `phase test-changed` and `--explain` instead of whole-suite commands (T-190).
+
 Fixes #5 to #8: TEST runs get step results, durations and the changed files, failures that were already there before the cycle can be accepted as a baseline, and whole-suite test commands are refused under the default `test_scope`.
 
 - Fixes #5: `phase baseline` records the steps that fail on the cycle's start commit, and the owner accepts them with `phase baseline accept`. Once accepted, `phase run test` passes when only those steps fail and names any new failure; `phase status` shows the baseline (T-172, T-173, T-174, T-175, DEC-042).
