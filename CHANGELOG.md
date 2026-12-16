@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-16)
+
+Workers land their own branch and remove their own worktree (`phase land`, `phase leave`), GitHub issues #1, #2 and #3 are fixed, and a cycle can be scoped to a milestone at any depth.
 
 Fixes #1: task verify checks now run in TEST instead of CODE (DEC-029).
 
