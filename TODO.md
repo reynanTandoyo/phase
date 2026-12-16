@@ -3049,13 +3049,15 @@
 - note (2026-12-16, phase-T-139-claude): done — Docs for M18: README start --only covers nested milestones and milestones are never dispatched; CHANGELOG unreleased entries; orchestrator playbook scopes with a top milestone and closes sub-milestones with todo done --defer-verify. Only the three listed files changed.
 
 ### T-140 · [M19] Guard nits
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: The CODE guard never blocks a todo command that only prints help.
 - why: Reported by the T-139 worker on 2026-12-16.
 - summary: Small guard false positives.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — M19 delivered; live-tested 2026-12-16
 
 ### T-141 · The CODE guard allows todo done --help and todo verify --help
 - status: done
@@ -3073,6 +3075,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
 - accept: todo done --help and todo verify --help are allowed in CODE; real runs stay blocked; clippy is clean.
 - verify: cargo test --test guard_rules_tests
+- verified: 2026-12-16
 - commit: fab87d881545ae8c9042689dafb431c58b6c7236
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
