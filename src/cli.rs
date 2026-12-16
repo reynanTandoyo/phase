@@ -42,6 +42,9 @@ pub enum Command {
     Start(StartArgs),
     /// Run the configured test, build or live-check command.
     Run(RunArgs),
+    /// Run only the tests whose inputs changed since they last passed.
+    #[command(name = "test-changed")]
+    TestChanged(TestChangedArgs),
     /// Record or accept the pre-cycle test failures at the cycle's start commit.
     Baseline(BaselineArgs),
     /// Move to the next phase when its gates pass.
@@ -100,6 +103,7 @@ impl Command {
                 RunTarget::LiveCheck => "run live-check",
                 RunTarget::Clean => "run clean",
             },
+            Self::TestChanged(_) => "test-changed",
             Self::Baseline(args) => match args.action {
                 None => "baseline",
                 Some(BaselineAction::Accept(_)) => "baseline accept",
@@ -180,6 +184,22 @@ pub struct RunArgs {
     /// What to run.
     #[command(subcommand)]
     pub target: RunTarget,
+}
+
+/// Arguments of `phase test-changed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct TestChangedArgs {
+    /// Select every test unit, changed or not.
+    #[arg(long)]
+    pub all: bool,
+
+    /// Print the selection and run nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Print every unit whose inputs contain PATH and why; runs nothing.
+    #[arg(long, value_name = "PATH", num_args = 1..)]
+    pub explain: Vec<String>,
 }
 
 /// The command `phase run` executes.

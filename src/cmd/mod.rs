@@ -26,6 +26,7 @@ pub mod repair;
 pub mod run;
 pub mod skill;
 pub mod status;
+pub mod test_changed;
 pub mod version;
 
 use std::ffi::OsString;
@@ -64,6 +65,10 @@ pub struct Report {
     pub next: Vec<String>,
     /// When set, nothing is printed in either mode (the command wrote its own output).
     pub silent: bool,
+    /// When set, the report is printed and the command still fails with exit
+    /// code 1 and this message, for a command whose report carries the
+    /// failure (`test-changed` with failing tests).
+    pub failed: Option<String>,
 }
 
 impl Report {
@@ -75,7 +80,16 @@ impl Report {
             human: human.into(),
             next: Vec::new(),
             silent: false,
+            failed: None,
         }
+    }
+
+    /// Marks the report as a failed command: it is printed, then the command
+    /// exits with code 1 and `message`.
+    #[must_use]
+    pub fn with_failure(mut self, message: impl Into<String>) -> Self {
+        self.failed = Some(message.into());
+        self
     }
 
     /// Sets the commands to run next.
@@ -93,6 +107,7 @@ impl Report {
             human: String::new(),
             next: Vec::new(),
             silent: true,
+            failed: None,
         }
     }
 }
@@ -125,13 +140,27 @@ fn execute(cli: &Cli) -> Result<(), PhaseError> {
         json: cli.json,
         dir: cli.dir.clone(),
     };
-    let outcome = check_prerequisites_for(&cli.command, &ctx)
-        .and_then(|()| route(&cli.command, &ctx))
-        .and_then(|report| emit(report, ctx.json).map_err(PhaseError::from));
-    if let Err(error) = &outcome {
-        report_error(ctx.json, cli.command.name(), error);
+    let routed =
+        check_prerequisites_for(&cli.command, &ctx).and_then(|()| route(&cli.command, &ctx));
+    let report = match routed {
+        Ok(report) => report,
+        Err(error) => {
+            report_error(ctx.json, cli.command.name(), &error);
+            return Err(error);
+        }
+    };
+    // A failed report is printed like any other; only the exit code carries
+    // the failure, so the error is not printed a second time.
+    let failure = report.failed.clone();
+    if let Err(error) = emit(report, ctx.json) {
+        let error = PhaseError::from(error);
+        report_error(ctx.json, cli.command.name(), &error);
+        return Err(error);
     }
-    outcome
+    match failure {
+        Some(message) => Err(PhaseError::command_failed(message)),
+        None => Ok(()),
+    }
 }
 
 /// Refuses the command unless `todo` and `dossier` are ready in the repository
@@ -156,6 +185,7 @@ fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
             with_status_next(lifecycle::run(&lifecycle::Lifecycle::Start(args), ctx), ctx)
         }
         Command::Run(args) => with_status_next(run::run(args, ctx), ctx),
+        Command::TestChanged(args) => test_changed::run(args, ctx),
         Command::Baseline(args) => baseline::run(args, ctx),
         Command::Advance(args) => with_status_next(
             lifecycle::run(&lifecycle::Lifecycle::Advance(args), ctx),

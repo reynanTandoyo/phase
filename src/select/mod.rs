@@ -38,6 +38,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::CompiledConfig;
 use crate::error::PhaseError;
 use crate::runner::Echo;
 
@@ -245,4 +246,51 @@ pub fn in_dir(path: &str, dir: &str) -> bool {
         || path
             .strip_prefix(dir)
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// One registered stack: how to find its test units and how to run them.
+pub struct StackEntry {
+    /// The stack.
+    pub stack: Stack,
+    /// Finds the stack's projects and test units.
+    pub graph: Box<dyn StackGraph>,
+    /// Runs selected units of the stack.
+    pub runner: Box<dyn StackRunner>,
+}
+
+impl StackEntry {
+    /// An entry for `stack` from its graph and runner.
+    pub fn new<G, R>(stack: Stack, graph: G, runner: R) -> Self
+    where
+        G: StackGraph + 'static,
+        R: StackRunner + 'static,
+    {
+        Self {
+            stack,
+            graph: Box::new(graph),
+            runner: Box::new(runner),
+        }
+    }
+}
+
+/// Every stack `phase test-changed` supports, in a fixed order. Each stack
+/// task adds its own `entries.push(...)` below its marker comment; the blank
+/// lines keep the edits apart, so tasks landing in any order do not conflict.
+#[allow(clippy::vec_init_then_push)]
+pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
+    let _ = config;
+    let mut entries: Vec<StackEntry> = Vec::new();
+    entries.push(StackEntry::new(
+        Stack::Rust,
+        rust::RustGraph,
+        rust_run::RustRunner,
+    ));
+
+    // registry: python (T-186)
+
+    // registry: js (T-187)
+
+    // registry: dart (T-188)
+
+    entries
 }

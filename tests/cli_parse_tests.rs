@@ -26,6 +26,7 @@ const VALID: &[(&[&str], &str)] = &[
     (&["run", "test"], "run test"),
     (&["run", "build"], "run build"),
     (&["run", "live-check"], "run live-check"),
+    (&["test-changed"], "test-changed"),
     (&["baseline"], "baseline"),
     (&["baseline", "accept"], "baseline accept"),
     (&["advance"], "advance"),
@@ -100,6 +101,7 @@ fn every_top_level_subcommand_is_covered() {
         "status",
         "start",
         "run",
+        "test-changed",
         "baseline",
         "advance",
         "back",
@@ -217,6 +219,37 @@ fn run_takes_test_build_or_live_check() -> TestResult {
     assert!(
         matches!(command(&["run", "live-check"])?, Command::Run(a) if a.target == RunTarget::LiveCheck)
     );
+    Ok(())
+}
+
+#[test]
+fn test_changed_takes_all_dry_run_and_explain_paths() -> TestResult {
+    let Command::TestChanged(plain) = command(&["test-changed"])? else {
+        return Err("not test-changed".into());
+    };
+    assert!(!plain.all && !plain.dry_run && plain.explain.is_empty());
+
+    let Command::TestChanged(full) = command(&[
+        "test-changed",
+        "--all",
+        "--dry-run",
+        "--explain",
+        "src/a.rs",
+        "src/b.rs",
+    ])?
+    else {
+        return Err("not test-changed".into());
+    };
+    assert!(full.all && full.dry_run);
+    assert_eq!(full.explain, ["src/a.rs", "src/b.rs"]);
+
+    let cli = parse(&["test-changed", "--explain", "a.rs", "--json"])?;
+    assert!(cli.json);
+    let Command::TestChanged(json) = cli.command else {
+        return Err("not test-changed".into());
+    };
+    assert_eq!(json.explain, ["a.rs"]);
+    assert!(parse(&["test-changed", "--explain"]).is_err());
     Ok(())
 }
 
