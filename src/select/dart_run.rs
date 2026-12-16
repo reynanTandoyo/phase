@@ -1,11 +1,16 @@
 //! Dart and Flutter test runner for `phase test-changed` (T-188).
 //!
-//! Runs `flutter test --reporter json <files>` (when the package depends on
-//! Flutter) or `dart test --reporter json <files>` once per package, in the
-//! package directory. The JSON reporter writes one event per line to stdout;
-//! [`parse_dart_events`] folds that stream into one result per test file and
-//! [`evaluate_units`] maps the files back to the selected units. A `PHASE-STEP`
-//! line is printed for every unit.
+//! Untraced, it runs `flutter test --reporter json <files>` (when the package
+//! depends on Flutter) or `dart test --reporter json <files>` once per package,
+//! in the package directory. The JSON reporter writes one event per line to
+//! stdout; [`parse_dart_events`] folds that stream into one result per test
+//! file and [`evaluate_units`] maps the files back to the selected units. A
+//! `PHASE-STEP` line is printed for every unit.
+//!
+//! Traced (M25, T-206), every test file is one `flutter test` or `dart test`
+//! run of its own ([`StackRunner::unit_command`]), so the run's whole process
+//! tree belongs to that one unit, and [`StackRunner::unit_result`] folds that
+//! file's JSON event stream.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,10 +20,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::error::PhaseError;
-use crate::runner::{Echo, RunOptions, run_shell};
+use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::dart::parse_pubspec;
 use crate::select::rust_run::format_step_line;
-use crate::select::{Project, StackRunner, TestUnit, UnitResult};
+use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// Runs selected Dart and Flutter test files through the JSON reporter.
 #[derive(Debug, Clone, Copy, Default)]
@@ -51,31 +56,78 @@ impl StackRunner for DartRunner {
         // read. Failures and stderr are printed below instead.
         let options = RunOptions::new().cwd(&cwd).echo(Echo::Silent);
         let outcome = run_shell(&command, &options)?;
-        let wall_seconds = outcome.duration_ms as f64 / 1000.0;
-
-        let report = parse_dart_events(&outcome.stdout);
-        let mut results = evaluate_units(&project.dir, &cwd, units, &report, outcome.exit_code);
-        if report.done.is_none() {
-            // No `done` event: the run died or never started, so nothing in
-            // the stream can be trusted to be complete.
-            for result in &mut results {
-                result.passed = false;
-                if result.seconds <= 0.0 {
-                    result.seconds = wall_seconds;
-                }
-            }
-        }
-
-        let any_failed = results.iter().any(|r| !r.passed);
-        if any_failed {
-            emit_failure_details(echo, &report, &outcome.stderr, outcome.stdout.is_empty());
-        }
+        let results = fold_outcome(&project.dir, &cwd, units, &outcome, echo);
         for result in &results {
             emit_line(echo, &format_step_line(result));
         }
 
         Ok(results)
     }
+
+    /// One `flutter test` or `dart test` run for `unit` alone, in the package
+    /// directory, using the JSON reporter.
+    fn unit_command(
+        &self,
+        root: &Path,
+        project: &Project,
+        unit: &TestUnit,
+        _report_dir: &Path,
+    ) -> Result<Option<UnitCommand>, PhaseError> {
+        let cwd = project_cwd(root, project);
+        let flutter = package_uses_flutter(&cwd, &project.dir);
+        let command = build_dart_command(flutter, &project.dir, &[unit]);
+        Ok(Some(UnitCommand {
+            command,
+            cwd,
+            report: None,
+        }))
+    }
+
+    /// Folds the JSON event stream of `unit`'s run into its [`UnitResult`].
+    fn unit_result(
+        &self,
+        unit: &TestUnit,
+        command: &UnitCommand,
+        outcome: &RunOutcome,
+        echo: Echo,
+    ) -> UnitResult {
+        let mut results = fold_outcome(&unit.project_dir, &command.cwd, &[unit], outcome, echo);
+        results.pop().unwrap_or_else(|| UnitResult {
+            id: unit.id.clone(),
+            passed: false,
+            seconds: outcome.duration_ms as f64 / 1000.0,
+        })
+    }
+}
+
+/// Folds the JSON event stream in `outcome.stdout` into one [`UnitResult`] per
+/// unit in `units`, failing every unit when the stream has no `done` event and
+/// printing failure details when any unit failed.
+fn fold_outcome(
+    project_dir: &str,
+    cwd: &Path,
+    units: &[&TestUnit],
+    outcome: &RunOutcome,
+    echo: Echo,
+) -> Vec<UnitResult> {
+    let wall_seconds = outcome.duration_ms as f64 / 1000.0;
+    let report = parse_dart_events(&outcome.stdout);
+    let mut results = evaluate_units(project_dir, cwd, units, &report, outcome.exit_code);
+    if report.done.is_none() {
+        // No `done` event: the run died or never started, so nothing in
+        // the stream can be trusted to be complete.
+        for result in &mut results {
+            result.passed = false;
+            if result.seconds <= 0.0 {
+                result.seconds = wall_seconds;
+            }
+        }
+    }
+
+    if results.iter().any(|r| !r.passed) {
+        emit_failure_details(echo, &report, &outcome.stderr, outcome.stdout.is_empty());
+    }
+    results
 }
 
 /// One test file (suite) folded from the JSON event stream.

@@ -4,9 +4,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use phase::config::{CompiledConfig, PhaseConfig};
-use phase::runner::Echo;
+use phase::runner::{Echo, RunOutcome};
 use phase::select::dart_run::{DartRunner, build_dart_command, evaluate_units, parse_dart_events};
-use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, registry};
+use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, UnitCommand, registry};
 use tempfile::TempDir;
 
 fn make_unit(project_dir: &str, proj_rel: &str) -> TestUnit {
@@ -284,4 +284,121 @@ fn end_to_end_dart_test_runs_a_passing_and_a_failing_file() {
     assert!(results[0].passed);
     assert_eq!(results[1].id, "dart:test/fail_test.dart");
     assert!(!results[1].passed);
+}
+
+#[test]
+fn unit_command_runs_one_dart_or_flutter_file_from_package_dir() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    // Plain Dart package in a subdirectory.
+    let dart_dir = root.join("packages/core");
+    fs::create_dir_all(&dart_dir).unwrap();
+    fs::write(
+        dart_dir.join("pubspec.yaml"),
+        "name: core\nenvironment:\n  sdk: '>=3.0.0 <4.0.0'\ndev_dependencies:\n  test: ^1.25.0\n",
+    )
+    .unwrap();
+    let dart_unit = make_unit("packages/core", "test/a_test.dart");
+    let dart_project = make_project("packages/core", vec![dart_unit.clone()]);
+    let dart_cmd = DartRunner::new()
+        .unit_command(root, &dart_project, &dart_unit, &root.join("reports"))
+        .expect("unit_command")
+        .expect("dart runner supports unit_command");
+    assert_eq!(
+        dart_cmd.command,
+        "dart test --reporter json test/a_test.dart"
+    );
+    assert_eq!(dart_cmd.cwd, dart_dir);
+    assert_eq!(dart_cmd.report, None);
+
+    // Flutter package in a subdirectory.
+    let flutter_dir = root.join("app");
+    fs::create_dir_all(&flutter_dir).unwrap();
+    fs::write(
+        flutter_dir.join("pubspec.yaml"),
+        "name: app\ndependencies:\n  flutter:\n    sdk: flutter\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n",
+    )
+    .unwrap();
+    let flutter_unit = make_unit("app", "test/widget_test.dart");
+    let flutter_project = make_project("app", vec![flutter_unit.clone()]);
+    let flutter_cmd = DartRunner::new()
+        .unit_command(root, &flutter_project, &flutter_unit, &root.join("reports"))
+        .expect("unit_command")
+        .expect("flutter runner supports unit_command");
+    assert_eq!(
+        flutter_cmd.command,
+        "flutter test --reporter json test/widget_test.dart"
+    );
+    assert_eq!(flutter_cmd.cwd, flutter_dir);
+    assert_eq!(flutter_cmd.report, None);
+}
+
+#[test]
+fn unit_result_folds_single_file_json_events() {
+    let unit = make_unit("app", "test/a_test.dart");
+    let command = UnitCommand {
+        command: "dart test --reporter json test/a_test.dart".to_string(),
+        cwd: Path::new("/work/app").to_path_buf(),
+        report: None,
+    };
+    let runner = DartRunner::new();
+
+    // Passing file with a skipped test.
+    let pass_stream = r#"{"suite":{"id":0,"platform":"vm","path":"test/a_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"adds","suiteID":0,"groupIDs":[]},"type":"testStart","time":10}
+{"testID":1,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":110}
+{"test":{"id":2,"name":"later","suiteID":0,"groupIDs":[]},"type":"testStart","time":120}
+{"testID":2,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":130}
+{"success":true,"type":"done","time":150}
+"#;
+    let pass_outcome = RunOutcome {
+        exit_code: 0,
+        stdout: pass_stream.to_string(),
+        stderr: String::new(),
+        duration_ms: 200,
+    };
+    let res = runner.unit_result(&unit, &command, &pass_outcome, Echo::Silent);
+    assert_eq!(res.id, "dart:app/test/a_test.dart");
+    assert!(res.passed);
+    assert!((res.seconds - 0.11).abs() < 1e-6, "got {}", res.seconds);
+
+    // Failing file.
+    let fail_stream = r#"{"suite":{"id":0,"platform":"vm","path":"test/a_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"breaks","suiteID":0,"groupIDs":[]},"type":"testStart","time":10}
+{"testID":1,"error":"Expected: <2>\n  Actual: <3>","isFailure":true,"type":"error","time":50}
+{"testID":1,"result":"failure","skipped":false,"hidden":false,"type":"testDone","time":60}
+{"success":false,"type":"done","time":70}
+"#;
+    let fail_outcome = RunOutcome {
+        exit_code: 1,
+        stdout: fail_stream.to_string(),
+        stderr: String::new(),
+        duration_ms: 100,
+    };
+    let res = runner.unit_result(&unit, &command, &fail_outcome, Echo::Silent);
+    assert!(!res.passed);
+    assert!((res.seconds - 0.05).abs() < 1e-6, "got {}", res.seconds);
+
+    // Truncated stream (missing `done` event) fails and uses wall time if no
+    // test duration was recorded.
+    let truncated_outcome = RunOutcome {
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: "dart crashed".to_string(),
+        duration_ms: 350,
+    };
+    let res = runner.unit_result(&unit, &command, &truncated_outcome, Echo::Silent);
+    assert!(!res.passed);
+    assert!((res.seconds - 0.35).abs() < 1e-6, "got {}", res.seconds);
+
+    // Non-zero exit code fails even when the stream reported success.
+    let nonzero_outcome = RunOutcome {
+        exit_code: 1,
+        stdout: pass_stream.to_string(),
+        stderr: String::new(),
+        duration_ms: 200,
+    };
+    let res = runner.unit_result(&unit, &command, &nonzero_outcome, Echo::Silent);
+    assert!(!res.passed);
 }
