@@ -2,7 +2,7 @@
 # DEC-043 · Deterministic test selection: content of the import-graph inputs since the last pass; unresolvable means everything
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-16T21:05:01+01:00
 - author: reyna
 - via: reyna - claude
@@ -12,8 +12,11 @@
 - tags: select,git,presets
 - topic: testing,architecture
 - code: src/select, src/cmd/test_changed.rs
+- valid-until: 2026-12-16T23:35:19+01:00
+- superseded-by: DEC-044
 - history: 2026-12-16T21:05:01+01:00 reyna via reyna - claude: created
 - history: 2026-12-16T21:05:01+01:00 reyna via reyna - claude: approved
+- history: 2026-12-16T23:35:19+01:00 reyna via reyna - claude: superseded — by DEC-044
 
 ## Decision
 
