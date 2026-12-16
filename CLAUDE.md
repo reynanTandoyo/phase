@@ -14,6 +14,7 @@ If you are the orchestrator, run `phase help orchestrator`. If you are a dispatc
 
 ## Reminders
 
+- phase's rules apply only while a cycle runs (`phase start` until `phase finish`). With no cycle running (OFF or DONE), work normally: edit, commit and push directly, no `phase start` and no dispatched workers.
 - Check the phase before you run `cargo test` or `cargo build`: in `CODE` they are blocked. `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt` are always fine.
 - Never edit `TODO.md` directly, never edit `DOSSIER/` by hand, never edit `phase.toml` while a cycle is active.
 - Commit messages start with the task ID, for example `T-029: short summary`.

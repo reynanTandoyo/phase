@@ -3106,6 +3106,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
 - accept: Cargo.toml and Cargo.lock say 0.3.0; CHANGELOG has a dated 0.3.0 section with a summary sentence; clippy is clean.
 - verify: cargo test --test cli_parse_tests
+- verified: 2026-12-16
 - commit: bbaa6c05c5a0391b4a7a39bbf1e603124fea5761
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
