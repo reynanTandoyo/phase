@@ -13,11 +13,16 @@
 //! `phase model <id>` previews the same selection without launching or
 //! recording anything.
 //!
+//! Before a real dispatch starts a worker, it removes the worktrees of landed
+//! tasks whose workers could not leave (DEC-037, see [`clean_up_landed`]).
+//!
 //! [`run`] talks to the real `todo` CLI and finds `orca` on `PATH`; [`run_in`]
 //! takes any [`DispatchTodo`] and the [`RunOptions`] for the Orca commands, so
 //! tests can supply a fake task tracker and a fake `orca` first on `PATH`.
 
 use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -39,6 +44,7 @@ use crate::integrity;
 use crate::runner::{RunOptions, RunOutcome, run_shell};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
 use crate::todo_cli::{TaskInfo, TodoCli};
+use crate::worktree_ops::{RemovalMethod, find_orca, orca_manages, remove};
 
 /// Directory under `<git-common-dir>/phase/` that holds the work orders.
 pub const BRIEFS_DIR_NAME: &str = "briefs";
@@ -355,6 +361,10 @@ pub struct DispatchData {
     pub launch: String,
     /// The candidates tried before this one, with their errors.
     pub failed_attempts: Vec<FailedAttempt>,
+    /// Tasks whose landed worktree this dispatch removed (DEC-037). Skipped
+    /// when empty so the report keeps its shape without cleanups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleaned_up: Vec<String>,
 }
 
 fn dispatch<T>(
@@ -376,6 +386,7 @@ where
     check_task_id(&task.id)?;
     check_dispatchable(&task, &state)?;
     let candidates = ordered_candidates(&task, &config, &state, args.runner.map(config_runner))?;
+    let cleaned_up = clean_up_landed(&store, repo, &state, options);
     let level = task.difficulty.unwrap_or_default();
     let brief_text = todo.brief(&task.id)?;
     let defer_verify = todo.supports_defer_verify();
@@ -437,6 +448,7 @@ where
                     brief: brief.display().to_string(),
                     launch: started.command,
                     failed_attempts: failed,
+                    cleaned_up,
                 };
                 return record_dispatch(&store, data);
             }
@@ -454,6 +466,98 @@ where
     }
 
     Err(all_failed_error(&task.id, &failed, needs_orca))
+}
+
+/// Removes the worktrees of landed tasks that their workers did not leave
+/// (DEC-037), before a new worker starts.
+///
+/// A land record without `left_at` is cleaned up when its task's last dispatch
+/// record names a worktree folder that still exists, is neither the checkout
+/// this runs in nor the main checkout, and has a branch. The worktree and its
+/// branch are removed from the main checkout: through Orca when it manages the
+/// worktree, else with git (never forced). A removal that fails is ignored and
+/// leaves the record unset. Each removal journals a `leave` entry with
+/// `by: "dispatch"` and sets `left_at` on that land record. Returns the task IDs
+/// whose worktree was removed.
+fn clean_up_landed(
+    store: &StateStore,
+    repo: &Repo,
+    state: &CycleState,
+    options: &RunOptions,
+) -> Vec<String> {
+    let worktrees = repo.worktrees().unwrap_or_default();
+    let main_root = worktrees
+        .first()
+        .map_or_else(|| repo.root().to_path_buf(), |main| main.path.clone());
+    let orca = orca_on_path(options);
+    let mut cleaned = Vec::new();
+    for (index, land) in state.lands.iter().enumerate() {
+        if land.left_at.is_some() {
+            continue;
+        }
+        let Some(record) = state
+            .dispatches
+            .iter()
+            .rev()
+            .find(|record| record.task_id.eq_ignore_ascii_case(&land.task_id))
+        else {
+            continue;
+        };
+        let Some(path) = record.worktree_path.as_deref().map(PathBuf::from) else {
+            continue;
+        };
+        if !path.is_dir() || same_path(&path, repo.root()) || same_path(&path, &main_root) {
+            continue;
+        }
+        let listed_branch = worktrees
+            .iter()
+            .find(|worktree| same_path(&worktree.path, &path))
+            .and_then(|worktree| worktree.branch.clone());
+        let Some(branch) = record.branch.clone().or(listed_branch) else {
+            continue;
+        };
+        let method = if orca
+            .as_deref()
+            .is_some_and(|orca| orca_manages(orca, &path, &main_root))
+        {
+            RemovalMethod::Orca
+        } else {
+            RemovalMethod::Git
+        };
+        if remove(method, orca.as_deref(), &path, &branch, &main_root).is_err() {
+            continue;
+        }
+        cleaned.push(land.task_id.clone());
+        let entry = JournalEntry::new(
+            ORCHESTRATOR_ACTOR,
+            "leave",
+            json!({"task": land.task_id, "method": method.as_str(), "by": "dispatch"}),
+        );
+        // The worktree is already gone; a journal or lock error only leaves
+        // `left_at` unset, and the next dispatch finds no folder to remove.
+        let _ = store.mutate_locked_with_journal(entry, |current| {
+            if let Some(land) = current.lands.get_mut(index)
+                && land.left_at.is_none()
+            {
+                land.left_at = Some(Utc::now().to_rfc3339());
+            }
+            Ok(())
+        });
+    }
+    cleaned
+}
+
+/// The `orca` on the `PATH` the dispatch commands run with: the `PATH` in
+/// `options` when it sets one, else the process `PATH`.
+fn orca_on_path(options: &RunOptions) -> Option<PathBuf> {
+    let search_path = options
+        .env
+        .iter()
+        .rev()
+        .find(|(key, _)| key.as_os_str() == OsStr::new("PATH"))
+        .map(|(_, value)| value.clone())
+        .or_else(|| env::var_os("PATH"));
+    search_path.as_deref().and_then(find_orca)
 }
 
 /// Checks whether `runner` is installed (DEC-025):
@@ -803,6 +907,9 @@ fn render_dispatch(data: &DispatchData) -> String {
             Some(branch) => human.push_str(&format!("\nworktree: {path} ({branch})")),
             None => human.push_str(&format!("\nworktree: {path}")),
         }
+    }
+    for id in &data.cleaned_up {
+        human.push_str(&format!("\nCleaned up the worktree of {id} (landed)."));
     }
     for attempt in &data.failed_attempts {
         human.push_str(&format!(
