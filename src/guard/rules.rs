@@ -12,7 +12,8 @@
 //!   builds) is blocked. So is a `todo` run that would run a task's verify
 //!   check (DEC-029): `todo verify`, and `todo done` without `--defer-verify`
 //!   or `--no-verify`; the deferred checks run in TEST through
-//!   `phase run test`. Edits are allowed.
+//!   `phase run test`. A `todo` run with `-h` or `--help` prints help only and
+//!   is allowed. Edits are allowed.
 //! * `TEST`: a shell command matching `blocked_in_test` (release and app
 //!   builds) is blocked. Test runs and edits are allowed.
 //! * `BUILD`: a build matching `blocked_in_test` is blocked unless the test
@@ -217,7 +218,8 @@ fn test_stamp_problem(state: &CycleState, test_stamp_fresh: bool) -> Option<&'st
 /// Every command start of `command`, read in `dialect`, is judged; when the command cannot be split
 /// into command starts, the whole text is judged as one start. `todo verify`
 /// always runs a check, and `todo done` runs one unless it has
-/// `--defer-verify` or `--no-verify`.
+/// `--defer-verify` or `--no-verify`. A run that asks for help (`-h` or
+/// `--help`) only prints help and runs no check, so it is never blocked.
 fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
     let starts =
         shell::command_starts_in(command, dialect).unwrap_or_else(|| vec![command.to_string()]);
@@ -228,6 +230,9 @@ fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
             .collect();
         let (program, args) = words.split_first()?;
         if !shell::program_name(program).eq_ignore_ascii_case("todo") {
+            return None;
+        }
+        if args.iter().any(|word| *word == "-h" || *word == "--help") {
             return None;
         }
         match todo_subcommand(args)? {

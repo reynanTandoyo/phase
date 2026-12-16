@@ -919,6 +919,23 @@ fn code_allows_todo_runs_that_defer_or_skip_the_check() {
     }
 }
 
+/// `todo` runs that only print help (T-141): they run no check.
+const TODO_HELP_RUNS: &[&str] = &["todo done --help", "todo done -h", "todo verify --help"];
+
+#[test]
+fn code_allows_todo_help_requests() {
+    for command in TODO_HELP_RUNS {
+        assert!(!code_blocks(command), "CODE should allow `{command}`");
+    }
+}
+
+#[test]
+fn code_still_blocks_todo_checks_without_a_help_flag() {
+    for command in ["todo done T-1 --commit HEAD", "todo verify T-1"] {
+        assert!(code_blocks(command), "CODE should block `{command}`");
+    }
+}
+
 #[test]
 fn test_and_done_allow_every_todo_run() {
     for phase in [PhaseKind::Test, PhaseKind::Done] {
