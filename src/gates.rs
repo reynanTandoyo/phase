@@ -554,7 +554,8 @@ where
         }
     } else {
         for task in todo.open_tasks()? {
-            if !is_in_scope(&task, state) || is_deferred(&task.id, state) {
+            // A milestone is never dispatched, so it never blocks the gate.
+            if task.is_milestone || !is_in_scope(&task, state) || is_deferred(&task.id, state) {
                 continue;
             }
             let mut message = format!(
@@ -651,7 +652,8 @@ where
         if !task.status.eq_ignore_ascii_case("done") {
             continue;
         }
-        if !is_in_scope(task, state) || is_deferred(&task.id, state) {
+        // A milestone is never dispatched, so a finished milestone needs no record.
+        if task.is_milestone || !is_in_scope(task, state) || is_deferred(&task.id, state) {
             continue;
         }
 
@@ -947,6 +949,9 @@ fn check_custom_command(name: &str, command: &str, cwd: &Path, blockers: &mut Ve
 }
 
 /// Returns true when `task` falls within the cycle's `--only`/`--exclude` scope.
+///
+/// An entry matches the task itself, its direct milestone, or any milestone
+/// above it at any depth (`task.ancestors`), compared case-insensitively.
 pub fn is_in_scope(task: &TaskInfo, state: &CycleState) -> bool {
     let matches_entry = |entry: &str| {
         task.id.eq_ignore_ascii_case(entry)
@@ -954,6 +959,10 @@ pub fn is_in_scope(task: &TaskInfo, state: &CycleState) -> bool {
                 .milestone
                 .as_deref()
                 .is_some_and(|ms| ms.eq_ignore_ascii_case(entry))
+            || task
+                .ancestors
+                .iter()
+                .any(|ancestor| ancestor.eq_ignore_ascii_case(entry))
     };
 
     if !state.scope_only.is_empty() && !state.scope_only.iter().any(|s| matches_entry(s)) {

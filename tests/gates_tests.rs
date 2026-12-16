@@ -13,7 +13,7 @@ use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::gates::{
     CustomCommands, DossierInspector, GitInspector, TodoInspector, check_advance,
-    check_advance_report, check_advance_report_with, next_phase, validate_advance,
+    check_advance_report, check_advance_report_with, is_in_scope, next_phase, validate_advance,
 };
 use phase::git::{Repo, UnmergedWorktree};
 use phase::hookcheck::ANTIGRAVITY_USER_HOOKS_ENV;
@@ -1318,6 +1318,109 @@ fn code_to_test_refuses_dispatched_task_with_missing_done_by() {
     assert!(
         err.to_string().contains("without a recorded agent"),
         "{err}"
+    );
+}
+
+#[test]
+fn scope_only_milestone_covers_tasks_at_any_depth() {
+    let state = CycleState {
+        scope_only: vec!["M".to_string()],
+        ..CycleState::default()
+    };
+
+    // T-101 sits under sub-milestone S, which sits under M.
+    let mut nested = make_task("T-101", "open", None, Some("S"));
+    nested.ancestors = vec!["S".to_string(), "M".to_string()];
+    assert!(is_in_scope(&nested, &state));
+
+    // The entry is matched case-insensitively.
+    let lowercase = CycleState {
+        scope_only: vec!["m".to_string()],
+        ..CycleState::default()
+    };
+    assert!(is_in_scope(&nested, &lowercase));
+
+    // T-102 sits under another milestone tree that does not include M.
+    let mut elsewhere = make_task("T-102", "open", None, Some("S2"));
+    elsewhere.ancestors = vec!["S2".to_string(), "M2".to_string()];
+    assert!(!is_in_scope(&elsewhere, &state));
+}
+
+#[test]
+fn scope_exclude_milestone_leaves_out_tasks_at_any_depth() {
+    let state = CycleState {
+        scope_exclude: vec!["M".to_string()],
+        ..CycleState::default()
+    };
+
+    let mut nested = make_task("T-101", "open", None, Some("S"));
+    nested.ancestors = vec!["S".to_string(), "M".to_string()];
+    assert!(!is_in_scope(&nested, &state));
+
+    let mut elsewhere = make_task("T-102", "open", None, Some("S2"));
+    elsewhere.ancestors = vec!["S2".to_string(), "M2".to_string()];
+    assert!(is_in_scope(&elsewhere, &state));
+}
+
+#[test]
+fn code_to_test_skips_milestones_but_still_refuses_undispatched_tasks() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        scope_only: vec!["M18".to_string()],
+        ..CycleState::default()
+    });
+
+    // Sub-milestone S1 and its parent M18 were closed during CODE. Neither
+    // is dispatched, so neither may block CODE -> TEST.
+    let mut milestone = make_task("M18", "done", None, None);
+    milestone.is_milestone = true;
+    let mut sub_milestone = make_task("S1", "done", None, Some("M18"));
+    sub_milestone.is_milestone = true;
+    sub_milestone.ancestors = vec!["M18".to_string()];
+    let todo = FakeTodo::default()
+        .with_finished_this_cycle(milestone)
+        .with_finished_this_cycle(sub_milestone);
+    assert_eq!(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap(),
+        PhaseKind::Test
+    );
+
+    // An in-scope milestone that is still claimed does not block either.
+    let mut open_milestone = make_task("S2", "claimed", None, Some("M18"));
+    open_milestone.is_milestone = true;
+    open_milestone.ancestors = vec!["M18".to_string()];
+    let todo = todo.with_task(open_milestone);
+    assert_eq!(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap(),
+        PhaseKind::Test
+    );
+
+    // A done in-scope task without a dispatch record still refuses, and the
+    // fix names the task, never a milestone.
+    let mut task = make_task("T-200", "done", Some("manual-agent"), Some("S1"));
+    task.ancestors = vec!["S1".to_string(), "M18".to_string()];
+    let todo = todo.with_finished_this_cycle(task);
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("T-200") && msg.contains("without a phase dispatch record"),
+        "{msg}"
+    );
+    assert!(
+        err.fixes().contains(&"phase dispatch T-200".to_string()),
+        "{:?}",
+        err.fixes()
+    );
+    assert!(!msg.contains("S1") && !msg.contains("M18"), "{msg}");
+    assert!(
+        !err.fixes()
+            .iter()
+            .any(|fix| fix.contains("S1") || fix.contains("M18")),
+        "{:?}",
+        err.fixes()
     );
 }
 
