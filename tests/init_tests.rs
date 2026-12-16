@@ -37,6 +37,7 @@ fn init(dir: &Path, force: bool) -> Result<Report, PhaseError> {
         &Ctx {
             json: false,
             dir: dir.to_path_buf(),
+            quiet: true,
         },
     )
 }

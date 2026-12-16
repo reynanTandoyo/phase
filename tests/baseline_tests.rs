@@ -69,6 +69,7 @@ fn ctx_for(repo: &Repo) -> Ctx {
     Ctx {
         json: true,
         dir: repo.root().to_path_buf(),
+        quiet: true,
     }
 }
 

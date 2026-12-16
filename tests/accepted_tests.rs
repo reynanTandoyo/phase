@@ -691,6 +691,7 @@ fn cmd_config_diff_is_open_to_agents_and_reports_changes_in_json() {
 
     let ctx = Ctx {
         dir: repo.root().to_path_buf(),
+        quiet: true,
         json: true,
     };
     let args = ConfigArgs {
@@ -717,6 +718,7 @@ fn cmd_config_accept_requires_owner_terminal() {
 
     let ctx = Ctx {
         dir: repo.root().to_path_buf(),
+        quiet: true,
         json: false,
     };
     let args = ConfigArgs {

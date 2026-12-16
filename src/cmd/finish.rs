@@ -270,7 +270,7 @@ pub fn run_in(
 
     if !args.dry_run {
         if let Some(command) = data.clean.command.clone() {
-            run_clean(&command, &main_root, ctx.json, &mut data.clean);
+            run_clean(&command, &main_root, ctx.echo(), &mut data.clean);
             data.clean.failed = data.clean.failed();
         }
         let details = serde_json::to_value(&data).map_err(|error| {
@@ -525,8 +525,7 @@ fn restore_line_endings(path: &Path) -> Result<(), String> {
 }
 
 /// Runs the effective clean command in the main checkout and records the outcome.
-fn run_clean(command: &str, main_root: &Path, json: bool, clean: &mut CleanData) {
-    let echo = if json { Echo::Stderr } else { Echo::Split };
+fn run_clean(command: &str, main_root: &Path, echo: Echo, clean: &mut CleanData) {
     match runner::run_shell(command, &RunOptions::new().cwd(main_root).echo(echo)) {
         Ok(outcome) => {
             clean.ran = true;

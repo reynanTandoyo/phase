@@ -42,6 +42,7 @@ use crate::error::PhaseError;
 use crate::next;
 use crate::output;
 use crate::prereq;
+use crate::runner::Echo;
 
 /// The global flags every command receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +51,23 @@ pub struct Ctx {
     pub json: bool,
     /// The repository directory to operate on (`--dir`, default `.`).
     pub dir: PathBuf,
+    /// Run commands silently, for in-process callers such as tests: the
+    /// output of the commands phase runs is captured and parsed as usual, but
+    /// not echoed to the process stdout or stderr.
+    pub quiet: bool,
+}
+
+impl Ctx {
+    /// Where a command echoes the output of the commands it runs.
+    pub fn echo(&self) -> Echo {
+        if self.quiet {
+            Echo::Silent
+        } else if self.json {
+            Echo::Stderr
+        } else {
+            Echo::Split
+        }
+    }
 }
 
 /// What a successful command prints.
@@ -139,6 +157,7 @@ fn execute(cli: &Cli) -> Result<(), PhaseError> {
     let ctx = Ctx {
         json: cli.json,
         dir: cli.dir.clone(),
+        quiet: false,
     };
     let routed =
         check_prerequisites_for(&cli.command, &ctx).and_then(|()| route(&cli.command, &ctx));

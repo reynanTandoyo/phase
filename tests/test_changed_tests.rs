@@ -112,6 +112,7 @@ impl Project {
         Ctx {
             json: true,
             dir: self.root().to_path_buf(),
+            quiet: true,
         }
     }
 
@@ -480,6 +481,7 @@ fn a_repository_without_test_units_runs_nothing_and_passes() {
     let ctx = Ctx {
         json: true,
         dir: root.to_path_buf(),
+        quiet: true,
     };
     let report = run(&args(), &ctx).expect("run");
     assert!(report.failed.is_none());

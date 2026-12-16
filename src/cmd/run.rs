@@ -23,7 +23,7 @@ use crate::config::{CompiledConfig, DeferredChecks};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
-use crate::runner::{self, Echo, RunOptions};
+use crate::runner::{self, RunOptions};
 use crate::state::{
     CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
@@ -136,6 +136,9 @@ where
 }
 
 fn echo_line(ctx: &Ctx, line: &str) {
+    if ctx.quiet {
+        return;
+    }
     let _ = if ctx.json {
         let mut err = io::stderr().lock();
         writeln!(err, "{line}").and_then(|()| err.flush())
@@ -146,7 +149,7 @@ fn echo_line(ctx: &Ctx, line: &str) {
 }
 
 fn run_options(repo: &Repo, ctx: &Ctx) -> RunOptions {
-    let echo = if ctx.json { Echo::Stderr } else { Echo::Split };
+    let echo = ctx.echo();
     RunOptions::new().cwd(repo.root()).echo(echo)
 }
 

@@ -257,6 +257,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     let ctx = Ctx {
         json: false,
         dir: PathBuf::from("."),
+        quiet: true,
     };
 
     // `phase help` (no topic) lists topics and commands

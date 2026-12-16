@@ -21,7 +21,7 @@ use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::owner;
-use crate::runner::{self, Echo, RunOptions};
+use crate::runner::{self, RunOptions};
 use crate::state::{Baseline, CycleState, JournalEntry, PhaseKind, StateStore};
 use crate::steps::{self, StepList};
 use crate::worktree_ops;
@@ -152,7 +152,7 @@ fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
     let worktree_path = store.phase_dir().join(BASELINE_WORKTREE_NAME);
     worktree_ops::add_detached(repo.root(), &worktree_path, start_sha)?;
 
-    let echo = if ctx.json { Echo::Stderr } else { Echo::Split };
+    let echo = ctx.echo();
     let options = RunOptions::new().cwd(&worktree_path).echo(echo);
     let run_result = runner::run_shell(cmd, &options);
     // Always remove the temporary worktree, even when `test_cmd` fails to start.

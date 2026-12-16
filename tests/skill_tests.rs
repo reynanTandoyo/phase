@@ -36,6 +36,7 @@ fn ctx(dir: &Path) -> Ctx {
     Ctx {
         json: true,
         dir: dir.to_path_buf(),
+        quiet: true,
     }
 }
 

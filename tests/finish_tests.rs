@@ -99,6 +99,7 @@ impl TestRepo {
         let ctx = Ctx {
             json: true,
             dir: self.root().to_path_buf(),
+            quiet: true,
         };
         run_in(
             &FinishArgs { dry_run },

@@ -205,6 +205,7 @@ impl TestRepo {
         let ctx = Ctx {
             json: false,
             dir: dir.to_path_buf(),
+            quiet: true,
         };
         run_land_with_todo(
             &LandArgs {
@@ -227,6 +228,7 @@ impl TestRepo {
         let ctx = Ctx {
             json: false,
             dir: dir.to_path_buf(),
+            quiet: true,
         };
         run_leave_in(
             &LeaveArgs {

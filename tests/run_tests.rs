@@ -191,6 +191,7 @@ impl TestRepo {
         Ctx {
             json: true,
             dir: self.repo.root().to_path_buf(),
+            quiet: true,
         }
     }
 
@@ -1910,6 +1911,41 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
         report.human
     );
     assert!(integrity::verify(&env.store).is_ok());
+}
+
+#[test]
+fn run_test_quiet_still_records_the_steps_the_command_printed() {
+    // `quiet: true` only stops the echo of the command's output; the output is
+    // still captured and parsed, so the PHASE-STEP lines reach the report.
+    let env = TestRepo::new();
+    env.write_accepted_config(passing_steps_cmd(), "exit 0", "exit 0");
+    env.enter_test_with_cycle_task();
+    let wave = FakeWave::passing(0, &[]);
+    let ctx = env.ctx();
+    assert!(ctx.quiet);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &ctx,
+        &wave,
+    )
+    .unwrap();
+
+    let expected_steps = vec![
+        StepResult {
+            name: "unit".to_owned(),
+            status: StepStatus::Ok,
+            seconds: 1.25,
+        },
+        StepResult {
+            name: "e2e".to_owned(),
+            status: StepStatus::Skipped,
+            seconds: 0.0,
+        },
+    ];
+    assert_eq!(report.data["steps"], json!(expected_steps));
 }
 
 #[test]

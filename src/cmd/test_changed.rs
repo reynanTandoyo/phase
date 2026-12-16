@@ -31,7 +31,6 @@ use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig};
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::runner::Echo;
 use crate::select::store::{PassStore, timestamp_now};
 use crate::select::{
     self, Choice, Deps, FileUniverse, Project, Selection, TestUnit, UnitResult, default_ignore,
@@ -323,7 +322,7 @@ fn normalize_path(raw: &str) -> String {
 // ---------------------------------------------------------------- run
 
 fn run_selected(repo: &Repo, ctx: &Ctx, plan: &Plan, all: bool) -> Result<Report, PhaseError> {
-    let echo = if ctx.json { Echo::Stderr } else { Echo::Split };
+    let echo = ctx.echo();
     let selection = &plan.selection;
 
     echo_line(ctx, &selection_text(selection, plan.unit_count()));
@@ -462,6 +461,9 @@ fn step_line(id: &str, status: &str, seconds: f64) -> String {
 /// Prints a line to stdout, or to stderr with `--json` so stdout keeps only
 /// the JSON envelope.
 fn echo_line(ctx: &Ctx, line: &str) {
+    if ctx.quiet {
+        return;
+    }
     let _ = if ctx.json {
         let mut err = io::stderr().lock();
         writeln!(err, "{line}").and_then(|()| err.flush())
