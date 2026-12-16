@@ -2689,8 +2689,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-129 · worktree_ops::remove finishes a worktree git has already unregistered
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-129-claude
 - priority: P1 · difficulty: 1 · type: bug · area: land
 - milestone: T-128
 - why: M16 live test, 2026-12-16: on Windows the worker's shell sits in its worktree when it runs phase leave, so git deletes the files and unregisters the worktree but cannot delete the folder. The detached phase leave --wait then cannot find the worktree any more and exits, leaving an empty folder and the task branch behind. Decision: DEC-037.
@@ -2706,11 +2706,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: remove(Git) removes a leftover unregistered worktree folder and its branch, returns an in-use error while the folder is busy, and still removes normal worktrees; clippy is clean.
 - verify: cargo test --test worktree_ops_tests
+- commit: 6d48f03f246c601d57fe82749a0cc385200a6a50
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-129-claude): done — worktree_ops::remove finishes an unregistered worktree; tests cover prune, deleted folder and registered removal
 
 ### T-130 · phase leave and its detached retry use the recorded worktree path, so a half-removed worktree is finished
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-130-claude
 - priority: P1 · difficulty: 1 · type: bug · area: land
 - milestone: T-128
 - why: M16 live test, 2026-12-16: on Windows the worker's shell sits in its worktree when it runs phase leave, so git deletes the files and unregisters the worktree but cannot delete the folder. The detached phase leave --wait then cannot find the worktree any more and exits, leaving an empty folder and the task branch behind. Decision: DEC-037.
@@ -2727,11 +2730,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase leave and phase leave --wait finish a worktree that is empty, unregistered or already gone, using the dispatch record's path and branch; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: 393edea46ccfb9031af393e41c8ff338270a538a
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-130-claude): done — leave finds the worktree from the recorded path (also when git half removed it), a second leave reports already left; land_tests cover the three cases
 
 ### T-131 · The default Orca launch passes --repo, so phase dispatch never starts a worker in another repository: config part
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-131-claude
 - priority: P1 · difficulty: 1 · type: bug · area: dispatch
 - milestone: T-128
 - why: M16 live test, 2026-12-16: phase dispatch run in repository A from an Orca session whose workspace is repository B created the worker worktree in B, because `--worktree new-child` without `--repo` makes Orca infer the repo from the caller's workspace (orca worktree create --help: 'If --repo is omitted, Orca infers the repo from the current Orca-managed worktree'). Decision: DEC-016.
@@ -2745,11 +2751,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The default template contains --repo path:{repo} and {repo} is a valid placeholder; clippy is clean.
 - verify: cargo test --test config_tests
+- commit: e3f4593c5b19fe3b8eeccd1e0c94db44e8092f9d
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-131-claude): done — Config part: {repo} placeholder added and --repo path:{repo} added to the default launch template; config tests updated and a custom {repo} template test added; clippy clean.
 
 ### T-132 · The default Orca launch passes --repo, so phase dispatch never starts a worker in another repository: dispatch part
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-132-claude
 - priority: P1 · difficulty: 1 · type: bug · area: dispatch
 - milestone: T-128
 - why: M16 live test, 2026-12-16: phase dispatch in one repository created the worker in the repository of the caller's Orca workspace. Decision: DEC-016.
@@ -2765,11 +2774,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The Orca launch phase dispatch runs contains --repo path:<main checkout>; clippy is clean.
 - verify: cargo test --test dispatch_tests
+- commit: ec9214ae0ef1acacfd8a070862f0b7de7e41bd91
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-132-claude): done — Dispatch passes the main checkout as --repo: LaunchValues.repo and the {repo} placeholder, unit tests updated, integration tests cover the main checkout and a linked worktree; clippy clean; tests not run in CODE.
 
 ### T-133 · Docs: --repo in the launch template, leave fixes, and who commits TODO.md after workers land
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-133-claude
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-128
 - why: M16 live test, 2026-12-16: after phase land runs todo done, TODO.md is left modified in the main checkout and no playbook says who commits it. Decisions: DEC-016, DEC-037.
@@ -2784,4 +2796,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: README, CHANGELOG and orchestrator.md describe the changes; the orchestrator playbook says to commit TODO.md after lands.
 - verify: phase help orchestrator
+- commit: bea4a82b943adccf950647c07f012bbf00a35d0c
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-133-claude): done — README launch template and placeholder list gain --repo path:{repo}; CHANGELOG Unreleased notes the dispatch --repo and leave half-removed fixes; orchestrator playbook says who commits TODO.md after lands (T-128 milestone)
