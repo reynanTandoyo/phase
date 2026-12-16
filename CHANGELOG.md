@@ -1,13 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-16)
 
-Fixes #4: `phase run test` checks only the tasks of the current cycle, so a project with old unverified tasks can pass TEST (DEC-038).
+Fixes #4: `phase run test` checks only the tasks of the current cycle, so a project with old unverified tasks can pass TEST (DEC-038). phase now needs todo 1.6.0 or newer.
 
 - Fixes #4: `phase run test` passes the cycle's tasks to the retry (`todo verify --retry-given-back --only`) and to the deferred checks (`todo verify --wave --only`), so `todo verify --wave` no longer runs every unverified done task of the repository (T-150, DEC-038).
 - Fixes #4: `phase.toml` gets `deferred_checks = "cycle"` (default) or `"all"`. `"all"` runs the whole wave as before; changing it from `"all"` to `"cycle"` needs the owner (`phase config accept`) (T-148, T-149, DEC-038).
 - Fixes #4: phase needs todo 1.6.0 or newer. An older todo, or one that reports no version, is refused with `prereq_missing`, and the old-todo fallbacks are gone: the `--no-verify --force` finish for todo 1.3.0 is removed (T-145, T-153, DEC-038).
 - `phase status` and `phase start` list the pending checks of tasks finished before the cycle as information only; they never block TEST (T-154, DEC-038).
+- The last old-todo fallbacks are gone: the capability probes and the `todo list` retry without `--fields` (T-153, T-157, T-158).
+- `phase init` lists `deferred_checks` with the optional keys of the `phase.toml` it writes (T-159).
 
 ## 0.3.0 (2026-12-16)
 
