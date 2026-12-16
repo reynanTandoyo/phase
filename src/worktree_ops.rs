@@ -1,7 +1,8 @@
 //! Removing worker worktrees and their branches, through Orca when it manages
 //! the worktree, else with git (DEC-024, DEC-037). Nothing here forces a
 //! removal: Orca deletes the branch with `--delete-branch`, git uses
-//! `worktree remove` and `branch -d`.
+//! `worktree remove` and `branch -d`. A worktree that git no longer lists is
+//! finished by pruning git's entries and deleting the folder that is left.
 
 use std::env;
 use std::ffi::OsStr;
@@ -12,6 +13,7 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::git::normalize_path;
 use crate::runner::{self, RunOptions, RunOutcome};
 
 /// Windows process creation flag that stops a console window from opening.
@@ -46,7 +48,8 @@ impl RemovalMethod {
     }
 }
 
-/// Removes one worktree and its branch, never forced.
+/// Removes one worktree and its branch, never forced. Orca removes both with
+/// `orca worktree rm`; git does it in [`remove_with_git`].
 pub fn remove(
     method: RemovalMethod,
     orca: Option<&Path>,
@@ -75,23 +78,113 @@ pub fn remove(
             }
             Ok(())
         }
-        _ => {
-            let removed = git(
-                main_root,
-                [
-                    OsStr::new("worktree"),
-                    OsStr::new("remove"),
-                    path.as_os_str(),
-                ],
-            )?;
-            if removed.code != Some(0) {
-                return Err(format!(
-                    "`git worktree remove` failed: {}",
-                    removed.message()
-                ));
-            }
-            delete_branch(main_root, branch)
+        _ => remove_with_git(path, branch, main_root),
+    }
+}
+
+/// Removes a worktree with git, then its branch (DEC-037).
+///
+/// A worktree that git lists is removed with `git worktree remove`, and its
+/// branch is deleted as before. When that command fails and git no longer lists
+/// the worktree, git removed the files but could not delete the folder: on
+/// Windows a shell that sits in the folder keeps it. That worktree is finished
+/// by [`finish_unregistered`], as is one that git does not list at all.
+fn remove_with_git(path: &Path, branch: &str, main_root: &Path) -> Result<(), String> {
+    if is_registered_worktree(main_root, path) {
+        let removed = git(
+            main_root,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                path.as_os_str(),
+            ],
+        )?;
+        if removed.code == Some(0) {
+            return delete_branch(main_root, branch);
         }
+        if is_registered_worktree(main_root, path) {
+            return Err(format!(
+                "`git worktree remove` failed: {}",
+                removed.message()
+            ));
+        }
+    }
+    finish_unregistered(path, branch, main_root)
+}
+
+/// Finishes a worktree that git no longer lists (DEC-037). `git worktree prune`
+/// drops git's stale entries, the folder that is left is deleted, and the branch
+/// is deleted when it exists. A folder that a process still uses is an error, so
+/// the caller can retry later.
+fn finish_unregistered(path: &Path, branch: &str, main_root: &Path) -> Result<(), String> {
+    let pruned = git(main_root, [OsStr::new("worktree"), OsStr::new("prune")])?;
+    if pruned.code != Some(0) {
+        return Err(format!("`git worktree prune` failed: {}", pruned.message()));
+    }
+    if path.exists() {
+        std::fs::remove_dir_all(path).map_err(|error| {
+            format!(
+                "the worktree folder {} is still in use: {error}",
+                path.display()
+            )
+        })?;
+    }
+    if branch_exists(main_root, branch) {
+        delete_branch(main_root, branch)?;
+    }
+    Ok(())
+}
+
+/// True when git lists `path` as a worktree of the repository at `main_root`
+/// that is not stale (DEC-037). Paths are compared after normalization; on
+/// Windows `/` and `\` count as one separator and case is ignored. An entry
+/// that git marks `prunable` has lost its folder or its `.git` file, so it does
+/// not count. When git cannot list the worktrees the answer is `true`, so the
+/// caller keeps git's own refusal rather than deleting a folder git may own.
+pub fn is_registered_worktree(main_root: &Path, path: &Path) -> bool {
+    let listing = git(
+        main_root,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("list"),
+            OsStr::new("--porcelain"),
+        ],
+    );
+    let text = match listing {
+        Ok(out) if out.code == Some(0) => out.stdout,
+        _ => return true,
+    };
+    let wanted = path_key(path);
+    listed_worktrees(&text)
+        .iter()
+        .any(|(listed, prunable)| !*prunable && path_key(Path::new(listed)) == wanted)
+}
+
+/// The `(path, prunable)` pairs of `git worktree list --porcelain` output.
+fn listed_worktrees(text: &str) -> Vec<(String, bool)> {
+    let mut listed: Vec<(String, bool)> = Vec::new();
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            listed.push((path.to_owned(), false));
+        } else if (line == "prunable" || line.starts_with("prunable "))
+            && let Some(entry) = listed.last_mut()
+        {
+            entry.1 = true;
+        }
+    }
+    listed
+}
+
+/// The text two paths are compared by: the normalized path with one separator
+/// and no trailing separator, lower-cased on Windows.
+fn path_key(path: &Path) -> String {
+    let text = normalize_path(path).to_string_lossy().into_owned();
+    if cfg!(windows) {
+        text.replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    } else {
+        text.trim_end_matches('/').to_owned()
     }
 }
 
