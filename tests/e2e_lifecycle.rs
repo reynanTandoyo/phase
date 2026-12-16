@@ -1091,6 +1091,7 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
             "dispatch",
             "dispatch",
             "advance",        // CODE -> TEST
+            "run_test",       // failed test run, journaled too (DEC-040)
             "run_test",       // first passing test
             "run_test",       // re-run after stale source commit
             "advance",        // TEST -> BUILD
