@@ -2,7 +2,7 @@
 # DEC-030 · In CODE a task is closed with its verify check deferred; phase run test retries, then checks, then tests
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-16T11:33:25+01:00
 - author: reyna
 - via: reyna - claude opus 5.5 high
@@ -14,8 +14,11 @@
 - topic: state-machine,hooks
 - supersedes: DEC-029
 - code: src/guard/rules.rs, src/guard/shell.rs, src/cmd/run.rs, src/cmd/dispatch.rs, src/todo_cli.rs
+- valid-until: 2026-12-16T16:24:57+01:00
+- superseded-by: DEC-038
 - history: 2026-12-16T11:33:25+01:00 reyna via reyna - claude opus 5.5 high: created
 - history: 2026-12-16T11:33:25+01:00 reyna via reyna - claude opus 5.5 high: approved
+- history: 2026-12-16T16:24:57+01:00 reyna via reyna - claude: superseded — by DEC-038
 
 ## Decision
 
