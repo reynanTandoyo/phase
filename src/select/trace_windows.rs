@@ -63,8 +63,14 @@ pub struct ParsedTrace {
     pub log: TraceLog,
     /// Process header lines (`P`) from all log files.
     pub processes: Vec<TracedProcess>,
+    /// Process IDs that wrote an end marker (`E`) at DLL detach.
+    pub ended: BTreeSet<u32>,
     /// Child process IDs (`C`) launched under the tracer.
     pub children: BTreeSet<u32>,
+    /// Process IDs (`J`) observed entering the launcher's Job object.
+    pub job_pids: BTreeSet<u32>,
+    /// Detours helper process IDs (`H`).
+    pub helper_pids: BTreeSet<u32>,
 }
 
 /// The Windows Detours tracer.
@@ -241,7 +247,22 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             if let Some(rest) = line.strip_prefix("P ") {
                 if let Some(proc_info) = parse_process_line(rest) {
                     traced_pids.insert(proc_info.pid);
+                    if !proc_info.exe.is_empty() {
+                        parsed.log.opened.insert(proc_info.exe.clone());
+                    }
                     parsed.processes.push(proc_info);
+                }
+            } else if let Some(rest) = line.strip_prefix("E ") {
+                if let Ok(pid) = rest.trim().parse::<u32>() {
+                    parsed.ended.insert(pid);
+                }
+            } else if let Some(rest) = line.strip_prefix("J ") {
+                if let Ok(pid) = rest.trim().parse::<u32>() {
+                    parsed.job_pids.insert(pid);
+                }
+            } else if let Some(rest) = line.strip_prefix("H ") {
+                if let Ok(pid) = rest.trim().parse::<u32>() {
+                    parsed.helper_pids.insert(pid);
                 }
             } else if let Some(rest) = line.strip_prefix("C ") {
                 if let Ok(pid) = rest.trim().parse::<u32>() {
@@ -276,6 +297,22 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             parsed
                 .log
                 .mark_untraceable(format!("child {child_pid} was not traced"));
+        }
+    }
+
+    for pid in &traced_pids {
+        if !parsed.ended.contains(pid) {
+            parsed
+                .log
+                .mark_untraceable(format!("process {pid} ended without reporting"));
+        }
+    }
+
+    for job_pid in &parsed.job_pids {
+        if !traced_pids.contains(job_pid) && !parsed.helper_pids.contains(job_pid) {
+            parsed.log.mark_untraceable(format!(
+                "process {job_pid} was started outside the traced path"
+            ));
         }
     }
 

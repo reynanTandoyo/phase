@@ -2,6 +2,7 @@
 #include <detours.h>
 
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -142,6 +143,8 @@ void append_launch_log(const std::wstring& log_dir, const std::string& line) {
     CloseHandle(file);
 }
 
+constexpr DWORD kJobDrainTimeoutMs = 500;
+
 int wait_and_close(PROCESS_INFORMATION& pi) {
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD exit_code = 1;
@@ -149,6 +152,59 @@ int wait_and_close(PROCESS_INFORMATION& pi) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return static_cast<int>(exit_code);
+}
+
+void drain_job_pids(HANDLE iocp, const std::wstring& log_dir) {
+    if (iocp == nullptr) {
+        return;
+    }
+
+    std::set<DWORD> job_pids;
+    bool active_zero = false;
+    ULONGLONG deadline = GetTickCount64() + kJobDrainTimeoutMs;
+
+    for (;;) {
+        DWORD timeout = 0;
+        if (!active_zero) {
+            ULONGLONG now = GetTickCount64();
+            timeout = (now < deadline) ? static_cast<DWORD>(deadline - now) : 0;
+        }
+
+        DWORD msg_id = 0;
+        ULONG_PTR completion_key = 0;
+        LPOVERLAPPED overlapped = nullptr;
+        BOOL dequeued = GetQueuedCompletionStatus(
+            iocp,
+            &msg_id,
+            &completion_key,
+            &overlapped,
+            timeout);
+        if (!dequeued) {
+            break;
+        }
+
+        if (msg_id == JOB_OBJECT_MSG_NEW_PROCESS) {
+            DWORD pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(overlapped));
+            if (pid != 0) {
+                job_pids.insert(pid);
+            }
+        } else if (msg_id == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) {
+            active_zero = true;
+        }
+    }
+
+    if (!job_pids.empty()) {
+        std::string lines;
+        lines.reserve(job_pids.size() * 16);
+        for (DWORD pid : job_pids) {
+            char buf[64];
+            int len = sprintf_s(buf, "J %lu\n", static_cast<unsigned long>(pid));
+            if (len > 0) {
+                lines.append(buf, static_cast<size_t>(len));
+            }
+        }
+        append_launch_log(log_dir, lines);
+    }
 }
 
 }  // namespace
@@ -196,6 +252,35 @@ int wmain() {
     std::vector<wchar_t> cmd_buf(command_line.begin(), command_line.end());
     cmd_buf.push_back(L'\0');
 
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    HANDLE iocp = nullptr;
+    DWORD job_err = 0;
+    if (job == nullptr) {
+        job_err = GetLastError();
+    } else {
+        iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
+        if (iocp == nullptr) {
+            job_err = GetLastError();
+            CloseHandle(job);
+            job = nullptr;
+        } else {
+            JOBOBJECT_ASSOCIATE_COMPLETION_PORT assoc = {};
+            assoc.CompletionKey = job;
+            assoc.CompletionPort = iocp;
+            if (!SetInformationJobObject(
+                    job,
+                    JobObjectAssociateCompletionPortInformation,
+                    &assoc,
+                    sizeof(assoc))) {
+                job_err = GetLastError();
+                CloseHandle(iocp);
+                CloseHandle(job);
+                iocp = nullptr;
+                job = nullptr;
+            }
+        }
+    }
+
     BOOL ok = FALSE;
     if (!dll64_ansi.empty()) {
         ok = DetourCreateProcessWithDllsW(
@@ -204,7 +289,7 @@ int wmain() {
             nullptr,
             nullptr,
             TRUE,
-            0,
+            CREATE_SUSPENDED,
             nullptr,
             nullptr,
             &si,
@@ -217,13 +302,48 @@ int wmain() {
     }
 
     if (ok) {
+        bool job_active = false;
+        if (job != nullptr) {
+            if (AssignProcessToJobObject(job, pi.hProcess)) {
+                job_active = true;
+            } else {
+                job_err = GetLastError();
+            }
+        }
+        if (!job_active) {
+            char reason[128];
+            sprintf_s(
+                reason,
+                "U job object unavailable (error %lu)\n",
+                static_cast<unsigned long>(job_err));
+            append_launch_log(log_dir, reason);
+        }
+
         char buf[64];
         sprintf_s(buf, "C %lu\n", static_cast<unsigned long>(pi.dwProcessId));
         append_launch_log(log_dir, buf);
-        return wait_and_close(pi);
+
+        ResumeThread(pi.hThread);
+        int exit_code = wait_and_close(pi);
+        if (job_active) {
+            drain_job_pids(iocp, log_dir);
+        }
+        if (iocp != nullptr) {
+            CloseHandle(iocp);
+        }
+        if (job != nullptr) {
+            CloseHandle(job);
+        }
+        return exit_code;
     }
 
     DWORD inject_err = GetLastError();
+    if (iocp != nullptr) {
+        CloseHandle(iocp);
+    }
+    if (job != nullptr) {
+        CloseHandle(job);
+    }
     char reason[128];
     sprintf_s(
         reason,

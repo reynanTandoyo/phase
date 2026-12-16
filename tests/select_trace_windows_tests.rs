@@ -283,6 +283,11 @@ fn check_fails_when_extraction_path_is_a_file() {
 fn parse_log_dir_parses_all_line_kinds_and_checks_children() {
     let log_dir = TempDir::new().unwrap();
     fs::write(
+        log_dir.path().join("launch.log"),
+        "C 100\nJ 100\nJ 200\nJ 300\n",
+    )
+    .unwrap();
+    fs::write(
         log_dir.path().join("100.log"),
         concat!(
             "P 100 1 C:\\Windows\\System32\\cmd.exe\n",
@@ -291,18 +296,24 @@ fn parse_log_dir_parses_all_line_kinds_and_checks_children() {
             "W C:\\repo\\out.txt\n",
             "A C:\\repo\\missing.txt\n",
             "L C:\\repo\\d\n",
+            "E 100\n",
         ),
     )
     .unwrap();
     fs::write(
         log_dir.path().join("200.log"),
-        "P 200 100 C:\\Windows\\System32\\cmd.exe\nO C:\\repo\\b.txt\n",
+        "P 200 100 C:\\Windows\\System32\\cmd.exe\nO C:\\repo\\b.txt\nE 200\n",
     )
     .unwrap();
+    fs::write(log_dir.path().join("300.log"), "H 300\n").unwrap();
 
     let parsed = parse_log_dir(log_dir.path()).unwrap();
     assert_eq!(parsed.log.untraceable, None);
     assert_eq!(parsed.processes.len(), 2);
+    assert_eq!(parsed.ended, BTreeSet::from([100, 200]));
+    assert_eq!(parsed.job_pids, BTreeSet::from([100, 200, 300]));
+    assert_eq!(parsed.helper_pids, BTreeSet::from([300]));
+    assert!(parsed.log.opened.contains("C:\\Windows\\System32\\cmd.exe"));
     assert!(parsed.log.opened.contains("C:\\repo\\a.txt"));
     assert!(parsed.log.opened.contains("C:\\repo\\b.txt"));
     assert!(parsed.log.written.contains("C:\\repo\\out.txt"));
@@ -324,5 +335,186 @@ fn parse_log_dir_marks_untraced_child_untraceable() {
             .is_some_and(|reason| reason.contains("child 4242 was not traced")),
         "unexpected untraceable: {:?}",
         parsed.log.untraceable
+    );
+}
+
+#[test]
+fn parse_log_dir_marks_missing_end_marker_untraceable() {
+    let log_dir = TempDir::new().unwrap();
+    fs::write(
+        log_dir.path().join("100.log"),
+        "P 100 1 C:\\Windows\\System32\\cmd.exe\nO C:\\repo\\a.txt\n",
+    )
+    .unwrap();
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert!(
+        parsed
+            .log
+            .untraceable
+            .as_deref()
+            .is_some_and(|reason| reason.contains("process 100 ended without reporting")),
+        "unexpected untraceable: {:?}",
+        parsed.log.untraceable
+    );
+}
+
+#[test]
+fn parse_log_dir_marks_untracked_job_pid_untraceable() {
+    let log_dir = TempDir::new().unwrap();
+    fs::write(log_dir.path().join("launch.log"), "J 100\nJ 555\n").unwrap();
+    fs::write(
+        log_dir.path().join("100.log"),
+        "P 100 1 C:\\Windows\\System32\\cmd.exe\nE 100\n",
+    )
+    .unwrap();
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert!(
+        parsed.log.untraceable.as_deref().is_some_and(
+            |reason| reason.contains("process 555 was started outside the traced path")
+        ),
+        "unexpected untraceable: {:?}",
+        parsed.log.untraceable
+    );
+}
+
+#[test]
+fn traced_normal_run_has_e_per_p_j_equals_p_and_cmd_exe_observation() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+
+    fs::write(work.path().join("a.txt"), "alpha\r\n").unwrap();
+    fs::write(work.path().join("b.txt"), "beta\r\n").unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (outcome, trace_log) = tracer
+        .run(
+            "type a.txt & cmd /c type b.txt",
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced run should succeed");
+
+    assert!(
+        outcome.success(),
+        "expected exit 0, got {}: stderr={}",
+        outcome.exit_code,
+        outcome.stderr
+    );
+    assert_eq!(
+        trace_log.untraceable, None,
+        "trace should be complete, got untraceable: {:?}",
+        trace_log.untraceable
+    );
+    assert!(
+        contains_path_ending_with(&trace_log.opened, "cmd.exe"),
+        "expected cmd.exe exe path in opened set, got: {:?}",
+        trace_log.opened
+    );
+
+    let parsed = parse_log_dir(log_dir.path()).expect("should parse trace logs");
+    let p_pids: BTreeSet<u32> = parsed
+        .processes
+        .iter()
+        .map(|proc_info| proc_info.pid)
+        .collect();
+    assert!(
+        p_pids.len() >= 2,
+        "expected at least 2 traced processes, got: {:?}",
+        parsed.processes
+    );
+    assert_eq!(
+        parsed.ended, p_pids,
+        "expected one E line per P line: ended={:?}, p_pids={:?}",
+        parsed.ended, p_pids
+    );
+    assert_eq!(
+        parsed.job_pids, p_pids,
+        "expected J lines equal to P pids: job_pids={:?}, p_pids={:?}",
+        parsed.job_pids, p_pids
+    );
+}
+
+#[test]
+fn traced_killed_child_is_untraceable() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (_outcome, trace_log) = tracer
+        .run(
+            "powershell -NoProfile -Command \"[Diagnostics.Process]::GetCurrentProcess().Kill()\"",
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced run should complete");
+
+    assert!(
+        trace_log
+            .untraceable
+            .as_deref()
+            .is_some_and(|reason| reason.contains("ended without reporting")),
+        "expected untraceable due to killed process, got: {:?}",
+        trace_log.untraceable
+    );
+}
+
+#[test]
+fn traced_junction_reports_both_junction_and_target_paths() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+
+    let real_dir = work.path().join("real_dir");
+    fs::create_dir(&real_dir).unwrap();
+    fs::write(real_dir.join("target.txt"), "through junction\r\n").unwrap();
+
+    let junc_dir = work.path().join("junc_dir");
+    let mklink_status = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&junc_dir)
+        .arg(&real_dir)
+        .status()
+        .expect("mklink /J should launch");
+    assert!(mklink_status.success(), "mklink /J should succeed");
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (outcome, trace_log) = tracer
+        .run(
+            "type junc_dir\\target.txt",
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced junction run should succeed");
+
+    assert!(
+        outcome.success(),
+        "expected exit 0, got {}: stderr={}",
+        outcome.exit_code,
+        outcome.stderr
+    );
+    assert_eq!(
+        trace_log.untraceable, None,
+        "trace should be complete, got untraceable: {:?}",
+        trace_log.untraceable
+    );
+    assert!(
+        contains_path_ending_with(&trace_log.opened, "junc_dir\\target.txt"),
+        "expected junction path in opened set, got: {:?}",
+        trace_log.opened
+    );
+    assert!(
+        contains_path_ending_with(&trace_log.opened, "real_dir\\target.txt"),
+        "expected target path in opened set, got: {:?}",
+        trace_log.opened
     );
 }
