@@ -311,6 +311,24 @@ impl CycleState {
             .rev()
             .find(|land| land.task_id.eq_ignore_ascii_case(task_id))
     }
+
+    /// The tasks of this cycle (DEC-038): the tasks open when the cycle started,
+    /// then the tasks dispatched during it. IDs are de-duplicated ignoring case,
+    /// keeping the first spelling seen, in first-seen order.
+    pub fn cycle_task_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        let seen = self.open_at_start.iter().map(String::as_str).chain(
+            self.dispatches
+                .iter()
+                .map(|dispatch| dispatch.task_id.as_str()),
+        );
+        for id in seen {
+            if !ids.iter().any(|known| known.eq_ignore_ascii_case(id)) {
+                ids.push(id.to_owned());
+            }
+        }
+        ids
+    }
 }
 
 /// One append-only record in `<git-common-dir>/phase/journal.jsonl`.

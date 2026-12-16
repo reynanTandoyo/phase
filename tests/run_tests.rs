@@ -1,9 +1,9 @@
 //! Integration tests for `phase run` (`test`, `build`, `live-check`) (T-018).
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use phase::accepted;
 use phase::cli::{RunArgs, RunTarget};
@@ -12,26 +12,34 @@ use phase::cmd::run::{WaveVerifier, run as run_cmd, run_with_verifier};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::git::Repo;
 use phase::integrity;
-use phase::state::{JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
+use phase::state::{DispatchRecord, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
 use phase::todo_cli::{VerifyFailure, VerifyWaveOutcome};
 use serde_json::json;
 use tempfile::TempDir;
 
 type WaveOutcomeFn = Box<dyn Fn(&str) -> Result<VerifyWaveOutcome, PhaseError>>;
 
+/// The `only` one check step received: `None` for every task, `Some(ids)` for
+/// the listed tasks (DEC-038).
+type Scope = Option<Vec<String>>;
+
 struct FakeWave {
-    calls: AtomicUsize,
     outcome: WaveOutcomeFn,
-    /// What `retry_given_back` returns; `None` plays a todo without `--retry-given-back`.
-    retry: Option<VerifyWaveOutcome>,
+    /// What `retry_given_back` returns; `Off` by default, so nothing is retried.
+    retry: VerifyWaveOutcome,
+    /// The `only` of each `verify_wave` call, in call order.
+    wave_only: RefCell<Vec<Scope>>,
+    /// The `only` of each `retry_given_back` call, in call order.
+    retry_only: RefCell<Vec<Scope>>,
 }
 
 impl FakeWave {
     fn new(outcome: impl Fn(&str) -> Result<VerifyWaveOutcome, PhaseError> + 'static) -> Self {
         Self {
-            calls: AtomicUsize::new(0),
             outcome: Box::new(outcome),
-            retry: None,
+            retry: VerifyWaveOutcome::Off,
+            wave_only: RefCell::new(Vec::new()),
+            retry_only: RefCell::new(Vec::new()),
         }
     }
 
@@ -49,22 +57,45 @@ impl FakeWave {
 
     /// Makes `retry_given_back` return `outcome` (todo 1.5.0).
     fn with_retry(mut self, outcome: VerifyWaveOutcome) -> Self {
-        self.retry = Some(outcome);
+        self.retry = outcome;
         self
     }
 
     fn call_count(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
+        self.wave_only.borrow().len()
+    }
+
+    /// The `only` of each `verify_wave` call, in call order.
+    fn wave_only_args(&self) -> Vec<Scope> {
+        self.wave_only.borrow().clone()
+    }
+
+    /// The `only` of each `retry_given_back` call, in call order.
+    fn retry_only_args(&self) -> Vec<Scope> {
+        self.retry_only.borrow().clone()
     }
 }
 
 impl WaveVerifier for FakeWave {
-    fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+    fn verify_wave(
+        &self,
+        agent: &str,
+        only: Option<&[String]>,
+    ) -> Result<VerifyWaveOutcome, PhaseError> {
+        self.wave_only
+            .borrow_mut()
+            .push(only.map(<[String]>::to_vec));
         (self.outcome)(agent)
     }
 
-    fn retry_given_back(&self, _agent: &str) -> Result<Option<VerifyWaveOutcome>, PhaseError> {
+    fn retry_given_back(
+        &self,
+        _agent: &str,
+        only: Option<&[String]>,
+    ) -> Result<VerifyWaveOutcome, PhaseError> {
+        self.retry_only
+            .borrow_mut()
+            .push(only.map(<[String]>::to_vec));
         Ok(self.retry.clone())
     }
 }
@@ -119,6 +150,15 @@ impl TestRepo {
             json: true,
             dir: self.repo.root().to_path_buf(),
         }
+    }
+
+    /// Puts the cycle in TEST with one task open at start, so the retry and the
+    /// wave have a task of this cycle to check (DEC-038).
+    fn enter_test_with_cycle_task(&self) {
+        self.set_state(|s| {
+            s.phase = PhaseKind::Test;
+            s.open_at_start = vec!["T-001".to_owned()];
+        });
     }
 
     fn commit_file(&self, rel: &str, content: &str, msg: &str) -> String {
@@ -181,7 +221,7 @@ fn append_cmd() -> &'static str {
 #[test]
 fn run_refuses_without_accepted_config() {
     let env = TestRepo::new();
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
 
     let err = run_cmd(
         &RunArgs {
@@ -198,7 +238,7 @@ fn run_refuses_without_accepted_config() {
 fn run_test_stamps_head_on_success() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let head = env.repo.head_sha().unwrap();
     let wave = FakeWave::new(|agent| {
         assert_eq!(agent, "phase");
@@ -254,7 +294,7 @@ fn run_test_stamps_head_on_success() {
 fn run_test_uses_singular_noun_for_one_deferred_check() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 0", "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::passing(1, &["T-001"]);
 
     let report = run_with_verifier(
@@ -282,7 +322,7 @@ fn run_test_uses_singular_noun_for_one_deferred_check() {
 fn run_test_leaves_test_open_on_failure() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 1", "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::passing(0, &[]);
 
     let err = run_with_verifier(
@@ -310,7 +350,7 @@ fn run_test_leaves_test_open_on_failure() {
 fn run_test_fails_without_stamp_when_deferred_checks_fail() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::new(|_| {
         Ok(VerifyWaveOutcome::Ran {
             checked: 3,
@@ -377,7 +417,7 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
 fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::new(|_| {
         Err(PhaseError::gate_refused("tasks still claimed: T-012")
             .with_hint("finish or release the claimed tasks, then run `phase run test` again")
@@ -411,7 +451,7 @@ fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
 fn run_test_stamps_when_deferred_checks_are_off() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let head = env.repo.head_sha().unwrap();
     let wave = FakeWave::new(|_| Ok(VerifyWaveOutcome::Off));
 
@@ -448,7 +488,7 @@ fn run_test_stamps_when_deferred_checks_are_off() {
 fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::passing(1, &["T-001"]).with_retry(VerifyWaveOutcome::Ran {
         checked: 1,
         passed: vec!["T-004".to_owned()],
@@ -494,7 +534,7 @@ fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
 fn run_test_refuses_when_a_given_back_task_still_fails() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::passing(0, &[]).with_retry(VerifyWaveOutcome::Ran {
         checked: 1,
         passed: Vec::new(),
@@ -542,12 +582,12 @@ fn run_test_refuses_when_a_given_back_task_still_fails() {
 }
 
 #[test]
-fn run_test_retries_nothing_without_retry_support_or_when_checks_are_off() {
+fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
 
-    // No retry outcome: a todo without --retry-given-back.
+    // The default retry outcome is Off: nothing was given back.
     let wave = FakeWave::passing(1, &["T-001"]);
     let report = run_with_verifier(
         &RunArgs {
@@ -567,7 +607,7 @@ fn run_test_retries_nothing_without_retry_support_or_when_checks_are_off() {
     // Retry outcome Off: verification is disabled, so nothing is retried.
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::new(|_| Ok(VerifyWaveOutcome::Off)).with_retry(VerifyWaveOutcome::Off);
     let report = run_with_verifier(
         &RunArgs {
@@ -581,11 +621,121 @@ fn run_test_retries_nothing_without_retry_support_or_when_checks_are_off() {
     assert!(!report.human.contains("Retried"), "{}", report.human);
 }
 
+/// A dispatch record for `task_id`; only the task ID matters to these tests.
+fn dispatch(task_id: &str) -> DispatchRecord {
+    DispatchRecord {
+        task_id: task_id.to_owned(),
+        level: 1,
+        runner: "claude".to_owned(),
+        model: "claude-haiku-5-5".to_owned(),
+        effort: "xhigh".to_owned(),
+        agent_name: format!("phase-{task_id}-claude"),
+        at: "2026-01-01T00:00:00Z".to_owned(),
+        fallback_reason: None,
+        worktree_path: None,
+        branch: None,
+    }
+}
+
+#[test]
+fn run_test_checks_only_the_cycle_tasks_by_default() {
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| {
+        s.phase = PhaseKind::Test;
+        s.open_at_start = vec!["T-001".to_owned(), "t-002".to_owned()];
+        s.dispatches = vec![dispatch("T-002"), dispatch("T-003")];
+    });
+    let wave = FakeWave::passing(0, &[]);
+
+    run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+
+    // The open tasks, then the dispatched ones, de-duplicated ignoring case.
+    let cycle = Some(vec![
+        "T-001".to_owned(),
+        "t-002".to_owned(),
+        "T-003".to_owned(),
+    ]);
+    assert_eq!(wave.retry_only_args(), vec![cycle.clone()]);
+    assert_eq!(wave.wave_only_args(), vec![cycle]);
+    assert!(
+        env.repo.root().join("marker.txt").is_file(),
+        "test_cmd still runs after the cycle's checks"
+    );
+}
+
+#[test]
+fn run_test_checks_every_task_when_deferred_checks_is_all() {
+    let env = TestRepo::new();
+    env.write_accepted_toml(&format!(
+        "test_cmd = \"{}\"\nbuild_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\ndeferred_checks = \"all\"\n",
+        marker_cmd()
+    ));
+    // No task of this cycle: with "all" the wave still runs over every task.
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(0, &[]);
+
+    run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+
+    assert_eq!(wave.retry_only_args(), vec![None]);
+    assert_eq!(wave.wave_only_args(), vec![None]);
+    assert!(env.repo.root().join("marker.txt").is_file());
+}
+
+#[test]
+fn run_test_skips_both_todo_steps_without_cycle_tasks() {
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(0, &[]);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+
+    assert_eq!(wave.call_count(), 0, "no cycle task, no deferred wave");
+    assert!(wave.retry_only_args().is_empty(), "no cycle task, no retry");
+    assert!(
+        env.repo.root().join("marker.txt").is_file(),
+        "test_cmd still runs without cycle tasks"
+    );
+    assert!(
+        report.human.contains("No cycle tasks to check."),
+        "{}",
+        report.human
+    );
+    assert_eq!(
+        report.data["deferred_checks"],
+        json!({ "checked": 0, "passed": [], "retried": [] })
+    );
+    let state = env.store.read_unlocked().unwrap();
+    assert!(state.test_stamp.is_some(), "test_stamp should be recorded");
+}
+
 #[test]
 fn run_test_reports_the_tracked_file_its_command_changed() {
     let env = TestRepo::new();
     env.write_accepted_config(append_cmd(), "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::passing(0, &[]);
 
     let report = run_with_verifier(
@@ -618,7 +768,7 @@ fn run_test_reports_the_tracked_file_its_command_changed() {
 fn run_test_reports_no_changed_files_when_its_command_changes_nothing() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 0", "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::passing(0, &[]);
 
     let report = run_with_verifier(
@@ -649,7 +799,7 @@ fn run_test_does_not_report_a_clean_ignored_file() {
         "test_cmd = \"{}\"\nbuild_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\nclean_ignore = [\"app.txt\"]\n",
         append_cmd()
     ));
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
     let wave = FakeWave::passing(0, &[]);
 
     let report = run_with_verifier(
@@ -812,7 +962,7 @@ fn run_build_failure_bounces_to_code_and_clears_stamps() {
 fn run_build_refuses_in_wrong_phase() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 0", "exit 0", "exit 0");
-    env.set_state(|s| s.phase = PhaseKind::Test);
+    env.enter_test_with_cycle_task();
 
     let err = run_cmd(
         &RunArgs {

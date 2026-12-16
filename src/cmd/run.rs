@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::accepted;
 use crate::cli::{RunArgs, RunTarget};
 use crate::cmd::{Ctx, Report};
-use crate::config::CompiledConfig;
+use crate::config::{CompiledConfig, DeferredChecks};
 use crate::error::PhaseError;
 use crate::git::{Repo, is_clean_ignored};
 use crate::runner::{self, Echo, RunOptions};
@@ -25,31 +25,49 @@ use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
 
 /// Runs the task checks that `phase run test` makes before `test_cmd` runs:
 /// the retry of tasks a failed check gave back, then the deferred checks
-/// (DEC-029, DEC-030).
+/// (DEC-029, DEC-030). `only` limits each step to the listed tasks (todo 1.6.0,
+/// DEC-038); `None` means every task.
 ///
 /// Implemented for [`TodoCli`] in production; tests can supply a fake.
 pub trait WaveVerifier {
-    /// Runs the deferred task checks as `agent`.
-    fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError>;
+    /// Runs the deferred task checks as `agent`: of the tasks in `only`, or of
+    /// every unverified done task when `only` is `None`.
+    fn verify_wave(
+        &self,
+        agent: &str,
+        only: Option<&[String]>,
+    ) -> Result<VerifyWaveOutcome, PhaseError>;
 
     /// Finishes again the tasks that a failed check gave back, whose check now
-    /// passes (`todo verify --retry-given-back`, todo 1.5.0). Returns `None`
-    /// when the installed todo has no `--retry-given-back`, so nothing is retried.
-    fn retry_given_back(&self, _agent: &str) -> Result<Option<VerifyWaveOutcome>, PhaseError> {
-        Ok(None)
-    }
+    /// passes (`todo verify --retry-given-back`, todo 1.5.0), limited by `only`
+    /// as in [`Self::verify_wave`].
+    fn retry_given_back(
+        &self,
+        agent: &str,
+        only: Option<&[String]>,
+    ) -> Result<VerifyWaveOutcome, PhaseError>;
 }
 
 impl WaveVerifier for TodoCli {
-    fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
-        TodoCli::verify_wave(self, agent)
+    fn verify_wave(
+        &self,
+        agent: &str,
+        only: Option<&[String]>,
+    ) -> Result<VerifyWaveOutcome, PhaseError> {
+        match only {
+            Some(ids) => TodoCli::verify_wave_only(self, agent, ids),
+            None => TodoCli::verify_wave(self, agent),
+        }
     }
 
-    fn retry_given_back(&self, agent: &str) -> Result<Option<VerifyWaveOutcome>, PhaseError> {
-        if self.supports_retry_given_back() {
-            Ok(Some(TodoCli::retry_given_back(self, agent)?))
-        } else {
-            Ok(None)
+    fn retry_given_back(
+        &self,
+        agent: &str,
+        only: Option<&[String]>,
+    ) -> Result<VerifyWaveOutcome, PhaseError> {
+        match only {
+            Some(ids) => TodoCli::retry_given_back_only(self, agent, ids),
+            None => TodoCli::retry_given_back(self, agent),
         }
     }
 }
@@ -245,39 +263,36 @@ fn deferred_checks_refusal(label: &str, failed: &[VerifyFailure]) -> PhaseError 
         .with_fix("phase run test")
 }
 
-fn run_test<W>(
-    repo: &Repo,
-    config: &CompiledConfig,
-    store: &StateStore,
-    state: &CycleState,
+/// Names the tasks a check step covers, for the progress lines of `phase run test`.
+fn scope_phrase(only: Option<&[String]>) -> String {
+    match only {
+        Some(ids) => format!("the cycle's tasks ({})", ids.len()),
+        None => "every task".to_owned(),
+    }
+}
+
+/// Runs the retry of given-back tasks, then the deferred wave, both limited to
+/// `only` (`None` means every task), in that order (DEC-029, DEC-030, DEC-038).
+/// Returns the `deferred_checks` report value and its human line. A failed step
+/// refuses before `test_cmd` runs.
+fn run_deferred_checks<W>(
     ctx: &Ctx,
     verifier: &W,
-) -> Result<Report, PhaseError>
+    only: Option<&[String]>,
+) -> Result<(Value, String), PhaseError>
 where
     W: WaveVerifier + ?Sized,
 {
-    if state.phase != PhaseKind::Test {
-        return Err(wrong_phase_error("test", PhaseKind::Test, state.phase));
-    }
-
-    let cmd = config
-        .raw
-        .test_cmd
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            PhaseError::config_error("test_cmd is not configured in phase.toml")
-                .with_hint("set test_cmd in phase.toml and accept it")
-                .with_fix("phase config accept")
-        })?;
+    let scope = scope_phrase(only);
 
     echo_line(
         ctx,
-        "Retrying tasks given back by a failed check (`todo verify --retry-given-back`)...",
+        &format!(
+            "Retrying tasks given back by a failed check for {scope} with `todo verify --retry-given-back`..."
+        ),
     );
-    let retried = match verifier.retry_given_back("phase")? {
-        Some(VerifyWaveOutcome::Ran { passed, failed, .. }) => {
+    let retried = match verifier.retry_given_back("phase", only)? {
+        VerifyWaveOutcome::Ran { passed, failed, .. } => {
             if !failed.is_empty() {
                 return Err(deferred_checks_refusal(
                     "given-back tasks still fail",
@@ -286,7 +301,7 @@ where
             }
             passed
         }
-        Some(VerifyWaveOutcome::Off) | None => Vec::new(),
+        VerifyWaveOutcome::Off => Vec::new(),
     };
     let retried_line = (!retried.is_empty()).then(|| {
         let noun = if retried.len() == 1 { "task" } else { "tasks" };
@@ -299,9 +314,9 @@ where
 
     echo_line(
         ctx,
-        "Running deferred task checks (`todo verify --wave`)...",
+        &format!("Running deferred task checks for {scope} with `todo verify --wave`..."),
     );
-    let wave = verifier.verify_wave("phase")?;
+    let wave = verifier.verify_wave("phase", only)?;
 
     let (deferred_checks, deferred_human) = match wave {
         VerifyWaveOutcome::Ran {
@@ -334,6 +349,52 @@ where
     let deferred_human = match retried_line {
         Some(line) => format!("{line}\n{deferred_human}"),
         None => deferred_human,
+    };
+    Ok((deferred_checks, deferred_human))
+}
+
+fn run_test<W>(
+    repo: &Repo,
+    config: &CompiledConfig,
+    store: &StateStore,
+    state: &CycleState,
+    ctx: &Ctx,
+    verifier: &W,
+) -> Result<Report, PhaseError>
+where
+    W: WaveVerifier + ?Sized,
+{
+    if state.phase != PhaseKind::Test {
+        return Err(wrong_phase_error("test", PhaseKind::Test, state.phase));
+    }
+
+    let cmd = config
+        .raw
+        .test_cmd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            PhaseError::config_error("test_cmd is not configured in phase.toml")
+                .with_hint("set test_cmd in phase.toml and accept it")
+                .with_fix("phase config accept")
+        })?;
+
+    // DEC-038: `phase run test` checks only the cycle's tasks unless
+    // deferred_checks = "all", which checks every task (`None`).
+    let scope = match config.deferred_checks() {
+        DeferredChecks::Cycle => Some(state.cycle_task_ids()),
+        DeferredChecks::All => None,
+    };
+    let (deferred_checks, deferred_human) = if matches!(scope.as_deref(), Some([])) {
+        // No task of this cycle to check: neither todo step runs, test_cmd still does.
+        echo_line(ctx, "No cycle tasks to check.");
+        (
+            json!({ "checked": 0, "passed": [], "retried": [] }),
+            "No cycle tasks to check.".to_owned(),
+        )
+    } else {
+        run_deferred_checks(ctx, verifier, scope.as_deref())?
     };
 
     let before = repo.dirty_paths().unwrap_or_default();
