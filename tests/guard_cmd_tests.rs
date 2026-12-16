@@ -249,9 +249,17 @@ fn code_denies_todo_done_unless_the_check_is_deferred() {
 #[test]
 fn test_phase_allows_tests_and_denies_a_release_build() {
     let dir = cycle(PhaseKind::Test);
-    assert_allowed(&guard(&bash(dir.path(), "cargo test")));
+    assert_allowed(&guard(&bash(dir.path(), "cargo test --test state_tests")));
     let reason = denied_reason(&guard(&bash(dir.path(), "cargo build --release")));
     assert!(reason.contains("TEST"), "{reason}");
+}
+
+#[test]
+fn test_phase_denies_a_whole_suite_test_run_by_default() {
+    // test_scope defaults to "changed" (DEC-041).
+    let dir = cycle(PhaseKind::Test);
+    let reason = denied_reason(&guard(&bash(dir.path(), "cargo test")));
+    assert!(reason.contains("whole-suite"), "{reason}");
 }
 
 #[test]
