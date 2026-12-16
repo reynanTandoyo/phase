@@ -215,6 +215,8 @@ fn status_outside_a_cycle_names_phase_start() -> TestResult {
 fn status_in_code_names_the_dispatch_for_each_ready_task() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.fixture("list", LIST_ONE_OPEN)?;
+    // phase also lists every task to find each one's parent milestones.
+    sandbox.fixture("list_--status_all", LIST_ONE_OPEN)?;
     sandbox.fixture("show_T-001", SHOW_T001)?;
     assert_ok(&sandbox.phase(&["start"])?);
 
@@ -240,6 +242,8 @@ fn refused_advance_carries_its_fix_commands_in_the_json_error() -> TestResult {
 
     // In CODE with an open in-scope task the refusal names its dispatch.
     sandbox.fixture("list", LIST_ONE_OPEN)?;
+    // phase also lists every task to find each one's parent milestones.
+    sandbox.fixture("list_--status_all", LIST_ONE_OPEN)?;
     sandbox.fixture("show_T-001", SHOW_T001)?;
     assert_ok(&sandbox.phase(&["start"])?);
     let refused = sandbox.phase(&["advance"])?;
