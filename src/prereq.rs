@@ -17,12 +17,21 @@ use crate::error::PhaseError;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// A `major.minor.patch` version.
+type Version = (u32, u32, u32);
+
+/// The oldest todo phase works with (DEC-038). Older todo has no `--only`, so
+/// `todo verify --wave` would take every unverified done task of the repository.
+pub const MIN_TODO_VERSION: Version = (1, 6, 0);
+
 /// A tool that phase needs in every repository.
 struct Tool {
     /// Program name looked up on `PATH`.
     program: &'static str,
     /// Exact command that initializes the tool in a repository.
     init_fix: &'static str,
+    /// Oldest `running_version` the ready probe may report; `None` skips the check.
+    min_version: Option<Version>,
 }
 
 /// The tools checked, in the order their fixes are reported.
@@ -30,20 +39,25 @@ static TOOLS: [Tool; 2] = [
     Tool {
         program: "todo",
         init_fix: "todo init",
+        min_version: Some(MIN_TODO_VERSION),
     },
     Tool {
         program: "dossier",
         init_fix: "dossier init --code <CODE>",
+        min_version: None,
     },
 ];
 
 /// Why a tool is not ready.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Problem {
     /// The tool could not be started, usually because it is not on `PATH`.
     NotInstalled,
     /// The tool runs but does not report itself ready (not initialized, or failed).
     NotInitialized,
+    /// The tool is ready but reports a version older than its minimum, no version
+    /// at all (`found` is `None`), or one that does not parse (`found` is the text).
+    TooOld { found: Option<String> },
 }
 
 /// Checks that `todo` and `dossier` are installed and initialized in `repo_dir`.
@@ -75,7 +89,9 @@ fn probe(tool: &Tool, repo_dir: &Path) -> Option<Problem> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     match command.output() {
-        Ok(output) if is_ready(output.status.success(), &output.stdout) => None,
+        Ok(output) if is_ready(output.status.success(), &output.stdout) => tool
+            .min_version
+            .and_then(|minimum| version_problem(minimum, &output.stdout)),
         Ok(_) => Some(Problem::NotInitialized),
         Err(_) => Some(Problem::NotInstalled),
     }
@@ -91,8 +107,51 @@ fn is_ready(succeeded: bool, stdout: &[u8]) -> bool {
             == Some(true)
 }
 
+/// `Some(TooOld)` when a ready probe's `data.running_version` is missing, does
+/// not parse, or is below `minimum`. `None` when the version is new enough.
+fn version_problem(minimum: Version, stdout: &[u8]) -> Option<Problem> {
+    let found = reported_version(stdout);
+    match found.as_deref().and_then(parse_version) {
+        Some(version) if version >= minimum => None,
+        _ => Some(Problem::TooOld { found }),
+    }
+}
+
+/// The `data.running_version` text of a `where --json` reply, if it has one.
+fn reported_version(stdout: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Value>(stdout)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("data")?
+                .get("running_version")?
+                .as_str()
+                .map(str::to_owned)
+        })
+}
+
+/// Parses `major.minor.patch`. Anything after the first `-` or `+` is ignored,
+/// so `1.6.0-dev` reads as `1.6.0`. Any other shape gives `None`.
+fn parse_version(text: &str) -> Option<Version> {
+    let core = text.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// `major.minor.patch` text of a version.
+fn version_text((major, minor, patch): Version) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
 /// The `prereq_missing` error for the tools that are not ready, in `TOOLS` order.
 fn missing_error(problems: &[(&Tool, Problem)]) -> PhaseError {
+    let needed = version_text(MIN_TODO_VERSION);
     let reasons: Vec<String> = problems
         .iter()
         .map(|(tool, problem)| match problem {
@@ -102,16 +161,23 @@ fn missing_error(problems: &[(&Tool, Problem)]) -> PhaseError {
             Problem::NotInitialized => {
                 format!("{} is not initialized in this repository", tool.program)
             }
+            Problem::TooOld { found: Some(found) } => {
+                format!("phase needs todo {needed} or newer; the installed todo is {found}")
+            }
+            Problem::TooOld { found: None } => {
+                format!("phase needs todo {needed} or newer; the installed todo reports no version")
+            }
         })
         .collect();
-    let install_hints: Vec<String> = problems
+    let hints: Vec<String> = problems
         .iter()
-        .filter(|(_, problem)| *problem == Problem::NotInstalled)
-        .map(|(tool, _)| {
-            format!(
+        .filter_map(|(tool, problem)| match problem {
+            Problem::NotInstalled => Some(format!(
                 "install {0} and make sure `{0}` runs in a terminal",
                 tool.program
-            )
+            )),
+            Problem::TooOld { .. } => Some("update todo, then run the command again".to_owned()),
+            Problem::NotInitialized => None,
         })
         .collect();
 
@@ -119,8 +185,8 @@ fn missing_error(problems: &[(&Tool, Problem)]) -> PhaseError {
         "phase needs todo and dossier ready in this repository: {}",
         reasons.join("; ")
     ));
-    if !install_hints.is_empty() {
-        error = error.with_hint(install_hints.join("; "));
+    if !hints.is_empty() {
+        error = error.with_hint(hints.join("; "));
     }
     for (tool, problem) in problems {
         if *problem == Problem::NotInitialized {
@@ -203,5 +269,67 @@ mod tests {
         assert!(hint.contains("install todo"), "{hint}");
         assert!(hint.contains("install dossier"), "{hint}");
         assert!(error.fixes().is_empty());
+    }
+
+    /// Whether a todo whose probe reports `version` is refused as too old.
+    fn too_old(version: &str) -> bool {
+        let reply = format!(r#"{{"ok": true, "data": {{"running_version": "{version}"}}}}"#);
+        version_problem(MIN_TODO_VERSION, reply.as_bytes()).is_some()
+    }
+
+    #[test]
+    fn parse_version_reads_major_minor_patch_and_ignores_a_suffix() {
+        assert_eq!(parse_version("1.6.0"), Some((1, 6, 0)));
+        assert_eq!(parse_version("1.6.0-dev"), Some((1, 6, 0)));
+        assert_eq!(parse_version("1.6.0+build.5"), Some((1, 6, 0)));
+        assert_eq!(parse_version("1.5"), None);
+        assert_eq!(parse_version("x"), None);
+        assert_eq!(parse_version("1.6.0.1"), None);
+    }
+
+    #[test]
+    fn versions_of_1_6_0_and_newer_pass() {
+        for version in ["1.6.0", "1.10.0", "2.0.0", "1.6.0-dev"] {
+            assert!(!too_old(version), "{version}");
+        }
+    }
+
+    #[test]
+    fn versions_older_than_1_6_0_or_unparsable_are_refused() {
+        for version in ["1.5.9", "1.5", "x"] {
+            assert!(too_old(version), "{version}");
+        }
+    }
+
+    #[test]
+    fn missing_running_version_is_refused_with_no_found_text() {
+        let problem = version_problem(MIN_TODO_VERSION, br#"{"ok": true, "data": {}}"#);
+        assert_eq!(problem, Some(Problem::TooOld { found: None }));
+    }
+
+    #[test]
+    fn too_old_todo_error_names_both_versions_and_the_update_hint() {
+        let error = missing_error(&[(
+            todo(),
+            Problem::TooOld {
+                found: Some("1.5.0".to_owned()),
+            },
+        )]);
+        assert_eq!(error.code(), "prereq_missing");
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("1.6.0"), "{error}");
+        assert!(error.to_string().contains("1.5.0"), "{error}");
+        assert_eq!(
+            error.hint(),
+            Some("update todo, then run the command again")
+        );
+        assert!(error.fixes().is_empty());
+    }
+
+    #[test]
+    fn todo_without_a_version_error_says_it_reports_no_version() {
+        let error = missing_error(&[(todo(), Problem::TooOld { found: None })]);
+        assert!(error.to_string().contains("reports no version"), "{error}");
+        assert!(error.to_string().contains("1.6.0"), "{error}");
     }
 }

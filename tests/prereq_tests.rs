@@ -24,8 +24,12 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// How a fake tool answers `where --json`.
 #[derive(Debug, Clone, Copy)]
 enum Answer {
-    /// Exit 0 with `"ok": true`: installed and initialized.
+    /// Exit 0 with `"ok": true` and `running_version` 1.6.0: installed, initialized, new enough.
     Ready,
+    /// Exit 0 with `"ok": true` and the given `running_version`.
+    Version(&'static str),
+    /// Exit 0 with `"ok": true` and no `running_version`.
+    NoVersion,
     /// Exit 1 with `"ok": false`: installed but not initialized.
     NotInitialized,
     /// Exit 0 with `"ok": false`: the exit status alone does not make a tool ready.
@@ -33,16 +37,27 @@ enum Answer {
 }
 
 impl Answer {
-    /// The Rust source of a fake tool that gives this answer.
-    fn source(self) -> &'static str {
+    /// The JSON a fake tool prints for this answer, and its exit code.
+    fn reply(self) -> (String, i32) {
         match self {
-            Self::Ready => r#"fn main() { println!("{{\"ok\": true}}"); }"#,
-            Self::NotInitialized => {
-                r#"fn main() { println!("{{\"ok\": false}}"); std::process::exit(1); }"#
-            }
-            Self::OkFalse => r#"fn main() { println!("{{\"ok\": false}}"); }"#,
+            Self::Ready => (version_reply("1.6.0"), 0),
+            Self::Version(version) => (version_reply(version), 0),
+            Self::NoVersion => (r#"{"ok": true, "data": {}}"#.to_owned(), 0),
+            Self::NotInitialized => (r#"{"ok": false}"#.to_owned(), 1),
+            Self::OkFalse => (r#"{"ok": false}"#.to_owned(), 0),
         }
     }
+
+    /// The Rust source of a fake tool that gives this answer.
+    fn source(self) -> String {
+        let (reply, code) = self.reply();
+        format!("fn main() {{ println!(\"{{}}\", r#\"{reply}\"#); std::process::exit({code}); }}")
+    }
+}
+
+/// The `where --json` reply of a ready tool that runs `version`.
+fn version_reply(version: &str) -> String {
+    format!(r#"{{"ok": true, "data": {{"running_version": "{version}"}}}}"#)
 }
 
 /// The directory of the `git` found on the real `PATH`.
@@ -175,6 +190,62 @@ fn both_tools_ready_lets_the_command_run() -> TestResult {
         "{envelope}"
     );
     assert_ne!(output.status.code(), Some(2), "{envelope}");
+    Ok(())
+}
+
+// ------------------------------------------------------------- todo version
+
+#[test]
+fn todo_1_6_0_passes_the_version_check() -> TestResult {
+    let sandbox = Sandbox::new(Some(Answer::Version("1.6.0")), Some(Answer::Ready))?;
+    let output = sandbox.phase(&["status"])?;
+    let envelope = parse_envelope(&output)?;
+    assert_ne!(
+        error_text(&envelope, "code"),
+        "prereq_missing",
+        "{envelope}"
+    );
+    assert_ne!(output.status.code(), Some(2), "{envelope}");
+    Ok(())
+}
+
+#[test]
+fn todo_1_5_0_is_refused_naming_both_versions() -> TestResult {
+    let sandbox = Sandbox::new(Some(Answer::Version("1.5.0")), Some(Answer::Ready))?;
+    let output = sandbox.phase(&["status"])?;
+    assert_eq!(output.status.code(), Some(2));
+    let envelope = parse_envelope(&output)?;
+    assert_eq!(
+        error_text(&envelope, "code"),
+        "prereq_missing",
+        "{envelope}"
+    );
+    let message = error_text(&envelope, "message");
+    assert!(message.contains("1.6.0"), "{envelope}");
+    assert!(message.contains("1.5.0"), "{envelope}");
+    assert!(
+        error_text(&envelope, "hint").contains("update todo"),
+        "{envelope}"
+    );
+    assert!(error_fixes(&envelope).is_empty(), "{envelope}");
+    Ok(())
+}
+
+#[test]
+fn todo_without_running_version_is_refused() -> TestResult {
+    let sandbox = Sandbox::new(Some(Answer::NoVersion), Some(Answer::Ready))?;
+    let output = sandbox.phase(&["status"])?;
+    assert_eq!(output.status.code(), Some(2));
+    let envelope = parse_envelope(&output)?;
+    assert_eq!(
+        error_text(&envelope, "code"),
+        "prereq_missing",
+        "{envelope}"
+    );
+    assert!(
+        error_text(&envelope, "message").contains("reports no version"),
+        "{envelope}"
+    );
     Ok(())
 }
 
