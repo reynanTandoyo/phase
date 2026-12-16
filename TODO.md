@@ -3901,8 +3901,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-178 · Selection engine: file contents, digests, pass store and the fixed rules
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23 core. A test needs to run exactly when the content of one of its inputs differs from the last time it passed. Content (git blob ids) instead of history makes the answer deterministic and independent of rebases and reverts.
@@ -3921,10 +3921,12 @@
 - accept: select() is a pure function of file contents, the pass store and the units, and follows every fixed rule.
 - verify: cargo test --test select_engine_tests
 - attempts: 1
+- verified: 2026-12-16
 - commit: 36d600f95d452ad0bb85933cd474bc65981543b7
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-178-claude): done — select module: FileUniverse from git blob ids, StackGraph/StackRunner interface, unit inputs + SHA-256 digest, pass store in <phase_dir>/test-select/passes.json, pure select() with new/toolchain changed/changed/unchanged reasons; tests in tests/select_engine_tests.rs (not run, CODE)
 - note (2026-12-16, phase): stuck — verify failed after done: units_of_a_separate_project_are_not_touched | test result: FAILED. 30 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s | error: test failed, to rerun pass `--test select_engine_tests`
+- note (2026-12-16, phase): done — verify passed again after give-back
 
 ### T-179 · phase.toml gets a [test_select] table
 - status: done
@@ -4007,8 +4009,8 @@
 - note (2026-12-16, phase-T-181-antigravity): done — RustRunner in src/select/rust_run.rs with cargo test --no-run prebuild, per-unit execution (test/bin/doc/lib module filter), PHASE-STEP output, and integration tests in tests/select_rust_run_tests.rs (clippy clean; tests deferred in CODE)
 
 ### T-182 · Python import graph for test selection
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each pytest test file can reach, from its imports, conftest files and dotted strings, without running Python.
@@ -4028,15 +4030,17 @@
 - accept: Each pytest test file lists exactly the local files it can reach, conservatively.
 - verify: cargo test --test select_python_tests
 - attempts: 1
+- verified: 2026-12-16
 - commit: 5c3a866d5e5ef35ae0dca0b009e81cfa61d82109
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-182-antigravity)
 - note (2026-12-16, phase-T-182-antigravity): done — PythonGraph StackGraph implementation: project/pytest discovery, static import/conftest/pytest_plugins/dotted-string parser & resolver, global_files & toolchain detection, and integration tests in tests/select_python_tests.rs (clippy clean; tests deferred in CODE)
 - note (2026-12-16, phase): stuck — verify failed after done: resolves_relative_imports | test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s | error: test failed, to rerun pass `--test select_python_tests`
+- note (2026-12-16, phase): done — verify passed again after give-back
 
 ### T-183 · JS/TS import graph for test selection
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each JS/TS test file can reach, from imports, requires, mocks, tsconfig paths and workspace packages, without running Node.
@@ -4055,11 +4059,13 @@
 - accept: Each JS/TS test file lists exactly the files it can reach, conservatively.
 - verify: cargo test --test select_js_tests
 - attempts: 1
+- verified: 2026-12-16
 - commit: 079950216acf7e090c12bcc9c95091f76362eba8
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-183-claude)
 - note (2026-12-16, phase-T-183-claude): done — JS/TS import graph: projects per package.json, lexer-based import parser, relative/tsconfig paths+extends/#imports/workspace resolution, mocks, import.meta.glob, Global for non-literal and alias-config unknowns, global files incl. setup files; tests in tests/select_js_tests.rs (not run, CODE)
 - note (2026-12-16, phase): stuck — verify failed after done: test_files_are_named_test_or_spec_or_live_in_tests_dirs | test result: FAILED. 26 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s | error: test failed, to rerun pass `--test select_js_tests`
+- note (2026-12-16, phase): done — verify passed again after give-back
 
 ### T-184 · Dart/Flutter import graph for test selection
 - status: done
@@ -4266,8 +4272,8 @@
 - note (2026-12-16, phase-T-191-claude): done — dispatch refuses an open task its worker has not claimed (--again overrides); gate blocker says it waits for the worker; tests added, fmt and clippy clean
 
 ### T-192 · Engine: other languages' files and files outside the project are inputs
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-177
 - why: Found while reviewing T-184 (DEC-043 requires that a needed test is never skipped): project_inputs takes only files inside the project folder and drops source files of every stack, so a Dart test that calls Rust through FFI, or a Python test that runs a Rust binary, is not rerun when the Rust code changes.
@@ -4284,8 +4290,10 @@
 - accept: A change to another language's file or to a file outside the project selects the project's units unless the owner declared the folders separate.
 - verify: cargo test --test select_engine_tests --test config_tests --test accepted_tests --test init_tests
 - attempts: 1
+- verified: 2026-12-16
 - commit: 259b04154d9a130f129226079d1b0f11a0457d58
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-192-claude)
 - note (2026-12-16, phase-T-192-claude): done — project_inputs takes other stacks' sources and files outside the project; [test_select] separate; accepted + init updated
 - note (2026-12-16, phase): stuck — verify failed after done: units_of_a_separate_project_are_not_touched | test result: FAILED. 30 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s | error: test failed, to rerun pass `--test select_engine_tests`
+- note (2026-12-16, phase): done — verify passed again after give-back
