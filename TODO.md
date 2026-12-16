@@ -3115,13 +3115,16 @@
 - note (2026-12-16, phase-T-143-claude): done — Version 0.3.0 in Cargo.toml and Cargo.lock (only the phase entry changed) and CHANGELOG 0.3.0 (2026-12-16) section added; cargo check, clippy -D warnings and fmt --check pass
 
 ### T-144 · [M21] Deferred checks only for the cycle's tasks; todo 1.6.0 required
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: phase run test checks only the tasks of the current cycle (unless deferred_checks = all), phase refuses to run with a todo older than 1.6.0, and the old-todo fallbacks are gone.
 - why: GitHub issue #4 and todo 1.6.0 (todo#5). Decision: DEC-038.
 - summary: Fixes GitHub issue #4.
+- commit: 3275d9f
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done
 
 ### T-145 · phase refuses to run with a todo older than 1.6.0
 - status: done
