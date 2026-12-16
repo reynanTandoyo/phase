@@ -2469,8 +2469,10 @@
 - note (2026-12-16, phase-T-119-claude): done — phase land now records the landed commit in state.json (LandRecord) and a land journal entry under the worker's agent name, then runs todo done from the worktree with the commit and the deferred check; a failing todo done keeps the land and returns the todo done command to run by hand. The report names the push result and says to run phase leave next. run_land_with_todo takes the TodoCli, so the tests use a fake todo script instead of PATH. Two new tests (record and journal and todo done args; refused todo done) and the report assertions are updated; cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests was not run (CODE), so the deferred check runs in TEST.
 
 ### T-120 · phase leave removes the worktree and branch through Orca when Orca manages it
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-120-claude
+- claimed: 2026-12-16T13:16+01:00
+- session: 9c504073-a07f-4b59-a91a-18fa8379c114
 - priority: P1 · difficulty: 1 · type: feature · area: land
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2534,8 +2536,8 @@
 - note (2026-12-16, phase-T-122-claude): done — phase dispatch now removes the worktree and branch of each landed task whose worker did not leave: before a real dispatch, for every land record with left_at unset whose last dispatch names an existing worktree folder (not the dispatch checkout), it removes it through Orca when Orca manages it, else with git, ignores failures, journals a leave entry (by: dispatch) and sets left_at; the dispatch report lists the cleaned tasks. Two tests in tests/dispatch_tests.rs cover a landed worktree being removed and an unlanded one kept, and the fake orca now answers worktree calls as not managed. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test dispatch_tests is deferred to todo verify --wave in TEST. phase land and phase leave are still stubs, so this used todo done.
 
 ### T-123 · The worker brief ends with phase land and phase leave
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-123-claude
 - priority: P1 · difficulty: 1 · type: feature · area: dispatch
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2553,7 +2555,10 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The dispatched brief and the worker playbook finish with phase land, a report, and phase leave, and tell workers to report land conflicts; clippy is clean.
 - verify: cargo test --test dispatch_tests --test skill_tests
+- commit: d5bc313
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-123-claude): done — Worker brief now ends with phase land and phase leave (WORKER_RULES, work_order without defer_verify, DispatchTodo::supports_defer_verify removed); worker.md rewritten to match; dispatch_tests brief assertions updated and the defer-verify test removed. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test dispatch_tests --test skill_tests is deferred to todo verify --wave in TEST. phase leave is still a stub (T-120), so the brief sends workers to a command that errors until T-120 lands.
 
 ### T-124 · phase status shows which dispatched tasks have landed and left
 - status: done
