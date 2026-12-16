@@ -3141,6 +3141,7 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase refuses with prereq_missing when todo is older than 1.6.0 or reports no version; 1.6.0 and newer pass; clippy is clean.
 - verify: cargo test --test prereq_tests
+- verified: 2026-12-16
 - commit: bb0fb31cb507c32bdc5d6f14835e32dde23b9ee0
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3162,6 +3163,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The fake todo tools in these tests report running_version 1.6.0; clippy is clean.
 - verify: cargo test --test e2e_lifecycle --test hooks_tests --test next_wiring_tests
+- verified: 2026-12-16
 - commit: b8f27e6a3772b4a1232342262d4b8d116560076f
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3183,6 +3185,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TodoCli has verify_wave_only and retry_given_back_only that pass --only; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- verified: 2026-12-16
 - commit: a7cd2a2948d0fcb493b3e4ee715190fe515f992f
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3204,6 +3207,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase.toml accepts deferred_checks = cycle|all, defaulting to cycle; clippy is clean.
 - verify: cargo test --test config_tests
+- verified: 2026-12-16
 - commit: 1fafd72d4362298005dbe75eb3ac94e9d4b3aea9
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3226,6 +3230,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: deferred_checks all->cycle is loosening, cycle->all stricter; clippy is clean.
 - verify: cargo test --test accepted_tests
+- verified: 2026-12-16
 - commit: f47740874f8f8ba50fc4ab434faf6dfaa5f80be1
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3250,6 +3255,7 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase run test passes the cycle's task IDs to the retry and the wave by default, every task with deferred_checks = all, and skips both with no cycle tasks; clippy is clean.
 - verify: cargo test --test run_tests
+- verified: 2026-12-16
 - commit: 3072f3e81d60e33116cb09c3b96bca8693d7bc8b
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3271,6 +3277,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land always runs todo done with --defer-verify; clippy is clean.
 - verify: cargo test --test land_tests
+- verified: 2026-12-16
 - commit: 1b3fe303574cee7aeb3f75677a02b0f40b7715d4
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3293,6 +3300,7 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Gate fixes and guard hints name only --defer-verify; clippy is clean.
 - verify: cargo test --test gates_tests
+- verified: 2026-12-16
 - commit: 85038f33c527a103b16419150be74fc5e0e64f39
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3315,6 +3323,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The capability probes are gone and everything compiles; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- verified: 2026-12-16
 - commit: 8fa6a769f0149a69ec9fe4f1f9d6ebe8c4d0954c
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3338,6 +3347,7 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: status and start describe before-cycle checks as not run (unless all); clippy is clean.
 - verify: cargo test --test lifecycle_tests
+- verified: 2026-12-16
 - commit: 64e2c80848fb05bc5463d956cdac62b20a377936
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3360,6 +3370,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The docs describe the todo 1.6.0 minimum, deferred_checks and cycle-only checks.
 - verify: phase help orchestrator
+- verified: 2026-12-16
 - commit: 37a2537a6f689259d3ad8b1f0b637f3c6e20cb04
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3380,6 +3391,7 @@
   3. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: worker.md names only --defer-verify.
 - verify: cargo test --test next_help_tests
+- verified: 2026-12-16
 - commit: 07310c1fe15278c243bad499443bd2a2684c0da8
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3401,7 +3413,26 @@
   4. cargo check --all-targets, cargo clippy --all-targets -- -D warnings, cargo fmt. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
 - accept: TodoCli::done has no defer_verify parameter and never passes --no-verify.
 - verify: cargo test --test todo_cli_tests --test land_tests
+- verified: 2026-12-16
 - commit: c154fb3652b793d6b081c59f13a5f93724c4640c
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-157-claude): done — TodoCli::done drops defer_verify and always passes --defer-verify; land.rs calls done without the flag; the done tests now assert --defer-verify and no --no-verify
+
+### T-158 · todo list no longer retries without --fields for todo 1.3
+- status: done
+- owner: claude-opus-5.5
+- priority: P2 · difficulty: 1 · type: chore · area: cli
+- milestone: T-144
+- why: Milestone goal: the old-todo fallbacks are gone. TodoCli::list_json still retried todo list without --fields when a todo 1.3 rejected the flag; todo 1.6.0 is required (DEC-038).
+- summary: The todo wrapper always asks todo list for the milestone column and no longer retries without it.
+- files: src/todo_cli.rs, tests/todo_cli_tests.rs
+- steps:
+  1. src/todo_cli.rs: list_json runs todo list with --fields milestone only; remove rejects_fields_flag.
+  2. tests/todo_cli_tests.rs: replace the two retries_without_fields tests with one that expects a rejected --fields to fail as CommandFailed without a second call.
+- accept: No todo call is retried for an old todo.
+- verify: cargo test --test todo_cli_tests
+- commit: af03ce6
+- by: Reynan Henry Tandoyo
+- note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done
