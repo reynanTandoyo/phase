@@ -156,7 +156,7 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
     }
 
     // Commands: any change to test_cmd, build_cmd, live_check_cmd,
-    // open_tasks_cmd, unmerged_cmd, or clean_cmd is Loosening.
+    // open_tasks_cmd, unmerged_cmd, clean_cmd, or land_check_cmd is Loosening.
     if old.test_cmd != new.test_cmd {
         changes.push(Change {
             key: "test_cmd".to_string(),
@@ -201,6 +201,15 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
             key: "clean_cmd".to_string(),
             kind: ChangeKind::Loosening,
             summary: format_opt_change(&old.clean_cmd, &new.clean_cmd),
+        });
+    }
+    // land_check_cmd runs in the worker's worktree before `phase land` fast-forwards
+    // the target (DEC-037), so any change is Loosening.
+    if old.land_check_cmd != new.land_check_cmd {
+        changes.push(Change {
+            key: "land_check_cmd".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format_opt_change(&old.land_check_cmd, &new.land_check_cmd),
         });
     }
 
