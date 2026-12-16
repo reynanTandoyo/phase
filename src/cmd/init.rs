@@ -15,8 +15,9 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::presets::StackPreset;
 
-/// The commented phase.toml that `phase init` writes. `{presets}` and
-/// `{presets_note}` are replaced by [`render_config`]; every other line is fixed.
+/// The commented phase.toml that `phase init` writes. `{presets}`,
+/// `{presets_note}` and `{clean_cmd_line}` are replaced by [`render_config`];
+/// every other line is fixed.
 const TEMPLATE: &str = r#"# phase.toml: repository configuration of phase (DEC-004).
 # Written by `phase init`. Review it and commit it. `phase start` copies it to
 # the accepted config, which freezes the rules for the cycle (DEC-017).
@@ -83,7 +84,10 @@ model = "gemini-4-neon-xhigh"
 # clean_ignore = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
 # blocked_in_code = []
 # blocked_in_test = []
+{clean_cmd_line}
 # open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.
+# A custom check passes when it exits 0 and prints nothing on stdout; anything on stdout is shown as the
+# blocker, so write summaries to stderr. phase status runs them only with --gates (DEC-031, DEC-032).
 # open_tasks_cmd = "<command>"
 # unmerged_cmd = "<command>"
 # land_check_cmd runs in the worker worktree after phase land rebases it, before the merge; presets: cargo check --all-targets (Rust), flutter analyze (Flutter) (DEC-037).
@@ -129,9 +133,15 @@ pub fn render_config(presets: &[StackPreset]) -> String {
     } else {
         ""
     };
+    // The effective clean command: the first preset's default (DEC-024, DEC-035).
+    let clean_cmd_line = match presets.iter().find_map(|preset| preset.default_clean_cmd()) {
+        Some(cmd) => format!("# clean_cmd = \"{cmd}\"  # preset default (DEC-024)"),
+        None => "# clean_cmd = \"<command>\"".to_string(),
+    };
     TEMPLATE
         .replace("{presets}", &names)
         .replace("{presets_note}", presets_note)
+        .replace("{clean_cmd_line}", &clean_cmd_line)
 }
 
 /// Runs `phase init`.

@@ -187,6 +187,29 @@ fn rendered_file_documents_land_check_cmd_and_still_parses() {
 }
 
 #[test]
+fn rendered_file_shows_the_preset_clean_command_and_the_gate_contract() {
+    let text = render_config(&[StackPreset::Rust, StackPreset::Node]);
+
+    assert!(
+        text.contains("# clean_cmd = \"cargo clean --profile dev\"  # preset default"),
+        "{text}"
+    );
+    assert!(text.contains("prints nothing on stdout"), "{text}");
+    PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("the rendered file should still parse with a live check set");
+}
+
+#[test]
+fn rendered_file_without_a_clean_preset_shows_the_placeholder() {
+    let text = render_config(&[StackPreset::Python]);
+
+    assert!(text.contains("# clean_cmd = \"<command>\""), "{text}");
+    assert!(text.contains("prints nothing on stdout"), "{text}");
+    PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("the rendered file should still parse with a live check set");
+}
+
+#[test]
 fn commands_are_placeholders_until_the_owner_sets_them() {
     let checkout = git_checkout();
     init(checkout.path(), false).expect("init should succeed");
