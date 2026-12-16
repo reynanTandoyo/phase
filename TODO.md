@@ -2349,10 +2349,8 @@
 - note (2026-12-16, phase-T-114-claude): done — Added Command::Land and Command::Leave with LandArgs/LeaveArgs in src/cli.rs, and src/cmd/land.rs with run_land and run_leave stubs routed from src/cmd/mod.rs. cargo fmt is clean and cargo clippy --all-targets -- -D warnings passes; cargo test and todo verify were not run (CODE). phase land and phase leave still return not-implemented, so the task is finished with todo done and the deferred check.
 
 ### T-115 · phase land finds the task worktree and refuses outside CODE or with uncommitted work
-- status: claimed
+- status: done
 - owner: phase-T-115-claude
-- claimed: 2026-12-16T12:59+01:00
-- session: 2d923400-0a0c-45b9-bc99-f285c2e64cf8
 - priority: P1 · difficulty: 1 · type: feature · area: land
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2370,7 +2368,10 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land resolves the task worktree from either checkout and refuses outside CODE, for unknown tasks, wrong branches and uncommitted work; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: 2826548
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-115-claude): done — phase land resolves the task worktree (recorded path or the linked checkout on the recorded branch, never the main checkout), refuses outside CODE, unknown tasks, a wrong branch and uncommitted paths, and reads target_branch from the accepted config; run_land stops with the not-implemented error after resolving. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests and todo verify were not run (CODE), so the deferred check runs in TEST. phase leave is still a stub.
 
 ### T-116 · phase land takes the land lock and rebases, refusing on a conflict
 - status: open
