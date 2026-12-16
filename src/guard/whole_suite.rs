@@ -4,7 +4,9 @@
 //! entire test suite instead of targeting the changed files or tests.
 //! [`whole_suite_reason`] inspects one command start (as produced by
 //! [`crate::guard::shell::command_starts_in`]) word by word against the active
-//! [`StackPreset`]s.
+//! [`StackPreset`]s. `phase test-changed --all` (T-189) is whole-suite whatever
+//! the presets are; [`test_changed_args`] and [`test_changed_runs`] also tell
+//! the CODE rule which `phase test-changed` runs execute tests.
 
 use crate::guard::shell;
 use crate::presets::StackPreset;
@@ -13,6 +15,9 @@ use crate::presets::StackPreset;
 /// one of `presets`, or `None` when it is targeted or not a test command.
 #[must_use]
 pub fn whole_suite_reason(start: &str, presets: &[StackPreset]) -> Option<String> {
+    if let Some(reason) = test_changed_all_reason(start) {
+        return Some(reason);
+    }
     let words: Vec<&str> = start
         .split_whitespace()
         .map(|word| word.trim_matches(['"', '\'']))
@@ -33,6 +38,62 @@ pub fn whole_suite_reason(start: &str, presets: &[StackPreset]) -> Option<String
         }
     }
     None
+}
+
+/// The arguments after the `test-changed` subcommand when `start` is a
+/// `phase test-changed` command, or `None` otherwise.
+///
+/// The program may be quoted, for a path with spaces. `phase` takes the global
+/// options `--json` and `--dir <PATH>` before its subcommand, so both are
+/// skipped; any other word that starts with `-` is an option of the subcommand.
+#[must_use]
+pub fn test_changed_args(start: &str) -> Option<Vec<&str>> {
+    let text = start.trim();
+    let (program, rest) = match text.strip_prefix(['"', '\'']) {
+        Some(quoted) => quoted.split_once(['"', '\''])?,
+        None => text.split_once(char::is_whitespace).unwrap_or((text, "")),
+    };
+    if !shell::program_name(program).eq_ignore_ascii_case("phase") {
+        return None;
+    }
+    let words: Vec<&str> = rest
+        .split_whitespace()
+        .map(|word| word.trim_matches(['"', '\'']))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut words = words.as_slice();
+    loop {
+        let (word, after) = words.split_first()?;
+        if *word == "--dir" {
+            words = after.get(1..)?;
+        } else if word.starts_with('-') {
+            words = after;
+        } else {
+            return (*word == "test-changed").then(|| after.to_vec());
+        }
+    }
+}
+
+/// True when a `phase test-changed` run with `args` executes tests: `-h` and
+/// `--help` print help, `-V` and `--version` print the version, `--dry-run`
+/// prints the selection and `--explain` prints the units of paths, and none of
+/// them runs a test.
+#[must_use]
+pub fn test_changed_runs(args: &[&str]) -> bool {
+    !args.iter().any(|word| {
+        matches!(*word, "-h" | "--help" | "-V" | "--version" | "--dry-run")
+            || *word == "--explain"
+            || word.starts_with("--explain=")
+    })
+}
+
+/// The reason `start` is `phase test-changed --all` that runs tests, or `None`.
+/// `--all` selects every test unit of every project, so this holds whatever
+/// the stack presets are.
+fn test_changed_all_reason(start: &str) -> Option<String> {
+    let args = test_changed_args(start)?;
+    (test_changed_runs(&args) && args.contains(&"--all"))
+        .then(|| "`phase test-changed --all` runs every test unit of the project".to_string())
 }
 
 /// Rust: `cargo test` or `cargo nextest run` with `--workspace` or `--all`, or

@@ -1,4 +1,4 @@
-use phase::guard::whole_suite::whole_suite_reason;
+use phase::guard::whole_suite::{test_changed_args, test_changed_runs, whole_suite_reason};
 use phase::presets::StackPreset;
 
 // ---- Rust ----
@@ -194,4 +194,83 @@ fn unmatched_presets_never_block() {
     assert!(whole_suite_reason("vitest run", &[StackPreset::Flutter]).is_none());
     assert!(whole_suite_reason("flutter test", &[StackPreset::Node]).is_none());
     assert!(whole_suite_reason("cargo test", &[]).is_none());
+}
+
+// ---- phase test-changed (T-189) ----
+
+#[test]
+fn phase_test_changed_all_is_whole_suite_whatever_the_presets() {
+    let none: [StackPreset; 0] = [];
+    let rust = [StackPreset::Rust];
+    for presets in [&none[..], &rust[..]] {
+        for cmd in [
+            "phase test-changed --all",
+            "phase.exe test-changed --all",
+            "phase --json test-changed --all",
+            "phase --dir=. test-changed --all",
+            "\"C:/Program Files/phase/phase.exe\" test-changed --all",
+        ] {
+            assert!(
+                whole_suite_reason(cmd, presets).is_some(),
+                "`{cmd}` should be whole-suite"
+            );
+        }
+    }
+}
+
+#[test]
+fn phase_test_changed_without_all_or_that_runs_nothing_is_not_whole_suite() {
+    let presets = [
+        StackPreset::Rust,
+        StackPreset::Node,
+        StackPreset::Python,
+        StackPreset::Flutter,
+    ];
+    for cmd in [
+        "phase test-changed",
+        "phase test-changed --dry-run",
+        "phase test-changed --all --dry-run",
+        "phase test-changed --all --explain src/lib.rs",
+        "phase test-changed --all --help",
+        "phase test-changed --explain=src/lib.rs",
+        "phase help test-changed",
+        "phase status",
+    ] {
+        assert!(
+            whole_suite_reason(cmd, &presets).is_none(),
+            "`{cmd}` should not be whole-suite"
+        );
+    }
+}
+
+#[test]
+fn test_changed_args_skip_the_global_options_and_read_the_subcommand() {
+    assert_eq!(
+        test_changed_args("phase test-changed --all"),
+        Some(vec!["--all"])
+    );
+    assert_eq!(
+        test_changed_args("phase --json --dir . test-changed"),
+        Some(vec![])
+    );
+    assert_eq!(
+        test_changed_args("phase --dir=. test-changed --dry-run"),
+        Some(vec!["--dry-run"])
+    );
+    assert_eq!(test_changed_args("phase help test-changed"), None);
+    assert_eq!(test_changed_args("phase --json status"), None);
+    assert_eq!(test_changed_args("cargo test"), None);
+}
+
+#[test]
+fn test_changed_runs_is_false_for_help_dry_run_and_explain() {
+    assert!(test_changed_runs(&[]));
+    assert!(test_changed_runs(&["--all"]));
+    assert!(!test_changed_runs(&["--help"]));
+    assert!(!test_changed_runs(&["-h", "--all"]));
+    assert!(!test_changed_runs(&["--version"]));
+    assert!(!test_changed_runs(&["-V"]));
+    assert!(!test_changed_runs(&["--dry-run"]));
+    assert!(!test_changed_runs(&["--explain", "src/lib.rs"]));
+    assert!(!test_changed_runs(&["--explain=src/lib.rs"]));
 }

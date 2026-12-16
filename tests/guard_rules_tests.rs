@@ -1099,3 +1099,145 @@ fn powershell_todo_check_runs_are_judged_with_powershell_quoting() {
         "todo done T-1 --commit HEAD --no-verify --force --note \"ran `uv run pytest` later\""
     ));
 }
+
+// ---- phase test-changed (T-189) ----
+
+#[test]
+fn code_blocks_phase_test_changed_unless_it_only_plans() {
+    let state = CycleState::default();
+    for command in [
+        "phase test-changed",
+        "phase test-changed --all",
+        "phase.exe test-changed --all",
+        "phase --json test-changed",
+        "phase --dir . test-changed --all",
+        "phase --dir=. test-changed",
+        "\"C:/Program Files/phase/phase.exe\" test-changed --all",
+        "cd sub && phase test-changed",
+        "phase test-changed --dry-run && phase test-changed",
+        "phase test-changed --dry-run && cargo test",
+    ] {
+        assert!(
+            blocked(&decide(&shell(command), PhaseKind::Code, &state, false)),
+            "CODE should block `{command}`"
+        );
+    }
+}
+
+#[test]
+fn code_allows_phase_test_changed_when_it_runs_no_test() {
+    let state = CycleState::default();
+    for command in [
+        "phase test-changed --dry-run",
+        "phase test-changed --all --dry-run",
+        "phase test-changed --explain src/lib.rs",
+        "phase test-changed --explain=src/lib.rs",
+        "phase test-changed --all --explain src/lib.rs",
+        "phase test-changed --help",
+        "phase test-changed -h",
+        "phase test-changed --version",
+        "phase --dir . test-changed --dry-run",
+        "phase help test-changed",
+        "phase status",
+    ] {
+        assert!(
+            !blocked(&decide(&shell(command), PhaseKind::Code, &state, false)),
+            "CODE should allow `{command}`"
+        );
+    }
+}
+
+#[test]
+fn test_allows_phase_test_changed_that_selects_without_all_or_runs_nothing() {
+    let state = CycleState::default();
+    for command in [
+        "phase test-changed",
+        "phase test-changed --dry-run",
+        "phase test-changed --all --dry-run",
+        "phase test-changed --explain src/lib.rs",
+        "phase test-changed --all --help",
+    ] {
+        assert!(
+            !blocked(&decide(&shell(command), PhaseKind::Test, &state, false)),
+            "TEST should allow `{command}`"
+        );
+    }
+}
+
+#[test]
+fn test_blocks_phase_test_changed_all_under_test_scope_changed() {
+    let state = CycleState::default();
+    for command in [
+        "phase test-changed --all",
+        "phase.exe test-changed --all",
+        "phase --json test-changed --all",
+        "cd sub && phase test-changed --all",
+    ] {
+        let decision = decide(&shell(command), PhaseKind::Test, &state, false);
+        assert!(
+            blocked(&decision),
+            "TEST with test_scope = changed should block `{command}`"
+        );
+        assert!(
+            reason(&decision)
+                .starts_with("whole-suite test command in TEST (test_scope = changed): "),
+            "unexpected reason: {}",
+            reason(&decision)
+        );
+    }
+}
+
+#[test]
+fn test_blocks_phase_test_changed_all_without_a_preset() {
+    let config = compiled(PhaseConfig {
+        test_scope: TestScope::Changed,
+        ..base()
+    });
+    let state = CycleState::default();
+    let all = evaluate(
+        &shell("phase test-changed --all"),
+        PhaseKind::Test,
+        &config,
+        &state,
+        false,
+        &root(),
+    );
+    assert!(
+        blocked(&all),
+        "TEST should block `phase test-changed --all`"
+    );
+    assert!(
+        reason(&all).contains("`phase test-changed --all`"),
+        "{}",
+        reason(&all)
+    );
+    let plain = evaluate(
+        &shell("phase test-changed"),
+        PhaseKind::Test,
+        &config,
+        &state,
+        false,
+        &root(),
+    );
+    assert!(!blocked(&plain), "TEST should allow `phase test-changed`");
+}
+
+#[test]
+fn test_allows_phase_test_changed_all_under_test_scope_all() {
+    let config = compiled(PhaseConfig {
+        test_scope: TestScope::All,
+        ..base()
+    });
+    let decision = evaluate(
+        &shell("phase test-changed --all"),
+        PhaseKind::Test,
+        &config,
+        &CycleState::default(),
+        false,
+        &root(),
+    );
+    assert!(
+        !blocked(&decision),
+        "TEST with test_scope = all should allow `phase test-changed --all`"
+    );
+}

@@ -13,9 +13,13 @@
 //!   check (DEC-029): `todo verify`, and `todo done` without `--defer-verify`
 //!   or `--no-verify`; the deferred checks run in TEST through
 //!   `phase run test`. A `todo` run with `-h` or `--help` prints help only and
-//!   is allowed. Edits are allowed.
+//!   is allowed. So is a `phase test-changed` run that executes tests (T-189);
+//!   `--dry-run`, `--explain` and `-h` or `--help` run no test and are allowed.
+//!   Edits are allowed.
 //! * `TEST`: a shell command matching `blocked_in_test` (release and app
-//!   builds) is blocked. Test runs and edits are allowed.
+//!   builds) is blocked. Under `test_scope = "changed"` so is a whole-suite
+//!   test command, `phase test-changed --all` included (T-189). Test runs and
+//!   edits are allowed.
 //! * `BUILD`: a build matching `blocked_in_test` is blocked unless the test
 //!   stamp is present, passed and fresh.
 //! * `LIVE_TEST`: a file edit is blocked unless `block_edits_in_live_test` is
@@ -39,6 +43,8 @@
 //!
 //! A bare `phase` invocation with no shell operators is always allowed; the
 //! owner-only subcommands are refused earlier by `guard::protect` (T-038).
+//! `phase test-changed` is not bare: it runs tests, so it is judged like any
+//! other command (T-189).
 //! Subagent launches and other tools are never blocked here.
 
 use std::path::Path;
@@ -130,6 +136,9 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     if let Some(blocked) = todo_check_run(command, dialect) {
         return blocked;
     }
+    if let Some(blocked) = test_changed_run(command, dialect) {
+        return blocked;
+    }
     match first_match(&config.blocked_in_code, command, dialect) {
         Some(pattern) => block(
             format!(
@@ -154,24 +163,24 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
         );
     }
     if config.test_scope() == TestScope::Changed {
+        // Not gated on the presets: `phase test-changed --all` is whole-suite
+        // whatever they are (T-189).
         let presets: Vec<StackPreset> = config
             .raw
             .presets
             .iter()
             .filter_map(|name| StackPreset::from_name(name))
             .collect();
-        if !presets.is_empty() {
-            let starts = shell::command_starts_in(command, dialect)
-                .unwrap_or_else(|| vec![command.to_string()]);
-            if let Some(reason) = starts
-                .iter()
-                .find_map(|start| whole_suite::whole_suite_reason(start, &presets))
-            {
-                return block(
-                    format!("whole-suite test command in TEST (test_scope = changed): {reason}"),
-                    "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); the owner can set test_scope = \"all\"",
-                );
-            }
+        let starts =
+            shell::command_starts_in(command, dialect).unwrap_or_else(|| vec![command.to_string()]);
+        if let Some(reason) = starts
+            .iter()
+            .find_map(|start| whole_suite::whole_suite_reason(start, &presets))
+        {
+            return block(
+                format!("whole-suite test command in TEST (test_scope = changed): {reason}"),
+                "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); the owner can set test_scope = \"all\"",
+            );
         }
     }
     Decision::Allow
@@ -282,6 +291,23 @@ fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
     })
 }
 
+/// The CODE block for a `phase test-changed` run that executes tests (T-189),
+/// or `None` when `command` starts no such run. Every command start of
+/// `command` is judged, as in [`todo_check_run`].
+fn test_changed_run(command: &str, dialect: Dialect) -> Option<Decision> {
+    let starts =
+        shell::command_starts_in(command, dialect).unwrap_or_else(|| vec![command.to_string()]);
+    starts.iter().find_map(|start| {
+        let args = whole_suite::test_changed_args(start)?;
+        whole_suite::test_changed_runs(&args).then(|| {
+            block(
+                format!("CODE blocks test runs: `{command}` runs `phase test-changed`, which executes tests"),
+                "finish the code, then `phase advance`; `phase test-changed --dry-run` and `--explain` work in every phase",
+            )
+        })
+    })
+}
+
 /// The subcommand of a `todo` run: the first word of `args` that does not start
 /// with `-`. The value word after `--file`, `--agent` and `--session` is
 /// skipped; the `--file=x` form has no separate value.
@@ -349,9 +375,13 @@ pub(crate) fn tool_dialect(tool: &str) -> Dialect {
 /// `phase` or `phase.exe` with no directory, and nothing may chain a second
 /// command after it: a `;`, `&`, `|`, `(`, `)`, `$`, backtick or line break
 /// makes the command an ordinary one. A quoted program name ends at its quote.
+/// A `phase test-changed` run is never bare: it runs tests (T-189).
 fn is_phase_command(command: &str) -> bool {
     let text = command.trim();
     if text.contains([';', '&', '|', '(', ')', '$', '`', '\n', '\r']) {
+        return false;
+    }
+    if whole_suite::test_changed_args(text).is_some() {
         return false;
     }
     let program = match text.strip_prefix(['"', '\'']) {
