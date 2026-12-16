@@ -430,7 +430,7 @@ mod tests {
         assert!(!is_ignored("DOSSIER2/x", &p));
         assert!(!is_ignored("src/DOSSIER/x", &p));
         assert!(is_ignored("TODO.txt", &p));
-        assert!(!is_ignored("docs/TODO.txt", &p));
+        assert!(!is_ignored("src/TODO.txt", &p));
         assert!(is_ignored("a/target/x", &pats(&["target/"])));
         assert!(!is_ignored("x", &pats(&["", "/"])));
     }
