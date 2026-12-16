@@ -10,6 +10,17 @@ Fixes #1: task verify checks now run in TEST instead of CODE (DEC-029).
 - Worker brief, gate fix, and playbooks: close CODE tasks with `--defer-verify` when the installed `todo` supports it (or `--no-verify --force` on todo 1.3.0), and report CODE check failures with `todo stuck`.
 - Guard: in LIVE_TEST, edits to files outside the repository and its linked worktrees are no longer blocked, so agents can keep notes and helper scripts elsewhere while live-testing.
 
+### Added
+
+- `phase land <id> [--note ..]`: a worker's finish in CODE. It rebases the task branch onto the target branch, runs `land_check_cmd` in the worktree, fast-forwards the target in the main checkout, pushes it when it has an upstream, and runs `todo done` for the task with the deferred check. A rebase conflict changes nothing (DEC-037).
+- `phase leave <id>`: removes the task worktree and branch after the land, through `orca worktree rm --delete-branch` when Orca manages the worktree and through `git worktree remove` and `git branch -d` otherwise. A detached `--wait` retries while the folder is in use (DEC-037).
+- `land_check_cmd` in `phase.toml`: the command `phase land` runs after the rebase. The presets default to `cargo check --all-targets` (Rust) and `flutter analyze` (Flutter). A change to it needs the owner, like `clean_cmd` (DEC-037).
+
+### Changed
+
+- The worker brief finishes with `phase land` and `phase leave` instead of `todo done`, and the orchestrator playbook no longer merges worker branches: it dispatches each task as soon as its dependencies have landed and resolves the land conflicts that workers report (DEC-037).
+- `phase dispatch` removes the worktrees of landed tasks whose workers could not leave, and `phase status` shows which dispatched tasks have landed and left (DEC-037).
+
 ## 0.2.0 (2026-12-15)
 
 The release after the first live cycles: phase now runs its own repository.

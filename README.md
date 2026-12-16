@@ -6,13 +6,24 @@
 CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 ```
 
-- **CODE**: finish the in-scope tasks (with `--defer-verify`, or `--no-verify --force` on todo 1.3.0) and merge every branch into the target branch. Test runners, builds, `todo verify`, and un-deferred `todo done` are blocked.
+- **CODE**: finish the in-scope tasks. Each worker lands its branch with `phase land` (rebase, land check, fast-forward the target, `todo done` with the deferred check) and then leaves its worktree with `phase leave`. Test runners, builds, `todo verify`, and un-deferred `todo done` are blocked.
 - **TEST**: run the unit tests and deferred task verify checks (`todo verify --wave`) through `phase run test`, and fix until green. A pass is stamped with the exact git `HEAD` SHA.
 - **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
 - **LIVE_TEST**: run the project for real without editing source code. File every bug with `todo add` and record it as a linked dossier finding with `dossier found --task <id>`; the `LIVE_TEST -> DONE` gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027).
 - **DONE**: the cycle is complete. `phase start` opens the next one.
 
 State is shared across all linked git worktrees, so parallel agents see the same phase. A fast `PreToolUse` hook (`phase guard`) for Claude Code and Antigravity blocks out-of-phase commands and edits before they run. The gates behind `phase advance` do not depend on the hook: they check stamps, merged branches, open tasks and dispatch records.
+
+### Worker flow
+
+A dispatched worker finishes its task in four steps (DEC-037):
+
+1. Commit the files listed in its brief on its own branch.
+2. Run `phase land <id> --note "<result>"` in CODE. It rebases the branch onto `target_branch`, runs `land_check_cmd` in the worktree, fast-forwards `target_branch` in the main checkout (pushing it when it has an upstream) and runs `todo done` for the task with the deferred check. On a rebase conflict it changes nothing and the worker reports the conflict with `todo stuck`; the orchestrator resolves it.
+3. Report to the orchestrator. With Orca that is `worker_done`.
+4. Run `phase leave <id>` as its last command. It removes the worktree and the branch: through `orca worktree rm --delete-branch` when Orca manages the worktree (which also ends the worker's session), and through `git worktree remove` and `git branch -d` without Orca. If the folder is still in use, a detached `phase leave <id> --wait` retries for up to 30 minutes; `phase dispatch` removes what remains, and `phase finish` is the final sweep.
+
+`phase land` and `phase leave` do not need Orca. Only the way the worktree is removed differs. The orchestrator does not merge worker branches: it dispatches each task as soon as its dependencies have landed and resolves the land conflicts that workers report.
 
 ## Who runs phase
 
@@ -62,7 +73,7 @@ Then the orchestrator loops:
 ```sh
 phase status --json           # where are we, what blocks the next step, what to run
 phase dispatch T-012          # start the worker of a ready task (repeat per task)
-# ...workers finish, the orchestrator merges every worker branch into the target branch...
+# ...each worker runs phase land and phase leave; the orchestrator resolves the land conflicts it reports...
 phase advance                 # CODE -> TEST when the gates pass
 phase run test                # stamps HEAD on success; fix and re-run on failure
 phase advance                 # TEST -> BUILD
@@ -85,6 +96,8 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. |
 | `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. |
 | `model <id>` | Preview which worker `dispatch` would pick. |
+| `land <id> [--note ..]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). |
+| `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
 | `run test\|build\|live-check` | Run the configured command; test and build stamp `HEAD`, live-check records pass or fail. |
 | `advance` | Move to the next phase when every gate passes. |
 | `back [--reason ..]` | Return to CODE and clear the stamps. |
@@ -104,7 +117,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
-| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), closing tasks with `--defer-verify` (or `--no-verify --force`). | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. |
+| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify` (or `--no-verify --force`). | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. |
 | TEST | `phase run test` (runs `test_cmd` then `todo verify --wave`), fixing code. | Release and app builds (`blocked_in_test`). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
@@ -112,7 +125,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 
 ### Cleaning up after DONE
 
-Every dispatched worker gets its own worktree and branch, and with Rust each worktree holds its own `target/` folder. Run `phase finish` in DONE to clean up (DEC-024); `phase finish --dry-run` lists the same result and changes nothing.
+Every dispatched worker gets its own worktree and branch, and with Rust each worktree holds its own `target/` folder. A worker removes them itself with `phase leave` after it lands (DEC-037). Run `phase finish` in DONE to clean up whatever is left (DEC-024); `phase finish --dry-run` lists the same result and changes nothing.
 
 - Only worktrees started by `phase dispatch` are ever removed. `phase dispatch` records the worktree path and branch of every worker it starts; a linked worktree that no dispatch record names (one you made by hand, or one another tool made) is listed as not started by phase and left alone. The main checkout is never touched.
 - A recorded worktree is removed only when it still has the recorded branch checked out, that branch is fully merged into `target_branch`, and `git status --porcelain` shows nothing (gitignored build output does not count). Unmerged and dirty worktrees are kept and listed with the reason.
@@ -152,6 +165,7 @@ effort = "high"
 | `test_cmd` | unset | The command `phase run test` runs. |
 | `build_cmd` | unset | The command `phase run build` runs. |
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. |
+| `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after the rebase and before the fast-forward. Presets: `cargo check --all-targets` for Rust, `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
 | `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. |
 | `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. |
 | `blocked_in_code` | `[]` | Extra regexes of shell commands blocked in CODE, added to the presets'. |
@@ -224,7 +238,7 @@ launch = "claude --model {model} --print \"Read and follow {brief}\""
 
 ### Changing phase.toml
 
-Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `build_cmd` or `live_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing `[agents]` entries. `phase config diff` shows the difference.
+Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing `[agents]` entries. `phase config diff` shows the difference.
 
 ## What needs the owner
 
