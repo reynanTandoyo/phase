@@ -385,6 +385,7 @@ where
 
     let task = todo.task(args.id.trim())?;
     check_task_id(&task.id)?;
+    check_not_milestone(&task)?;
     check_dispatchable(&task, &state)?;
     let candidates = ordered_candidates(&task, &config, &state, args.runner.map(config_runner))?;
     let cleaned_up = clean_up_landed(&store, repo, &state, options);
@@ -1096,6 +1097,19 @@ fn refuse_outside_code_and_test(phase: PhaseKind) -> Result<(), PhaseError> {
         .with_hint("return to CODE with `phase back` to work on a task again")
         .with_fix("phase status")),
     }
+}
+
+/// A milestone is not a task a worker can do: its own tasks are dispatched
+/// instead (T-137).
+fn check_not_milestone(task: &TaskInfo) -> Result<(), PhaseError> {
+    if !task.is_milestone {
+        return Ok(());
+    }
+    let id = &task.id;
+    Err(
+        PhaseError::gate_refused(format!("{id} is a milestone; dispatch its tasks instead"))
+            .with_fix(format!("todo list --milestone {id}")),
+    )
 }
 
 /// The task must be in this cycle's scope, not deferred, and open.

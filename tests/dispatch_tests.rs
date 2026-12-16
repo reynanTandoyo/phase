@@ -1068,6 +1068,26 @@ fn a_task_without_a_level_is_refused() {
 }
 
 #[test]
+fn a_milestone_is_refused_before_any_worker_is_chosen() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let mut milestone = task("T-010", "open", Some(1));
+    milestone.title = "A milestone".to_string();
+    milestone.is_milestone = true;
+    let todo = FakeTodo::with(&[milestone]);
+    fx.start(&todo, &[]);
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-010", None));
+
+    assert_refused(&error, "T-010 is a milestone; dispatch its tasks instead");
+    assert_eq!(error.fixes(), ["todo list --milestone T-010".to_string()]);
+    assert!(orca.calls().is_empty(), "{:?}", orca.calls());
+    assert!(fx.state().dispatches.is_empty());
+    assert!(!journal_actions(&fx).contains(&"dispatch".to_string()));
+    assert!(!brief_path(&fx.repo(), "T-010").exists());
+}
+
+#[test]
 fn a_deferred_task_is_refused() {
     let fx = Fixture::new();
     let orca = FakeOrca::new();
