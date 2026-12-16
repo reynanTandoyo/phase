@@ -1,17 +1,28 @@
 //! Integration tests for `phase test-changed` (T-185): selection, running,
 //! the pass store, `--dry-run`, `--explain`, `--all` and the CODE refusal,
-//! against a temporary Cargo project.
+//! against a temporary Cargo project without a tracer (every unit runs).
+//!
+//! Traced runs (M25, T-204) use a fake tracer that runs nothing: it writes
+//! the report the stack's runner reads and returns a fixed trace log, on
+//! temporary Python and JS/TS projects.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use phase::cli::TestChangedArgs;
-use phase::cmd::test_changed::run;
+use phase::cmd::test_changed::{TracerFactory, run, run_with_tracer};
 use phase::cmd::{Ctx, Report};
 use phase::error::PhaseError;
 use phase::git::Repo;
+use phase::runner::{RunOptions, RunOutcome};
 use phase::select::store::PassStore;
+use phase::select::trace::{NoTracer, Observation, TraceLog, Tracer};
 use phase::state::{JournalEntry, PhaseKind, StateStore};
 use serde_json::json;
 use tempfile::TempDir;
@@ -116,8 +127,17 @@ impl Project {
         }
     }
 
+    /// Runs without a tracer: every unit runs, untraced.
     fn run(&self, args: &TestChangedArgs) -> Result<Report, PhaseError> {
-        run(args, &self.ctx())
+        run_with_tracer(args, &self.ctx(), &no_tracer)
+    }
+
+    fn run_traced(
+        &self,
+        args: &TestChangedArgs,
+        tracer: &FakeTracer,
+    ) -> Result<Report, PhaseError> {
+        run_with_tracer(args, &self.ctx(), &tracer.factory())
     }
 
     fn set_phase(&self, phase: PhaseKind) {
@@ -188,7 +208,7 @@ fn results_passed(report: &Report, id: &str) -> bool {
 }
 
 #[test]
-fn first_run_selects_all_and_second_run_selects_none() {
+fn without_a_tracer_every_unit_runs_with_a_warning() {
     let project = Project::new();
 
     let first = project.run(&args()).expect("first run");
@@ -205,66 +225,25 @@ fn first_run_selects_all_and_second_run_selects_none() {
     }
     assert!(ids(&first, "skipped").is_empty());
     assert_eq!(first.data["ok"], true);
+    assert_eq!(first.data["traced"], false);
+    let warning = first.data["warning"].as_str().expect("a warning");
+    assert!(
+        warning.starts_with("warning: no tracer (") && warning.ends_with("): every unit runs"),
+        "{warning}"
+    );
+    assert!(first.human.contains(warning), "{}", first.human);
     assert!(project.store_path().is_file(), "pass store was not written");
 
+    // Nothing is skipped without a tracer, not even an unchanged unit that
+    // passed: there is no static-only guess (DEC-044).
     let second = project.run(&args()).expect("second run");
     assert!(second.failed.is_none(), "{}", second.human);
+    assert_eq!(ids(&second, "selected").len(), selected.len());
+    assert!(ids(&second, "skipped").is_empty());
     assert!(
-        ids(&second, "selected").is_empty(),
-        "selected: {:?}",
-        ids(&second, "selected")
-    );
-    assert_eq!(ids(&second, "skipped").len(), selected.len());
-    assert!(
-        second.data["results"]
-            .as_array()
-            .expect("results")
-            .is_empty()
-    );
-    assert!(
-        reason_of(&second, "skipped", A_TEST).starts_with("unchanged since it passed at "),
+        reason_of(&second, "selected", A_TEST).starts_with("always runs: no tracer ("),
         "{}",
-        reason_of(&second, "skipped", A_TEST)
-    );
-}
-
-#[test]
-fn editing_one_module_selects_only_its_units() {
-    let project = Project::new();
-    project.run(&args()).expect("first run");
-
-    write(project.root(), "src/a.rs", &module(2));
-    let report = project.run(&args()).expect("run after the edit");
-    assert!(report.failed.is_none(), "{}", report.human);
-
-    let selected = ids(&report, "selected");
-    for id in [A_TEST, LIB_A] {
-        assert!(
-            selected.iter().any(|s| s == id),
-            "{id} missing: {selected:?}"
-        );
-        assert!(
-            reason_of(&report, "selected", id).contains("src/a.rs"),
-            "{}",
-            reason_of(&report, "selected", id)
-        );
-    }
-    for id in [B_TEST, LIB_B] {
-        assert!(
-            !selected.iter().any(|s| s == id),
-            "{id} selected: {selected:?}"
-        );
-    }
-    let skipped = ids(&report, "skipped");
-    assert!(skipped.iter().any(|s| s == B_TEST), "{skipped:?}");
-    assert!(skipped.iter().any(|s| s == LIB_B), "{skipped:?}");
-
-    // The new passes are recorded: nothing is left to run.
-    let again = project.run(&args()).expect("run again");
-    assert!(
-        ids(&again, "selected").is_empty(),
-        "{:?}",
-        ids(&again, "selected")
+        reason_of(&second, "selected", A_TEST)
     );
 }
 
@@ -407,13 +386,17 @@ fn a_failing_unit_fails_the_run_and_stays_selected() {
     assert_eq!(report.data["ok"], false);
     assert_eq!(report.data["failed"], 1);
     assert!(!results_passed(&report, B_TEST));
-    assert_eq!(ids(&report, "selected"), [B_TEST]);
+    assert!(results_passed(&report, A_TEST));
 
     // The failure removed the pass record and recorded the failure:
     // the unit is selected again as failed last run.
     let again = project.run(&dry_run()).expect("dry run");
-    assert_eq!(ids(&again, "selected"), [B_TEST]);
     assert_eq!(reason_of(&again, "selected", B_TEST), "failed last run");
+    assert!(
+        reason_of(&again, "selected", A_TEST).starts_with("always runs: no tracer"),
+        "{}",
+        reason_of(&again, "selected", A_TEST)
+    );
 
     // Fixed, it passes and is recorded.
     write(
@@ -424,8 +407,9 @@ fn a_failing_unit_fails_the_run_and_stays_selected() {
     let fixed = project.run(&args()).expect("run after the fix");
     assert!(fixed.failed.is_none(), "{}", fixed.human);
     assert!(results_passed(&fixed, B_TEST));
-    let last = project.run(&args()).expect("last run");
-    assert!(ids(&last, "selected").is_empty());
+    let store = PassStore::load(&project.repo.phase_dir()).expect("load store");
+    assert!(store.get(B_TEST).is_some());
+    assert!(!store.is_failed(B_TEST));
 }
 
 #[test]
@@ -521,4 +505,568 @@ fn v1_pass_store_selects_every_unit_as_new() {
         assert_eq!(reason_of(&report, "selected", id), "new");
     }
     assert!(ids(&report, "skipped").is_empty());
+}
+
+// ---------------------------------------------------------------- traced runs
+
+/// A tracer for [`Project::run`] whose check fails: every unit runs.
+fn no_tracer() -> Box<dyn Tracer> {
+    Box::new(NoTracer)
+}
+
+/// One run the fake tracer was asked for.
+#[derive(Debug, Clone)]
+struct Call {
+    command: String,
+    cwd: PathBuf,
+    log_dir: PathBuf,
+    log_dir_existed: bool,
+}
+
+/// What every copy of one fake tracer shares.
+#[derive(Default)]
+struct FakeState {
+    /// The work tree root the trace paths are made absolute against.
+    root: PathBuf,
+    /// The error of the check, `None` when the check passes.
+    check_error: Option<String>,
+    /// Test file (repository-relative) -> other repository files it reads.
+    reads: BTreeMap<String, Vec<String>>,
+    /// Test files whose run fails.
+    failing: BTreeSet<String>,
+    /// How long each run takes.
+    delay: Duration,
+    calls: Mutex<Vec<Call>>,
+    active: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+/// A tracer that runs nothing: it writes the pytest JUnit or Vitest JSON
+/// report the command asks for and returns a fixed trace log (the test file
+/// and the files listed in `reads`).
+#[derive(Clone)]
+struct FakeTracer(Arc<FakeState>);
+
+impl FakeTracer {
+    fn new(state: FakeState) -> Self {
+        Self(Arc::new(state))
+    }
+
+    fn factory(&self) -> impl Fn() -> Box<dyn Tracer> + Sync + use<> {
+        let tracer = self.clone();
+        move || Box::new(tracer.clone()) as Box<dyn Tracer>
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.0.calls.lock().unwrap().clone()
+    }
+
+    fn peak(&self) -> usize {
+        self.0.peak.load(Ordering::SeqCst)
+    }
+
+    /// The test files of one command (the arguments ending in a test file
+    /// extension), as written in the command.
+    fn test_files(command: &str) -> Vec<String> {
+        command
+            .split_whitespace()
+            .map(unquote)
+            .filter(|arg| arg.ends_with(".py") || arg.ends_with(".js"))
+            .collect()
+    }
+}
+
+fn unquote(arg: &str) -> String {
+    arg.trim_matches('"').trim_matches('\'').to_string()
+}
+
+/// `root` joined with the `/`-separated relative path `rel`.
+fn under(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+impl Tracer for FakeTracer {
+    fn check(&self) -> Result<(), String> {
+        match &self.0.check_error {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn run(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, TraceLog), PhaseError> {
+        let state = &self.0;
+        let now = state.active.fetch_add(1, Ordering::SeqCst) + 1;
+        state.peak.fetch_max(now, Ordering::SeqCst);
+        let cwd = options.cwd.clone().unwrap_or_default();
+        state.calls.lock().unwrap().push(Call {
+            command: command.to_string(),
+            cwd: cwd.clone(),
+            log_dir: log_dir.to_path_buf(),
+            log_dir_existed: log_dir.is_dir(),
+        });
+        thread::sleep(state.delay);
+
+        let files = Self::test_files(command);
+        let failed = files.iter().any(|file| state.failing.contains(file));
+        let args: Vec<String> = command.split_whitespace().map(unquote).collect();
+        if let Some(report) = args.iter().find_map(|arg| arg.strip_prefix("--junitxml=")) {
+            let cases: String = files
+                .iter()
+                .map(|file| {
+                    let class = file.trim_end_matches(".py").replace('/', ".");
+                    let body = if state.failing.contains(file) {
+                        "<failure message=\"boom\">assert False</failure>"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<testcase classname=\"{class}\" name=\"test_it\" file=\"{file}\" line=\"1\" time=\"0.01\">{body}</testcase>"
+                    )
+                })
+                .collect();
+            let xml = format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\">{cases}</testsuite></testsuites>"
+            );
+            fs::write(report, xml).unwrap();
+        } else if let Some(report) = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--outputFile="))
+        {
+            let suites: Vec<serde_json::Value> = files
+                .iter()
+                .map(|file| {
+                    let status = if state.failing.contains(file) {
+                        "failed"
+                    } else {
+                        "passed"
+                    };
+                    json!({ "name": file, "status": status, "startTime": 1000, "endTime": 1010 })
+                })
+                .collect();
+            fs::write(report, json!({ "testResults": suites }).to_string()).unwrap();
+        }
+
+        let mut log = TraceLog::default();
+        for file in &files {
+            log.opened
+                .insert(under(&cwd, file).to_string_lossy().into_owned());
+            for read in state.reads.get(file).into_iter().flatten() {
+                log.opened
+                    .insert(under(&state.root, read).to_string_lossy().into_owned());
+            }
+        }
+        state.active.fetch_sub(1, Ordering::SeqCst);
+        let outcome = RunOutcome {
+            exit_code: i32::from(failed),
+            stdout: format!("fake run of {}\n", files.join(" ")),
+            stderr: String::new(),
+            duration_ms: 10,
+        };
+        Ok((outcome, log))
+    }
+}
+
+const PY_A: &str = "python:tests/test_a.py";
+const PY_B: &str = "python:tests/test_b.py";
+
+/// A temporary git repository with a Python project: `src/a.py`, `src/b.py`
+/// and one test file for each (`tests/test_<name>.py`), plus the extra test
+/// files in `extra`. `phase_toml` is written as `phase.toml` when given.
+struct PyProject {
+    dir: TempDir,
+    repo: Repo,
+}
+
+impl PyProject {
+    fn new(extra: &[&str], phase_toml: Option<&str>) -> Self {
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path();
+        git(root, &["init", "-b", "main"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        git(root, &["config", "user.name", "Test User"]);
+        write(
+            root,
+            "pyproject.toml",
+            "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        );
+        write(root, "src/__init__.py", "");
+        write(root, "src/a.py", "def value():\n    return 1\n");
+        write(root, "src/b.py", "def value():\n    return 1\n");
+        for name in ["a", "b"].iter().chain(extra) {
+            write(
+                root,
+                &format!("tests/test_{name}.py"),
+                "def test_it():\n    assert True\n",
+            );
+        }
+        if let Some(text) = phase_toml {
+            write(root, "phase.toml", text);
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "initial commit"]);
+        let repo = Repo::discover(root).expect("discover repo");
+        Self { dir, repo }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn ctx(&self) -> Ctx {
+        Ctx {
+            json: true,
+            dir: self.root().to_path_buf(),
+            quiet: true,
+        }
+    }
+
+    /// A fake tracer for this project: `tests/test_a.py` reads `src/a.py`
+    /// and `tests/test_b.py` reads `src/b.py`.
+    fn tracer(&self, failing: &[&str], delay: Duration) -> FakeTracer {
+        FakeTracer::new(FakeState {
+            root: self.repo.root().to_path_buf(),
+            reads: BTreeMap::from([
+                ("tests/test_a.py".to_string(), vec!["src/a.py".to_string()]),
+                ("tests/test_b.py".to_string(), vec!["src/b.py".to_string()]),
+            ]),
+            failing: failing.iter().map(ToString::to_string).collect(),
+            delay,
+            ..FakeState::default()
+        })
+    }
+
+    fn run(&self, args: &TestChangedArgs, tracers: &TracerFactory) -> Result<Report, PhaseError> {
+        run_with_tracer(args, &self.ctx(), tracers)
+    }
+
+    fn store(&self) -> PassStore {
+        PassStore::load(&self.repo.phase_dir()).expect("load store")
+    }
+
+    fn trace_dir(&self) -> PathBuf {
+        self.repo.phase_dir().join("test-select").join("trace")
+    }
+}
+
+#[test]
+fn traced_run_runs_each_unit_alone_and_records_what_it_observed() {
+    let project = PyProject::new(&[], None);
+    let tracer = project.tracer(&[], Duration::ZERO);
+
+    let first = project.run(&args(), &tracer.factory()).expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    assert_eq!(first.data["traced"], true);
+    assert!(first.data["warning"].is_null(), "{}", first.data);
+    assert_eq!(ids(&first, "selected"), [PY_A, PY_B]);
+    assert!(results_passed(&first, PY_A));
+    assert!(results_passed(&first, PY_B));
+    assert!(!first.human.contains("no tracer"), "{}", first.human);
+
+    // One traced run per unit, each with only its own test file, its own
+    // report and its own fresh log folder under test-select/trace.
+    let calls = tracer.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let mut files: Vec<Vec<String>> = calls
+        .iter()
+        .map(|call| FakeTracer::test_files(&call.command))
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            vec!["tests/test_a.py".to_string()],
+            vec!["tests/test_b.py".to_string()]
+        ]
+    );
+    let trace_dir = project.trace_dir();
+    for call in &calls {
+        assert!(call.command.contains("--junitxml="), "{}", call.command);
+        assert_eq!(call.cwd, project.repo.root());
+        assert!(call.log_dir_existed, "{:?} did not exist", call.log_dir);
+        assert!(call.log_dir.starts_with(&trace_dir), "{:?}", call.log_dir);
+    }
+    assert_ne!(calls[0].log_dir, calls[1].log_dir);
+    assert_ne!(
+        calls[0].command.split("--junitxml=").nth(1),
+        calls[1].command.split("--junitxml=").nth(1)
+    );
+    // One unit at a time by default.
+    assert_eq!(tracer.peak(), 1);
+    // The folders of the runs are cleaned up.
+    for call in &calls {
+        assert!(!call.log_dir.exists(), "{:?} was left behind", call.log_dir);
+    }
+
+    // Each pass records what its own run observed, with digests.
+    let store = project.store();
+    let record = store.get(PY_A).expect("test_a passed");
+    let traced = record.trace.as_ref().expect("a traced pass");
+    assert_eq!(traced.untraceable, None);
+    assert!(!traced.env.is_empty());
+    let observed: Vec<&Observation> = traced.observations.keys().collect();
+    assert!(
+        observed.contains(&&Observation::Read("tests/test_a.py".to_string())),
+        "{observed:?}"
+    );
+    assert!(
+        observed.contains(&&Observation::Read("src/a.py".to_string())),
+        "{observed:?}"
+    );
+    assert!(
+        !observed.contains(&&Observation::Read("src/b.py".to_string())),
+        "{observed:?}"
+    );
+    assert!(
+        traced
+            .observations
+            .values()
+            .all(|digest| !digest.is_empty())
+    );
+
+    // Nothing changed: nothing runs.
+    let second = project.run(&args(), &tracer.factory()).expect("second run");
+    assert!(second.failed.is_none(), "{}", second.human);
+    assert!(ids(&second, "selected").is_empty(), "{}", second.data);
+    assert_eq!(ids(&second, "skipped"), [PY_A, PY_B]);
+    assert!(
+        reason_of(&second, "skipped", PY_A).starts_with("unchanged since it passed at "),
+        "{}",
+        reason_of(&second, "skipped", PY_A)
+    );
+    assert_eq!(tracer.calls().len(), 2);
+
+    // A file only test_a observed changed: only test_a runs, and the reason
+    // names the file.
+    write(project.root(), "src/a.py", "def value():\n    return 2\n");
+    let third = project.run(&args(), &tracer.factory()).expect("third run");
+    assert!(third.failed.is_none(), "{}", third.human);
+    assert_eq!(ids(&third, "selected"), [PY_A]);
+    assert!(
+        reason_of(&third, "selected", PY_A).contains("src/a.py"),
+        "{}",
+        reason_of(&third, "selected", PY_A)
+    );
+    assert_eq!(ids(&third, "skipped"), [PY_B]);
+    assert_eq!(tracer.calls().len(), 3);
+
+    // The new pass is recorded: nothing is left to run.
+    let last = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert!(ids(&last, "selected").is_empty(), "{}", last.data);
+}
+
+#[test]
+fn a_failing_traced_unit_is_recorded_and_runs_again() {
+    let project = PyProject::new(&[], None);
+    let tracer = project.tracer(&["tests/test_b.py"], Duration::ZERO);
+
+    let report = project
+        .run(&args(), &tracer.factory())
+        .expect("report of a failed run");
+    let failure = report.failed.as_deref().expect("the run is marked failed");
+    assert!(failure.contains(PY_B), "{failure}");
+    assert!(results_passed(&report, PY_A));
+    assert!(!results_passed(&report, PY_B));
+    assert_eq!(report.data["failed"], 1);
+
+    let store = project.store();
+    assert!(store.get(PY_A).is_some_and(|record| record.trace.is_some()));
+    assert!(store.get(PY_B).is_none());
+    assert!(store.is_failed(PY_B));
+
+    let again = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&again, "selected"), [PY_B]);
+    assert_eq!(reason_of(&again, "selected", PY_B), "failed last run");
+}
+
+#[test]
+fn jobs_two_runs_two_units_at_a_time() {
+    let project = PyProject::new(
+        &["c", "d"],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n"),
+    );
+    let tracer = project.tracer(&[], Duration::from_millis(400));
+
+    let report = project.run(&args(), &tracer.factory()).expect("run");
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert_eq!(ids(&report, "selected").len(), 4);
+    let calls = tracer.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    // Every unit ran alone in its own folder, two at a time and never more.
+    let dirs: BTreeSet<&PathBuf> = calls.iter().map(|call| &call.log_dir).collect();
+    assert_eq!(dirs.len(), 4);
+    assert_eq!(tracer.peak(), 2);
+    for id in ids(&report, "selected") {
+        assert!(results_passed(&report, &id), "{id}");
+        assert!(
+            project.store().get(&id).is_some_and(|r| r.trace.is_some()),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_tracer_whose_check_fails_runs_every_unit_with_the_warning() {
+    let project = PyProject::new(&[], None);
+    let tracer = project.tracer(&[], Duration::ZERO);
+    project.run(&args(), &tracer.factory()).expect("traced run");
+
+    let broken = FakeTracer::new(FakeState {
+        check_error: Some("broken for the test".to_string()),
+        ..FakeState::default()
+    });
+    let report = project.run(&dry_run(), &broken.factory()).expect("dry run");
+    let warning = "warning: no tracer (broken for the test): every unit runs";
+    assert_eq!(report.data["warning"], warning);
+    assert_eq!(report.data["traced"], false);
+    assert!(report.human.starts_with(warning), "{}", report.human);
+    // The traced passes do not skip anything without a tracer.
+    assert_eq!(ids(&report, "selected"), [PY_A, PY_B]);
+    assert!(ids(&report, "skipped").is_empty());
+    assert_eq!(
+        reason_of(&report, "selected", PY_A),
+        "always runs: no tracer (broken for the test)"
+    );
+    assert!(broken.calls().is_empty());
+}
+
+#[test]
+fn tracer_off_runs_every_unit_even_with_a_working_tracer() {
+    let project = PyProject::new(
+        &[],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\ntracer = \"off\"\n"),
+    );
+    let tracer = project.tracer(&[], Duration::ZERO);
+
+    let report = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(
+        report.data["warning"],
+        "warning: no tracer (tracer = off): every unit runs"
+    );
+    assert_eq!(report.data["traced"], false);
+    assert_eq!(ids(&report, "selected"), [PY_A, PY_B]);
+    assert!(tracer.calls().is_empty());
+}
+
+#[test]
+fn units_of_a_stack_that_cannot_run_alone_always_run_under_the_tracer() {
+    let project = Project::new();
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        ..FakeState::default()
+    });
+
+    // Passes recorded without a tracer do not skip a unit under the tracer.
+    project.run(&args()).expect("untraced run");
+    let report = project.run_traced(&dry_run(), &tracer).expect("dry run");
+    assert_eq!(report.data["traced"], true);
+    assert!(ids(&report, "skipped").is_empty(), "{}", report.data);
+    assert_eq!(
+        reason_of(&report, "selected", A_TEST),
+        "always runs: its last pass was not traced"
+    );
+
+    // Rust units cannot run one unit alone yet: they run untraced through
+    // the stack's runner and are recorded as always running.
+    let run = project.run_traced(&args(), &tracer).expect("traced run");
+    assert!(run.failed.is_none(), "{}", run.human);
+    for id in all_units() {
+        assert!(results_passed(&run, id), "{id}");
+    }
+    assert!(tracer.calls().is_empty(), "{:?}", tracer.calls());
+    let store = PassStore::load(&project.repo.phase_dir()).expect("load store");
+    let untraceable = store
+        .get(A_TEST)
+        .and_then(|record| record.trace.as_ref())
+        .and_then(|trace| trace.untraceable.clone())
+        .expect("an untraceable traced pass");
+    assert!(untraceable.contains("rust"), "{untraceable}");
+
+    let again = project.run_traced(&dry_run(), &tracer).expect("dry run");
+    assert!(ids(&again, "skipped").is_empty(), "{}", again.data);
+    assert_eq!(
+        reason_of(&again, "selected", A_TEST),
+        format!("always runs: {untraceable}")
+    );
+}
+
+#[test]
+fn js_units_run_alone_under_the_tracer() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test User"]);
+    write(
+        root,
+        "package.json",
+        r#"{"name":"demo","devDependencies":{"vitest":"^2.0.0"}}"#,
+    );
+    write(root, "src/a.js", "export const a = 1;\n");
+    write(root, "src/a.test.js", "import { a } from './a.js';\n");
+    write(root, "src/b.test.js", "export {};\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "initial commit"]);
+    let repo = Repo::discover(root).expect("discover repo");
+    let ctx = Ctx {
+        json: true,
+        dir: root.to_path_buf(),
+        quiet: true,
+    };
+    let tracer = FakeTracer::new(FakeState {
+        root: repo.root().to_path_buf(),
+        reads: BTreeMap::from([("src/a.test.js".to_string(), vec!["src/a.js".to_string()])]),
+        ..FakeState::default()
+    });
+
+    let first = run_with_tracer(&args(), &ctx, &tracer.factory()).expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    let selected = ids(&first, "selected");
+    assert_eq!(selected.len(), 2, "{selected:?}");
+    assert!(
+        selected.iter().all(|id| id.starts_with("js:")),
+        "{selected:?}"
+    );
+    let calls = tracer.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for call in &calls {
+        assert_eq!(
+            FakeTracer::test_files(&call.command).len(),
+            1,
+            "{}",
+            call.command
+        );
+        assert!(call.command.contains(" run "), "{}", call.command);
+        assert!(call.command.contains("--reporter=json"), "{}", call.command);
+        assert!(call.command.contains("--outputFile="), "{}", call.command);
+    }
+    for id in &selected {
+        assert!(results_passed(&first, id), "{id}");
+    }
+    let store = PassStore::load(&repo.phase_dir()).expect("load store");
+    let a_id = selected
+        .iter()
+        .find(|id| id.contains("a.test.js"))
+        .expect("the a unit");
+    let traced = store
+        .get(a_id)
+        .and_then(|record| record.trace.clone())
+        .expect("a traced pass");
+    assert_eq!(traced.untraceable, None);
+    assert!(
+        traced
+            .observations
+            .contains_key(&Observation::Read("src/a.js".to_string())),
+        "{:?}",
+        traced.observations
+    );
+
+    let second = run_with_tracer(&args(), &ctx, &tracer.factory()).expect("second run");
+    assert!(ids(&second, "selected").is_empty(), "{}", second.data);
+    assert_eq!(tracer.calls().len(), 2);
 }

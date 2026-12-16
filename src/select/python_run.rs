@@ -1,9 +1,13 @@
 //! Python (pytest) test runner for `phase test-changed` (T-186).
 //!
-//! Runs pytest once per project with all selected test files and
-//! `-o junit_family=xunit1 --junitxml=<phase_dir>/test-select/pytest.xml`,
+//! Untraced, it runs pytest once per project with all selected test files
+//! and `-o junit_family=xunit1 --junitxml=<phase_dir>/test-select/pytest.xml`,
 //! parses the JUnit XML report to determine each test file's pass/fail outcome
 //! and duration, and prints a `PHASE-STEP` line per unit.
+//!
+//! Traced (M25, T-204), every test file is one pytest run of its own with the
+//! same base command and its own JUnit file ([`StackRunner::unit_command`]),
+//! so the run's whole process tree belongs to that one unit.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,9 +17,9 @@ use std::path::{Path, PathBuf};
 use crate::config::{DEFAULT_PYTHON_RUNNER, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER};
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::runner::{Echo, RunOptions, run_shell};
+use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::rust_run::format_step_line;
-use crate::select::{Project, StackRunner, TestUnit, UnitResult};
+use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// Pytest exit code when no tests were collected.
 const PYTEST_EXIT_NO_TESTS: i32 = 5;
@@ -82,41 +86,92 @@ impl StackRunner for PythonRunner {
         let command = build_pytest_command(&base_cmd, &report_path, &project.dir, units);
         let options = RunOptions::new().cwd(&cwd).echo(echo);
         let outcome = run_shell(&command, &options)?;
-        let wall_seconds = outcome.duration_ms as f64 / 1000.0;
-
-        let results = if outcome.exit_code == PYTEST_EXIT_NO_TESTS {
-            // Pytest exit 5 means no tests were collected; count those files as passed.
-            units
-                .iter()
-                .map(|unit| UnitResult {
-                    id: unit.id.clone(),
-                    passed: true,
-                    seconds: 0.0,
-                })
-                .collect()
-        } else {
-            match fs::read_to_string(&report_path) {
-                Ok(xml) => match parse_junit_xml(&xml) {
-                    Ok(testcases) => {
-                        evaluate_units(&project.dir, units, &testcases, outcome.exit_code)
-                    }
-                    Err(reason) => {
-                        emit_report_error(echo, &report_path, &reason);
-                        fail_all_units(units, wall_seconds)
-                    }
-                },
-                Err(err) => {
-                    emit_report_error(echo, &report_path, &err.to_string());
-                    fail_all_units(units, wall_seconds)
-                }
-            }
-        };
+        let results = report_results(&project.dir, units, &report_path, &outcome, echo);
 
         for result in &results {
             emit_step(result, echo);
         }
 
         Ok(results)
+    }
+
+    /// One pytest run for `unit` alone: the same base command as
+    /// [`StackRunner::run`], with its own JUnit file in `report_dir`.
+    fn unit_command(
+        &self,
+        root: &Path,
+        project: &Project,
+        unit: &TestUnit,
+        report_dir: &Path,
+    ) -> Result<Option<UnitCommand>, PhaseError> {
+        let cwd = project_cwd(root, project);
+        let report = report_dir.join(REPORT_FILENAME);
+        let base_cmd = self.resolve_command(&cwd);
+        let command = build_pytest_command(&base_cmd, &report, &project.dir, &[unit]);
+        Ok(Some(UnitCommand {
+            command,
+            cwd,
+            report: Some(report),
+        }))
+    }
+
+    /// The unit's result from its own JUnit file, judged as in
+    /// [`StackRunner::run`]; a missing or unreadable report fails the unit.
+    fn unit_result(
+        &self,
+        unit: &TestUnit,
+        command: &UnitCommand,
+        outcome: &RunOutcome,
+        echo: Echo,
+    ) -> UnitResult {
+        let report = command
+            .report
+            .clone()
+            .unwrap_or_else(|| command.cwd.join(REPORT_FILENAME));
+        let mut results = report_results(&unit.project_dir, &[unit], &report, outcome, echo);
+        results.pop().unwrap_or_else(|| UnitResult {
+            id: unit.id.clone(),
+            passed: false,
+            seconds: outcome.duration_ms as f64 / 1000.0,
+        })
+    }
+}
+
+/// The results of `units` from the JUnit report at `report_path` after a
+/// pytest run that ended with `outcome`. Exit code 5 (no tests collected)
+/// passes every unit; a missing or unreadable report fails every unit and
+/// says why.
+fn report_results(
+    project_dir: &str,
+    units: &[&TestUnit],
+    report_path: &Path,
+    outcome: &RunOutcome,
+    echo: Echo,
+) -> Vec<UnitResult> {
+    let wall_seconds = outcome.duration_ms as f64 / 1000.0;
+    if outcome.exit_code == PYTEST_EXIT_NO_TESTS {
+        // Pytest exit 5 means no tests were collected; count those files as passed.
+        return units
+            .iter()
+            .map(|unit| UnitResult {
+                id: unit.id.clone(),
+                passed: true,
+                seconds: 0.0,
+            })
+            .collect();
+    }
+    match fs::read_to_string(report_path) {
+        Ok(xml) => match parse_junit_xml(&xml) {
+            Ok(testcases) => evaluate_units(project_dir, units, &testcases, outcome.exit_code),
+            Err(reason) => {
+                emit_report_error(echo, report_path, &reason);
+                fail_all_units(units, wall_seconds)
+            }
+        },
+        Err(err) => {
+            emit_report_error(echo, report_path, &err.to_string());
+            fail_all_units(units, wall_seconds)
+        }
     }
 }
 

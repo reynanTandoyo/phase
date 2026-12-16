@@ -11,7 +11,8 @@
 //! - [`StackGraph`]: finds the projects of one stack and the test units of
 //!   each project with their file dependencies ([`Deps`]).
 //! - [`StackRunner`]: runs selected units of one project and reports a
-//!   [`UnitResult`] per unit.
+//!   [`UnitResult`] per unit, or gives the command that runs one unit alone
+//!   ([`UnitCommand`]) so `phase test-changed` can trace it (M25).
 //!
 //! [`engine`] turns units into inputs, digests and a [`engine::Selection`];
 //! [`store`] keeps the record of every unit's last pass.
@@ -41,13 +42,13 @@ pub mod dart_run;
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
-use crate::runner::Echo;
+use crate::runner::{Echo, RunOutcome};
 
 pub use engine::{Choice, Reason, Selection, digest, select, unit_inputs};
 pub use files::{FileUniverse, default_ignore, is_ignored};
@@ -187,9 +188,23 @@ pub trait StackGraph {
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError>;
 }
 
+/// How to run one unit alone, in its own process tree (M25, T-204).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitCommand {
+    /// The shell command line (run through `cmd /D /S /C` or `sh -c`).
+    pub command: String,
+    /// The folder the command runs in.
+    pub cwd: PathBuf,
+    /// The report file the command writes, read by
+    /// [`StackRunner::unit_result`]; `None` when the stack reads none.
+    pub report: Option<PathBuf>,
+}
+
 /// Runs selected units of one stack.
 pub trait StackRunner {
     /// Runs `units` (all from `project`) and reports one result per unit.
+    /// Used when the units are not traced (`tracer = "off"` or no working
+    /// tracer) and for a stack without [`StackRunner::unit_command`].
     fn run(
         &self,
         root: &Path,
@@ -197,6 +212,42 @@ pub trait StackRunner {
         units: &[&TestUnit],
         echo: Echo,
     ) -> Result<Vec<UnitResult>, PhaseError>;
+
+    /// The command that runs `unit` (of `project`) alone, so its whole
+    /// process tree belongs to that one unit and can be traced. `report_dir`
+    /// is an empty folder of this unit run for the command's report file.
+    ///
+    /// `Ok(None)` (the default) means the stack cannot run one unit alone
+    /// yet: its units run through [`StackRunner::run`] untraced and always
+    /// run (DEC-044).
+    fn unit_command(
+        &self,
+        _root: &Path,
+        _project: &Project,
+        _unit: &TestUnit,
+        _report_dir: &Path,
+    ) -> Result<Option<UnitCommand>, PhaseError> {
+        Ok(None)
+    }
+
+    /// The result of `unit` after `command` (from
+    /// [`StackRunner::unit_command`]) ran with `outcome`. The default passes
+    /// the unit exactly when the command exited with 0. A report that cannot
+    /// be read fails the unit; the reason is printed as `echo` says.
+    fn unit_result(
+        &self,
+        unit: &TestUnit,
+        command: &UnitCommand,
+        outcome: &RunOutcome,
+        echo: Echo,
+    ) -> UnitResult {
+        let _ = (command, echo);
+        UnitResult {
+            id: unit.id.clone(),
+            passed: outcome.success(),
+            seconds: outcome.duration_ms as f64 / 1000.0,
+        }
+    }
 }
 
 /// The outcome of one unit run.

@@ -1,9 +1,14 @@
 //! JS/TS (Vitest / Jest) test runner for `phase test-changed` (T-187).
 //!
-//! Runs Vitest or Jest once per project with all selected test files and a
-//! JSON report at `<phase_dir>/test-select/js.json`, parses the report to
-//! determine each test file's pass/fail outcome and duration, and prints a
-//! `PHASE-STEP` line per unit.
+//! Untraced, it runs Vitest or Jest once per project with all selected test
+//! files and a JSON report at `<phase_dir>/test-select/js.json`, parses the
+//! report to determine each test file's pass/fail outcome and duration, and
+//! prints a `PHASE-STEP` line per unit.
+//!
+//! Traced (M25, T-204), every test file is one Vitest or Jest run of its own
+//! with the same base command and its own JSON report
+//! ([`StackRunner::unit_command`]), so the run's whole process tree belongs
+//! to that one unit.
 
 use std::fs;
 use std::io::{self, Write};
@@ -14,9 +19,9 @@ use serde_json::Value;
 
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::runner::{Echo, RunOptions, run_shell};
+use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::rust_run::format_step_line;
-use crate::select::{Project, StackRunner, TestUnit, UnitResult};
+use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// Relative path under `<phase_dir>` where Vitest/Jest writes its JSON report.
 const REPORT_SUBDIR: &str = "test-select";
@@ -126,27 +131,96 @@ impl StackRunner for JsRunner {
         );
         let options = RunOptions::new().cwd(&cwd).echo(echo);
         let outcome = run_shell(&command, &options)?;
-        let wall_seconds = outcome.duration_ms as f64 / 1000.0;
-
-        let results = match fs::read_to_string(&report_path) {
-            Ok(json) => match parse_js_report(&json) {
-                Ok(suites) => evaluate_units(&project.dir, &cwd, units, &suites, outcome.exit_code),
-                Err(reason) => {
-                    emit_report_error(echo, &report_path, &reason);
-                    fail_all_units(units, wall_seconds)
-                }
-            },
-            Err(err) => {
-                emit_report_error(echo, &report_path, &err.to_string());
-                fail_all_units(units, wall_seconds)
-            }
-        };
+        let results = report_results(&project.dir, &cwd, units, &report_path, &outcome, echo);
 
         for result in &results {
             emit_step(result, echo);
         }
 
         Ok(results)
+    }
+
+    /// One Vitest or Jest run for `unit` alone: the same base command as
+    /// [`StackRunner::run`], with its own JSON report in `report_dir`.
+    fn unit_command(
+        &self,
+        root: &Path,
+        project: &Project,
+        unit: &TestUnit,
+        report_dir: &Path,
+    ) -> Result<Option<UnitCommand>, PhaseError> {
+        let cwd = project_cwd(root, project);
+        let report = report_dir.join(REPORT_FILENAME);
+        let resolved = self.resolve_runner(root, &cwd);
+        let command = build_js_command(
+            &resolved.command,
+            resolved.kind,
+            &report,
+            &project.dir,
+            &[unit],
+        );
+        Ok(Some(UnitCommand {
+            command,
+            cwd,
+            report: Some(report),
+        }))
+    }
+
+    /// The unit's result from its own JSON report, judged as in
+    /// [`StackRunner::run`]; a missing or unreadable report fails the unit.
+    fn unit_result(
+        &self,
+        unit: &TestUnit,
+        command: &UnitCommand,
+        outcome: &RunOutcome,
+        echo: Echo,
+    ) -> UnitResult {
+        let report = command
+            .report
+            .clone()
+            .unwrap_or_else(|| command.cwd.join(REPORT_FILENAME));
+        let mut results = report_results(
+            &unit.project_dir,
+            &command.cwd,
+            &[unit],
+            &report,
+            outcome,
+            echo,
+        );
+        results.pop().unwrap_or_else(|| UnitResult {
+            id: unit.id.clone(),
+            passed: false,
+            seconds: outcome.duration_ms as f64 / 1000.0,
+        })
+    }
+}
+
+/// The results of `units` from the JSON report at `report_path` after a run
+/// that ended with `outcome`; a missing or unreadable report fails every unit
+/// and says why.
+fn report_results(
+    project_dir: &str,
+    project_cwd: &Path,
+    units: &[&TestUnit],
+    report_path: &Path,
+    outcome: &RunOutcome,
+    echo: Echo,
+) -> Vec<UnitResult> {
+    let wall_seconds = outcome.duration_ms as f64 / 1000.0;
+    match fs::read_to_string(report_path) {
+        Ok(json) => match parse_js_report(&json) {
+            Ok(suites) => {
+                evaluate_units(project_dir, project_cwd, units, &suites, outcome.exit_code)
+            }
+            Err(reason) => {
+                emit_report_error(echo, report_path, &reason);
+                fail_all_units(units, wall_seconds)
+            }
+        },
+        Err(err) => {
+            emit_report_error(echo, report_path, &err.to_string());
+            fail_all_units(units, wall_seconds)
+        }
     }
 }
 

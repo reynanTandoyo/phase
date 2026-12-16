@@ -2,11 +2,24 @@
 //!
 //! The command a project puts in `test_cmd`. It builds the [`FileUniverse`] of
 //! the checkout, discovers the projects of every registered stack
-//! ([`select::registry`]), selects the units whose inputs changed since they
-//! last passed ([`select::select`]), runs the selected units per project with
-//! the stack's runner (streaming the output), records every result in the
-//! pass store and prints a `PHASE-STEP <id> skipped 0` line for each skipped
-//! unit, so `phase run test` sees every unit.
+//! ([`select::registry`]), selects the units to run, runs them (streaming the
+//! output), records every result in the pass store and prints a
+//! `PHASE-STEP <id> skipped 0` line for each skipped unit, so `phase run
+//! test` sees every unit.
+//!
+//! Traced selection (M25, T-204, DEC-044): when `[test_select] tracer` is not
+//! `off` and the system's tracer passes its check, a unit is skipped only when
+//! nothing its last traced pass observed has changed
+//! ([`select::engine::select_traced`]); a unit whose last pass was not traced
+//! always runs. Every selected unit runs alone through [`Tracer::run`]
+//! ([`StackRunner::unit_command`]), up to `[test_select] jobs` at a time, each
+//! with its own log folder under `<phase_dir>/test-select/trace/`; its trace
+//! is normalized and digested and recorded with its pass. A stack that cannot
+//! run one unit alone yet runs its units untraced, and they always run.
+//!
+//! Without a tracer (`tracer = "off"`, or the check fails) every unit runs,
+//! untraced as before, with the warning `warning: no tracer (<reason>):
+//! every unit runs`; there is no static-only guess.
 //!
 //! - `--dry-run` prints the selection and runs nothing.
 //! - `--explain <path>...` prints every unit whose inputs contain the path
@@ -20,21 +33,33 @@
 //! The exit code is 1 when any unit failed and 0 otherwise. The report of a
 //! failed run is still printed (see [`Report::with_failure`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cli::TestChangedArgs;
 use crate::cmd::{Ctx, Report};
-use crate::config::{self, CompiledConfig, PhaseConfig};
+use crate::config::{self, CompiledConfig, PhaseConfig, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::select::store::{PassStore, timestamp_now};
+use crate::runner::{Echo, RunOptions, RunOutcome};
+use crate::select::engine::{TraceContext, select_traced};
+use crate::select::rust_run::format_step_line;
+use crate::select::store::{PassStore, STORE_DIR, TracedPassInput, timestamp_now};
+use crate::select::trace::{
+    self, DigestContext, Normalizer, Observation, TraceLog, TraceRoots, Tracer,
+};
 use crate::select::{
-    self, Choice, Deps, FileUniverse, Project, Selection, TestUnit, UnitResult, default_ignore,
-    in_dir, is_ignored,
+    self, Choice, Deps, FileUniverse, Project, Reason, Selection, StackEntry, StackRunner,
+    TestUnit, UnitCommand, UnitResult, default_ignore, in_dir, is_ignored,
 };
 use crate::state::{PhaseKind, StateStore};
 
@@ -46,8 +71,34 @@ const COMMAND: &str = "test-changed";
 /// used).
 const NO_CONFIG_LIVE_CHECK: &str = "true";
 
-/// Runs `phase test-changed`.
+/// The folder under `<phase_dir>/test-select/` that holds the log folder of
+/// every traced unit run.
+pub const TRACE_DIR: &str = "trace";
+
+/// Why a unit runs although the tracer works: its last pass was not traced,
+/// so nothing it observed is known (DEC-044).
+pub const NOT_TRACED_REASON: &str = "its last pass was not traced";
+
+/// How often the pass store is saved at most while traced units finish; it is
+/// always saved at the end.
+const SAVE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Makes the tracer that traces the unit runs. It is called once for the
+/// check and once in every thread that runs units, so a tracer need not be
+/// shared between threads. [`run`] uses [`trace::tracer`].
+pub type TracerFactory = dyn Fn() -> Box<dyn Tracer> + Sync;
+
+/// Runs `phase test-changed` with the tracer of this system.
 pub fn run(args: &TestChangedArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    run_with_tracer(args, ctx, &trace::tracer)
+}
+
+/// Runs `phase test-changed` with the tracers that `tracers` makes.
+pub fn run_with_tracer(
+    args: &TestChangedArgs,
+    ctx: &Ctx,
+    tracers: &TracerFactory,
+) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let state = StateStore::from_repo(&repo).read_unlocked()?;
     let explaining = !args.explain.is_empty();
@@ -56,7 +107,8 @@ pub fn run(args: &TestChangedArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
         return Err(code_refusal());
     }
     let config = load_config(&repo, state.phase)?;
-    let plan = Plan::build(&repo, &config, args.all)?;
+    let tracing = Tracing::decide(&config, tracers);
+    let plan = Plan::build(&repo, &config, args.all, tracing)?;
 
     if explaining {
         return Ok(explain_report(&plan, &args.explain));
@@ -64,7 +116,41 @@ pub fn run(args: &TestChangedArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     if args.dry_run {
         return Ok(dry_run_report(&plan, args.all));
     }
-    run_selected(&repo, ctx, &plan, args.all)
+    run_selected(&repo, ctx, &plan, args.all, tracers, config.test_jobs())
+}
+
+/// Whether the unit runs are traced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tracing {
+    /// The tracer works: every unit that can run alone runs traced.
+    On,
+    /// No tracer, for this reason: every unit runs untraced.
+    Off(String),
+}
+
+impl Tracing {
+    /// `Off` when `[test_select] tracer = "off"` or the tracer's check fails.
+    fn decide(config: &CompiledConfig, tracers: &TracerFactory) -> Self {
+        if config.tracer_mode() == TracerMode::Off {
+            return Tracing::Off("tracer = off".to_string());
+        }
+        match tracers().check() {
+            Ok(()) => Tracing::On,
+            Err(reason) => Tracing::Off(reason),
+        }
+    }
+
+    fn traced(&self) -> bool {
+        matches!(self, Tracing::On)
+    }
+
+    /// The no-tracer warning, `None` when the tracer works.
+    fn warning(&self) -> Option<String> {
+        match self {
+            Tracing::On => None,
+            Tracing::Off(reason) => Some(format!("warning: no tracer ({reason}): every unit runs")),
+        }
+    }
 }
 
 /// The refusal of a test run in `CODE`.
@@ -105,10 +191,18 @@ struct Plan {
     ignore: Vec<String>,
     store: PassStore,
     selection: Selection,
+    tracing: Tracing,
+    /// The environment digest of this run, recorded with every traced pass.
+    env: String,
 }
 
 impl Plan {
-    fn build(repo: &Repo, config: &CompiledConfig, all: bool) -> Result<Self, PhaseError> {
+    fn build(
+        repo: &Repo,
+        config: &CompiledConfig,
+        all: bool,
+        tracing: Tracing,
+    ) -> Result<Self, PhaseError> {
         let root = repo.root();
         let universe = FileUniverse::from_git(root)?;
         let entries = select::registry(config);
@@ -127,14 +221,44 @@ impl Plan {
         ignore.extend(config.test_select_ignore().iter().cloned());
 
         let store = PassStore::load(&repo.phase_dir())?;
-        let selection = select::select(
-            &projects,
-            &universe,
-            &ignore,
-            config.test_select_separate(),
-            &store,
-            all,
-        );
+        let env = trace::current_env_digest();
+        let selection = match &tracing {
+            Tracing::On => {
+                let mut selection = select_traced(
+                    &projects,
+                    &universe,
+                    &ignore,
+                    config.test_select_separate(),
+                    &store,
+                    all,
+                    TraceContext::new(root, &env),
+                )?;
+                run_untraced_passes(&mut selection, &store);
+                selection
+            }
+            Tracing::Off(reason) => {
+                let mut selection = select::select(
+                    &projects,
+                    &universe,
+                    &ignore,
+                    config.test_select_separate(),
+                    &store,
+                    all,
+                );
+                let reason = Reason::Untraceable(format!("no tracer ({reason})"));
+                if !all {
+                    // A traced pass is never compared without a tracer: the
+                    // missing tracer is why its unit runs.
+                    for choice in &mut selection.selected {
+                        if store.get(&choice.id).is_some_and(|r| r.trace.is_some()) {
+                            choice.reason = reason.clone();
+                        }
+                    }
+                }
+                select_skipped(&mut selection, |_| true, &reason);
+                selection
+            }
+        };
         Ok(Self {
             universe,
             entries,
@@ -143,12 +267,43 @@ impl Plan {
             ignore,
             store,
             selection,
+            tracing,
+            env,
         })
     }
 
     fn unit_count(&self) -> usize {
         self.selection.selected.len() + self.selection.skipped.len()
     }
+}
+
+/// Selects every skipped unit whose last pass was not traced: with a working
+/// tracer only a traced pass may skip a unit (DEC-044).
+fn run_untraced_passes(selection: &mut Selection, store: &PassStore) {
+    select_skipped(
+        selection,
+        |id| store.get(id).is_none_or(|record| record.trace.is_none()),
+        &Reason::Untraceable(NOT_TRACED_REASON.to_string()),
+    );
+}
+
+/// Moves every skipped unit whose id `pick` accepts to the selected ones,
+/// with `reason`; the selected units stay sorted by id.
+fn select_skipped(selection: &mut Selection, pick: impl Fn(&str) -> bool, reason: &Reason) {
+    let (moved, kept): (Vec<Choice>, Vec<Choice>) = std::mem::take(&mut selection.skipped)
+        .into_iter()
+        .partition(|choice| pick(&choice.id));
+    selection.skipped = kept;
+    if moved.is_empty() {
+        return;
+    }
+    selection
+        .selected
+        .extend(moved.into_iter().map(|choice| Choice {
+            reason: reason.clone(),
+            ..choice
+        }));
+    selection.selected.sort_by(|a, b| a.id.cmp(&b.id));
 }
 
 /// Makes every file that matches a `[test_select] global` pattern an input of
@@ -171,10 +326,15 @@ fn add_global_files(projects: &mut [Project], universe: &FileUniverse, global: &
 // ---------------------------------------------------------------- dry run
 
 fn dry_run_report(plan: &Plan, all: bool) -> Report {
-    let human = selection_text(&plan.selection, plan.unit_count());
+    let mut human = selection_text(&plan.selection, plan.unit_count());
+    if let Some(warning) = plan.tracing.warning() {
+        human = format!("{warning}\n{human}");
+    }
     let data = json!({
         "dry_run": true,
         "all": all,
+        "traced": plan.tracing.traced(),
+        "warning": plan.tracing.warning(),
         "units": plan.unit_count(),
         "selected": choices_json(&plan.selection.selected),
         "skipped": choices_json(&plan.selection.skipped),
@@ -321,66 +481,432 @@ fn normalize_path(raw: &str) -> String {
 
 // ---------------------------------------------------------------- run
 
-fn run_selected(repo: &Repo, ctx: &Ctx, plan: &Plan, all: bool) -> Result<Report, PhaseError> {
-    let echo = ctx.echo();
+fn run_selected(
+    repo: &Repo,
+    ctx: &Ctx,
+    plan: &Plan,
+    all: bool,
+    tracers: &TracerFactory,
+    jobs: usize,
+) -> Result<Report, PhaseError> {
     let selection = &plan.selection;
 
+    if let Some(warning) = plan.tracing.warning() {
+        warn_line(ctx, &warning);
+    }
     echo_line(ctx, &selection_text(selection, plan.unit_count()));
     for choice in &selection.skipped {
         echo_line(ctx, &step_line(&choice.id, "skipped", 0.0));
     }
 
-    let wanted: BTreeSet<&str> = selection.selected_ids().into_iter().collect();
-    let sha = repo.head_sha().unwrap_or_default();
-    let at = timestamp_now();
-    let mut store = plan.store.clone();
-    let mut results: Vec<UnitResult> = Vec::new();
-    let mut failure: Option<PhaseError> = None;
+    let mut recorder = Recorder::new(repo, plan);
+    let outcome = if plan.tracing.traced() {
+        run_traced(repo, ctx, plan, tracers, jobs, &mut recorder)
+    } else {
+        run_untraced(repo, ctx, plan, &mut recorder)
+    };
+    if let Err(error) = outcome {
+        // Keep the passes recorded so far; the original error is the one to report.
+        let _ = recorder.store.save();
+        return Err(error);
+    }
+    recorder.store.save()?;
 
-    for (index, project) in plan.projects.iter().enumerate() {
-        let units: Vec<&TestUnit> = project
-            .units
-            .iter()
-            .filter(|unit| wanted.contains(unit.id.as_str()))
-            .collect();
-        if units.is_empty() {
-            continue;
-        }
-        let Some(entry) = plan.owners.get(index).and_then(|i| plan.entries.get(*i)) else {
-            continue;
-        };
-        match entry.runner.run(repo.root(), project, &units, echo) {
-            Ok(reported) => {
-                for unit in &units {
-                    let result = reported
-                        .iter()
-                        .find(|result| result.id == unit.id)
-                        .cloned()
-                        .unwrap_or_else(|| missing_result(unit, ctx));
-                    if let Some(choice) = selection.get(&unit.id) {
-                        store.record_result(choice, result.passed, &sha, &at);
-                    }
-                    results.push(result);
-                }
-                // Save after every project, so a later crash keeps the passes.
-                if let Err(error) = store.save() {
-                    failure = Some(error);
-                    break;
-                }
-            }
-            Err(error) => {
-                failure = Some(error);
-                break;
-            }
+    Ok(run_report(plan, all, &recorder.results))
+}
+
+/// The selected units of every project, with the project's index, in
+/// registry order; projects without a selected unit are left out.
+fn selected_by_project(plan: &Plan) -> Vec<(usize, Vec<&TestUnit>)> {
+    let wanted: BTreeSet<&str> = plan.selection.selected_ids().into_iter().collect();
+    plan.projects
+        .iter()
+        .enumerate()
+        .map(|(index, project)| {
+            let units: Vec<&TestUnit> = project
+                .units
+                .iter()
+                .filter(|unit| wanted.contains(unit.id.as_str()))
+                .collect();
+            (index, units)
+        })
+        .filter(|(_, units)| !units.is_empty())
+        .collect()
+}
+
+/// The stack entry that owns project `index`.
+fn owner(plan: &Plan, index: usize) -> Option<&StackEntry> {
+    plan.owners.get(index).and_then(|i| plan.entries.get(*i))
+}
+
+/// Records the results of a run and keeps the pass store.
+struct Recorder {
+    store: PassStore,
+    results: Vec<UnitResult>,
+    sha: String,
+    at: String,
+    last_save: Instant,
+}
+
+impl Recorder {
+    fn new(repo: &Repo, plan: &Plan) -> Self {
+        Self {
+            store: plan.store.clone(),
+            results: Vec::new(),
+            sha: repo.head_sha().unwrap_or_default(),
+            at: timestamp_now(),
+            last_save: Instant::now(),
         }
     }
+
+    /// Saves the store when [`SAVE_INTERVAL`] has passed since the last save.
+    fn save_now_and_then(&mut self) -> Result<(), PhaseError> {
+        if self.last_save.elapsed() >= SAVE_INTERVAL {
+            self.store.save()?;
+            self.last_save = Instant::now();
+        }
+        Ok(())
+    }
+}
+
+/// Runs the selected units of every project through the stack's runner,
+/// untraced, and records each result as an untraced pass or a failure.
+fn run_untraced(
+    repo: &Repo,
+    ctx: &Ctx,
+    plan: &Plan,
+    recorder: &mut Recorder,
+) -> Result<(), PhaseError> {
+    for (index, units) in selected_by_project(plan) {
+        let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
+            continue;
+        };
+        for result in run_project(repo, ctx, entry.runner.as_ref(), project, &units)? {
+            if let Some(choice) = plan.selection.get(&result.id) {
+                recorder
+                    .store
+                    .record_result(choice, result.passed, &recorder.sha, &recorder.at);
+            }
+            recorder.results.push(result);
+        }
+        // Save after every project, so a later crash keeps the passes.
+        recorder.store.save()?;
+    }
+    Ok(())
+}
+
+/// Runs `units` of `project` with `runner` in one go and returns one result
+/// per unit, in the order of `units`.
+fn run_project(
+    repo: &Repo,
+    ctx: &Ctx,
+    runner: &dyn StackRunner,
+    project: &Project,
+    units: &[&TestUnit],
+) -> Result<Vec<UnitResult>, PhaseError> {
+    let reported = runner.run(repo.root(), project, units, ctx.echo())?;
+    Ok(units
+        .iter()
+        .map(|unit| {
+            reported
+                .iter()
+                .find(|result| result.id == unit.id)
+                .cloned()
+                .unwrap_or_else(|| missing_result(unit, ctx))
+        })
+        .collect())
+}
+
+/// One unit that runs alone under the tracer.
+struct TracedJob<'a> {
+    /// The index of the unit's project in the plan.
+    project: usize,
+    unit: &'a TestUnit,
+    command: UnitCommand,
+    /// The folder of this unit run: the report and the `log` folder.
+    dir: PathBuf,
+}
+
+impl TracedJob<'_> {
+    /// The folder the tracer writes its raw logs to.
+    fn log_dir(&self) -> PathBuf {
+        self.dir.join("log")
+    }
+}
+
+/// What one traced unit run gave back.
+type JobOutcome = Result<(RunOutcome, TraceLog), PhaseError>;
+
+/// Runs every selected unit alone under the tracer, up to `jobs` at a time,
+/// and records each traced pass or failure. The units of a stack that cannot
+/// run one unit alone run untraced afterwards and always run.
+fn run_traced(
+    repo: &Repo,
+    ctx: &Ctx,
+    plan: &Plan,
+    tracers: &TracerFactory,
+    jobs: usize,
+    recorder: &mut Recorder,
+) -> Result<(), PhaseError> {
+    let root = repo.root();
+    let trace_root = repo.phase_dir().join(STORE_DIR).join(TRACE_DIR);
+    let pid = std::process::id();
+
+    let mut traced: Vec<TracedJob<'_>> = Vec::new();
+    let mut untraced: Vec<(usize, Vec<&TestUnit>)> = Vec::new();
+    for (index, units) in selected_by_project(plan) {
+        let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
+            continue;
+        };
+        let mut plain = Vec::new();
+        for unit in units {
+            // The process id keeps the folders of runs in other worktrees,
+            // which share the phase folder, apart.
+            let dir = trace_root.join(format!("{pid}-{}", traced.len() + 1));
+            match entry.runner.unit_command(root, project, unit, &dir)? {
+                Some(command) => traced.push(TracedJob {
+                    project: index,
+                    unit,
+                    command,
+                    dir,
+                }),
+                None => plain.push(unit),
+            }
+        }
+        if !plain.is_empty() {
+            untraced.push((index, plain));
+        }
+    }
+
+    let echo = ctx.echo();
+    let workers = jobs.clamp(1, traced.len().max(1));
+    // With one unit at a time its output streams live; with more it is
+    // printed in one piece when the unit is done, so outputs never mix.
+    let run_echo = if workers == 1 { echo } else { Echo::Silent };
+    let normalizer = Normalizer::new(&TraceRoots::for_repo(repo), &plan.universe);
+    let mut failure: Option<PhaseError> = None;
+
+    run_pool(&traced, workers, tracers, run_echo, |index, outcome| {
+        let Some(job) = traced.get(index) else {
+            return true;
+        };
+        let done = match outcome {
+            Ok((outcome, log)) => {
+                if run_echo != echo {
+                    echo_output(echo, &outcome);
+                }
+                finish_traced(repo, ctx, plan, &normalizer, job, &outcome, &log, recorder)
+            }
+            Err(error) => Err(error),
+        };
+        let _ = fs::remove_dir_all(&job.dir);
+        match done {
+            Ok(()) => true,
+            Err(error) => {
+                failure.get_or_insert(error);
+                false
+            }
+        }
+    });
     if let Some(error) = failure {
-        // Keep the passes recorded so far; the original error is the one to report.
-        let _ = store.save();
         return Err(error);
     }
 
-    Ok(run_report(plan, all, &results))
+    for (index, units) in untraced {
+        let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
+            continue;
+        };
+        let reason = format!(
+            "the {} runner cannot run one unit alone under the tracer yet",
+            project.stack
+        );
+        for result in run_project(repo, ctx, entry.runner.as_ref(), project, &units)? {
+            if let Some(unit) = units.iter().find(|unit| unit.id == result.id) {
+                let input = TracedPassInput {
+                    unit,
+                    toolchain: &project.toolchain,
+                    universe: &plan.universe,
+                    observations: BTreeMap::new(),
+                    env: plan.env.clone(),
+                    untraceable: Some(reason.clone()),
+                    executable: None,
+                };
+                recorder.store.record_traced_result(
+                    input,
+                    result.passed,
+                    &recorder.sha,
+                    &recorder.at,
+                );
+            }
+            recorder.results.push(result);
+        }
+        recorder.store.save()?;
+    }
+    Ok(())
+}
+
+/// Runs `jobs` on `workers` threads, each with its own tracer from `tracers`,
+/// and hands every outcome to `done` on this thread as soon as it is there.
+/// When `done` returns `false` no further job starts; the running ones
+/// finish and are handed over too.
+fn run_pool(
+    jobs: &[TracedJob<'_>],
+    workers: usize,
+    tracers: &TracerFactory,
+    echo: Echo,
+    mut done: impl FnMut(usize, JobOutcome) -> bool,
+) {
+    if jobs.is_empty() {
+        return;
+    }
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel::<(usize, JobOutcome)>();
+        for _ in 0..workers.max(1) {
+            let sender = sender.clone();
+            let next = &next;
+            let stop = &stop;
+            scope.spawn(move || {
+                let tracer = tracers();
+                while !stop.load(Ordering::SeqCst) {
+                    let index = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(job) = jobs.get(index) else {
+                        break;
+                    };
+                    let outcome = run_job(tracer.as_ref(), job, echo);
+                    if sender.send((index, outcome)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        for (index, outcome) in receiver {
+            if !done(index, outcome) {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+}
+
+/// Runs one unit under `tracer` in a fresh folder of its own.
+fn run_job(tracer: &dyn Tracer, job: &TracedJob<'_>, echo: Echo) -> JobOutcome {
+    match fs::remove_dir_all(&job.dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let log_dir = job.log_dir();
+    fs::create_dir_all(&log_dir)?;
+    let options = RunOptions::new().cwd(&job.command.cwd).echo(echo);
+    tracer.run(&job.command.command, &options, &log_dir)
+}
+
+/// Judges a traced unit run, prints its `PHASE-STEP` line and records it: a
+/// pass with its normalized, digested observations, or a failure.
+#[allow(clippy::too_many_arguments)]
+fn finish_traced(
+    repo: &Repo,
+    ctx: &Ctx,
+    plan: &Plan,
+    normalizer: &Normalizer,
+    job: &TracedJob<'_>,
+    outcome: &RunOutcome,
+    log: &TraceLog,
+    recorder: &mut Recorder,
+) -> Result<(), PhaseError> {
+    let (Some(project), Some(entry)) = (plan.projects.get(job.project), owner(plan, job.project))
+    else {
+        return Ok(());
+    };
+    let result = entry
+        .runner
+        .unit_result(job.unit, &job.command, outcome, ctx.echo());
+    echo_line(ctx, &format_step_line(&result));
+    if result.passed {
+        let observed = normalizer.normalize(log);
+        let (observations, digest_error) = match observation_digests(repo, plan, &observed) {
+            Ok(digests) => (digests, None),
+            Err(error) => (
+                BTreeMap::new(),
+                Some(format!("its observations could not be digested: {error}")),
+            ),
+        };
+        let input = TracedPassInput {
+            unit: job.unit,
+            toolchain: &project.toolchain,
+            universe: &plan.universe,
+            observations,
+            env: plan.env.clone(),
+            untraceable: observed.untraceable.clone().or(digest_error),
+            executable: None,
+        };
+        recorder
+            .store
+            .record_traced_result(input, true, &recorder.sha, &recorder.at);
+    } else {
+        recorder.store.record_fail(&job.unit.id);
+    }
+    recorder.results.push(result);
+    recorder.save_now_and_then()
+}
+
+/// The digest of every observation of one run. Repository files read during
+/// the run keep the blob ids of the checkout from before the run; written
+/// paths are digested as the run left them, against a fresh file universe
+/// when the run wrote inside the repository.
+fn observation_digests(
+    repo: &Repo,
+    plan: &Plan,
+    observed: &trace::Observed,
+) -> Result<BTreeMap<Observation, String>, PhaseError> {
+    let root = repo.root();
+    let mut digests = trace::digest_all(
+        observed.before_run(),
+        &DigestContext::new(root, &plan.universe),
+    )?;
+    let written: Vec<&Observation> = observed.after_run().collect();
+    if !written.is_empty() {
+        let fresh;
+        let universe = if written.iter().any(|obs| !obs.is_outside_repo()) {
+            fresh = FileUniverse::from_git(root)?;
+            &fresh
+        } else {
+            &plan.universe
+        };
+        digests.extend(trace::digest_all(
+            written,
+            &DigestContext::new(root, universe),
+        )?);
+    }
+    Ok(digests)
+}
+
+/// Prints the captured output of a unit run as `echo` says: stdout to stdout
+/// and stderr to stderr ([`Echo::Split`]), or both to stderr
+/// ([`Echo::Stderr`]).
+fn echo_output(echo: Echo, outcome: &RunOutcome) {
+    match echo {
+        Echo::Silent => {}
+        Echo::Split => {
+            let mut out = io::stdout().lock();
+            let _ = out
+                .write_all(outcome.stdout.as_bytes())
+                .and_then(|()| out.flush());
+            let mut err = io::stderr().lock();
+            let _ = err
+                .write_all(outcome.stderr.as_bytes())
+                .and_then(|()| err.flush());
+        }
+        Echo::Stderr => {
+            let mut err = io::stderr().lock();
+            let _ = err
+                .write_all(outcome.stdout.as_bytes())
+                .and_then(|()| err.write_all(outcome.stderr.as_bytes()))
+                .and_then(|()| err.flush());
+        }
+    }
 }
 
 /// The failed result of a unit the runner did not report (a runner bug); its
@@ -423,10 +949,15 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult]) -> Report {
     for id in &failed {
         human.push_str(&format!("\n  failed {id}"));
     }
+    if let Some(warning) = plan.tracing.warning() {
+        human = format!("{warning}\n{human}");
+    }
 
     let data = json!({
         "dry_run": false,
         "all": all,
+        "traced": plan.tracing.traced(),
+        "warning": plan.tracing.warning(),
         "units": plan.unit_count(),
         "selected": choices_json(&selection.selected),
         "skipped": choices_json(&selection.skipped),
@@ -456,6 +987,15 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult]) -> Report {
 /// One `PHASE-STEP` line (T-162 format).
 fn step_line(id: &str, status: &str, seconds: f64) -> String {
     format!("PHASE-STEP {id} {status} {seconds}")
+}
+
+/// Prints a warning line to stderr, unless quiet.
+fn warn_line(ctx: &Ctx, line: &str) {
+    if ctx.quiet {
+        return;
+    }
+    let mut err = io::stderr().lock();
+    let _ = writeln!(err, "{line}").and_then(|()| err.flush());
 }
 
 /// Prints a line to stdout, or to stderr with `--json` so stdout keeps only

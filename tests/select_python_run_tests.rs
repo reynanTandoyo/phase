@@ -4,11 +4,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use phase::config::{CompiledConfig, PhaseConfig};
-use phase::runner::Echo;
+use phase::runner::{Echo, RunOutcome};
 use phase::select::python_run::{
     PythonRunner, build_pytest_command, evaluate_units, parse_junit_xml,
 };
-use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, registry};
+use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, UnitCommand, registry};
 use tempfile::TempDir;
 
 fn make_unit(project_dir: &str, repo_rel: &str) -> TestUnit {
@@ -261,4 +261,106 @@ fn end_to_end_pytest_runner_when_python_available() {
         .unwrap();
     assert_eq!(empty_only.len(), 1);
     assert!(empty_only[0].passed);
+}
+
+fn outcome(exit_code: i32) -> RunOutcome {
+    RunOutcome {
+        exit_code,
+        stdout: String::new(),
+        stderr: String::new(),
+        duration_ms: 1500,
+    }
+}
+
+const PASSING_JUNIT: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.2">
+<testcase classname="tests.test_a" name="test_one" file="tests/test_a.py" line="1" time="0.2"/>
+</testsuite></testsuites>
+"#;
+
+const FAILING_JUNIT: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.2">
+<testcase classname="tests.test_a" name="test_one" file="tests/test_a.py" line="1" time="0.2"><failure message="boom">assert 1 == 2</failure></testcase>
+</testsuite></testsuites>
+"#;
+
+#[test]
+fn unit_command_runs_one_test_file_with_its_own_junit_report() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let a = make_unit("backend", "backend/tests/test_a.py");
+    let b = make_unit("backend", "backend/tests/test_b.py");
+    let project = make_project("backend", vec![a.clone(), b.clone()]);
+    let report_dir = root.join("trace").join("1");
+
+    let runner = PythonRunner::new(Some("uv run pytest".to_string()));
+    let command = runner
+        .unit_command(root, &project, &a, &report_dir)
+        .unwrap()
+        .expect("python runs one unit alone");
+
+    let report = report_dir.join("pytest.xml");
+    assert_eq!(command.cwd, root.join("backend"));
+    assert_eq!(command.report.as_deref(), Some(report.as_path()));
+    // The same base command as the untraced run, for this one file only.
+    assert_eq!(
+        command.command,
+        build_pytest_command("uv run pytest", &report, "backend", &[&a])
+    );
+    assert!(
+        command
+            .command
+            .starts_with("uv run pytest -o junit_family=xunit1 "),
+        "{}",
+        command.command
+    );
+    assert!(command.command.contains("tests/test_a.py"));
+    assert!(!command.command.contains("test_b.py"));
+    assert!(command.command.contains("--junitxml="));
+
+    // Another unit gets its own report in its own folder.
+    let other_dir = root.join("trace").join("2");
+    let other = runner
+        .unit_command(root, &project, &b, &other_dir)
+        .unwrap()
+        .expect("python runs one unit alone");
+    assert_eq!(other.report, Some(other_dir.join("pytest.xml")));
+    assert_ne!(other.report, command.report);
+}
+
+#[test]
+fn unit_result_reads_the_units_own_junit_report() {
+    let tmp = TempDir::new().unwrap();
+    let unit = make_unit("", "tests/test_a.py");
+    let report = tmp.path().join("pytest.xml");
+    let command = UnitCommand {
+        command: "python -m pytest".to_string(),
+        cwd: tmp.path().to_path_buf(),
+        report: Some(report.clone()),
+    };
+    let runner = PythonRunner::new(None);
+
+    // No report: the unit fails, whatever the exit code.
+    let missing = runner.unit_result(&unit, &command, &outcome(0), Echo::Silent);
+    assert_eq!(missing.id, unit.id);
+    assert!(!missing.passed);
+
+    // Exit 5: nothing collected, which counts as passed.
+    let empty = runner.unit_result(&unit, &command, &outcome(5), Echo::Silent);
+    assert!(empty.passed);
+
+    fs::write(&report, PASSING_JUNIT).unwrap();
+    let passed = runner.unit_result(&unit, &command, &outcome(0), Echo::Silent);
+    assert!(passed.passed);
+    assert!((passed.seconds - 0.2).abs() < 1e-9, "{}", passed.seconds);
+
+    fs::write(&report, FAILING_JUNIT).unwrap();
+    let failed = runner.unit_result(&unit, &command, &outcome(1), Echo::Silent);
+    assert!(!failed.passed);
+
+    // A passing report with a non-zero exit (such as a crash after the
+    // tests) still fails the unit.
+    fs::write(&report, PASSING_JUNIT).unwrap();
+    let crashed = runner.unit_result(&unit, &command, &outcome(3), Echo::Silent);
+    assert!(!crashed.passed);
 }

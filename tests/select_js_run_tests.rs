@@ -4,12 +4,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use phase::config::{CompiledConfig, PhaseConfig};
-use phase::runner::Echo;
+use phase::runner::{Echo, RunOutcome};
 use phase::select::js_run::{
     JsRunner, JsRunnerKind, ResolvedJsRunner, build_js_command, detect_package_manager_exec,
     evaluate_units, has_vitest_dependency, parse_js_report,
 };
-use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, registry};
+use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, UnitCommand, registry};
 use tempfile::TempDir;
 
 fn make_unit(project_dir: &str, proj_rel: &str) -> TestUnit {
@@ -339,4 +339,111 @@ process.exit(testResults.every((r) => r.status === 'passed') ? 0 : 1);
     assert!((results[0].seconds - 0.05).abs() < 1e-6);
     assert_eq!(results[1].id, "js:fail.test.js");
     assert!(!results[1].passed);
+}
+
+fn outcome(exit_code: i32) -> RunOutcome {
+    RunOutcome {
+        exit_code,
+        stdout: String::new(),
+        stderr: String::new(),
+        duration_ms: 1500,
+    }
+}
+
+fn js_report(name: &str, status: &str) -> String {
+    format!(
+        r#"{{"testResults":[{{"name":"{name}","status":"{status}","startTime":1000,"endTime":1250,"assertionResults":[]}}]}}"#
+    )
+}
+
+#[test]
+fn unit_command_runs_one_test_file_with_its_own_json_report() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("web")).unwrap();
+    let a = make_unit("web", "src/a.test.ts");
+    let b = make_unit("web", "src/b.test.ts");
+    let project = make_project("web", vec![a.clone(), b.clone()]);
+    let report_dir = root.join("trace").join("1");
+    let report = report_dir.join("js.json");
+
+    let vitest = JsRunner::new(Some("pnpm exec vitest".to_string()));
+    let command = vitest
+        .unit_command(root, &project, &a, &report_dir)
+        .unwrap()
+        .expect("js runs one unit alone");
+    assert_eq!(command.cwd, root.join("web"));
+    assert_eq!(command.report.as_deref(), Some(report.as_path()));
+    assert_eq!(
+        command.command,
+        build_js_command(
+            "pnpm exec vitest",
+            JsRunnerKind::Vitest,
+            &report,
+            "web",
+            &[&a]
+        )
+    );
+    assert!(
+        command
+            .command
+            .starts_with("pnpm exec vitest run src/a.test.ts "),
+        "{}",
+        command.command
+    );
+    assert!(command.command.contains("--reporter=json"));
+    assert!(!command.command.contains("b.test.ts"));
+
+    let jest = JsRunner::new(Some("npx jest".to_string()));
+    let other_dir = root.join("trace").join("2");
+    let other = jest
+        .unit_command(root, &project, &b, &other_dir)
+        .unwrap()
+        .expect("js runs one unit alone");
+    assert!(
+        other
+            .command
+            .starts_with("npx jest --runTestsByPath src/b.test.ts --json "),
+        "{}",
+        other.command
+    );
+    assert!(!other.command.contains("a.test.ts"));
+    assert_eq!(other.report, Some(other_dir.join("js.json")));
+}
+
+#[test]
+fn unit_result_reads_the_units_own_json_report() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path().join("web");
+    fs::create_dir_all(&cwd).unwrap();
+    let unit = make_unit("web", "src/a.test.ts");
+    let report = tmp.path().join("js.json");
+    let command = UnitCommand {
+        command: "npx vitest".to_string(),
+        cwd: cwd.clone(),
+        report: Some(report.clone()),
+    };
+    let runner = JsRunner::new(None);
+
+    // No report: the unit fails.
+    let missing = runner.unit_result(&unit, &command, &outcome(0), Echo::Silent);
+    assert_eq!(missing.id, unit.id);
+    assert!(!missing.passed);
+
+    // Vitest names the suite by its absolute path.
+    let absolute = cwd.join("src").join("a.test.ts");
+    let name = absolute.to_string_lossy().replace('\\', "/");
+    fs::write(&report, js_report(&name, "passed")).unwrap();
+    let passed = runner.unit_result(&unit, &command, &outcome(0), Echo::Silent);
+    assert!(passed.passed);
+    assert!((passed.seconds - 0.25).abs() < 1e-9, "{}", passed.seconds);
+
+    fs::write(&report, js_report("src/a.test.ts", "failed")).unwrap();
+    let failed = runner.unit_result(&unit, &command, &outcome(1), Echo::Silent);
+    assert!(!failed.passed);
+
+    // A report without the unit's suite fails it.
+    fs::write(&report, js_report("src/other.test.ts", "passed")).unwrap();
+    let absent = runner.unit_result(&unit, &command, &outcome(0), Echo::Silent);
+    assert!(!absent.passed);
 }
