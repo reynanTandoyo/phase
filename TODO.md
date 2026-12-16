@@ -3896,7 +3896,7 @@
 - owner: —
 - priority: P1 · type: milestone
 - goal: phase test-changed runs exactly the tests whose inputs changed since they last passed, chosen by a deterministic function of git file contents and each language's import graph (no LLM, no coverage). Every way a file can reach a test is either resolved exactly or treated as affecting every test of the project, so a needed test is never skipped. Rust, Python, JS/TS and Dart/Flutter are supported.
-- why: The owner asked for 100% deterministic test selection with git for the four languages of their projects (after GitHub #8).
+- why: The owner asked for 100% deterministic test selection with git for the four languages of their projects (after GitHub #8). Decision: DEC-043.
 - summary: Deterministic test selection: changed file contents (git) + import graph -> exact test list.
 - note (2026-12-16, claude-opus-5.5): added
 
