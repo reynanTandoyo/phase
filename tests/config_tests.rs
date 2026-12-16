@@ -2,8 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use phase::config::{
-    AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE, Effort,
-    LAUNCH_PLACEHOLDERS, PhaseConfig, Runner, discover_config, load_config, load_discovered,
+    AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks,
+    Effort, LAUNCH_PLACEHOLDERS, PhaseConfig, Runner, discover_config, load_config,
+    load_discovered,
 };
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::presets::{LIVE_TEST_EDIT_ALLOWLIST, StackPreset};
@@ -1378,4 +1379,31 @@ fn python_preset_has_no_land_check_default() {
     let python = ok("presets = [\"python\"]\nlive_check_cmd = \"x\"\n");
     assert_eq!(python.effective_land_check_cmd(), None);
     assert_eq!(ok(MINIMAL).effective_land_check_cmd(), None);
+}
+
+// ------------------------------------------------------------ deferred_checks
+
+#[test]
+fn deferred_checks_defaults_to_cycle_when_the_key_is_missing() {
+    assert_eq!(ok(MINIMAL).raw.deferred_checks, DeferredChecks::Cycle);
+    assert_eq!(ok(MINIMAL).deferred_checks(), DeferredChecks::Cycle);
+    assert_eq!(
+        PhaseConfig::default().deferred_checks,
+        DeferredChecks::Cycle
+    );
+}
+
+#[test]
+fn deferred_checks_all_is_read_when_set() {
+    let config = ok("live_check_cmd = \"x\"\ndeferred_checks = \"all\"\n");
+    assert_eq!(config.raw.deferred_checks, DeferredChecks::All);
+    assert_eq!(config.deferred_checks(), DeferredChecks::All);
+}
+
+#[test]
+fn unknown_deferred_checks_value_names_both_allowed_values() {
+    let message = failure("live_check_cmd = \"x\"\ndeferred_checks = \"some\"\n");
+    assert!(message.contains("some"), "{message}");
+    assert!(message.contains("cycle"), "{message}");
+    assert!(message.contains("all"), "{message}");
 }

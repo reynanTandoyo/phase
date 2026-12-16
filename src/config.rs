@@ -120,6 +120,17 @@ impl fmt::Display for Effort {
     }
 }
 
+/// Which unverified done tasks `phase run test` checks (DEC-038).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeferredChecks {
+    /// Only the tasks of the current cycle, the default.
+    #[default]
+    Cycle,
+    /// Every unverified done task, the whole wave.
+    All,
+}
+
 /// One allowed worker for a todo level: the runner, the exact model id and an
 /// optional effort (DEC-016, DEC-023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +210,9 @@ pub struct PhaseConfig {
     /// Command `phase land` runs in the worktree after rebasing, before merging (DEC-037).
     /// When unset or empty, the default of the first preset that has one applies.
     pub land_check_cmd: Option<String>,
+    /// Which unverified done tasks `phase run test` checks: `cycle` (the default)
+    /// checks only the cycle's tasks, `all` checks the whole wave (DEC-038).
+    pub deferred_checks: DeferredChecks,
     /// Maximum build-cache size in GB before `phase status` warns (DEC-024).
     /// Defaults to 20; `0` turns the check off.
     pub max_build_cache_gb: f64,
@@ -230,6 +244,7 @@ impl Default for PhaseConfig {
             unmerged_cmd: None,
             clean_cmd: None,
             land_check_cmd: None,
+            deferred_checks: DeferredChecks::Cycle,
             max_build_cache_gb: DEFAULT_MAX_BUILD_CACHE_GB,
             blocked_in_code: Vec::new(),
             blocked_in_test: Vec::new(),
@@ -588,6 +603,11 @@ impl CompiledConfig {
                 .filter_map(|name| StackPreset::from_name(name))
                 .find_map(StackPreset::default_land_check_cmd)
         })
+    }
+
+    /// Which unverified done tasks `phase run test` checks (DEC-038).
+    pub fn deferred_checks(&self) -> DeferredChecks {
+        self.raw.deferred_checks
     }
 
     /// Maximum build-cache size in GB before `phase status` warns; `0.0` turns
