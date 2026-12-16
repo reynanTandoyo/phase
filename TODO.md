@@ -2929,8 +2929,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-135 · TaskInfo knows whether an entry is a milestone and lists all its parent milestones
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-135-claude
 - priority: P1 · difficulty: 2 · type: bug · area: scope
 - milestone: T-134
 - why: M15 run, 2026-12-16: `phase start --only T-077` would have missed every task below M15's sub-milestones, because is_in_scope only compares a task's direct parent; the cycle had to list the sub-milestones by ID. Closing those sub-milestones during CODE (to satisfy T-086's dependencies) then made the CODE to TEST gate refuse them as 'finished without a phase dispatch record' and offer `phase dispatch <milestone>`, which would start a worker for a milestone. This task is level 2 only because the new fields must land in one commit with every TaskInfo literal, or cargo check --all-targets (the land check) fails.
@@ -2947,11 +2947,14 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TaskInfo has is_milestone and ancestors filled from todo show and todo list; all targets compile; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- commit: 766c1e65edcd531342c2b908ca98ba9aa85a7802
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-135-claude): done — TaskInfo gains is_milestone and ancestors (show: reversed milestones array; list: parent map from one list --status all call); tests added
 
 ### T-136 · Cycle scope matches milestones at any depth, and the CODE to TEST gate skips milestones
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-136-claude
 - priority: P1 · difficulty: 1 · type: bug · area: scope
 - milestone: T-134
 - why: M15 run, 2026-12-16: `phase start --only T-077` would have missed every task below M15's sub-milestones, because is_in_scope only compares a task's direct parent; the cycle had to list the sub-milestones by ID. Closing those sub-milestones during CODE (to satisfy T-086's dependencies) then made the CODE to TEST gate refuse them as 'finished without a phase dispatch record' and offer `phase dispatch <milestone>`, which would start a worker for a milestone.
@@ -2967,11 +2970,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Scope entries match any ancestor milestone; done or open milestones never block the CODE to TEST gate; clippy is clean.
 - verify: cargo test --test gates_tests
+- commit: 801ac9c8c1e7818045b3a534603ebc0fdb117c91
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-136-claude): done — Scope matches milestones at any depth via ancestors; CODE to TEST gate skips milestones in the open-task and dispatch-record checks; three new gate tests; fmt and clippy clean.
 
 ### T-137 · phase dispatch refuses a milestone
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-137-claude
 - priority: P2 · difficulty: 1 · type: bug · area: dispatch
 - milestone: T-134
 - why: M15 run, 2026-12-16: `phase start --only T-077` would have missed every task below M15's sub-milestones, because is_in_scope only compares a task's direct parent; the cycle had to list the sub-milestones by ID. Closing those sub-milestones during CODE (to satisfy T-086's dependencies) then made the CODE to TEST gate refuse them as 'finished without a phase dispatch record' and offer `phase dispatch <milestone>`, which would start a worker for a milestone.
@@ -2986,11 +2992,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase dispatch refuses milestones with a fix that lists their tasks; clippy is clean.
 - verify: cargo test --test dispatch_tests
+- commit: ce2532a3d5ffe55c72193252292a5acb9f9ca906
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-137-claude): done — phase dispatch refuses a milestone before choosing a worker; test added; fmt and clippy clean
 
 ### T-138 · phase land checks that todo done will accept the task before it moves the target branch
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-138-claude
 - priority: P1 · difficulty: 1 · type: bug · area: land
 - milestone: T-134
 - why: M15 run, 2026-12-16: T-086's commit touched a file outside its `files` list (approved by the orchestrator). phase land fast-forwarded and pushed main, and only then todo done refused the out-of-scope file, so the worker had to finish with --force. Decision: DEC-037.
@@ -3005,11 +3014,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land refuses before the fast-forward when todo done --dry-run fails; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: 4f18016f2291aa0d71c60396b9fa4d0b36cbc617
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-138-claude): done — dry run of todo done before the fast-forward; refused lands leave the target unchanged
 
 ### T-139 · Docs: nested milestone scope, milestones are never dispatched, land checks todo done first
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-139-claude
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-134
 - why: Document M18 (found while running M15 on 2026-12-16).
@@ -3024,4 +3036,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The docs describe nested scope, milestone handling and the land pre-check.
 - verify: phase help orchestrator
+- commit: d6413495cb71d8fff244c9a1081692cfdba760ae
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-139-claude): done — Docs for M18: README start --only covers nested milestones and milestones are never dispatched; CHANGELOG unreleased entries; orchestrator playbook scopes with a top milestone and closes sub-milestones with todo done --defer-verify. Only the three listed files changed.
