@@ -3058,8 +3058,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-141 · The CODE guard allows todo done --help and todo verify --help
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-141-claude
 - priority: P3 · difficulty: 1 · type: bug · area: guard
 - milestone: T-140
 - why: M18 run, 2026-12-16: the T-139 worker could not run todo done --help in CODE, because the DEC-029 rule in src/guard/rules.rs blocks every todo done without --defer-verify or --no-verify, and every todo verify, although --help runs no check. Decision: DEC-029.
@@ -3073,4 +3073,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
 - accept: todo done --help and todo verify --help are allowed in CODE; real runs stay blocked; clippy is clean.
 - verify: cargo test --test guard_rules_tests
+- commit: fab87d881545ae8c9042689dafb431c58b6c7236
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-141-claude): done — Guard allows todo done --help, todo done -h and todo verify --help in CODE; tests cover allowed help runs and still-blocked todo done and todo verify; fmt and clippy clean; verify deferred to TEST.
