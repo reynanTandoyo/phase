@@ -48,6 +48,10 @@ pub enum Command {
     Back(BackArgs),
     /// After DONE: remove merged worktrees started by phase dispatch, then clean.
     Finish(FinishArgs),
+    /// Worker: rebase, check, merge and push the task branch, then finish the task (DEC-037).
+    Land(LandArgs),
+    /// Worker: remove the task worktree and branch after phase land (DEC-037).
+    Leave(LeaveArgs),
     /// Move an in-scope task that is blocked out of the cycle.
     Defer(DeferArgs),
     /// Start the worker for a task with the model and effort its level requires.
@@ -97,6 +101,8 @@ impl Command {
             Self::Advance(_) => "advance",
             Self::Back(_) => "back",
             Self::Finish(_) => "finish",
+            Self::Land(_) => "land",
+            Self::Leave(_) => "leave",
             Self::Defer(_) => "defer",
             Self::Dispatch(_) => "dispatch",
             Self::Model(_) => "model",
@@ -197,6 +203,30 @@ pub struct FinishArgs {
     /// List what would be removed, kept and cleaned, and change nothing.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// Arguments of `phase land` (DEC-037).
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct LandArgs {
+    /// The task ID whose branch to land.
+    #[arg(value_name = "TASK")]
+    pub task: String,
+
+    /// The result to record in the task's done note.
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+/// Arguments of `phase leave` (DEC-037).
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct LeaveArgs {
+    /// The task ID whose worktree and branch to remove.
+    #[arg(value_name = "TASK")]
+    pub task: String,
+
+    /// Keep retrying until the worktree folder is free (used by a detached leave).
+    #[arg(long, hide = true)]
+    pub wait: bool,
 }
 
 /// Arguments of `phase defer`.

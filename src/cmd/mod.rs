@@ -19,6 +19,7 @@ pub mod guard;
 pub mod help;
 pub mod hooks;
 pub mod init;
+pub mod land;
 pub mod lifecycle;
 pub mod repair;
 pub mod run;
@@ -163,6 +164,8 @@ fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
         }
         Command::Defer(args) => with_status_next(defer::run(args, ctx), ctx),
         Command::Finish(args) => finish::run(args, ctx),
+        Command::Land(args) => land::run_land(args, ctx),
+        Command::Leave(args) => land::run_leave(args, ctx),
         Command::Dispatch(args) => {
             with_status_next(dispatch::run(&dispatch::Dispatch::Dispatch(args), ctx), ctx)
         }
