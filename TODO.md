@@ -2542,10 +2542,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-124 · phase status shows which dispatched tasks have landed and left
-- status: claimed
+- status: done
 - owner: phase-T-124-claude
-- claimed: 2026-12-16T12:59+01:00
-- session: 640812e9-83f1-409d-97f9-64c8d88559ba
 - priority: P2 · difficulty: 1 · type: feature · area: status
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2561,7 +2559,10 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase status shows landed and left for dispatched tasks in text and JSON; clippy is clean.
 - verify: cargo test --test lifecycle_tests
+- commit: 702e18e
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-124-claude): done — phase status shows landed and left per task: TaskStatus gets landed (sha from the last land record) and left (left_at set), the human line appends ' · landed <sha8>' and ' · left'; a lifecycle test covers a landed+left task, a landed-not-left task and an unlanded task in the human text and JSON. cargo fmt --check and clippy -D warnings pass; the test runs in TEST via todo verify --wave.
 
 ### T-125 · Orchestrator playbook: workers land and leave themselves; handle land conflicts
 - status: open
