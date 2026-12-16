@@ -86,6 +86,8 @@ model = "gemini-4-neon-xhigh"
 # open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.
 # open_tasks_cmd = "<command>"
 # unmerged_cmd = "<command>"
+# land_check_cmd runs in the worker worktree after phase land rebases it, before the merge; presets: cargo check --all-targets (Rust), flutter analyze (Flutter) (DEC-037).
+# land_check_cmd = "<command>"
 
 # Launch templates default to the Orca worker-start command (DEC-016).
 # Override one per runner with [runners.<name>] and launch = "...".

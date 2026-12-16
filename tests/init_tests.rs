@@ -178,6 +178,15 @@ fn rendered_file_fails_only_on_the_empty_live_check_cmd() {
 }
 
 #[test]
+fn rendered_file_documents_land_check_cmd_and_still_parses() {
+    let text = render_config(&[StackPreset::Rust, StackPreset::Flutter]);
+
+    assert!(text.contains("# land_check_cmd = "), "{text}");
+    PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("the rendered file should still parse with a live check set");
+}
+
+#[test]
 fn commands_are_placeholders_until_the_owner_sets_them() {
     let checkout = git_checkout();
     init(checkout.path(), false).expect("init should succeed");
