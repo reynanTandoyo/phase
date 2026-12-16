@@ -661,7 +661,32 @@ where
 
     let sha = repo.head_sha()?;
     let at = Utc::now().to_rfc3339();
-    let stamp_outcome = if outcome.success() {
+    let failed_steps = steps.failed_names();
+    let accepted_baseline = state
+        .baseline
+        .as_ref()
+        .filter(|baseline| baseline.accepted_at.is_some());
+    let proposed_baseline = state
+        .baseline
+        .as_ref()
+        .filter(|baseline| baseline.accepted_at.is_none());
+
+    // T-174: a non-zero exit passes when an accepted baseline excuses every failed step.
+    let baseline_failures: Vec<String> = if !outcome.success()
+        && let Some(baseline) = accepted_baseline
+        && !steps.is_empty()
+        && !failed_steps.is_empty()
+        && failed_steps
+            .iter()
+            .all(|name| baseline.failed_steps.iter().any(|b| b == name))
+    {
+        failed_steps.clone()
+    } else {
+        Vec::new()
+    };
+
+    let passed = outcome.success() || !baseline_failures.is_empty();
+    let stamp_outcome = if passed {
         StampOutcome::Pass
     } else {
         StampOutcome::Fail
@@ -681,7 +706,7 @@ where
         config.max_test_minutes(),
     );
 
-    if !outcome.success() {
+    if !passed {
         let entry = JournalEntry::new(
             "orchestrator",
             "run_test",
@@ -705,12 +730,64 @@ where
         for warning in &warnings {
             echo_line(ctx, warning);
         }
-        return Err(PhaseError::command_failed(format!(
-            "test command failed with exit code {}; TEST remains open",
-            outcome.exit_code
-        ))
-        .with_hint("fix the failing tests and re-run `phase run test`")
-        .with_fix("phase run test"));
+
+        let message = if let Some(baseline) = accepted_baseline {
+            let new_failures: Vec<&str> = failed_steps
+                .iter()
+                .filter(|name| !baseline.failed_steps.iter().any(|b| b == *name))
+                .map(String::as_str)
+                .collect();
+            if new_failures.is_empty() {
+                format!(
+                    "test command failed with exit code {}; TEST remains open",
+                    outcome.exit_code
+                )
+            } else {
+                format!(
+                    "test command failed with exit code {} (new failures: {}); TEST remains open",
+                    outcome.exit_code,
+                    new_failures.join(", ")
+                )
+            }
+        } else if let Some(proposed) = proposed_baseline {
+            let new_failures: Vec<&str> = failed_steps
+                .iter()
+                .filter(|name| !proposed.failed_steps.iter().any(|b| b == *name))
+                .map(String::as_str)
+                .collect();
+            if !new_failures.is_empty() {
+                format!(
+                    "test command failed with exit code {} (new failures: {}; proposed baseline is not accepted — the owner must run `phase baseline accept`); TEST remains open",
+                    outcome.exit_code,
+                    new_failures.join(", ")
+                )
+            } else if !failed_steps.is_empty() {
+                format!(
+                    "test command failed with exit code {} (proposed baseline is not accepted — the owner must run `phase baseline accept`); TEST remains open",
+                    outcome.exit_code
+                )
+            } else {
+                format!(
+                    "test command failed with exit code {}; TEST remains open",
+                    outcome.exit_code
+                )
+            }
+        } else if !failed_steps.is_empty() {
+            format!(
+                "test command failed with exit code {} (new failures: {}); TEST remains open",
+                outcome.exit_code,
+                failed_steps.join(", ")
+            )
+        } else {
+            format!(
+                "test command failed with exit code {}; TEST remains open",
+                outcome.exit_code
+            )
+        };
+
+        return Err(PhaseError::command_failed(message)
+            .with_hint("fix the failing tests and re-run `phase run test`")
+            .with_fix("phase run test"));
     }
 
     let stamp = Stamp {
@@ -721,20 +798,20 @@ where
         outcome: StampOutcome::Pass,
     };
 
-    let entry = JournalEntry::new(
-        "orchestrator",
-        "run_test",
-        json!({
-            "sha": sha,
-            "command": cmd,
-            "exit_code": outcome.exit_code,
-            "outcome": StampOutcome::Pass,
-            "duration_ms": outcome.duration_ms,
-            "deferred_checks": deferred_checks,
-            "steps": steps,
-            "warnings": warnings,
-        }),
-    );
+    let mut journal_details = json!({
+        "sha": sha,
+        "command": cmd,
+        "exit_code": outcome.exit_code,
+        "outcome": StampOutcome::Pass,
+        "duration_ms": outcome.duration_ms,
+        "deferred_checks": deferred_checks,
+        "steps": steps,
+        "warnings": warnings,
+    });
+    if !baseline_failures.is_empty() {
+        journal_details["baseline_failures"] = json!(baseline_failures);
+    }
+    let entry = JournalEntry::new("orchestrator", "run_test", journal_details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.test_stamp = Some(stamp.clone());
@@ -742,11 +819,27 @@ where
         Ok(())
     })?;
 
-    let mut human = format!(
-        "{deferred_human}\nTests passed (exit 0) in {} ms. Stamped HEAD {}.",
-        outcome.duration_ms,
-        short_sha(&stamp.sha)
-    );
+    let mut human = if baseline_failures.is_empty() {
+        format!(
+            "{deferred_human}\nTests passed (exit 0) in {} ms. Stamped HEAD {}.",
+            outcome.duration_ms,
+            short_sha(&stamp.sha)
+        )
+    } else {
+        let noun = if baseline_failures.len() == 1 {
+            "step"
+        } else {
+            "steps"
+        };
+        format!(
+            "{deferred_human}\nTests passed except {} {noun} already failing before this cycle: {}\nStamped HEAD {} (exit {}) in {} ms.",
+            baseline_failures.len(),
+            baseline_failures.join(", "),
+            short_sha(&stamp.sha),
+            outcome.exit_code,
+            outcome.duration_ms,
+        )
+    };
     if !steps.is_empty() {
         human.push_str(&format!(
             "\nSteps: {} ok, {} failed, {} skipped",
@@ -770,6 +863,9 @@ where
         "steps": steps,
         "warnings": warnings,
     });
+    if !baseline_failures.is_empty() {
+        data["baseline_failures"] = json!(baseline_failures);
+    }
     if let Some(files) = &changed_files {
         data["changed_files"] = json!(files.cycle.len());
     }
