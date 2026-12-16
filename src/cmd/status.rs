@@ -2,9 +2,9 @@
 //!
 //! It shows the phase, every stamp and whether it is still fresh (DEC-019),
 //! the gate blockers for the next transition with their fix commands, the
-//! in-scope tasks with their level and dispatch record (DEC-016), the
-//! deferred tasks with their reasons, and how the working phase.toml differs
-//! from the accepted copy (DEC-017).
+//! in-scope tasks with their level, dispatch record (DEC-016) and whether they
+//! landed and left (DEC-037), the deferred tasks with their reasons, and how
+//! the working phase.toml differs from the accepted copy (DEC-017).
 //!
 //! Status never changes state. Problems reading todo, the gates or the config
 //! are reported inside [`StatusData`] instead of failing the command, so the
@@ -162,6 +162,13 @@ pub struct TaskStatus {
     /// The todo dependencies that are not finished yet; such a task is not
     /// dispatched until they are.
     pub waiting_on: Vec<String>,
+    /// The commit `phase land` fast-forwarded the target branch to for this
+    /// task, from its last land record this cycle (DEC-037). `None` when the
+    /// task has not landed.
+    pub landed: Option<String>,
+    /// True when `phase leave` removed the worktree and branch of the task's
+    /// last land this cycle (DEC-037).
+    pub left: bool,
 }
 
 /// Where the config shown and used by the gates came from.
@@ -554,6 +561,7 @@ fn task_statuses(state: &CycleState, tasks: Vec<TaskInfo>) -> Vec<TaskStatus> {
                 .rev()
                 .find(|record| record.task_id.eq_ignore_ascii_case(&task.id))
                 .cloned();
+            let land = state.land_for(&task.id);
             TaskStatus {
                 open_at_start: state
                     .open_at_start
@@ -562,6 +570,8 @@ fn task_statuses(state: &CycleState, tasks: Vec<TaskInfo>) -> Vec<TaskStatus> {
                 deferred: gates::is_deferred(&task.id, state),
                 level: task.difficulty,
                 dispatch,
+                landed: land.map(|land| land.sha.clone()),
+                left: land.is_some_and(|land| land.left_at.is_some()),
                 waiting_on: task.waiting_on,
                 id: task.id,
                 title: task.title,
@@ -727,10 +737,18 @@ fn task_lines(data: &StatusData) -> Vec<String> {
                 None => "not dispatched".to_owned(),
             }
         };
-        lines.push(format!(
+        let mut line = format!(
             "  {} [{}] {level} · {} · {assignment}",
             task.id, task.status, task.title
-        ));
+        );
+        if let Some(sha) = &task.landed {
+            let short = sha.get(..8).unwrap_or(sha);
+            line.push_str(&format!(" · landed {short}"));
+        }
+        if task.left {
+            line.push_str(" · left");
+        }
+        lines.push(line);
     }
     lines
 }

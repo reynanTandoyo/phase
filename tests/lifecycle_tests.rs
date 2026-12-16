@@ -25,7 +25,7 @@ use phase::git::Repo;
 use phase::integrity;
 use phase::output;
 use phase::state::{
-    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, PhaseKind, Stamp,
+    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind, Stamp,
     StampOutcome, StateStore,
 };
 use phase::todo_cli::TaskInfo;
@@ -266,6 +266,15 @@ fn stamp(sha: &str, outcome: StampOutcome) -> Stamp {
         command: "cargo test".to_string(),
         exit_code: if outcome == StampOutcome::Pass { 0 } else { 1 },
         outcome,
+    }
+}
+
+fn land(task_id: &str, sha: &str, left_at: Option<&str>) -> LandRecord {
+    LandRecord {
+        task_id: task_id.to_string(),
+        sha: sha.to_string(),
+        at: "2026-12-16T00:00:00Z".to_string(),
+        left_at: left_at.map(str::to_string),
     }
 }
 
@@ -967,6 +976,53 @@ fn status_human_output_names_phase_tasks_and_deferrals() {
     );
     assert!(text.contains("Integrity: ok"), "{text}");
     assert!(text.contains("Next:"), "{text}");
+}
+
+#[test]
+fn status_shows_landed_and_left_tasks_in_human_and_json() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", 1),
+        task("T-002", "open", 1),
+        task("T-003", "open", 1),
+    ]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let full_sha = "0123456789abcdef0123456789abcdef01234567";
+    let other_sha = "fedcba9876543210fedcba9876543210fedcba98";
+    fx.edit_state(|state| {
+        // T-001 landed and its worktree left; T-002 landed but not left yet.
+        state
+            .lands
+            .push(land("T-001", full_sha, Some("2026-12-16T00:01:00Z")));
+        state.lands.push(land("T-002", other_sha, None));
+    });
+    todo.finish("T-001", "phase-T-001-claude");
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let text = human_output(&report);
+
+    let row_text = |id: &str| {
+        text.lines()
+            .find(|candidate| candidate.contains(&format!("{id} [")))
+            .unwrap_or_else(|| panic!("no row for {id}: {text}"))
+            .to_string()
+    };
+    assert!(
+        row_text("T-001").ends_with(" · landed 01234567 · left"),
+        "{text}"
+    );
+    assert!(row_text("T-002").ends_with(" · landed fedcba98"), "{text}");
+    assert!(!row_text("T-002").contains(" · left"), "{text}");
+    assert!(!row_text("T-003").contains(" · landed"), "{text}");
+
+    let tasks = report.data["tasks"].as_array().unwrap();
+    let row = |id: &str| tasks.iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(row("T-001")["landed"], full_sha);
+    assert_eq!(row("T-001")["left"], true);
+    assert_eq!(row("T-002")["landed"], other_sha);
+    assert_eq!(row("T-002")["left"], false);
+    assert!(row("T-003")["landed"].is_null());
+    assert_eq!(row("T-003")["left"], false);
 }
 
 #[test]
