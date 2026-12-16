@@ -1631,20 +1631,22 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-078 · Custom gate command refusals name the exit code, the stdout rule and the last lines
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: gates
 - milestone: T-077
 - goal: Custom gate command refusals explain themselves: exit code, stdout rule, last lines, the command as the fix (DEC-031).
 - why: GitHub issue #2: an unmerged_cmd that passed (exit 0) blocked CODE to TEST because it printed info lines; the refusal hid the exit code and the 'audit ok' verdict, and pointed at git merge. Decision: DEC-031.
 - summary: When a custom check command blocked phase advance, the message only showed its first 5 lines and suggested git merge. It now says whether the command failed or only printed output, and shows the end of the output.
 - accept: A custom gate command that exits 0 with stdout is refused with a message naming the stdout rule; a failing one names its exit code; the summary shows the last output lines; the fix is the command itself; clippy is clean.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-087, T-088
+- note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
 
 ### T-087 · Gate command output summary keeps the first 2 and the last 3 lines
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-087-claude
 - priority: P1 · difficulty: 1 · type: bug · area: gates
 - milestone: T-078
 - why: GitHub issue #2: a passing unmerged_cmd blocked CODE to TEST; the refusal showed only the first 5 lines, no exit code, and suggested git merge. Decision: DEC-031.
@@ -1659,11 +1661,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: summarize_output keeps up to 5 lines whole and otherwise the first 2 and last 3 with the count left out; check_custom_command uses it; clippy is clean.
 - verify: cargo test --lib gates::tests
+- commit: 91bb7e43600e2c4860c9b10abf2e2b0297395c30
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-087-claude): done — summarize_output keeps the first 2 and last 3 non-empty lines with a (K more) marker; three unit tests added in src/gates.rs; cargo fmt and clippy -D warnings clean; cargo test --lib gates::tests deferred to TEST
 
 ### T-088 · Custom gate command refusals name the exit code and the stdout rule, and give the command as the fix
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-088-claude
 - priority: P1 · difficulty: 1 · type: bug · area: gates
 - milestone: T-078
 - why: GitHub issue #2: a passing unmerged_cmd blocked CODE to TEST; the refusal showed only the first 5 lines, no exit code, and suggested git merge. Decision: DEC-031.
@@ -1681,11 +1686,14 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A custom gate command that exits 0 with stdout is refused naming the stdout rule; a failing one names its exit code; the fix is the command itself; phase prints which command it runs on stderr; clippy is clean.
 - verify: cargo test --test gates_tests
+- commit: 205398cdc9bb4248693e5c57e1868c5a18a8dcbe
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-088-claude): done — gates.rs: custom gate refusals name the exit code (non-zero) or the stdout rule (exit 0 with stdout), keep the first 2 and last 3 lines, give the command as the fix, and announce each run on stderr; three tests added in tests/gates_tests.rs; cargo fmt and clippy -D warnings clean; cargo test --test gates_tests deferred to TEST
 
 ### T-079 · phase status skips custom gate commands unless --gates is given
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: gates
 - milestone: T-077
 - goal: phase status stays fast: custom gate commands run only at phase advance or with phase status --gates (DEC-032).
@@ -1693,12 +1701,14 @@
 - summary: phase status runs at every session start; it no longer runs slow custom check commands there. They still run at phase advance, and phase status --gates runs them on request.
 - depends: 
 - accept: phase status does not run unmerged_cmd or open_tasks_cmd and says so; phase status --gates and phase advance run them; clippy is clean.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-089, T-090
+- note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
 
 ### T-089 · Gates can skip the custom gate commands and leave a note instead
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-089-claude
 - priority: P1 · difficulty: 1 · type: feature · area: gates
 - milestone: T-079
 - why: GitHub issue #2: an unmerged_cmd taking 4-5 minutes ran on every phase status, so every SessionStart hook stalled. Decision: DEC-032.
@@ -1715,11 +1725,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: check_advance_report_with with Skip does not run unmerged_cmd or open_tasks_cmd and leaves a note per command; Run and check_advance behave as before; clippy is clean.
 - verify: cargo test --test gates_tests
+- commit: fa05c21fa3de225f81056d40e24ea62390276796
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-089-claude): done — gates.rs: CustomCommands (Run, Skip) and check_advance_report_with; Skip notes unmerged_cmd and open_tasks_cmd instead of running them and skips the built-in check they replace; check_advance_report and all other gates run them. tests/gates_tests.rs: code_to_test_skip_leaves_unmerged_cmd_unrun_and_run_executes_it covers Skip (no marker, no blocker, one note) and Run (marker created). cargo fmt and clippy -D warnings clean; cargo test --test gates_tests deferred to TEST.
 
 ### T-090 · phase status skips custom gate commands unless --gates is given, and shows why
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-090-claude
 - priority: P1 · difficulty: 1 · type: feature · area: status
 - milestone: T-079
 - why: GitHub issue #2: an unmerged_cmd taking 4-5 minutes ran on every phase status, so every SessionStart hook stalled. Decision: DEC-032.
@@ -1738,23 +1751,28 @@
   8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase status does not run unmerged_cmd or open_tasks_cmd and prints a note for each; phase status --gates runs them; phase advance is unchanged; clippy is clean.
 - verify: cargo test --test lifecycle_tests --test cache_size_tests
+- commit: 09ce77aa8b58c1519652d4fd916a3df8fae20d40
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-090-claude): done — phase status skips unmerged_cmd and open_tasks_cmd unless phase status --gates is given (DEC-032); without it the gate notes say not run. Clippy -D warnings clean; cargo test --test lifecycle_tests deferred to TEST.
 
 ### T-080 · phase run test retries given-back tasks and runs the deferred checks before the test command
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone · area: run
 - milestone: T-077
 - goal: phase run test retries given-back tasks, runs the deferred checks, then the test command (DEC-030).
 - why: GitHub issue #3 point 1: a 33-minute test command passed, then 25 broken deferred checks failed, and fixing them meant rerunning the whole 33-minute suite. Decision: DEC-030.
 - summary: The deferred task checks are usually quick; phase run test now runs them first, so a broken check no longer costs a full run of a slow test command. It also retries tasks a failed check gave back, so fixing a check is just: fix it, run phase run test again.
 - accept: phase run test retries given-back tasks (todo 1.5+), then runs the wave, then test_cmd; a failure in either refuses without running test_cmd, with one todo show fix for all failed tasks; clippy is clean.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-091, T-092, T-093
+- note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
 
 ### T-091 · todo_cli runs todo verify --retry-given-back and detects whether todo has it
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-091-claude
 - priority: P1 · difficulty: 1 · type: feature · area: todo
 - milestone: T-080
 - why: GitHub issue #3 point 1: a 33-minute test command passed, then 25 broken deferred checks failed, and getting the stamp meant rerunning the whole suite. todo 1.5.0 added verify --retry-given-back. Decision: DEC-030.
@@ -1771,11 +1789,14 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TodoCli::retry_given_back parses todo 1.5 output like verify_wave, supports_retry_given_back detects the flag, and verify_wave behaves as before; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- commit: e1c7513ca0072ef6b01c63729e7b1a73b19fd5e7
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-091-claude): done — todo_cli: retry_given_back runs todo verify --retry-given-back; supports_retry_given_back detects the flag; parse_verify shared with verify_wave; tests added
 
 ### T-092 · phase run test runs the deferred task checks before the test command
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-092-claude
 - priority: P1 · difficulty: 1 · type: feature · area: run
 - milestone: T-080
 - why: GitHub issue #3 point 1: a 33-minute test command passed, then 25 broken deferred checks failed, and getting the stamp meant rerunning the whole suite. todo 1.5.0 added verify --retry-given-back. Decision: DEC-030.
@@ -1792,11 +1813,14 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A failing wave refuses phase run test without running test_cmd, with one todo show fix for all failed tasks; a passing or off wave is followed by test_cmd and the stamp; clippy is clean.
 - verify: cargo test --test run_tests
+- commit: 8fd320ff05a1774983452b28bf8079d7a12c01ce
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-092-claude): done — phase run test runs the deferred task checks (todo verify --wave) before test_cmd; a failed wave refuses without running test_cmd (DEC-030). Tests in tests/run_tests.rs updated; cargo test deferred to TEST via todo verify --wave.
 
 ### T-093 · phase run test retries the tasks a failed check gave back before the deferred checks
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-093-claude
 - priority: P1 · difficulty: 1 · type: feature · area: run
 - milestone: T-080
 - why: GitHub issue #3 point 1: a 33-minute test command passed, then 25 broken deferred checks failed, and getting the stamp meant rerunning the whole suite. todo 1.5.0 added verify --retry-given-back. Decision: DEC-030.
@@ -1814,11 +1838,14 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase run test retries given-back tasks when todo supports it, refuses when one still fails, reports retried tasks, then runs the wave and test_cmd; clippy is clean.
 - verify: cargo test --test run_tests
+- commit: 33a6cc9a6ceee52b5c33e4b9d6225d7c74beebc9
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-093-claude): done — phase run test retries the tasks a failed check gave back (todo verify --retry-given-back) before the deferred checks; a failed retry refuses without running test_cmd; the retried IDs are in deferred_checks.retried (DEC-030)
 
 ### T-081 · phase start and phase status report pending deferred checks, older ones by ID
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · type: milestone · area: status
 - milestone: T-077
 - goal: Pending deferred checks are visible at phase start and in phase status (DEC-030).
@@ -1826,12 +1853,14 @@
 - summary: Before TEST, phase now says how many finished tasks still wait for their deferred check, and which of them were finished before this cycle.
 - depends: 
 - accept: phase status and phase start show the number of pending deferred checks and the IDs of those finished before the cycle; nothing is shown when there are none or todo cannot answer; clippy is clean.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-094, T-095, T-096
+- note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
 
 ### T-094 · todo_cli lists the done tasks whose deferred check has not run yet
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-094-claude
 - priority: P2 · difficulty: 1 · type: feature · area: todo
 - milestone: T-081
 - why: GitHub issue #3 point 2: 25 tasks finished a week earlier outside phase with --no-verify --force sat in the wave unseen until they blocked the TEST stamp. Decision: DEC-030.
@@ -1847,11 +1876,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TodoCli::pending_deferred_checks returns the done tasks with a verify and no verified line; TodoInspector has it with an empty default; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- commit: 6c6761b683e1d61fa28b2b3a28987b624bb84fd1
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-094-claude): done — todo_cli: pending_deferred_checks lists the done tasks whose verify check has not run (verify set, not false; verified null or missing); TodoInspector gets a default method implemented for TodoCli; tests added in tests/todo_cli_tests.rs. cargo fmt and clippy -D warnings clean; cargo test deferred to TEST.
 
 ### T-095 · phase status shows pending deferred checks and those from before the cycle
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-095-claude
 - priority: P2 · difficulty: 1 · type: feature · area: status
 - milestone: T-081
 - why: GitHub issue #3 point 2: 25 tasks finished a week earlier outside phase with --no-verify --force sat in the wave unseen until they blocked the TEST stamp. Decision: DEC-030.
@@ -1868,11 +1900,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase status reports pending deferred checks and the ones from before the cycle, and nothing when there are none or todo cannot answer; clippy is clean.
 - verify: cargo test --test lifecycle_tests
+- commit: dce1766fe411c97b12b27fa7b4fcfa0706dac2e1
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-095-claude): done — phase status shows the pending deferred checks (DEC-030): data.deferred_checks lists pending and before_cycle IDs, and the human report prints the count and the before-cycle line. Lifecycle tests added for pending and empty lists; cargo fmt and clippy -D warnings clean; cargo test --test lifecycle_tests deferred to TEST.
 
 ### T-096 · phase start names the deferred checks still pending from earlier tasks
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-096-claude
 - priority: P2 · difficulty: 1 · type: feature · area: lifecycle
 - milestone: T-081
 - why: GitHub issue #3 point 2: 25 tasks finished a week earlier outside phase with --no-verify --force sat in the wave unseen until they blocked the TEST stamp. Decision: DEC-030.
@@ -1889,11 +1924,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase start lists the pending deferred checks from earlier tasks in text and JSON; clippy is clean.
 - verify: cargo test --test lifecycle_tests
+- commit: 25dbd590a79c21a673fa52e10d19eef283298f1f
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-096-claude): done — phase start names the pending deferred checks from earlier tasks: data.deferred_checks_pending and a human line; two lifecycle tests added; cargo fmt and clippy -D warnings clean; cargo test deferred to TEST
 
 ### T-082 · Run commands that change tracked files are reported; line-ending-only changes do not stale a stamp
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · type: milestone · area: run
 - milestone: T-077
 - goal: Stamps are not staled by line endings, and run commands that change files say so (DEC-033).
@@ -1901,12 +1939,14 @@
 - summary: When a test or build rewrites a tracked file, phase now says so right away instead of reporting success and a stale stamp later. A file that only got different line endings no longer makes a stamp stale.
 - depends: 
 - accept: phase run test/build/live-check names tracked files the command changed and suggests git restore; a line-ending-only change keeps a stamp fresh while a content change stales it; clippy is clean.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-097, T-098
+- note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
 
 ### T-097 · A path that differs from the stamp only in line endings does not make it stale
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-097-claude
 - priority: P2 · difficulty: 1 · type: feature · area: git
 - milestone: T-082
 - why: GitHub issue #3 point 3: flutter test and build rewrote a tracked generated file with other line endings after every run, so each stamp was stale at the next phase status. Decision: DEC-033.
@@ -1921,11 +1961,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: stale_paths leaves out paths whose only difference from the stamp is line endings and keeps real changes, new and deleted files; clippy is clean.
 - verify: cargo test --test git_tests
+- commit: 2aa06ee61441190850a815da6015acfb6728d140
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-097-claude): done — stale_paths ignores line-ending-only differences from the stamp (DEC-033); git_tests gained 6 tests; cargo fmt and clippy -D warnings clean; cargo test deferred to TEST
 
 ### T-098 · phase run reports the files the test, build or live-check command changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-098-claude
 - priority: P2 · difficulty: 1 · type: feature · area: run
 - milestone: T-082
 - why: GitHub issue #3 point 3: flutter test and build rewrote a tracked generated file with other line endings after every run, so each stamp was stale at the next phase status. Decision: DEC-033.
@@ -1942,11 +1985,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase run test, build and live-check name the files their command changed and put git restore first in next; clippy is clean.
 - verify: cargo test --test run_tests
+- commit: b111f7442e46e33c9189a67d8ccb35ceb7e2bf5e
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-098-claude): done — phase run test, build and live-check now report the tracked or new files their command changed (changed_by_command, a human line, git restore first in next; DEC-033); clippy -D warnings clean; cargo test --test run_tests is deferred to TEST
 
 ### T-083 · A live-check command that cannot be found is a config error, not a live-test failure
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-083-claude
 - priority: P2 · difficulty: 1 · type: bug · area: run
 - milestone: T-077
 - why: GitHub issue #3 point 4: live_check_cmd always failed with a usage error, was recorded as a normal live failure, and the DONE gate was satisfied by an unrelated new task. Decision: DEC-034.
@@ -1962,23 +2008,28 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A not-found live_check_cmd records no stamp and refuses with a config error; exit 2 records a Fail stamp with the usage-error warning; clippy is clean.
 - verify: cargo test --test run_tests
+- commit: ac4e95a6e8f363063869a6adbd93f92d4b1f8133
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-083-claude): done — Live-check: a command that cannot be found is refused as a config error with no stamp (exit 9009 or 127, or cmd's not-recognized message); exit 2 records Fail and leads next and the report with the command and a usage-error line. Three run_tests cases added; clippy -D warnings and cargo fmt clean; cargo test is deferred to TEST.
 
 ### T-084 · phase finish: Rust clean finds sub-folder workspaces, clean failure is a warning, line-ending-only worktrees are removed, kept ones list their changes
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · type: milestone · area: finish
 - milestone: T-077
 - goal: phase finish cleans sub-folder workspaces, warns on a failed clean, removes line-ending-only worktrees and names what it keeps (DEC-035).
 - why: GitHub issue #3 point 5: cargo clean --profile dev failed with no root Cargo.toml, so finish exited 1 after 42 successful removals; 9 kept worktrees had to be checked one by one. Decision: DEC-035.
 - summary: phase finish now cleans a Cargo workspace that lives in a sub-folder, does not exit 1 when only the clean step failed, removes worktrees whose only changes are line endings, and says what is uncommitted in each worktree it keeps.
 - accept: A Cargo workspace in a sub-folder is cleaned with --manifest-path; a clean failure after all removals exits 0 with a warning; line-ending-only worktrees are removed while real changes keep a worktree with its paths listed; the init template shows the effective clean_cmd and the gate command contract; clippy is clean.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-099, T-100, T-101, T-102, T-103
+- note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
 
 ### T-099 · The Rust clean default finds Cargo workspaces in sub-folders
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-099-claude
 - priority: P2 · difficulty: 1 · type: feature · area: config
 - milestone: T-084
 - why: GitHub issue #3 point 5: cargo clean ran at a root without Cargo.toml and failed, so finish exited 1 after 42 successful removals; 9 kept worktrees had only line-ending changes or notes. Decision: DEC-035.
@@ -1994,11 +2045,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: effective_clean_cmd_in cleans sub-folder Cargo workspaces with --manifest-path, gives nothing when none exists, and phase finish uses it; clippy is clean.
 - verify: cargo test --test config_tests
+- commit: c9bf92f15fa7b0884713ff3785568fbcbe31e8a8
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-099-claude): done — effective_clean_cmd_in finds Rust Cargo workspaces one or two folders deep; finish uses it; render_clean text updated; config_tests cover the cases; clippy clean, cargo test deferred to TEST
 
 ### T-100 · phase finish exits 0 with a warning when only the clean step failed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-100-claude
 - priority: P2 · difficulty: 1 · type: feature · area: finish
 - milestone: T-084
 - why: GitHub issue #3 point 5: cargo clean ran at a root without Cargo.toml and failed, so finish exited 1 after 42 successful removals; 9 kept worktrees had only line-ending changes or notes. Decision: DEC-035.
@@ -2015,11 +2069,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A clean failure after successful removals gives exit 0 with a warning and clean.failed in JSON; a removal failure still gives an error; clippy is clean.
 - verify: cargo test --test finish_tests
+- commit: 38480790230f2be253428286a616b19e1be31522
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-100-claude): done — finish: a failed clean is a warning (exit 0, clean.failed in JSON) when every removal succeeded; removal failures still exit 1; the finish test covers a failed clean with nothing to remove; clippy clean; cargo test deferred to TEST
 
 ### T-101 · phase finish removes worktrees whose only changes are line endings
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-101-claude
 - priority: P2 · difficulty: 1 · type: feature · area: finish
 - milestone: T-084
 - why: GitHub issue #3 point 5: cargo clean ran at a root without Cargo.toml and failed, so finish exited 1 after 42 successful removals; 9 kept worktrees had only line-ending changes or notes. Decision: DEC-035.
@@ -2036,11 +2093,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A merged worktree with only line-ending changes is restored and removed without force; any real change or untracked file still keeps it; clippy is clean.
 - verify: cargo test --test finish_tests
+- commit: ab7d9bdd79aff09373a254a69939cec14a2b2880
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-101-claude): done — finish: a worktree whose only changes are line endings of tracked files, with no untracked file, is restored to HEAD and removed (line_endings_restored in JSON); any other change or untracked file keeps it; a failed restore is a failed entry; clippy --all-targets clean; cargo test (tests/finish_tests.rs) deferred to TEST
 
 ### T-102 · Worktrees that phase finish keeps list their changed paths
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-102-claude
 - priority: P3 · difficulty: 1 · type: feature · area: finish
 - milestone: T-084
 - why: GitHub issue #3 point 5: cargo clean ran at a root without Cargo.toml and failed, so finish exited 1 after 42 successful removals; 9 kept worktrees had only line-ending changes or notes. Decision: DEC-035.
@@ -2055,11 +2115,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Each worktree kept for uncommitted changes names up to 5 changed paths and how many more; clippy is clean.
 - verify: cargo test --test finish_tests
+- commit: 1751e6779e39bca6269ec05ea9b5eaaa6f74e276
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-102-claude): done — uncommitted-changes reason lists the first five changed paths, then the count of the rest; two finish tests added (two files; seven files names five and (2 more)); clippy --all-targets clean, cargo test deferred to TEST
 
 ### T-103 · The phase.toml template shows the preset clean command and the gate command contract
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-103-claude
 - priority: P3 · difficulty: 1 · type: feature · area: init
 - milestone: T-084
 - why: GitHub issue #3 point 5: cargo clean ran at a root without Cargo.toml and failed, so finish exited 1 after 42 successful removals; 9 kept worktrees had only line-ending changes or notes. Decision: DEC-035.
@@ -2074,11 +2137,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The phase.toml template shows the effective preset clean command and the custom gate command contract, and still parses; clippy is clean.
 - verify: cargo test --test init_tests
+- commit: d73bd9b3f648a66011b80a5a43ec1270de94e465
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-103-claude): done — Template shows the preset clean command (first preset with a default, else <command>) and the gate command contract; init tests cover both cases; cargo clippy -D warnings and cargo fmt clean; cargo test deferred to TEST.
 
 ### T-085 · Owner-only guard judges the commands run, not text inside another program's arguments
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-085-claude
 - priority: P2 · difficulty: 1 · type: bug · area: guard
 - milestone: T-077
 - why: GitHub issue #3 point 6: a task description naming phase config accept was refused as owner-only; the same family as the test-runner false positive fixed for issue #1. Decision: DEC-036.
@@ -2097,11 +2163,14 @@
   9. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Owner-only phase commands are refused when run directly or through a wrapper, and allowed as text inside another program's argument; clippy is clean.
 - verify: cargo test --test guard_protect_tests
+- commit: e828004967bd5decdf9ff0dbb120d1e810d95b28
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-085-claude): done — Guard judges owner-only subcommands where they run, not in other programs' arguments (DEC-036); cargo fmt and clippy are clean, and the verify check runs in TEST.
 
 ### T-086 · Docs for M15: gate command contract, deferred checks first, todo 1.5.0 retry, CHANGELOG
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-086-claude
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-077
 - why: GitHub issue #2 proposal 1 (document the contract) and todo 1.5.0 (verify --retry-given-back replaces unblock and done again). Decision: DEC-031.
@@ -2117,11 +2186,15 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: README and the orchestrator playbook state the gate command contract and the todo 1.5.0 retry command; no todo unblock text is left for given-back tasks; CHANGELOG lists M15 with Fixes #2 and #3.
 - verify: cargo test --test skill_tests
+- commit: eebc711ef0e9adce59ebe2cadbb01f5c7b1523e6
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-086-claude): forced done outside files: tests/next_help_tests.rs
+- note (2026-12-16, phase-T-086-claude): done — Docs updated for the gate command contract, deferred checks first, the todo 1.5.0 retry and the M15 CHANGELOG bullets. tests/next_help_tests.rs line 290 now checks todo verify --retry-given-back and todo list --given-back instead of todo unblock, as the coordinator approved; the file was outside the brief's list, so the finish uses --force. phase land ran the land check (cargo check --all-targets) and merged; the verify runs in TEST.
 
 ### T-104 · phase run clean uses the same clean command as phase finish
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-104-claude
 - priority: P3 · difficulty: 1 · type: feature · area: run
 - milestone: T-084
 - why: GitHub issue #3 point 5: cargo clean ran at a root without Cargo.toml and failed, so finish exited 1 after 42 successful removals; 9 kept worktrees had only line-ending changes or notes. Decision: DEC-035.
@@ -2135,7 +2208,10 @@
   3. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase run clean runs the command effective_clean_cmd_in gives; clippy is clean.
 - verify: cargo test --test run_tests
+- commit: 497c56728893ddaf189039c636ae3a9a5bb8ecd8
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-104-claude): done — run_clean uses config.effective_clean_cmd_in(repo.root()) like phase finish (DEC-035): one call site changed in src/cmd/run.rs; cargo fmt --check and cargo clippy --all-targets -D warnings clean; cargo test --test run_tests is deferred to TEST.
 
 ### T-105 · [M16] Workers land their own branch and remove their own worktree
 - status: done
