@@ -975,7 +975,7 @@ fn run_test_skips_both_todo_steps_without_cycle_tasks() {
     );
     assert_eq!(
         report.data["deferred_checks"],
-        json!({ "checked": 0, "passed": [], "retried": [] })
+        json!({ "checked": 0, "passed": [], "retried": [], "given_back": [], "without_check": 0 })
     );
     let state = env.store.read_unlocked().unwrap();
     assert!(state.test_stamp.is_some(), "test_stamp should be recorded");
