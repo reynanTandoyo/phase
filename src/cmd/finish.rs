@@ -11,7 +11,9 @@
 //!   of the current cycle or a `dispatch` entry of the journal);
 //! - it still has the recorded branch checked out, and that branch is an
 //!   ancestor of `target_branch` (`git merge-base --is-ancestor`);
-//! - `git status --porcelain` reports nothing (gitignored files do not count).
+//! - `git status --porcelain` reports nothing, or only line-ending changes of
+//!   tracked files with no untracked file: such a worktree is restored to HEAD
+//!   first (DEC-035). Gitignored files do not count.
 //!
 //! Every other linked worktree is listed and left alone: worktrees phase did
 //! not start as "not started by phase", recorded ones that fail a check as
@@ -52,6 +54,9 @@ pub struct RemovedEntry {
     pub branch: String,
     /// Who removes it.
     pub method: RemovalMethod,
+    /// Whether its only changes were line endings of tracked files, restored
+    /// to HEAD before the removal (DEC-035). Never true with `--dry-run`.
+    pub line_endings_restored: bool,
 }
 
 /// A removal candidate whose removal failed.
@@ -217,7 +222,10 @@ pub fn run_in(
                 branch: worktree.branch.clone(),
                 reason,
             }),
-            Ok(branch) => {
+            Ok(Candidate {
+                branch,
+                line_endings_only,
+            }) => {
                 let method = if orca
                     .as_deref()
                     .is_some_and(|orca| orca_manages(orca, &worktree.path, &main_root))
@@ -226,10 +234,19 @@ pub fn run_in(
                 } else {
                     RemovalMethod::Git
                 };
+                let line_endings_restored = line_endings_only && !args.dry_run;
                 let removal = if args.dry_run {
                     Ok(())
                 } else {
-                    remove(method, orca.as_deref(), &worktree.path, &branch, &main_root)
+                    // The removal stays unforced: the restore leaves nothing to discard.
+                    let restored = if line_endings_only {
+                        restore_line_endings(&worktree.path)
+                    } else {
+                        Ok(())
+                    };
+                    restored.and_then(|()| {
+                        remove(method, orca.as_deref(), &worktree.path, &branch, &main_root)
+                    })
                 };
                 match removal {
                     Ok(()) => data.removed.push(RemovedEntry {
@@ -237,6 +254,7 @@ pub fn run_in(
                         path: display(&worktree.path),
                         branch,
                         method,
+                        line_endings_restored,
                     }),
                     Err(error) => data.failed.push(FailedEntry {
                         task_id: record.task_id.clone(),
@@ -344,15 +362,22 @@ fn recorded_worktrees(store: &StateStore, state: &CycleState) -> Vec<Recorded> {
         .collect()
 }
 
-/// Checks a recorded worktree; `Ok(branch)` when it may be removed, else the
-/// reason it is kept.
+/// A worktree that may be removed: its recorded branch, and whether its only
+/// uncommitted changes are line endings of tracked files.
+struct Candidate {
+    branch: String,
+    line_endings_only: bool,
+}
+
+/// Checks a recorded worktree; `Ok` when it may be removed, else the reason
+/// it is kept.
 fn check_candidate(
     worktree: &Worktree,
     record: &Recorded,
     repo: &Repo,
     main_root: &Path,
     target: &str,
-) -> Result<String, String> {
+) -> Result<Candidate, String> {
     if same_path(&worktree.path, repo.root()) {
         return Err("phase finish runs inside this worktree".to_owned());
     }
@@ -418,10 +443,65 @@ fn check_candidate(
     if status.code != Some(0) {
         return Err(format!("cannot read git status: {}", status.message()));
     }
-    if !status.stdout.trim().is_empty() {
+    let changed = !status.stdout.trim().is_empty();
+    // An untracked file is never a line-ending change: it keeps the worktree.
+    let untracked = status.stdout.lines().any(|line| line.starts_with("??"));
+    if changed && (untracked || !only_line_endings_changed(&worktree.path)) {
         return Err("it has uncommitted changes".to_owned());
     }
-    Ok(branch)
+    Ok(Candidate {
+        branch,
+        line_endings_only: changed,
+    })
+}
+
+/// True when `git diff` and `git diff --cached`, both ignoring carriage
+/// returns at line ends, report no change: the only changes are line endings.
+fn only_line_endings_changed(path: &Path) -> bool {
+    let unstaged = git(
+        path,
+        [
+            OsStr::new("diff"),
+            OsStr::new("--quiet"),
+            OsStr::new("--ignore-cr-at-eol"),
+        ],
+    );
+    let staged = git(
+        path,
+        [
+            OsStr::new("diff"),
+            OsStr::new("--cached"),
+            OsStr::new("--quiet"),
+            OsStr::new("--ignore-cr-at-eol"),
+        ],
+    );
+    unstaged.is_ok_and(|output| output.code == Some(0))
+        && staged.is_ok_and(|output| output.code == Some(0))
+}
+
+/// Restores every tracked file of a worktree to HEAD, index and folder alike,
+/// so that the removal that follows discards nothing (DEC-035).
+fn restore_line_endings(path: &Path) -> Result<(), String> {
+    let output = git(
+        path,
+        [
+            OsStr::new("restore"),
+            OsStr::new("--source=HEAD"),
+            OsStr::new("--staged"),
+            OsStr::new("--worktree"),
+            OsStr::new("--"),
+            OsStr::new("."),
+        ],
+    )
+    .map_err(|error| format!("cannot restore the line endings: {error}"))?;
+    if output.code == Some(0) {
+        Ok(())
+    } else {
+        Err(format!(
+            "cannot restore the line endings: {}",
+            output.message()
+        ))
+    }
 }
 
 /// Runs the effective clean command in the main checkout and records the outcome.
@@ -465,8 +545,13 @@ fn render(data: &FinishData) -> String {
     } else {
         lines.push(format!("{removed_title} ({}):", data.removed.len()));
         for entry in &data.removed {
+            let note = if entry.line_endings_restored {
+                " (only line-ending changes; restored before removal)"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "  - {} [{}] via {}",
+                "  - {} [{}] via {}{note}",
                 describe(&entry.path, Some(&entry.branch)),
                 entry.task_id,
                 entry.method.as_str()

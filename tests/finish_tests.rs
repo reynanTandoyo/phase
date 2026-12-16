@@ -357,3 +357,60 @@ fn a_failed_clean_command_is_a_warning_when_every_removal_succeeded() {
         report.human
     );
 }
+
+#[test]
+fn worktree_with_only_line_ending_changes_is_restored_and_removed() {
+    let env = TestRepo::new();
+    git(env.root(), &["config", "core.autocrlf", "false"]);
+    let path = env.add_worktree("t-107");
+    // The tracked file gets CRLF line endings and nothing else changes.
+    fs::write(path.join("t-107.txt"), "work\r\n").unwrap();
+    env.merge("t-107");
+    env.set_state(PhaseKind::Done, vec![record("T-107", &path, "t-107")]);
+
+    let report = env.finish_report(false).unwrap();
+    let data = &report.data;
+
+    assert!(!path.exists(), "worktree folder should be gone: {data}");
+    assert!(!env.branch_exists("t-107"), "branch should be deleted");
+    let removed = paths(data, "removed");
+    assert_eq!(removed.len(), 1, "{data}");
+    assert!(same(&removed[0], &path), "{data}");
+    assert_eq!(data["removed"][0]["line_endings_restored"], true, "{data}");
+    assert!(data["kept"].as_array().unwrap().is_empty(), "{data}");
+    assert!(
+        report
+            .human
+            .contains("(only line-ending changes; restored before removal)"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn line_ending_changes_with_an_untracked_file_keep_the_worktree() {
+    let env = TestRepo::new();
+    git(env.root(), &["config", "core.autocrlf", "false"]);
+    let path = env.add_worktree("t-108");
+    fs::write(path.join("t-108.txt"), "work\r\n").unwrap();
+    fs::write(path.join("notes.txt"), "not committed\n").unwrap();
+    env.merge("t-108");
+    env.set_state(PhaseKind::Done, vec![record("T-108", &path, "t-108")]);
+
+    let data = env.finish(false).unwrap();
+
+    assert!(path.is_dir(), "an untracked file keeps the worktree");
+    assert!(env.branch_exists("t-108"));
+    assert!(data["removed"].as_array().unwrap().is_empty(), "{data}");
+    let kept = data["kept"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "{data}");
+    assert!(
+        kept[0]["reason"].as_str().unwrap().contains("uncommitted"),
+        "{data}"
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("t-108.txt")).unwrap(),
+        "work\r\n",
+        "the line endings of a kept worktree must not be restored"
+    );
+}
