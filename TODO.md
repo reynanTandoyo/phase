@@ -4788,8 +4788,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-218 · live-check survivors hold no phase handle: output through a log file, own std handles not inherited
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-218-claude
 - priority: P1 · difficulty: 3 · type: bug · area: cli
 - milestone: T-217
 - why: M26 live test of GitHub #11: with phase's output going to a real file, phase run live-check returned after 2 s and the started app kept running; with phase's output going into a pipe (an agent's shell tool, PowerShell capture) the caller waited 120 s until the app ended, because the app inherited phase's own stdout/stderr handles (Rust spawns with bInheritHandles and the standard handles phase got are inheritable). The app also writes into phase's capture pipe, which breaks when phase exits (a Python app that prints then gets BrokenPipeError).
@@ -4804,11 +4804,14 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: With phase's output in a pipe, phase run live-check returns in seconds and the started app keeps running and can still write output.
 - verify: cargo test --test runner_tests
+- commit: 1bdc16f52dfcb2773427fd0fca43afb80c838109
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-218-claude): done — keep_survivors runs write stdout+stderr to a temp log file tailed while the shell runs (returned as stdout, deleted when no survivor holds it); every Windows run clears HANDLE_FLAG_INHERIT on phase's own std handles; tests for prompt return with a piped caller, a surviving ping and a killed ping in a normal run
 
 ### T-219 · status --deferred lists only cycle tasks whose check is pending
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-219-claude
 - priority: P2 · difficulty: 1 · type: bug · area: cli
 - milestone: T-217
 - why: M26 live test of GitHub #12: phase status --deferred said '1 from this cycle' but listed 'T-002, T-003'; T-003 was blocked and had no pending check, because the list prints checks.cycle_tasks (the whole cycle scope) instead of the cycle tasks among the pending checks.
@@ -4821,4 +4824,7 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: The from-this-cycle list names exactly the pending cycle checks.
 - verify: cargo test --test lifecycle_tests
+- commit: ec76eebfd16de5c573e6ee2dc11e605e4f1f5126
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-219-claude): done — status --deferred lists only the cycle tasks whose check is pending (the count matches the list); test added in tests/lifecycle_tests.rs; cargo fmt and clippy -D warnings clean; tests run in TEST
