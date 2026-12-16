@@ -1591,6 +1591,116 @@ fn start_has_no_deferred_checks_line_when_none_are_pending() {
 }
 
 // ---------------------------------------------------------------------------
+// test_cmd that runs the whole suite (T-171)
+// ---------------------------------------------------------------------------
+
+/// Replaces phase.toml with `body` and commits it on top of the fixture's first commit.
+fn configure(fx: &Fixture, body: &str) {
+    fx.write("phase.toml", body);
+    fx.commit("configure test_cmd");
+}
+
+#[test]
+fn start_warns_when_test_cmd_runs_the_whole_suite() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        "live_check_cmd = \"echo ok\"\ntest_cmd = \"cargo test\"\npresets = [\"rust\"]\n",
+    );
+
+    let report = start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    let warnings = report.data["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{}", report.data);
+    let text = warnings[0].as_str().unwrap();
+    assert!(
+        text.starts_with("test_cmd runs the whole suite (`cargo test` has no target flag"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("give it PHASE_CHANGED_FILES to test only the changed code (README)"),
+        "{text}"
+    );
+    assert!(
+        human_output(&report).contains("warning: test_cmd runs the whole suite"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn start_does_not_warn_for_a_script_test_cmd() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        "live_check_cmd = \"echo ok\"\ntest_cmd = \"./scripts/test.sh\"\npresets = [\"rust\"]\n",
+    );
+
+    let report = start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    assert_eq!(report.data["warnings"], json!([]));
+    assert!(!report.human.contains("warning:"), "{}", report.human);
+}
+
+#[test]
+fn start_does_not_warn_when_test_cmd_uses_the_changed_files() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        "live_check_cmd = \"echo ok\"\ntest_cmd = 'if [ -n \"$PHASE_CHANGED_FILES\" ]; then cargo test -p phase; else cargo test; fi'\npresets = [\"rust\"]\n",
+    );
+
+    let report = start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    assert_eq!(report.data["warnings"], json!([]));
+}
+
+#[test]
+fn start_does_not_warn_when_test_cmd_uses_phase_changed_since() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        "live_check_cmd = \"echo ok\"\ntest_cmd = 'if [ -n \"$PHASE_CHANGED_SINCE\" ]; then cargo test -p phase; else cargo test; fi'\npresets = [\"rust\"]\n",
+    );
+
+    let report = start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    assert_eq!(report.data["warnings"], json!([]));
+}
+
+#[test]
+fn start_does_not_warn_with_test_scope_all() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        "live_check_cmd = \"echo ok\"\ntest_cmd = \"cargo test\"\npresets = [\"rust\"]\ntest_scope = \"all\"\n",
+    );
+
+    let report = start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    assert_eq!(report.data["warnings"], json!([]));
+}
+
+#[test]
+fn status_warns_when_test_cmd_runs_the_whole_suite() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        "live_check_cmd = \"echo ok\"\ntest_cmd = \"cargo test\"\npresets = [\"rust\"]\n",
+    );
+
+    let report = status_run_in(&fx.repo(), &FakeTodo::default()).unwrap();
+
+    let warnings = report.data["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{}", report.data);
+    assert!(
+        human_output(&report).contains("warning: test_cmd runs the whole suite"),
+        "{}",
+        report.human
+    );
+}
+
+// ---------------------------------------------------------------------------
 // set and off: owner only
 // ---------------------------------------------------------------------------
 

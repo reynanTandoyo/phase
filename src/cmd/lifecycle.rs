@@ -19,13 +19,15 @@ use serde_json::Value;
 use crate::accepted::{self, AcceptOutcome, Change};
 use crate::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
 use crate::cmd::{Ctx, Report};
-use crate::config::CompiledConfig;
+use crate::config::{CompiledConfig, TestScope};
 use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
 use crate::gates::{self, DossierInspector, TodoInspector};
 use crate::git::Repo;
+use crate::guard::{shell, whole_suite};
 use crate::integrity;
 use crate::owner;
+use crate::presets::StackPreset;
 use crate::state::{CycleOutcome, CycleState, JournalEntry, PhaseKind, StampOutcome, StateStore};
 use crate::todo_cli::TodoCli;
 
@@ -138,6 +140,9 @@ pub struct StartData {
     pub deferred_checks_pending: Vec<String>,
     /// What happened to phase.toml at start.
     pub config: ConfigAcceptData,
+    /// Warnings about the accepted config, such as a `test_cmd` that runs the
+    /// whole suite under `test_scope = "changed"` (T-171). Printed as `warning: <text>`.
+    pub warnings: Vec<String>,
 }
 
 /// The `--only` and `--exclude` lists frozen for the cycle.
@@ -194,6 +199,10 @@ where
     }
 
     let accept = accepted::accept_for_start(repo)?;
+    let warnings = match accepted::load_accepted(repo)? {
+        Some(config) => config_warnings(&config),
+        None => Vec::new(),
+    };
 
     let scope_probe = CycleState {
         scope_only: only.clone(),
@@ -230,6 +239,7 @@ where
         open_at_start: open_at_start.clone(),
         deferred_checks_pending,
         config: ConfigAcceptData::from(&accept),
+        warnings,
     };
 
     let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "start", to_value(&data)?);
@@ -386,6 +396,9 @@ fn render_start(data: &StartData) -> String {
             ));
         }
     }
+    for warning in &data.warnings {
+        lines.push(format!("warning: {warning}"));
+    }
     lines.join("\n")
 }
 
@@ -401,6 +414,54 @@ pub fn scope_text(only: &[String], exclude: &[String]) -> String {
     } else {
         format!("{base}; excluding {}", exclude.join(", "))
     }
+}
+
+/// The variables a `test_cmd` names to test only the changed code (T-171). A
+/// `test_cmd` that mentions one of them is not warned about.
+const CHANGED_FILE_VARIABLES: [&str; 4] = [
+    "PHASE_CHANGED_FILES",
+    "PHASE_CHANGED_SINCE_LAST_RUN",
+    "PHASE_CHANGED_SINCE",
+    "PHASE_RERUN_STEPS",
+];
+
+/// Warnings about the config `phase start` and `phase status` read (T-171).
+/// Under `test_scope = "changed"`, phase runs `test_cmd` itself, so the guard
+/// never sees a `test_cmd` that runs the whole suite; this warns about it.
+/// Empty when `test_cmd` is targeted, names a changed-file variable or the
+/// scope is `all`. Only a warning: it never refuses.
+#[must_use]
+pub fn config_warnings(config: &CompiledConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Some(reason) = whole_suite_test_cmd_reason(config) {
+        warnings.push(format!(
+            "test_cmd runs the whole suite ({reason}); give it PHASE_CHANGED_FILES to test only the changed code (README)"
+        ));
+    }
+    warnings
+}
+
+/// Why the configured `test_cmd` runs the whole suite, when it does under
+/// `test_scope = "changed"` and names no changed-file variable.
+fn whole_suite_test_cmd_reason(config: &CompiledConfig) -> Option<String> {
+    let test_cmd = config.raw.test_cmd.as_deref()?;
+    if config.test_scope() != TestScope::Changed
+        || CHANGED_FILE_VARIABLES
+            .iter()
+            .any(|name| test_cmd.contains(name))
+    {
+        return None;
+    }
+    let presets: Vec<StackPreset> = config
+        .raw
+        .presets
+        .iter()
+        .filter_map(|name| StackPreset::from_name(name))
+        .collect();
+    let starts = shell::command_starts(test_cmd).unwrap_or_else(|| vec![test_cmd.to_owned()]);
+    starts
+        .iter()
+        .find_map(|start| whole_suite::whole_suite_reason(start, &presets))
 }
 
 // ---------------------------------------------------------------------------

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
 use crate::atomic;
 use crate::cli::StatusArgs;
-use crate::cmd::lifecycle::{cycle_check_ids_among, is_active, scope_text};
+use crate::cmd::lifecycle::{config_warnings, cycle_check_ids_among, is_active, scope_text};
 use crate::cmd::{Ctx, Report};
 use crate::config::{
     self, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB, DeferredChecks,
@@ -76,6 +76,9 @@ pub struct StatusData {
     pub deferred_checks: Option<DeferredChecksStatus>,
     /// How the working phase.toml compares with the accepted copy.
     pub config: ConfigStatus,
+    /// Warnings about the config, such as a `test_cmd` that runs the whole
+    /// suite under `test_scope = "changed"` (T-171). Printed as `warning: <text>`.
+    pub warnings: Vec<String>,
     /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
     pub build_cache: BuildCacheStatus,
     /// Whether state and journal verify against the hash chain.
@@ -428,6 +431,8 @@ where
         },
     };
 
+    let warnings = config.as_ref().map_or_else(Vec::new, config_warnings);
+
     let data = StatusData {
         phase: state.phase,
         cycle_id: state.cycle_id.clone(),
@@ -447,6 +452,7 @@ where
         deferred: state.deferred.clone(),
         deferred_checks,
         config: config_status,
+        warnings,
         build_cache,
         integrity,
     };
@@ -772,6 +778,9 @@ pub fn render_human(data: &StatusData) -> String {
     }
 
     lines.extend(config_lines(&data.config));
+    for warning in &data.warnings {
+        lines.push(format!("warning: {warning}"));
+    }
     lines.extend(build_cache_lines(&data.build_cache));
 
     if data.integrity.ok {
