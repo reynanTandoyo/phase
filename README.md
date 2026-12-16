@@ -7,7 +7,7 @@ CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 ```
 
 - **CODE**: finish the in-scope tasks. Each worker lands its branch with `phase land` (rebase, land check, fast-forward the target, `todo done` with the deferred check) and then leaves its worktree with `phase leave`. Test runners, builds, `todo verify`, and un-deferred `todo done` are blocked.
-- **TEST**: `phase run test` first retries the tasks a failed check gave back (`todo verify --retry-given-back`, todo 1.5.0), then runs the deferred task checks (`todo verify --wave`), then the unit tests. Fix until green. A pass is stamped with the exact git `HEAD` SHA.
+- **TEST**: `phase run test` first retries the tasks a failed check gave back (`todo verify --retry-given-back`, todo 1.5.0), then runs the deferred task checks of the cycle's tasks (`todo verify --wave --only`, todo 1.6.0), then the unit tests. Fix until green. A pass is stamped with the exact git `HEAD` SHA.
 - **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
 - **LIVE_TEST**: run the project for real without editing source code. File every bug with `todo add` and record it as a linked dossier finding with `dossier found --task <id>`; the `LIVE_TEST -> DONE` gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027).
 - **DONE**: the cycle is complete. `phase start` opens the next one.
@@ -44,6 +44,8 @@ Workers are dispatched agents that each finish one task. Run `phase help orchest
 | `phase` | The delivery cycle: the current phase, stamps, gates, dispatch records. | It enforces the order of the work. |
 
 `phase` never reads the files of the other two tools. It calls their commands (`todo where --json`, `dossier where --json`, `todo list --json`, `todo show --json`) and refuses every command except `version`, `help`, `completions` and `guard` with exit code 2 if either tool is missing or not initialized in the repository. Fix it with `todo init` or `dossier init --code <CODE>`.
+
+phase needs **todo 1.6.0 or newer** (DEC-038). `todo where --json` must report a `running_version` of 1.6.0 or higher; an older todo, or one that reports no version, is refused with `prereq_missing` (exit code 2), which names the installed and the needed version and says to update todo. Older todo has no `--only`, so `todo verify --wave` would take every unverified done task of the repository.
 
 Workers are started through Orca (`orca orchestration worker-start`) by default, or through a custom launch template per runner (see [Custom launchers](#custom-launchers)). `phase dispatch` needs `orca` on `PATH` only for runners using the default Orca template.
 
@@ -165,6 +167,7 @@ effort = "high"
 | `test_cmd` | unset | The command `phase run test` runs. |
 | `build_cmd` | unset | The command `phase run build` runs. |
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. |
+| `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those dispatched during the cycle, with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so the owner accepts it (`phase config accept`). |
 | `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after the rebase and before the fast-forward. Presets: `cargo check --all-targets` for Rust, `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
 | `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. It passes only when it exits 0 and prints nothing on stdout. Anything on stdout is shown as the blocker, so write progress and summaries to stderr. `phase status` runs it only with `--gates`; `phase advance` always runs it (DEC-031, DEC-032). |
 | `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. The same contract as `open_tasks_cmd`: exit 0 with nothing on stdout passes, and `phase status` runs it only with `--gates`. |
@@ -177,6 +180,8 @@ effort = "high"
 | `[[agents.levels.N]]` | none | The allowed workers of todo difficulty level `N` (1 to 4). |
 | `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |
 | `[runners.<name>] installed_check` | unset | Optional shell command to check whether a custom-launched runner is installed (exit 0 = installed). |
+
+With the default `deferred_checks = "cycle"`, `phase run test` checks only the tasks of the current cycle. Tasks finished before the cycle may still have unverified checks; `phase status` and `phase start` list them as information only, and they never block TEST. To clear those old unverified tasks once, run `todo verify --mark-verified --before <task> --note "..."`; in CODE the guard refuses `todo verify`, so run it outside CODE.
 
 The commands of `phase.toml` run through `cmd /D /S /C` on Windows and `/bin/sh -c` elsewhere. If you need PowerShell, write `pwsh -NoProfile -Command "..."` inside the command.
 
