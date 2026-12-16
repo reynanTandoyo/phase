@@ -9,7 +9,9 @@ use std::process::Command;
 use phase::cli::InitArgs;
 use phase::cmd::init::{detect_presets, render_config, run};
 use phase::cmd::{Ctx, Report};
-use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner, TestScope};
+use phase::config::{
+    AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner, TestScope, TracerMode,
+};
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::presets::StackPreset;
 use serde_json::json;
@@ -388,7 +390,9 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
         .replace("# js_runner = ", "js_runner = ")
         .replace("# dart_integration_tests = ", "dart_integration_tests = ")
         .replace("# python_roots = ", "python_roots = ")
-        .replace("# separate = ", "separate = ");
+        .replace("# separate = ", "separate = ")
+        .replace("# tracer = ", "tracer = ")
+        .replace("# jobs = ", "jobs = ");
     let config = PhaseConfig::from_toml(&uncommented, "phase.toml")
         .expect("the uncommented [test_select] example should parse");
     assert_eq!(config.test_select.ignore, vec!["docs/**".to_string()]);
@@ -401,4 +405,17 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
     assert!(!config.test_select.dart_integration_tests);
     assert_eq!(config.test_select.python_roots, vec!["src".to_string()]);
     assert_eq!(config.test_select.separate, vec!["mobile/".to_string()]);
+    assert_eq!(config.test_select.tracer, TracerMode::Auto);
+    assert_eq!(config.test_select.jobs, 1);
+}
+
+#[test]
+fn rendered_file_documents_tracer_and_jobs_commented() {
+    let text = render_config(&[StackPreset::Python]);
+    assert!(text.contains("# tracer = \"auto\""), "{text}");
+    assert!(text.contains("# jobs = 1"), "{text}");
+    let config = PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("the rendered file should parse");
+    assert_eq!(config.test_select.tracer, TracerMode::Auto);
+    assert_eq!(config.test_select.jobs, 1);
 }

@@ -151,9 +151,25 @@ pub enum TestScope {
     All,
 }
 
+/// Whether `phase test-changed` traces the test runs (M25, DEC-044).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TracerMode {
+    /// Trace every run with the tracer of this system, the default. A system
+    /// without a working tracer runs every unit.
+    #[default]
+    Auto,
+    /// Never trace: every unit runs.
+    Off,
+}
+
+/// The default of `[test_select] jobs`: one unit at a time.
+pub const DEFAULT_TEST_JOBS: usize = 1;
+
 /// The `[test_select]` table: paths that never or always trigger tests, the
-/// command of each stack's tests and extra Python import roots (M23).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// command of each stack's tests, extra Python import roots (M23), the tracer
+/// and the number of parallel unit runs (M25).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestSelectConfig {
     /// Glob-like path patterns that never trigger tests, added to the built-in ignore list.
@@ -173,6 +189,27 @@ pub struct TestSelectConfig {
     /// one does not take the files outside it as inputs, and a project outside
     /// it does not take the files inside it.
     pub separate: Vec<String>,
+    /// `"auto"` traces every run where the system has a tracer; `"off"` never
+    /// traces, so every unit runs.
+    pub tracer: TracerMode,
+    /// How many units run at the same time, at least 1.
+    pub jobs: usize,
+}
+
+impl Default for TestSelectConfig {
+    fn default() -> Self {
+        Self {
+            ignore: Vec::new(),
+            global: Vec::new(),
+            python_runner: None,
+            js_runner: None,
+            dart_integration_tests: false,
+            python_roots: Vec::new(),
+            separate: Vec::new(),
+            tracer: TracerMode::default(),
+            jobs: DEFAULT_TEST_JOBS,
+        }
+    }
 }
 
 /// One allowed worker for a todo level: the runner, the exact model id and an
@@ -465,6 +502,16 @@ impl PhaseConfig {
                         "remove {key} to use the default runner, or set it to a command"
                     )));
             }
+        }
+        if select.jobs == 0 {
+            return Err(src
+                .error(
+                    src.key_line("jobs"),
+                    "test_select.jobs must be at least 1 (got 0)".to_string(),
+                )
+                .with_hint(
+                    "set jobs to the number of units to run at the same time, or remove it for 1",
+                ));
         }
         Ok(())
     }
@@ -812,6 +859,16 @@ impl CompiledConfig {
     /// Whether the tests under `integration_test/` of Dart packages are selected too.
     pub fn dart_integration_tests(&self) -> bool {
         self.raw.test_select.dart_integration_tests
+    }
+
+    /// The `[test_select] tracer` mode.
+    pub fn tracer_mode(&self) -> TracerMode {
+        self.raw.test_select.tracer
+    }
+
+    /// The `[test_select] jobs` value: units run at the same time, at least 1.
+    pub fn test_jobs(&self) -> usize {
+        self.raw.test_select.jobs.max(1)
     }
 
     /// The extra Python import roots of `[test_select] python_roots`.

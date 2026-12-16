@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::atomic;
 use crate::config::{
     self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks, PhaseConfig, TestScope,
+    TracerMode,
 };
 use crate::error::PhaseError;
 use crate::git::Repo;
@@ -490,6 +491,28 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
             key: "test_select.dart_integration_tests".to_string(),
             kind,
             summary,
+        });
+    }
+
+    // The tracer: "off" runs every unit (Stricter); back to "auto" selects by
+    // the trace again (Loosening). The job count only changes speed (Neutral).
+    if old.test_select.tracer != new.test_select.tracer {
+        let (kind, summary) = if new.test_select.tracer == TracerMode::Off {
+            (ChangeKind::Stricter, "tracer turned off".to_string())
+        } else {
+            (ChangeKind::Loosening, "tracer turned on".to_string())
+        };
+        changes.push(Change {
+            key: "test_select.tracer".to_string(),
+            kind,
+            summary,
+        });
+    }
+    if old.test_select.jobs != new.test_select.jobs {
+        changes.push(Change {
+            key: "test_select.jobs".to_string(),
+            kind: ChangeKind::Neutral,
+            summary: format!("{} -> {}", old.test_select.jobs, new.test_select.jobs),
         });
     }
 

@@ -4,8 +4,8 @@ use std::path::Path;
 use phase::config::{
     AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE,
     DEFAULT_PYTHON_RUNNER, DeferredChecks, Effort, LAUNCH_PLACEHOLDERS, PhaseConfig, Runner,
-    TestScope, TestSelectConfig, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER, discover_config, load_config,
-    load_discovered,
+    TestScope, TestSelectConfig, TracerMode, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER, discover_config,
+    load_config, load_discovered,
 };
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::presets::{LIVE_TEST_EDIT_ALLOWLIST, StackPreset};
@@ -1496,6 +1496,45 @@ fn test_select_defaults_when_the_table_is_missing() {
     assert!(!config.dart_integration_tests());
     assert!(config.python_roots().is_empty());
     assert!(config.test_select_separate().is_empty());
+    assert_eq!(config.tracer_mode(), TracerMode::Auto);
+    assert_eq!(config.test_jobs(), 1);
+    assert_eq!(config.raw.test_select.tracer, TracerMode::Auto);
+    assert_eq!(config.raw.test_select.jobs, 1);
+}
+
+#[test]
+fn test_select_tracer_and_jobs_are_read() {
+    let config = ok(&format!(
+        "{MINIMAL}[test_select]\ntracer = \"off\"\njobs = 4\n"
+    ));
+    assert_eq!(config.tracer_mode(), TracerMode::Off);
+    assert_eq!(config.test_jobs(), 4);
+
+    let config = ok(&format!("{MINIMAL}[test_select]\ntracer = \"auto\"\n"));
+    assert_eq!(config.tracer_mode(), TracerMode::Auto);
+    assert_eq!(config.test_jobs(), 1);
+}
+
+#[test]
+fn test_select_tracer_rejects_an_unknown_mode() {
+    for value in ["\"on\"", "\"Auto\"", "true", "1"] {
+        let message = failure(&format!("{MINIMAL}[test_select]\ntracer = {value}\n"));
+        assert!(message.contains("tracer"), "{value}: {message}");
+    }
+}
+
+#[test]
+fn test_select_jobs_must_be_at_least_one() {
+    let message = failure(&format!("{MINIMAL}[test_select]\njobs = 0\n"));
+    assert!(message.contains("test_select.jobs"), "{message}");
+    assert!(message.contains("at least 1"), "{message}");
+    let line = format!("{MINIMAL}[test_select]\n").lines().count() + 1;
+    assert!(message.contains(&format!("line {line}")), "{message}");
+
+    for value in ["-1", "\"2\"", "1.5"] {
+        let message = failure(&format!("{MINIMAL}[test_select]\njobs = {value}\n"));
+        assert!(message.contains("jobs"), "{value}: {message}");
+    }
 }
 
 #[test]

@@ -35,7 +35,85 @@ use sha2::{Digest, Sha256};
 
 use crate::error::PhaseError;
 use crate::git::{Repo, normalize_path};
+use crate::runner::{RunOptions, RunOutcome};
 use crate::select::files::FileUniverse;
+
+/// Why [`NoTracer`] fails its check.
+pub const NO_TRACER_REASON: &str = "no tracer on this system yet (phase traces on Windows)";
+
+/// Why the Windows tracer fails its check until it is built (T-202).
+pub const NOT_BUILT_REASON: &str = "not built yet";
+
+/// Runs a test command and reports what its whole process tree observed.
+///
+/// A unit may be skipped only when its last passing run went through a
+/// tracer; without a working tracer every unit runs (DEC-044).
+pub trait Tracer {
+    /// `Ok` when this tracer can trace runs now; else the reason it cannot.
+    fn check(&self) -> Result<(), String>;
+
+    /// Runs `command` under the tracer and returns its outcome and what it
+    /// observed. `log_dir` is a folder the tracer may write its raw logs to.
+    fn run(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, TraceLog), PhaseError>;
+}
+
+/// The tracer of a system that has none: its check always fails.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTracer;
+
+impl Tracer for NoTracer {
+    fn check(&self) -> Result<(), String> {
+        Err(NO_TRACER_REASON.to_string())
+    }
+
+    fn run(
+        &self,
+        _command: &str,
+        _options: &RunOptions,
+        _log_dir: &Path,
+    ) -> Result<(RunOutcome, TraceLog), PhaseError> {
+        Err(
+            PhaseError::command_failed(format!("cannot trace a run: {NO_TRACER_REASON}"))
+                .with_hint("set `tracer = \"off\"` under [test_select] to run every unit untraced"),
+        )
+    }
+}
+
+/// The Windows tracer. A stub until T-202 builds it: its check fails.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsTracer;
+
+impl Tracer for WindowsTracer {
+    fn check(&self) -> Result<(), String> {
+        Err(NOT_BUILT_REASON.to_string())
+    }
+
+    fn run(
+        &self,
+        _command: &str,
+        _options: &RunOptions,
+        _log_dir: &Path,
+    ) -> Result<(RunOutcome, TraceLog), PhaseError> {
+        Err(PhaseError::command_failed(format!(
+            "cannot trace a run: the Windows tracer is {NOT_BUILT_REASON}"
+        )))
+    }
+}
+
+/// The tracer of this system: the Windows tracer on Windows, else [`NoTracer`].
+/// Both compile on every platform.
+pub fn tracer() -> Box<dyn Tracer> {
+    if cfg!(windows) {
+        Box::new(WindowsTracer)
+    } else {
+        Box::new(NoTracer)
+    }
+}
 
 /// Prefix of a normalized path that lies outside the repository, such as
 /// `abs:C:\Python313\Lib\os.py`.
@@ -1093,5 +1171,36 @@ mod tests {
         assert_eq!(parse(r"\\srv", true), Parsed::Relative);
         assert_eq!(parse("/a/b", false), abs("", &["a", "b"]));
         assert_eq!(parse("a/b", false), Parsed::Relative);
+    }
+
+    #[test]
+    fn no_tracer_check_fails_and_run_is_refused() {
+        let tracer = NoTracer;
+        assert_eq!(tracer.check(), Err(NO_TRACER_REASON.to_string()));
+        assert!(NO_TRACER_REASON.contains("phase traces on Windows"));
+        let error = tracer
+            .run("echo", &RunOptions::new(), Path::new("."))
+            .expect_err("no tracer cannot run");
+        assert_eq!(error.code(), "command_failed");
+    }
+
+    #[test]
+    fn stub_windows_tracer_is_not_built_yet() {
+        assert_eq!(WindowsTracer.check(), Err("not built yet".to_string()));
+        assert!(
+            WindowsTracer
+                .run("echo", &RunOptions::new(), Path::new("."))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tracer_picks_by_platform_and_none_passes_its_check_yet() {
+        let reason = tracer().check().expect_err("no working tracer yet");
+        if cfg!(windows) {
+            assert_eq!(reason, NOT_BUILT_REASON);
+        } else {
+            assert_eq!(reason, NO_TRACER_REASON);
+        }
     }
 }
