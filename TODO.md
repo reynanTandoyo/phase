@@ -3091,8 +3091,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-143 · Version 0.3.0 in Cargo.toml and Cargo.lock, dated CHANGELOG section
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-143-claude
 - priority: P1 · difficulty: 1 · type: chore · area: release
 - milestone: T-142
 - why: v0.2.0 is released; M15 to M19 (land/leave, GitHub #2 and #3, milestone scope, guard fixes) ship as 0.3.0.
@@ -3106,4 +3106,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
 - accept: Cargo.toml and Cargo.lock say 0.3.0; CHANGELOG has a dated 0.3.0 section with a summary sentence; clippy is clean.
 - verify: cargo test --test cli_parse_tests
+- commit: bbaa6c05c5a0391b4a7a39bbf1e603124fea5761
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-143-claude): done — Version 0.3.0 in Cargo.toml and Cargo.lock (only the phase entry changed) and CHANGELOG 0.3.0 (2026-12-16) section added; cargo check, clippy -D warnings and fmt --check pass
