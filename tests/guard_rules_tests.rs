@@ -956,7 +956,8 @@ fn todo_check_blocks_name_dec_029_and_the_deferred_finish() {
     assert!(reason.contains("DEC-029"), "{reason}");
     assert!(reason.contains("`todo done T-1`"), "{reason}");
     assert!(hint.contains("--defer-verify"), "{hint}");
-    assert!(hint.contains("--no-verify --force"), "{hint}");
+    // todo 1.6.0 is required (DEC-038), so the hint no longer names the old form.
+    assert!(!hint.contains("--no-verify --force"), "{hint}");
 
     let Decision::Block { reason, hint } = decide_in("todo verify T-1", PhaseKind::Code) else {
         panic!("CODE should block `todo verify T-1`");
