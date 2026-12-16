@@ -4,6 +4,7 @@
 //! `todo` as a direct child process (no shell) and deserializes only the fields
 //! `phase` needs, ignoring unknown fields so `todo` can evolve independently.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -161,6 +162,31 @@ impl TodoCli {
             .max()
             .unwrap_or(0);
         Ok(max_id)
+    }
+
+    /// Returns the IDs of the done tasks whose deferred verify check has not
+    /// run yet, sorted (DEC-030). Such a task has a `verify` command other than
+    /// `false` and no `verified` value in `todo list --status done --json
+    /// --fields verify,verified`.
+    pub fn pending_deferred_checks(&self) -> Result<Vec<String>, PhaseError> {
+        let output = self.run(&[
+            "list",
+            "--status",
+            "done",
+            "--json",
+            "--fields",
+            "verify,verified",
+        ])?;
+        let env: TodoEnvelope<RawDeferredList> = parse_json_envelope(&output, None)?;
+        let data = unwrap_envelope(env, None)?;
+        let mut ids: Vec<String> = data
+            .tasks
+            .into_iter()
+            .filter(RawDeferredRow::has_pending_check)
+            .map(|row| row.id)
+            .collect();
+        ids.sort();
+        Ok(ids)
     }
 
     /// Runs deferred task verification checks via
@@ -335,6 +361,38 @@ struct RawVerifyWaveData {
 struct RawListData {
     #[serde(default)]
     tasks: Vec<RawTask>,
+}
+
+#[derive(Deserialize)]
+struct RawDeferredList {
+    #[serde(default)]
+    tasks: Vec<RawDeferredRow>,
+}
+
+/// One row of `todo list --fields verify,verified`: the ID and the `values`
+/// columns. Only `verify` and `verified` are asked for.
+#[derive(Deserialize)]
+struct RawDeferredRow {
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    values: BTreeMap<String, Option<String>>,
+}
+
+impl RawDeferredRow {
+    /// True when the row has a verify command that has not run: `verify` is a
+    /// non-empty string other than `false`, and `verified` is null or missing.
+    fn has_pending_check(&self) -> bool {
+        let has_check = self
+            .values
+            .get("verify")
+            .and_then(|value| value.as_deref())
+            .is_some_and(|command| {
+                let command = command.trim();
+                !command.is_empty() && command != "false"
+            });
+        let not_verified = self.values.get("verified").is_none_or(Option::is_none);
+        has_check && not_verified
+    }
 }
 
 #[derive(Deserialize)]

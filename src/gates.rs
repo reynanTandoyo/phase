@@ -136,6 +136,12 @@ pub trait TodoInspector {
     /// Returns the highest numeric task ID across all statuses.
     fn max_task_id(&self) -> Result<u32, PhaseError>;
 
+    /// IDs of the done tasks whose deferred verify check has not run yet,
+    /// sorted (DEC-030). Defaults to empty when the backend cannot tell.
+    fn pending_deferred_checks(&self) -> Result<Vec<String>, PhaseError> {
+        Ok(Vec::new())
+    }
+
     /// Tasks known to have been finished during the active cycle.
     ///
     /// Defaults to empty when the backend does not expose per-cycle completions;
@@ -157,6 +163,10 @@ impl TodoInspector for TodoCli {
 
     fn max_task_id(&self) -> Result<u32, PhaseError> {
         TodoCli::max_task_id(self)
+    }
+
+    fn pending_deferred_checks(&self) -> Result<Vec<String>, PhaseError> {
+        TodoCli::pending_deferred_checks(self)
     }
 }
 

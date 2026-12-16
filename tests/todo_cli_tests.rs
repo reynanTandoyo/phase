@@ -712,3 +712,66 @@ fn done_not_found_maps_to_gate_refused_naming_id() {
     );
     assert!(err.to_string().contains("T-113"), "{err}");
 }
+
+/// `todo list --status done --json --fields verify,verified` (DEC-030). T-010
+/// and T-014 have a check that has not run; the others do not: the check ran,
+/// there is no check, the check is `false`, the command is empty, or the row
+/// has no values. T-014 comes first in the list, so the result must be sorted.
+const DONE_DEFERRED_PENDING_SAMPLE: &str = r#"{"schema":"todo.list.v1","ok":true,"data":{"archive":false,"count":7,"tasks":[
+  {"id":"T-014","title":"Verified column missing","status":"done","values":{"verify":"cargo test --test b"}},
+  {"id":"T-010","title":"Check not run yet","status":"done","values":{"verify":"cargo test --test a","verified":null}},
+  {"id":"T-011","title":"Check ran","status":"done","values":{"verify":"cargo test --test a","verified":"2026-12-16T10:00:00+01:00"}},
+  {"id":"T-012","title":"No check","status":"done","values":{"verify":null,"verified":null}},
+  {"id":"T-013","title":"Check disabled","status":"done","values":{"verify":"false","verified":null}},
+  {"id":"T-015","title":"Empty check","status":"done","values":{"verify":"","verified":null}},
+  {"id":"T-016","title":"No values","status":"done"}
+]},"warnings":[]}"#;
+
+#[test]
+fn pending_deferred_checks_lists_done_tasks_whose_check_has_not_run() {
+    let fake = FakeTodo::new(DONE_DEFERRED_PENDING_SAMPLE, "", 0);
+    let ids = fake
+        .cli()
+        .pending_deferred_checks()
+        .expect("list pending deferred checks");
+
+    assert_eq!(ids, vec!["T-010".to_owned(), "T-014".to_owned()]);
+    assert_eq!(
+        fake.last_args(),
+        "list --status done --json --fields verify,verified"
+    );
+}
+
+/// Done tasks whose check ran, or that have no check: none is pending.
+const DONE_DEFERRED_NONE_PENDING_SAMPLE: &str = r#"{"schema":"todo.list.v1","ok":true,"data":{"archive":false,"count":3,"tasks":[
+  {"id":"T-020","title":"Check ran","status":"done","values":{"verify":"cargo test --test a","verified":"2026-12-16T10:00:00+01:00"}},
+  {"id":"T-021","title":"No check","status":"done","values":{"verify":null,"verified":null}},
+  {"id":"T-022","title":"Check disabled","status":"done","values":{"verify":"false"}}
+]},"warnings":[]}"#;
+
+#[test]
+fn pending_deferred_checks_is_empty_when_every_check_ran_or_is_absent() {
+    let fake = FakeTodo::new(DONE_DEFERRED_NONE_PENDING_SAMPLE, "", 0);
+    let ids = fake
+        .cli()
+        .pending_deferred_checks()
+        .expect("list pending deferred checks");
+
+    assert!(ids.is_empty(), "{ids:?}");
+}
+
+#[test]
+fn pending_deferred_checks_maps_error_envelope_to_command_failed() {
+    let body = r#"{"schema":"todo.list.v1","ok":false,"error":{"code":"NO_FILE","message":"TODO.md not found in this repository"},"warnings":[]}"#;
+    let fake = FakeTodo::new(body, "", 4);
+    let err = fake
+        .cli()
+        .pending_deferred_checks()
+        .expect_err("a failing todo list must fail");
+
+    assert!(
+        matches!(err, PhaseError::CommandFailed { .. }),
+        "expected CommandFailed, got {err:?}"
+    );
+    assert!(err.to_string().contains("TODO.md not found"), "{err}");
+}
