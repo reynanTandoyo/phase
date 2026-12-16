@@ -15,6 +15,7 @@
 //! command.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -451,13 +452,7 @@ where
 
     // 3. No unmerged worktrees (via custom unmerged_cmd or built-in git check, DEC-026).
     if let Some(cmd) = config.raw.unmerged_cmd.as_deref() {
-        check_custom_command(
-            "unmerged_cmd",
-            cmd,
-            git.root(),
-            &format!("git merge <branch> # into {target}"),
-            blockers,
-        );
+        check_custom_command("unmerged_cmd", cmd, git.root(), blockers);
     } else {
         let dispatched_paths: Vec<PathBuf> = state
             .dispatches
@@ -497,7 +492,7 @@ where
 
     // 4. No in-scope task open, claimed, or blocked except deferred ones.
     if let Some(cmd) = config.raw.open_tasks_cmd.as_deref() {
-        check_custom_command("open_tasks_cmd", cmd, git.root(), "todo list", blockers);
+        check_custom_command("open_tasks_cmd", cmd, git.root(), blockers);
     } else {
         for task in todo.open_tasks()? {
             if !is_in_scope(&task, state) || is_deferred(&task.id, state) {
@@ -835,37 +830,52 @@ fn check_stamp_freshness<G>(
     }
 }
 
-/// Runs a configured check command (`unmerged_cmd` or `open_tasks_cmd`).
+/// Runs a configured check command (`unmerged_cmd` or `open_tasks_cmd`) and
+/// pushes a blocker unless it passes (DEC-031).
 ///
 /// The check passes only when the command exits 0 with empty trimmed stdout.
-fn check_custom_command(
-    name: &str,
-    command: &str,
-    cwd: &Path,
-    fix: &str,
-    blockers: &mut Vec<GateBlocker>,
-) {
+/// Before the run, the command is announced on stderr. Every blocker's fix is
+/// the command text itself, so the refusal can be re-run as it stands.
+fn check_custom_command(name: &str, command: &str, cwd: &Path, blockers: &mut Vec<GateBlocker>) {
+    let _ = writeln!(std::io::stderr().lock(), "Running {name} (`{command}`)...");
     match run_shell(command, &RunOptions::new().cwd(cwd)) {
         Ok(outcome) if outcome.success() && outcome.stdout.trim().is_empty() => {}
-        Ok(outcome) => {
-            let stdout = outcome.stdout.trim();
-            let stderr = outcome.stderr.trim();
-            let detail = if !stdout.is_empty() {
-                summarize_output(stdout)
-            } else if !stderr.is_empty() {
-                summarize_output(stderr)
-            } else {
-                format!("exited with code {}", outcome.exit_code)
-            };
+        Ok(outcome) if outcome.success() => {
+            let printed = outcome
+                .stdout
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count();
             blockers.push(GateBlocker::new(
-                format!("{name} (`{command}`) reported blockers: {detail}"),
-                fix,
+                format!(
+                    "{name} (`{command}`) exited 0 but printed {printed} line(s) on stdout; a passing check prints nothing on stdout (write summaries to stderr): {}",
+                    summarize_output(&outcome.stdout)
+                ),
+                command,
             ));
+        }
+        Ok(outcome) => {
+            let base = format!(
+                "{name} (`{command}`) failed with exit code {}",
+                outcome.exit_code
+            );
+            // Name the stdout when it has text, otherwise the stderr.
+            let text = if outcome.stdout.trim().is_empty() {
+                &outcome.stderr
+            } else {
+                &outcome.stdout
+            };
+            let reason = if text.trim().is_empty() {
+                base
+            } else {
+                format!("{base}: {}", summarize_output(text))
+            };
+            blockers.push(GateBlocker::new(reason, command));
         }
         Err(err) => {
             blockers.push(GateBlocker::new(
                 format!("{name} (`{command}`) failed to run: {err}"),
-                fix,
+                command,
             ));
         }
     }

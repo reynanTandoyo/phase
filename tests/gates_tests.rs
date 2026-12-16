@@ -982,6 +982,104 @@ fn code_to_test_honors_custom_unmerged_cmd_and_open_tasks_cmd() {
 }
 
 #[test]
+fn custom_unmerged_cmd_that_exits_0_with_stdout_refuses_and_gives_the_command_as_fix() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+    let config = CompiledConfig::compile(PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        unmerged_cmd: Some("echo hello".to_string()),
+        ..PhaseConfig::default()
+    })
+    .unwrap();
+
+    let blockers = check_advance(
+        &state,
+        &config,
+        &git,
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+    )
+    .unwrap();
+    assert_eq!(blockers.len(), 1, "{blockers:?}");
+    assert!(
+        blockers[0]
+            .reason
+            .contains("exited 0 but printed 1 line(s) on stdout"),
+        "{blockers:?}"
+    );
+    assert_eq!(blockers[0].fix, "echo hello");
+}
+
+#[test]
+fn custom_open_tasks_cmd_that_exits_nonzero_names_the_exit_code_and_gives_the_command_as_fix() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+    let config = CompiledConfig::compile(PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        open_tasks_cmd: Some("exit 3".to_string()),
+        ..PhaseConfig::default()
+    })
+    .unwrap();
+
+    let blockers = check_advance(
+        &state,
+        &config,
+        &git,
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+    )
+    .unwrap();
+    assert_eq!(blockers.len(), 1, "{blockers:?}");
+    assert!(
+        blockers[0].reason.contains("failed with exit code 3"),
+        "{blockers:?}"
+    );
+    assert_eq!(blockers[0].fix, "exit 3");
+}
+
+#[test]
+fn custom_unmerged_cmd_that_prints_20_lines_and_exits_1_shows_the_last_lines() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+    let command = if cfg!(windows) {
+        "(for /L %i in (1,1,20) do @echo line%i) & exit 1"
+    } else {
+        "for i in $(seq 1 20); do echo line$i; done; exit 1"
+    };
+    let config = CompiledConfig::compile(PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        unmerged_cmd: Some(command.to_string()),
+        ..PhaseConfig::default()
+    })
+    .unwrap();
+
+    let blockers = check_advance(
+        &state,
+        &config,
+        &git,
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+    )
+    .unwrap();
+    assert_eq!(blockers.len(), 1, "{blockers:?}");
+    assert!(
+        blockers[0].reason.contains("failed with exit code 1"),
+        "{blockers:?}"
+    );
+    assert!(blockers[0].reason.contains("line20"), "{blockers:?}");
+    assert_eq!(blockers[0].fix, command);
+}
+
+#[test]
 fn code_to_test_refuses_open_claimed_or_blocked_task_unless_deferred_or_out_of_scope() {
     let git = FakeGit::new();
     let state = git.persist_state(&CycleState {
