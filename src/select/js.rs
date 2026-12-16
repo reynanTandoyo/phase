@@ -373,6 +373,10 @@ pub fn is_test_file(path: &str) -> bool {
     let Some(name) = segments.last() else {
         return false;
     };
+    // vitest and jest skip dot-files such as `.test.ts` by default.
+    if name.starts_with('.') {
+        return false;
+    }
     let lower = name.to_ascii_lowercase();
     let Some((stem, ext)) = lower.rsplit_once('.') else {
         return false;
