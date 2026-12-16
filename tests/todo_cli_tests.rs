@@ -549,6 +549,69 @@ fn verify_wave_maps_other_errors_and_bad_json_to_command_failed() {
     );
 }
 
+/// `todo verify --retry-given-back` (todo 1.5.0): T-002 is made done again,
+/// T-003 still fails and is given back.
+const VERIFY_RETRY_MIXED_SAMPLE: &str = r#"{"schema":"todo.verify.v1","ok":true,"data":{"checked":2,"passed":["T-002"],"failed":[{"task":"T-003","exit_code":1,"last_line":"test bar failed","timed_out":false,"log":".todo/logs/T-003.log"}],"given_back":["T-003"]},"warnings":[]}"#;
+
+#[test]
+fn retry_given_back_parses_passed_and_failed_envelope() {
+    let fake = FakeTodo::new(VERIFY_RETRY_MIXED_SAMPLE, "", 1);
+    let outcome = fake
+        .cli()
+        .retry_given_back("phase")
+        .expect("parse retried verify");
+
+    assert_eq!(
+        outcome,
+        VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-002".to_owned()],
+            failed: vec![VerifyFailure {
+                task: "T-003".to_owned(),
+                exit_code: Some(1),
+                last_line: "test bar failed".to_owned(),
+                timed_out: false,
+                log: Some(".todo/logs/T-003.log".to_owned()),
+            }],
+            given_back: vec!["T-003".to_owned()],
+        }
+    );
+    assert_eq!(
+        fake.last_args(),
+        "verify --retry-given-back --json --agent phase"
+    );
+}
+
+#[test]
+fn retry_given_back_maps_verify_not_run_to_off() {
+    let fake = FakeTodo::new(VERIFY_WAVE_OFF_SAMPLE, "", 5);
+    let outcome = fake
+        .cli()
+        .retry_given_back("phase")
+        .expect("map VERIFY_NOT_RUN to Off");
+
+    assert_eq!(outcome, VerifyWaveOutcome::Off);
+}
+
+#[test]
+fn supports_retry_given_back_is_true_when_help_lists_the_flag() {
+    let help = "Usage: todo verify [OPTIONS]\n\nOptions:\n      --wave\n      --retry-given-back  Finish again the tasks a failed check gave back\n      --json\n";
+    let fake = FakeTodo::new(help, "", 0);
+
+    assert!(fake.cli().supports_retry_given_back());
+    assert_eq!(fake.last_args(), "verify --help");
+}
+
+#[test]
+fn supports_retry_given_back_is_false_without_the_flag_or_on_error() {
+    let help = "Usage: todo verify [OPTIONS]\n\nOptions:\n      --wave\n      --json\n";
+    let fake = FakeTodo::new(help, "", 0);
+    assert!(!fake.cli().supports_retry_given_back());
+
+    let fake = FakeTodo::new("", "error: unrecognized subcommand 'verify'\n", 2);
+    assert!(!fake.cli().supports_retry_given_back());
+}
+
 const DONE_OK_SAMPLE: &str =
     r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-113","status":"done"},"warnings":[]}"#;
 

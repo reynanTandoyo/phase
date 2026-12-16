@@ -167,38 +167,29 @@ impl TodoCli {
     /// `todo verify --wave --json --agent <agent>` (DEC-029).
     pub fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
         let output = self.run(&["verify", "--wave", "--json", "--agent", agent])?;
-        let env: TodoEnvelope<RawVerifyWaveData> = parse_json_envelope(&output, None)?;
-        if env.ok {
-            let data = env.data.ok_or_else(|| {
-                PhaseError::command_failed("todo verify --wave returned ok=true without data")
-            })?;
-            return Ok(VerifyWaveOutcome::Ran {
-                checked: data.checked,
-                passed: data.passed,
-                failed: data.failed,
-                given_back: data.given_back,
-            });
-        }
+        parse_verify(&output, "todo verify --wave")
+    }
 
-        let err_body = env.error.unwrap_or(TodoErrorBody {
-            code: String::new(),
-            message: "todo verify --wave failed without an error message".to_owned(),
-            task: None,
-            tasks: None,
-        });
+    /// Finishes again the tasks that a failed check gave back, whose check
+    /// now passes: `todo verify --retry-given-back --json --agent <agent>`
+    /// (todo 1.5.0). It prints the same envelope as `verify --wave`: `passed`
+    /// lists the tasks made done again.
+    pub fn retry_given_back(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
+        let output = self.run(&["verify", "--retry-given-back", "--json", "--agent", agent])?;
+        parse_verify(&output, "todo verify --retry-given-back")
+    }
 
-        match err_body.code.as_str() {
-            "VERIFY_NOT_RUN" => Ok(VerifyWaveOutcome::Off),
-            "ALREADY_CLAIMED" => Err(already_claimed_error(&err_body)),
-            _ => {
-                let msg = if err_body.message.trim().is_empty() {
-                    format!("todo verify --wave failed with code {}", err_body.code)
-                } else {
-                    err_body.message
-                };
-                Err(PhaseError::command_failed(msg))
-            }
+    /// Returns true when `todo verify --help` lists `--retry-given-back`
+    /// (todo 1.5.0), and false on any error.
+    pub fn supports_retry_given_back(&self) -> bool {
+        let Ok(output) = self.run(&["verify", "--help"]) else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
         }
+        String::from_utf8_lossy(&output.stdout).contains("--retry-given-back")
+            || String::from_utf8_lossy(&output.stderr).contains("--retry-given-back")
     }
 
     /// Returns true when `todo done --help` lists `--defer-verify` (DEC-029),
@@ -300,6 +291,12 @@ pub fn max_task_id() -> Result<u32, PhaseError> {
 /// using `todo` on `PATH`.
 pub fn verify_wave(agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
     TodoCli::default().verify_wave(agent)
+}
+
+/// Finishes again the tasks a failed check gave back, using `todo` on `PATH`
+/// (`todo verify --retry-given-back --json --agent <agent>`, todo 1.5.0).
+pub fn retry_given_back(agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
+    TodoCli::default().retry_given_back(agent)
 }
 
 #[derive(Deserialize)]
@@ -481,6 +478,45 @@ fn rejects_fields_flag(output: &Output) -> bool {
         ]
         .into_iter()
         .any(|marker| text.contains(marker))
+}
+
+/// Parses the envelope of a `todo verify` call (`--wave` or
+/// `--retry-given-back`). `what` names the command in error messages.
+/// `VERIFY_NOT_RUN` maps to [`VerifyWaveOutcome::Off`] and `ALREADY_CLAIMED`
+/// to a gate refusal; other failures are command failures.
+fn parse_verify(output: &Output, what: &str) -> Result<VerifyWaveOutcome, PhaseError> {
+    let env: TodoEnvelope<RawVerifyWaveData> = parse_json_envelope(output, None)?;
+    if env.ok {
+        let data = env.data.ok_or_else(|| {
+            PhaseError::command_failed(format!("{what} returned ok=true without data"))
+        })?;
+        return Ok(VerifyWaveOutcome::Ran {
+            checked: data.checked,
+            passed: data.passed,
+            failed: data.failed,
+            given_back: data.given_back,
+        });
+    }
+
+    let err_body = env.error.unwrap_or(TodoErrorBody {
+        code: String::new(),
+        message: format!("{what} failed without an error message"),
+        task: None,
+        tasks: None,
+    });
+
+    match err_body.code.as_str() {
+        "VERIFY_NOT_RUN" => Ok(VerifyWaveOutcome::Off),
+        "ALREADY_CLAIMED" => Err(already_claimed_error(&err_body)),
+        _ => {
+            let msg = if err_body.message.trim().is_empty() {
+                format!("{what} failed with code {}", err_body.code)
+            } else {
+                err_body.message
+            };
+            Err(PhaseError::command_failed(msg))
+        }
+    }
 }
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
