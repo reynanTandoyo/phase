@@ -2138,13 +2138,15 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-105 · [M16] Workers land their own branch and remove their own worktree
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: A worker finishes with phase land (rebase, check, fast-forward, push, todo done) and phase leave (remove worktree and branch, through Orca or git); the orchestrator only resolves land conflicts and dispatches tasks as soon as their dependencies landed.
 - why: Requested by reyna on 2026-12-16 together with M15. Decision: DEC-037.
 - summary: Workers merge their own finished work into the main branch and clean up after themselves, so the orchestrator no longer waits for whole waves or spends tokens on merging.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — M16 delivered: phase land / phase leave, land_check_cmd; live-tested in a scratch repo; leave and dispatch fixes filed as M17 (T-128)
 
 ### T-106 · Worktree removal helpers move from phase finish into a shared module
 - status: done
