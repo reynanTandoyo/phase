@@ -10,8 +10,8 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use clap_complete::aot::Shell;
 use phase::cli::{
-    AgentsAction, Cli, Command, ConfigAction, Harness, HooksAction, PhaseName, RunTarget, Runner,
-    SkillAction,
+    AgentsAction, BaselineAction, Cli, Command, ConfigAction, Harness, HooksAction, PhaseName,
+    RunTarget, Runner, SkillAction,
 };
 use serde_json::Value;
 
@@ -26,6 +26,8 @@ const VALID: &[(&[&str], &str)] = &[
     (&["run", "test"], "run test"),
     (&["run", "build"], "run build"),
     (&["run", "live-check"], "run live-check"),
+    (&["baseline"], "baseline"),
+    (&["baseline", "accept"], "baseline accept"),
     (&["advance"], "advance"),
     (&["back"], "back"),
     (&["finish"], "finish"),
@@ -98,6 +100,7 @@ fn every_top_level_subcommand_is_covered() {
         "status",
         "start",
         "run",
+        "baseline",
         "advance",
         "back",
         "finish",
@@ -214,6 +217,16 @@ fn run_takes_test_build_or_live_check() -> TestResult {
     assert!(
         matches!(command(&["run", "live-check"])?, Command::Run(a) if a.target == RunTarget::LiveCheck)
     );
+    Ok(())
+}
+
+#[test]
+fn baseline_defaults_to_record_and_accepts_accept() -> TestResult {
+    assert!(matches!(command(&["baseline"])?, Command::Baseline(a) if a.action.is_none()));
+    assert!(matches!(
+        command(&["baseline", "accept"])?,
+        Command::Baseline(a) if matches!(a.action, Some(BaselineAction::Accept(_)))
+    ));
     Ok(())
 }
 
@@ -470,6 +483,7 @@ fn top_level_help_lists_every_subcommand() -> TestResult {
         "status",
         "start",
         "run",
+        "baseline",
         "advance",
         "back",
         "defer",

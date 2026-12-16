@@ -10,6 +10,7 @@
 //! already on screen.
 
 pub mod agents;
+pub mod baseline;
 pub mod completions;
 pub mod config;
 pub mod defer;
@@ -155,6 +156,7 @@ fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
             with_status_next(lifecycle::run(&lifecycle::Lifecycle::Start(args), ctx), ctx)
         }
         Command::Run(args) => with_status_next(run::run(args, ctx), ctx),
+        Command::Baseline(args) => baseline::run(args, ctx),
         Command::Advance(args) => with_status_next(
             lifecycle::run(&lifecycle::Lifecycle::Advance(args), ctx),
             ctx,

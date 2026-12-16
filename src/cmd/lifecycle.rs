@@ -247,6 +247,7 @@ where
             open_at_start,
             start_max_task_id,
             start_sha: Some(start_sha),
+            baseline: None,
             ..CycleState::default()
         };
         Ok(())

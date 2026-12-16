@@ -266,6 +266,27 @@ impl RunRecords {
     }
 }
 
+/// Failures already present on the cycle's start commit (T-172, GitHub #5).
+///
+/// Recorded by `phase baseline` as proposed (`accepted_at` is `None`), then
+/// accepted by the owner with `phase baseline accept` (T-173).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Baseline {
+    /// Full git SHA of the cycle's start commit that was tested.
+    pub sha: String,
+    /// RFC 3339 UTC timestamp when the baseline was recorded.
+    pub at: String,
+    /// Names of the `PHASE-STEP` steps that failed on `sha`.
+    pub failed_steps: Vec<String>,
+    /// Total number of `PHASE-STEP` steps reported by `test_cmd`.
+    pub step_count: usize,
+    /// How long `test_cmd` ran, in milliseconds.
+    pub duration_ms: u64,
+    /// RFC 3339 UTC timestamp when the owner accepted this baseline, or `None` while proposed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_at: Option<String>,
+}
+
 /// Final outcome recorded when a cycle reaches `DONE` (DEC-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -348,6 +369,10 @@ pub struct CycleState {
     /// (T-165). Skipped when no target has run so older state hashes the same.
     #[serde(default, skip_serializing_if = "RunRecords::is_empty")]
     pub runs: RunRecords,
+    /// Pre-cycle test failures recorded at `start_sha` (T-172). Skipped when
+    /// `None` so older state hashes the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Baseline>,
     /// Highest numeric `todo` task ID observed when `LIVE_TEST` began (DEC-018).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_start_max_task_id: Option<u32>,
@@ -378,6 +403,7 @@ impl Default for CycleState {
             build_stamp: None,
             live_stamp: None,
             runs: RunRecords::default(),
+            baseline: None,
             live_start_max_task_id: None,
             outcome: None,
             journal_head: None,

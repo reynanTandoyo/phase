@@ -121,6 +121,7 @@ fn round_trip_full_cycle_state() {
             test: Some(run_record(&"a".repeat(40), StampOutcome::Pass, 2_000)),
             ..RunRecords::default()
         },
+        baseline: None,
         live_start_max_task_id: Some(37),
         outcome: Some(CycleOutcome::BugsFiled),
         journal_head: Some("deadbeef".to_string()),

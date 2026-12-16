@@ -42,6 +42,8 @@ pub enum Command {
     Start(StartArgs),
     /// Run the configured test, build or live-check command.
     Run(RunArgs),
+    /// Record or accept the pre-cycle test failures at the cycle's start commit.
+    Baseline(BaselineArgs),
     /// Move to the next phase when its gates pass.
     Advance(AdvanceArgs),
     /// Return to CODE and clear the stamps.
@@ -97,6 +99,10 @@ impl Command {
                 RunTarget::Build => "run build",
                 RunTarget::LiveCheck => "run live-check",
                 RunTarget::Clean => "run clean",
+            },
+            Self::Baseline(args) => match args.action {
+                None => "baseline",
+                Some(BaselineAction::Accept(_)) => "baseline accept",
             },
             Self::Advance(_) => "advance",
             Self::Back(_) => "back",
@@ -188,6 +194,25 @@ pub enum RunTarget {
     /// Run the effective clean command; only in DONE or OFF.
     Clean,
 }
+
+/// Arguments of `phase baseline`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct BaselineArgs {
+    /// What to do with the baseline (omit to record).
+    #[command(subcommand)]
+    pub action: Option<BaselineAction>,
+}
+
+/// The `phase baseline` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum BaselineAction {
+    /// Accept the recorded baseline (owner only).
+    Accept(BaselineAcceptArgs),
+}
+
+/// Arguments of `phase baseline accept`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct BaselineAcceptArgs {}
 
 /// Arguments of `phase advance`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
