@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
 use crate::atomic;
 use crate::cli::StatusArgs;
-use crate::cmd::lifecycle::{is_active, scope_text};
+use crate::cmd::lifecycle::{cycle_check_ids_among, is_active, scope_text};
 use crate::cmd::{Ctx, Report};
 use crate::config::{
     self, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB, DeferredChecks,
@@ -600,7 +600,7 @@ where
         .pending_deferred_checks()
         .ok()
         .filter(|ids| !ids.is_empty())?;
-    let cycle_tasks = state.cycle_task_ids();
+    let cycle_tasks = cycle_check_ids_among(state, todo, &pending);
     let before_cycle: Vec<String> = pending
         .iter()
         .filter(|id| !cycle_tasks.iter().any(|task| task.eq_ignore_ascii_case(id)))

@@ -73,6 +73,7 @@ fn round_trip_full_cycle_state() {
         scope_only: vec!["T-010".to_string()],
         scope_exclude: vec!["T-099".to_string()],
         open_at_start: vec!["T-010".to_string()],
+        start_max_task_id: Some(12),
         deferred: vec![Deferral {
             task_id: "T-014".to_string(),
             reason: "blocked on external API".to_string(),
@@ -410,4 +411,49 @@ fn land_record_left_at_round_trips_through_store() {
     assert_eq!(land.sha, sha);
     assert_eq!(land.at, "2026-12-16T10:00:00Z");
     assert_eq!(land.left_at.as_deref(), Some("2026-12-16T12:00:00Z"));
+}
+
+#[test]
+fn is_created_in_cycle_compares_the_task_number_with_the_start_maximum() {
+    let state = CycleState {
+        start_max_task_id: Some(10),
+        ..CycleState::default()
+    };
+    assert!(!state.is_created_in_cycle("T-009"));
+    assert!(!state.is_created_in_cycle("T-010"));
+    assert!(state.is_created_in_cycle("T-011"));
+    assert!(state.is_created_in_cycle("t-100"));
+}
+
+#[test]
+fn is_created_in_cycle_is_false_without_a_start_maximum_or_a_number() {
+    let none = CycleState::default();
+    assert!(!none.is_created_in_cycle("T-999"));
+
+    let state = CycleState {
+        start_max_task_id: Some(0),
+        ..CycleState::default()
+    };
+    assert!(state.is_created_in_cycle("T-001"));
+    assert!(!state.is_created_in_cycle("M22"));
+    assert!(!state.is_created_in_cycle("T-"));
+    assert!(!state.is_created_in_cycle("T-1x"));
+    assert!(!state.is_created_in_cycle(""));
+}
+
+#[test]
+fn start_max_task_id_is_not_serialized_when_none() {
+    let json = serde_json::to_string(&CycleState::default()).expect("serialize");
+    assert!(!json.contains("start_max_task_id"), "{json}");
+
+    let older: CycleState =
+        serde_json::from_str(&json).expect("a state without the field still loads");
+    assert_eq!(older.start_max_task_id, None);
+
+    let with = CycleState {
+        start_max_task_id: Some(5),
+        ..CycleState::default()
+    };
+    let json = serde_json::to_string(&with).expect("serialize");
+    assert!(json.contains("\"start_max_task_id\":5"), "{json}");
 }

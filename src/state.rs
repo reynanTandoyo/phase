@@ -239,6 +239,13 @@ pub struct CycleState {
     /// a state written before this field existed does not change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_at_start: Vec<String>,
+    /// Highest numeric `todo` task ID observed when the cycle started. A task
+    /// with a higher number was created during the cycle
+    /// ([`Self::is_created_in_cycle`]). `None` when todo could not tell, or for
+    /// a state written before this field existed; skipped then so the state
+    /// hash of an older state does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_max_task_id: Option<u32>,
     /// Tasks deferred out of this cycle while blocked.
     #[serde(default)]
     pub deferred: Vec<Deferral>,
@@ -280,6 +287,7 @@ impl Default for CycleState {
             scope_only: Vec::new(),
             scope_exclude: Vec::new(),
             open_at_start: Vec::new(),
+            start_max_task_id: None,
             deferred: Vec::new(),
             dispatches: Vec::new(),
             lands: Vec::new(),
@@ -328,6 +336,26 @@ impl CycleState {
             }
         }
         ids
+    }
+
+    /// True when `id` (`T-<number>`) names a task created after `phase start`:
+    /// its number is greater than [`Self::start_max_task_id`]. False when that
+    /// is `None` or the ID has no number.
+    pub fn is_created_in_cycle(&self, id: &str) -> bool {
+        let Some(max) = self.start_max_task_id else {
+            return false;
+        };
+        let trimmed = id.trim();
+        let Some(digits) = trimmed
+            .strip_prefix("T-")
+            .or_else(|| trimmed.strip_prefix("t-"))
+        else {
+            return false;
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        digits.parse::<u32>().is_ok_and(|number| number > max)
     }
 }
 

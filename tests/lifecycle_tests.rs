@@ -939,6 +939,111 @@ fn status_counts_a_task_dispatched_this_cycle_as_from_this_cycle() {
     );
 }
 
+/// A task of milestone `milestone`, finished without a dispatch.
+fn in_milestone(id: &str, status: &str, milestone: &str) -> TaskInfo {
+    TaskInfo {
+        milestone: Some(milestone.to_string()),
+        ancestors: vec![milestone.to_string()],
+        ..task(id, status, 2)
+    }
+}
+
+/// A fake todo with milestones M1 and M2, T-001 open in M1 and the highest ID 1.
+fn todo_with_two_milestones() -> FakeTodo {
+    let todo = FakeTodo::with(&[
+        TaskInfo {
+            is_milestone: true,
+            ..task("M1", "open", 1)
+        },
+        TaskInfo {
+            is_milestone: true,
+            ..task("M2", "open", 1)
+        },
+        in_milestone("T-001", "open", "M1"),
+    ]);
+    todo.max_id.set(1);
+    todo
+}
+
+#[test]
+fn start_records_the_highest_task_id() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    todo.max_id.set(12);
+
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    assert_eq!(fx.state().start_max_task_id, Some(12));
+}
+
+#[test]
+fn status_counts_a_task_created_in_scope_during_the_cycle_as_from_this_cycle() {
+    let fx = Fixture::new();
+    let mut todo = todo_with_two_milestones();
+    start(&fx, &todo, &["M1"], &[]).unwrap();
+    // Created after `phase start` and finished without a dispatch.
+    todo.tasks
+        .borrow_mut()
+        .insert("T-002".to_string(), in_milestone("T-002", "done", "M1"));
+    todo.pending = vec!["T-002".to_string(), "T-009".to_string()];
+    todo.tasks
+        .borrow_mut()
+        .insert("T-009".to_string(), in_milestone("T-009", "done", "M2"));
+    todo.max_id.set(9);
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    let checks = &envelope["data"]["deferred_checks"];
+    assert_eq!(checks["cycle_tasks"], json!(["T-001", "T-002"]));
+    assert_eq!(checks["before_cycle"], json!(["T-009"]));
+    assert!(
+        report
+            .human
+            .contains("Deferred checks pending: 2 (1 from this cycle; phase run test runs those)"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn status_leaves_a_task_created_outside_the_scope_out_of_this_cycle() {
+    let fx = Fixture::new();
+    let mut todo = todo_with_two_milestones();
+    start(&fx, &todo, &["M1"], &[]).unwrap();
+    todo.tasks
+        .borrow_mut()
+        .insert("T-002".to_string(), in_milestone("T-002", "done", "M2"));
+    todo.pending = vec!["T-002".to_string()];
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    let checks = &envelope["data"]["deferred_checks"];
+    assert_eq!(checks["cycle_tasks"], json!(["T-001"]));
+    assert_eq!(checks["before_cycle"], json!(["T-002"]));
+}
+
+#[test]
+fn status_without_start_max_task_id_keeps_the_tasks_of_the_cycle_as_before() {
+    let fx = Fixture::new();
+    let mut todo = todo_with_two_milestones();
+    start(&fx, &todo, &["M1"], &[]).unwrap();
+    // A state written before `start_max_task_id` existed.
+    fx.edit_state(|state| state.start_max_task_id = None);
+    todo.tasks
+        .borrow_mut()
+        .insert("T-002".to_string(), in_milestone("T-002", "done", "M1"));
+    todo.pending = vec!["T-002".to_string()];
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    let checks = &envelope["data"]["deferred_checks"];
+    assert_eq!(checks["cycle_tasks"], json!(["T-001"]));
+    assert_eq!(checks["before_cycle"], json!(["T-002"]));
+}
+
 #[test]
 fn status_with_deferred_checks_all_says_phase_run_test_runs_them_all() {
     let fx = Fixture::new();

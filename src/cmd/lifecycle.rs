@@ -212,6 +212,9 @@ where
     }
 
     let deferred_checks_pending = todo.pending_deferred_checks().unwrap_or_default();
+    // Tasks numbered above this were created during the cycle (T-161). When todo
+    // cannot tell, the field stays `None` and the cycle's tasks are as before.
+    let start_max_task_id = todo.max_task_id().ok();
 
     let now = Utc::now();
     let data = StartData {
@@ -240,6 +243,7 @@ where
             scope_only: only,
             scope_exclude: exclude,
             open_at_start,
+            start_max_task_id,
             ..CycleState::default()
         };
         Ok(())
@@ -247,6 +251,44 @@ where
 
     let human = render_start(&data);
     Ok(Report::new("start", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
+}
+
+/// The IDs `phase run test` checks and `phase status` calls this cycle's: the
+/// tasks open at start and dispatched ([`CycleState::cycle_task_ids`], DEC-038)
+/// plus every task with a pending deferred check that was created during the
+/// cycle and is in its scope (T-161). Both commands call this, so they agree.
+pub fn cycle_check_ids<T>(state: &CycleState, todo: &T) -> Vec<String>
+where
+    T: TodoInspector + ?Sized,
+{
+    if state.start_max_task_id.is_none() {
+        return state.cycle_task_ids();
+    }
+    let pending = todo.pending_deferred_checks().unwrap_or_default();
+    cycle_check_ids_among(state, todo, &pending)
+}
+
+/// [`cycle_check_ids`] for a caller that already holds todo's pending deferred
+/// checks.
+pub fn cycle_check_ids_among<T>(state: &CycleState, todo: &T, pending: &[String]) -> Vec<String>
+where
+    T: TodoInspector + ?Sized,
+{
+    let mut ids = state.cycle_task_ids();
+    for id in pending {
+        if ids.iter().any(|known| known.eq_ignore_ascii_case(id)) || !state.is_created_in_cycle(id)
+        {
+            continue;
+        }
+        // A task todo cannot show cannot be placed in the scope: leave it out.
+        if todo
+            .task(id)
+            .is_ok_and(|task| gates::is_in_scope(&task, state))
+        {
+            ids.push(id.clone());
+        }
+    }
+    ids
 }
 
 /// Trims, drops duplicates (ignoring case) and rejects empty IDs.

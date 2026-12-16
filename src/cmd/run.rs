@@ -15,9 +15,11 @@ use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cli::{RunArgs, RunTarget};
+use crate::cmd::lifecycle::cycle_check_ids;
 use crate::cmd::{Ctx, Report};
 use crate::config::{CompiledConfig, DeferredChecks};
 use crate::error::PhaseError;
+use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
@@ -46,9 +48,20 @@ pub trait WaveVerifier {
         agent: &str,
         only: Option<&[String]>,
     ) -> Result<VerifyWaveOutcome, PhaseError>;
+
+    /// The todo reader that finds the tasks created during the cycle with a
+    /// pending check (T-161). `None` (the default) limits the cycle's tasks to
+    /// the ones open at start and dispatched.
+    fn inspector(&self) -> Option<&dyn TodoInspector> {
+        None
+    }
 }
 
 impl WaveVerifier for TodoCli {
+    fn inspector(&self) -> Option<&dyn TodoInspector> {
+        Some(self)
+    }
+
     fn verify_wave(
         &self,
         agent: &str,
@@ -383,7 +396,10 @@ where
     // DEC-038: `phase run test` checks only the cycle's tasks unless
     // deferred_checks = "all", which checks every task (`None`).
     let scope = match config.deferred_checks() {
-        DeferredChecks::Cycle => Some(state.cycle_task_ids()),
+        DeferredChecks::Cycle => Some(match verifier.inspector() {
+            Some(todo) => cycle_check_ids(state, todo),
+            None => state.cycle_task_ids(),
+        }),
         DeferredChecks::All => None,
     };
     let (deferred_checks, deferred_human) = if matches!(scope.as_deref(), Some([])) {

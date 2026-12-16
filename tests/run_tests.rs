@@ -10,10 +10,11 @@ use phase::cli::{RunArgs, RunTarget};
 use phase::cmd::Ctx;
 use phase::cmd::run::{WaveVerifier, run as run_cmd, run_with_verifier};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
+use phase::gates::TodoInspector;
 use phase::git::Repo;
 use phase::integrity;
 use phase::state::{DispatchRecord, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
-use phase::todo_cli::{VerifyFailure, VerifyWaveOutcome};
+use phase::todo_cli::{TaskInfo, VerifyFailure, VerifyWaveOutcome};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -31,6 +32,8 @@ struct FakeWave {
     wave_only: RefCell<Vec<Scope>>,
     /// The `only` of each `retry_given_back` call, in call order.
     retry_only: RefCell<Vec<Scope>>,
+    /// The tasks todo knows: the done ones with a pending check (T-161).
+    tasks: Vec<TaskInfo>,
 }
 
 impl FakeWave {
@@ -40,7 +43,15 @@ impl FakeWave {
             retry: VerifyWaveOutcome::Off,
             wave_only: RefCell::new(Vec::new()),
             retry_only: RefCell::new(Vec::new()),
+            tasks: Vec::new(),
         }
+    }
+
+    /// Makes todo know `tasks`, all done with a pending deferred check, so the
+    /// verifier can place a task created during the cycle (T-161).
+    fn with_pending_tasks(mut self, tasks: Vec<TaskInfo>) -> Self {
+        self.tasks = tasks;
+        self
     }
 
     fn passing(checked: usize, passed: &[&str]) -> Self {
@@ -76,7 +87,33 @@ impl FakeWave {
     }
 }
 
+impl TodoInspector for FakeWave {
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        self.tasks
+            .iter()
+            .find(|task| task.id.eq_ignore_ascii_case(id))
+            .cloned()
+            .ok_or_else(|| PhaseError::gate_refused(format!("task {id} not found in todo")))
+    }
+
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        Ok(Vec::new())
+    }
+
+    fn max_task_id(&self) -> Result<u32, PhaseError> {
+        Ok(0)
+    }
+
+    fn pending_deferred_checks(&self) -> Result<Vec<String>, PhaseError> {
+        Ok(self.tasks.iter().map(|task| task.id.clone()).collect())
+    }
+}
+
 impl WaveVerifier for FakeWave {
+    fn inspector(&self) -> Option<&dyn TodoInspector> {
+        Some(self)
+    }
+
     fn verify_wave(
         &self,
         agent: &str,
@@ -669,6 +706,96 @@ fn run_test_checks_only_the_cycle_tasks_by_default() {
         env.repo.root().join("marker.txt").is_file(),
         "test_cmd still runs after the cycle's checks"
     );
+}
+
+/// A done task of `milestone` with a pending check.
+fn done_in(id: &str, milestone: &str) -> TaskInfo {
+    TaskInfo {
+        id: id.to_owned(),
+        title: format!("Task {id}"),
+        status: "done".to_owned(),
+        milestone: Some(milestone.to_owned()),
+        ancestors: vec![milestone.to_owned()],
+        ..TaskInfo::default()
+    }
+}
+
+/// Puts the cycle in TEST with `--only M1`, T-001 open at start and the highest
+/// task ID at start `start_max`.
+fn enter_test_scoped_to_m1(env: &TestRepo, start_max: Option<u32>) {
+    env.set_state(|s| {
+        s.phase = PhaseKind::Test;
+        s.scope_only = vec!["M1".to_owned()];
+        s.open_at_start = vec!["T-001".to_owned()];
+        s.start_max_task_id = start_max;
+    });
+}
+
+fn run_test_with(env: &TestRepo, wave: &FakeWave) {
+    run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        wave,
+    )
+    .unwrap();
+}
+
+#[test]
+fn run_test_checks_a_task_created_in_scope_during_the_cycle() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    enter_test_scoped_to_m1(&env, Some(1));
+    // T-002 was created after `phase start` and finished without a dispatch.
+    let wave = FakeWave::passing(0, &[]).with_pending_tasks(vec![done_in("T-002", "M1")]);
+
+    run_test_with(&env, &wave);
+
+    let cycle = Some(vec!["T-001".to_owned(), "T-002".to_owned()]);
+    assert_eq!(wave.retry_only_args(), vec![cycle.clone()]);
+    assert_eq!(wave.wave_only_args(), vec![cycle]);
+}
+
+#[test]
+fn run_test_skips_a_task_created_outside_the_scope() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    enter_test_scoped_to_m1(&env, Some(1));
+    let wave = FakeWave::passing(0, &[]).with_pending_tasks(vec![done_in("T-002", "M2")]);
+
+    run_test_with(&env, &wave);
+
+    let cycle = Some(vec!["T-001".to_owned()]);
+    assert_eq!(wave.retry_only_args(), vec![cycle.clone()]);
+    assert_eq!(wave.wave_only_args(), vec![cycle]);
+}
+
+#[test]
+fn run_test_skips_a_task_that_existed_before_the_cycle() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    enter_test_scoped_to_m1(&env, Some(5));
+    // T-002 is numbered below the start maximum: finished before the cycle.
+    let wave = FakeWave::passing(0, &[]).with_pending_tasks(vec![done_in("T-002", "M1")]);
+
+    run_test_with(&env, &wave);
+
+    assert_eq!(wave.wave_only_args(), vec![Some(vec!["T-001".to_owned()])]);
+}
+
+#[test]
+fn run_test_without_start_max_task_id_checks_the_tasks_of_the_cycle_as_before() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    enter_test_scoped_to_m1(&env, None);
+    let wave = FakeWave::passing(0, &[]).with_pending_tasks(vec![done_in("T-002", "M1")]);
+
+    run_test_with(&env, &wave);
+
+    let cycle = Some(vec!["T-001".to_owned()]);
+    assert_eq!(wave.retry_only_args(), vec![cycle.clone()]);
+    assert_eq!(wave.wave_only_args(), vec![cycle]);
 }
 
 #[test]
