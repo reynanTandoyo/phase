@@ -826,25 +826,6 @@ fn only_variants_with_no_ids_run_nothing() {
     );
 }
 
-#[test]
-fn supports_retry_given_back_is_true_when_help_lists_the_flag() {
-    let help = "Usage: todo verify [OPTIONS]\n\nOptions:\n      --wave\n      --retry-given-back  Finish again the tasks a failed check gave back\n      --json\n";
-    let fake = FakeTodo::new(help, "", 0);
-
-    assert!(fake.cli().supports_retry_given_back());
-    assert_eq!(fake.last_args(), "verify --help");
-}
-
-#[test]
-fn supports_retry_given_back_is_false_without_the_flag_or_on_error() {
-    let help = "Usage: todo verify [OPTIONS]\n\nOptions:\n      --wave\n      --json\n";
-    let fake = FakeTodo::new(help, "", 0);
-    assert!(!fake.cli().supports_retry_given_back());
-
-    let fake = FakeTodo::new("", "error: unrecognized subcommand 'verify'\n", 2);
-    assert!(!fake.cli().supports_retry_given_back());
-}
-
 const DONE_OK_SAMPLE: &str =
     r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-113","status":"done"},"warnings":[]}"#;
 

@@ -289,38 +289,11 @@ impl TodoCli {
         parse_verify(&output, "todo verify --retry-given-back")
     }
 
-    /// Returns true when `todo verify --help` lists `--retry-given-back`
-    /// (todo 1.5.0), and false on any error.
-    pub fn supports_retry_given_back(&self) -> bool {
-        let Ok(output) = self.run(&["verify", "--help"]) else {
-            return false;
-        };
-        if !output.status.success() {
-            return false;
-        }
-        String::from_utf8_lossy(&output.stdout).contains("--retry-given-back")
-            || String::from_utf8_lossy(&output.stderr).contains("--retry-given-back")
-    }
-
-    /// Returns true when `todo done --help` lists `--defer-verify` (DEC-029),
-    /// and false on any error.
-    pub fn supports_defer_verify(&self) -> bool {
-        let Ok(output) = self.run(&["done", "--help"]) else {
-            return false;
-        };
-        if !output.status.success() {
-            return false;
-        }
-        String::from_utf8_lossy(&output.stdout).contains("--defer-verify")
-            || String::from_utf8_lossy(&output.stderr).contains("--defer-verify")
-    }
-
     /// Finishes task `id` with the landed `commit` under `agent`, via
     /// `todo done <id> --commit <commit> --agent <agent> --note <note> --json`.
     ///
     /// With `defer_verify` the task's check waits for TEST (`--defer-verify`,
-    /// DEC-030). Otherwise the check is skipped with `--no-verify --force`, the
-    /// form for todo builds that do not list `--defer-verify`.
+    /// DEC-030). Otherwise the check is skipped with `--no-verify --force`.
     pub fn done(
         &self,
         id: &str,
