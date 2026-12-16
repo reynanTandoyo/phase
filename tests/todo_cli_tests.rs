@@ -834,16 +834,10 @@ const DONE_REFUSED_SAMPLE: &str = r#"{"schema":"todo.done.v1","ok":false,"error"
 const DONE_NOT_FOUND_SAMPLE: &str = r#"{"schema":"todo.done.v1","ok":false,"error":{"code":"NOT_FOUND","message":"task T-113 not found","task":"T-113"},"warnings":[]}"#;
 
 #[test]
-fn done_with_defer_verify_passes_commit_agent_note_and_the_flag() {
+fn done_passes_commit_agent_note_and_always_the_deferred_check() {
     let fake = FakeTodo::new(DONE_OK_SAMPLE, "", 0);
     fake.cli()
-        .done(
-            "T-113",
-            "abc1234",
-            "phase-T-113-claude",
-            "landed the task",
-            true,
-        )
+        .done("T-113", "abc1234", "phase-T-113-claude", "landed the task")
         .expect("finish with the check deferred");
 
     let args = fake.last_args();
@@ -859,41 +853,11 @@ fn done_with_defer_verify_passes_commit_agent_note_and_the_flag() {
 }
 
 #[test]
-fn done_without_defer_verify_skips_the_check_with_no_verify_and_force() {
-    let fake = FakeTodo::new(DONE_OK_SAMPLE, "", 0);
-    fake.cli()
-        .done(
-            "T-113",
-            "abc1234",
-            "phase-T-113-claude",
-            "landed the task",
-            false,
-        )
-        .expect("finish with the check skipped");
-
-    let args = fake.last_args();
-    assert!(
-        args.starts_with("done T-113 --commit abc1234 --agent phase-T-113-claude --note"),
-        "{args}"
-    );
-    assert!(args.contains("landed the task"), "{args}");
-    assert!(args.contains("--json"), "{args}");
-    assert!(args.contains("--no-verify --force"), "{args}");
-    assert!(!args.contains("--defer-verify"), "{args}");
-}
-
-#[test]
 fn done_error_envelope_maps_to_command_failed() {
     let fake = FakeTodo::new(DONE_REFUSED_SAMPLE, "", 1);
     let err = fake
         .cli()
-        .done(
-            "T-113",
-            "abc1234",
-            "phase-T-113-claude",
-            "landed the task",
-            true,
-        )
+        .done("T-113", "abc1234", "phase-T-113-claude", "landed the task")
         .expect_err("a refused done must fail");
 
     assert!(
@@ -911,13 +875,7 @@ fn done_not_found_maps_to_gate_refused_naming_id() {
     let fake = FakeTodo::new(DONE_NOT_FOUND_SAMPLE, "", 1);
     let err = fake
         .cli()
-        .done(
-            "T-113",
-            "abc1234",
-            "phase-T-113-claude",
-            "landed the task",
-            true,
-        )
+        .done("T-113", "abc1234", "phase-T-113-claude", "landed the task")
         .expect_err("a missing task must fail");
 
     assert!(

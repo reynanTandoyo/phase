@@ -290,26 +290,22 @@ impl TodoCli {
     }
 
     /// Finishes task `id` with the landed `commit` under `agent`, via
-    /// `todo done <id> --commit <commit> --agent <agent> --note <note> --json`.
-    ///
-    /// With `defer_verify` the task's check waits for TEST (`--defer-verify`,
-    /// DEC-030). Otherwise the check is skipped with `--no-verify --force`.
-    pub fn done(
-        &self,
-        id: &str,
-        commit: &str,
-        agent: &str,
-        note: &str,
-        defer_verify: bool,
-    ) -> Result<(), PhaseError> {
-        let mut args = vec![
-            "done", id, "--commit", commit, "--agent", agent, "--note", note, "--json",
+    /// `todo done <id> --commit <commit> --agent <agent> --note <note> --json
+    /// --defer-verify`. The task's check always waits for TEST (DEC-038); the
+    /// `--no-verify --force` fallback for todo 1.3.0 is gone.
+    pub fn done(&self, id: &str, commit: &str, agent: &str, note: &str) -> Result<(), PhaseError> {
+        let args = [
+            "done",
+            id,
+            "--commit",
+            commit,
+            "--agent",
+            agent,
+            "--note",
+            note,
+            "--json",
+            "--defer-verify",
         ];
-        if defer_verify {
-            args.push("--defer-verify");
-        } else {
-            args.extend(["--no-verify", "--force"]);
-        }
         let output = self.run(&args)?;
         let env: TodoEnvelope<serde::de::IgnoredAny> = parse_json_envelope(&output, Some(id))?;
         if env.ok {

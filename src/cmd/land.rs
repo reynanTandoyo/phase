@@ -224,7 +224,7 @@ fn finish_task(
     let todo = todo.clone().with_cwd(land.worktree.root());
     let task = land.record.task_id.as_str();
     let agent = land.record.agent_name.as_str();
-    todo.done(task, sha, agent, note, true)
+    todo.done(task, sha, agent, note)
         .map_err(|err| err.with_fix(todo_done_command(task, sha, agent, note)))
 }
 
