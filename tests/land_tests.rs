@@ -907,6 +907,11 @@ fn a_land_records_the_commit_runs_todo_done_and_puts_phase_leave_first() {
         fs::canonicalize(env.todo_cwd()).unwrap(),
         fs::canonicalize(&path).unwrap()
     );
+    // The --no-verify --force fallback for old todo is gone (DEC-038).
+    assert!(
+        calls.iter().all(|call| !call.contains("--no-verify")),
+        "{calls:?}"
+    );
 }
 
 #[test]

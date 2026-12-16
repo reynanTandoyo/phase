@@ -212,7 +212,7 @@ fn record_land(land: &LandContext, sha: &str, push: &Push) -> Result<(), PhaseEr
 }
 
 /// Runs `todo done` for the task from its worktree, with the landed commit and
-/// the worker's agent name, and the deferred check (DEC-030). A failure is
+/// the worker's agent name, and the deferred check (DEC-038). A failure is
 /// returned with the `todo done` command to run by hand: the land itself stays
 /// recorded.
 fn finish_task(
@@ -222,22 +222,16 @@ fn finish_task(
     todo: &TodoCli,
 ) -> Result<(), PhaseError> {
     let todo = todo.clone().with_cwd(land.worktree.root());
-    let defer_verify = todo.supports_defer_verify();
     let task = land.record.task_id.as_str();
     let agent = land.record.agent_name.as_str();
-    todo.done(task, sha, agent, note, defer_verify)
-        .map_err(|err| err.with_fix(todo_done_command(task, sha, agent, note, defer_verify)))
+    todo.done(task, sha, agent, note, true)
+        .map_err(|err| err.with_fix(todo_done_command(task, sha, agent, note)))
 }
 
 /// The `todo done` command that finishes the task by hand, with the same
-/// arguments as [`TodoCli::done`].
-fn todo_done_command(task: &str, sha: &str, agent: &str, note: &str, defer_verify: bool) -> String {
-    let check = if defer_verify {
-        "--defer-verify"
-    } else {
-        "--no-verify --force"
-    };
-    format!("todo done {task} --commit {sha} --agent {agent} --note \"{note}\" {check}")
+/// arguments as [`TodoCli::done`] (`--defer-verify`, DEC-038).
+fn todo_done_command(task: &str, sha: &str, agent: &str, note: &str) -> String {
+    format!("todo done {task} --commit {sha} --agent {agent} --note \"{note}\" --defer-verify")
 }
 
 /// Refuses unless the main checkout has the target branch checked out. The
@@ -314,11 +308,6 @@ fn check_todo_done(land: &LandContext, todo_program: &OsStr, note: &str) -> Resu
     let sha = land.worktree.head_sha()?;
     let task = land.record.task_id.as_str();
     let agent = land.record.agent_name.as_str();
-    let check = if TodoCli::new(todo_program).supports_defer_verify() {
-        vec!["--defer-verify"]
-    } else {
-        vec!["--no-verify", "--force"]
-    };
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
 
@@ -334,9 +323,9 @@ fn check_todo_done(land: &LandContext, todo_program: &OsStr, note: &str) -> Resu
             "--note",
             note,
             "--json",
+            "--defer-verify",
+            "--dry-run",
         ])
-        .args(&check)
-        .arg("--dry-run")
         .current_dir(land.worktree.root());
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
