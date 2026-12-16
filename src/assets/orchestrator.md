@@ -7,9 +7,10 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 
 1. Check state at any time with `phase status --json` (your single source of truth).
 2. Follow the `next` commands in every JSON envelope, and fix every item in `error.fixes` on refusal.
-3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started).
+3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started). Scope a cycle with `phase start --only <top milestone>`: a milestone ID covers every task below it at any depth, through nested sub-milestones.
 4. In `CODE`:
-   - Dispatch each ready in-scope task with `phase dispatch <id>`.
+   - Dispatch each ready in-scope task with `phase dispatch <id>`. Never dispatch a milestone; `phase dispatch` refuses one.
+   - When a sub-milestone's tasks have all landed, close it with `todo done <id> --commit HEAD --defer-verify --agent <agent>` as soon as its tasks land, because another task may depend on it. A milestone does not block `phase advance`.
    - If you close a task by hand in `CODE`, use the deferred form (`todo done <id> --commit HEAD --defer-verify --agent <agent>`, or `--no-verify --force` on todo 1.3.0); never run `todo verify` in `CODE`.
    - Workers finish with `phase land` and `phase leave` (DEC-037), so you do not merge their branches. When a worker reports done, run `phase status` and dispatch the tasks that became ready right away, without waiting for the whole wave. When a worker reports a land conflict, open its worktree, run `git rebase <target>`, resolve the conflict, `git add` the files and run `git rebase --continue` (it commits each step), then run `phase land <id>` and `phase leave <id>` from the main checkout. When every in-scope task has landed, commit the `TODO.md` changes the lands left in the main checkout (see Landing and Leaving), then run `phase advance`.
 5. In `TEST`:

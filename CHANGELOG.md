@@ -30,6 +30,10 @@ Fixes #1: task verify checks now run in TEST instead of CODE (DEC-029).
 
 - The worker brief finishes with `phase land` and `phase leave` instead of `todo done`, and the orchestrator playbook no longer merges worker branches: it dispatches each task as soon as its dependencies have landed and resolves the land conflicts that workers report (DEC-037).
 - `phase dispatch` removes the worktrees of landed tasks whose workers could not leave, and `phase status` shows which dispatched tasks have landed and left (DEC-037).
+- `phase start --only <milestone>` covers nested milestones: a milestone ID covers every task below it at any depth (M18, T-136).
+- A milestone is skipped by the CODE to TEST gate, so closing a milestone during CODE no longer blocks `phase advance` (T-136).
+- `phase dispatch` refuses a milestone before it picks a worker, because milestones are never dispatched (T-137).
+- `phase land` checks `todo done` for the rebased commit before it fast-forwards the target branch, so a refused land leaves the target unchanged (T-138).
 
 ## 0.2.0 (2026-12-15)
 

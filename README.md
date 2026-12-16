@@ -93,8 +93,8 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | --- | --- |
 | `init [--force]` | Write a commented `phase.toml` with the detected presets. |
 | `status [--gates]` | Phase, stamps and their freshness, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). |
-| `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. |
-| `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. |
+| `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. A milestone ID in `--only` covers every task below it at any depth, through nested milestones. Milestones are never dispatched. |
+| `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. `phase dispatch` refuses a milestone. |
 | `model <id>` | Preview which worker `dispatch` would pick. |
 | `land <id> [--note ..]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
