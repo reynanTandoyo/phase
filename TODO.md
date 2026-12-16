@@ -3802,3 +3802,293 @@
 - accept: The docs describe step results, the changed-file variables, targeted tests and the baseline.
 - verify: phase help orchestrator
 - note (2026-12-16, claude-opus-5.5): added
+
+### T-177 · [M23] phase test-changed: deterministic test selection for Rust, Python, JS/TS and Dart/Flutter
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase test-changed runs exactly the tests whose inputs changed since they last passed, chosen by a deterministic function of git file contents and each language's import graph (no LLM, no coverage). Every way a file can reach a test is either resolved exactly or treated as affecting every test of the project, so a needed test is never skipped. Rust, Python, JS/TS and Dart/Flutter are supported.
+- why: The owner asked for 100% deterministic test selection with git for the four languages of their projects (after GitHub #8).
+- summary: Deterministic test selection: changed file contents (git) + import graph -> exact test list.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-178 · Selection engine: file contents, digests, pass store and the fixed rules
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: feature · area: select
+- milestone: T-177
+- why: M23 core. A test needs to run exactly when the content of one of its inputs differs from the last time it passed. Content (git blob ids) instead of history makes the answer deterministic and independent of rebases and reverts.
+- summary: The language-independent selection engine.
+- files: src/select/mod.rs, src/select/engine.rs, src/select/files.rs, src/select/store.rs, src/lib.rs, tests/select_engine_tests.rs
+- read: src/git.rs, src/atomic.rs, src/integrity.rs, src/steps.rs
+- steps:
+  1. Interface (src/select/mod.rs) used by every stack: `FileUniverse` (repo-relative paths with '/' of `git ls-files -co --exclude-standard`, each with its git blob id: `git ls-files -s` for clean tracked files, `git hash-object --stdin-paths` for modified and untracked ones; deleted files are absent); `enum Deps { Files(BTreeSet<String>), Global }` (Global = depends on every file of its project); `struct TestUnit { id, stack, project_dir, run: RunSpec, deps: Deps }` (id has no whitespace; a space in a path is written %20); `struct Project { dir, stack, units, global_files }`; `trait StackGraph { fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> }`; `trait StackRunner { fn run(&self, root: &Path, project: &Project, units: &[&TestUnit], echo: Echo) -> Result<Vec<UnitResult>, PhaseError> }` with `UnitResult { id, passed: bool, seconds }`.
+  2. src/select/files.rs: build the FileUniverse with the git commands above (no other source of truth); `is_ignored(path, patterns)` for the ignore list (defaults: `*.md`, plus clean_ignore paths such as TODO.md and DOSSIER/; T-179 adds the config list).
+  3. src/select/engine.rs: the inputs of a unit = its Deps (every project file for Global) + the project's global_files + every file in the project dir whose kind no stack knows (not a source file of any stack and not ignored: fixtures, data, assets) + the toolchain line of the stack. `unit_inputs()` returns a sorted map path -> blob id; `digest()` is a SHA-256 over the sorted `path blob` lines and the toolchain line.
+  4. src/select/store.rs: the pass store <phase_dir>/test-select/passes.json, written through src/atomic.rs: unit id -> { digest, inputs (path -> blob), at, sha }. A passed unit records its entry; a failed unit removes it.
+  5. `select(units, universe, store, all: bool) -> Selection`: a unit is selected when `all`, when it has no pass record (reason `new`), when the toolchain differs (`toolchain changed`), or when its digest differs (`changed: <up to 3 changed input paths>, and N more`). Otherwise it is skipped (`unchanged since it passed at <sha8>`). The function is pure: same inputs, same output, same order (by unit id).
+  6. Tests with hand-built projects and a fake universe: unchanged -> skipped; one dep changed -> only units with that dep; Global unit selected on any project file change; a changed unknown-kind file selects every unit of its project; an ignored file selects nothing; a change reverted to the old content selects nothing; a failed unit stays selected; order and reasons are stable.
+  7. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: select() is a pure function of file contents, the pass store and the units, and follows every fixed rule.
+- verify: cargo test --test select_engine_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-179 · phase.toml gets a [test_select] table
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: feature · area: select
+- milestone: T-177
+- why: M23: projects need to name files that never or always trigger tests and the runner of each stack.
+- summary: Config for phase test-changed with its owner rules.
+- depends: T-163, T-178
+- files: src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
+- read: src/select/mod.rs
+- steps:
+  1. src/config.rs: `[test_select]` with `ignore` (glob-like path patterns that never trigger tests, added to the defaults), `global` (patterns that trigger every test), `python_runner` (default: `uv run pytest` when uv.lock exists, else `python -m pytest`), `js_runner` (default: detected, see T-187), `dart_integration_tests = false` (include integration_test/), `python_roots` (extra import roots). Accessors on CompiledConfig.
+  2. src/accepted.rs: adding an ignore pattern or removing a global pattern is loosening (owner); the opposite is stricter; runner changes and python_roots are neutral; dart_integration_tests true -> false is loosening.
+  3. src/cmd/init.rs: a commented [test_select] example with one-line comments.
+  4. Tests: parse, defaults, accepted kinds, template still parses.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: [test_select] parses with defaults, its changes are classified, phase init shows it.
+- verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-180 · Rust import graph for test selection
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: feature · area: select
+- milestone: T-177
+- why: M23: which files each Rust test target can reach, from Cargo metadata and the module tree, without building. Conservative where Rust can reach code without naming its file.
+- summary: The Rust StackGraph: test units and their exact file dependencies.
+- depends: T-178
+- files: src/select/rust.rs, tests/select_rust_tests.rs
+- read: src/select/mod.rs, src/select/engine.rs
+- steps:
+  1. Discover: every Cargo.toml in the universe that is a workspace root or a package not inside another workspace; `cargo metadata --format-version 1` (run once per workspace, offline: `--offline` and fall back to no flag) gives members, targets (kind, name, src_path, edition) and path dependencies between members.
+  2. Units: each `test` target (`rust:<pkg>:test:<name>`), each bin target with tests (`rust:<pkg>:bin:<name>`), doc tests of a lib (`rust:<pkg>:doc`), and lib unit tests per module that has a `#[cfg(test)]` block (`rust:<pkg>:lib:<module::path>`).
+  3. Module tree: from each target's src_path follow `mod x;` (x.rs, x/mod.rs, `#[path = "..."]`) and inline `mod x { }`, ignoring comments and string contents. A file's references: every path starting with `crate::`, `super::`, `self::` or `<crate_name>::` anywhere in the code (not only `use`), mapped to the longest matching module file; `include!`, `include_str!`, `include_bytes!` with a literal path add that file.
+  4. Deps of a unit = closure over references from its root file(s), plus the crate root (lib.rs/main.rs), plus the lib of every workspace member it depends on (resolved the same way from the names it uses), plus build.rs of each crate involved.
+  5. Conservative rules (the unit becomes Global for that crate, or the file becomes a dep of every unit of the crate): an inherent `impl T` whose T is not defined in that file; an `impl Trait for T` where neither Trait nor T is defined in that file; a `#[macro_export]` or `macro_rules!` file (dep of every unit); `include!`-style macros with a non-literal argument, `#[ctor]`, `inventory::`, `linkme` (Global); a file that cannot be parsed (Global). A test that runs a built binary (`CARGO_BIN_EXE_`, `cargo_bin(`) depends on that bin target's whole closure.
+  6. global_files: Cargo.toml and Cargo.lock of the workspace, rust-toolchain(.toml), .cargo/config(.toml), every member's Cargo.toml. Toolchain line: `rustc -V`.
+  7. Tests with small crates written to a temp dir: a test using `mycrate::a` depends on a.rs and what a.rs references but not on b.rs; super/self paths; #[path]; include_str!; each conservative rule; a binary-running test; a two-member workspace.
+  8. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  9. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Each Rust test unit lists exactly the files it can reach, with every unresolvable case treated conservatively.
+- verify: cargo test --test select_rust_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-181 · Rust runner for phase test-changed
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: select
+- milestone: T-177
+- why: M23: run the selected Rust units and report each one's result.
+- summary: Runs selected Rust units with cargo and reports pass or fail per unit.
+- depends: T-180
+- files: src/select/rust_run.rs, tests/select_rust_run_tests.rs
+- read: src/select/rust.rs, src/runner.rs, src/steps.rs
+- steps:
+  1. Build once: `cargo test --no-run` with `-p <pkg>` and `--test`, `--bin`, `--lib` for the selected targets (a build failure fails every selected unit and shows the output).
+  2. Run each unit: `cargo test -p <pkg> --test <name>`, `--bin <name>`, `--doc`; a lib module unit runs `cargo test -p <pkg> --lib -- --exact <names>` with its test names taken from `cargo test -p <pkg> --lib -- --list --format terse`, filtered to that module path.
+  3. Per unit: passed = exit 0; seconds measured. Print `PHASE-STEP <unit id> ok|failed <seconds>` after each unit (the T-162 format).
+  4. Tests with a temp crate: one passing and one failing integration test give the right results; the lib module filter runs only that module's tests.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Selected Rust units run with one build and report a result each.
+- verify: cargo test --test select_rust_run_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-182 · Python import graph for test selection
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: feature · area: select
+- milestone: T-177
+- why: M23: which files each pytest test file can reach, from its imports, conftest files and dotted strings, without running Python.
+- summary: The Python StackGraph: test files and their exact file dependencies.
+- depends: T-178
+- files: src/select/python.rs, tests/select_python_tests.rs
+- read: src/select/mod.rs, src/select/engine.rs
+- steps:
+  1. Discover projects at pyproject.toml, setup.cfg, setup.py or pytest.ini (outermost wins for nested ones). Test files: pytest's defaults `test_*.py` and `*_test.py`, under `testpaths` when configured ([tool.pytest.ini_options], pytest.ini, setup.cfg, tox.ini). Units `python:<path>`.
+  2. Import parser (no Python needed): `import a.b as c`, `from a.b import c, d`, relative `from . import x` / `from ..a import b`, parenthesized and backslash-continued forms, imports inside functions and `if TYPE_CHECKING`; skip comments and string contents. `importlib.import_module("x")` and `__import__("x")` with a literal add x; with a non-literal argument the unit is Global. Dotted string literals that resolve to a local module (as used by `mock.patch("pkg.mod.func")`) add that module.
+  3. Resolution: roots = project dir, `src/`, `pythonpath` from the pytest config, and [test_select] python_roots. `a.b` resolves to a/b.py or a/b/__init__.py, plus every `__init__.py` on the way; `from a import c` adds a/c.py when it exists. A name whose top package exists locally but whose module does not resolve makes the unit Global; a name that is not local is a third-party or stdlib import (covered by the lock files in global_files).
+  4. Each test file also depends on every conftest.py from its folder up to the project dir (with their imports) and on modules named in `pytest_plugins`. Deps are the closure over imports.
+  5. global_files: pyproject.toml, setup.cfg, setup.py, pytest.ini, tox.ini, requirements*.txt, uv.lock, poetry.lock, Pipfile.lock. Toolchain line: the first line of `<python> --version` of the configured runner.
+  6. Tests with temp projects: imports of each form, relative imports, src layout, conftest chain, mock.patch strings, non-literal import -> Global, unresolved local -> Global, third-party ignored.
+  7. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Each pytest test file lists exactly the local files it can reach, conservatively.
+- verify: cargo test --test select_python_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-183 · JS/TS import graph for test selection
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: feature · area: select
+- milestone: T-177
+- why: M23: which files each JS/TS test file can reach, from imports, requires, mocks, tsconfig paths and workspace packages, without running Node.
+- summary: The JS/TS StackGraph: test files and their exact file dependencies.
+- depends: T-178
+- files: src/select/js.rs, src/select/jsonc.rs, tests/select_js_tests.rs
+- read: src/select/mod.rs, src/select/engine.rs
+- steps:
+  1. Discover projects at each package.json outside node_modules; a workspace root (package.json `workspaces` or pnpm-workspace.yaml) and its packages. Test files: `*.test.*` and `*.spec.*` with js, jsx, ts, tsx, mjs, cjs, mts, cts, and files under `__tests__/`. Units `js:<path>`.
+  2. Parser (skip comments, strings and template contents except the specifiers): static `import ... from 'x'`, `import 'x'`, `export ... from 'x'`, `require('x')`, `import('x')`, `vi.mock('x')`, `jest.mock('x')`, `import.meta.glob('pattern')` (resolved against the universe). A non-literal require/import makes the unit Global.
+  3. Resolution: relative specifiers with the extension list and `/index.*`, a `.js` specifier also tries `.ts`/`.tsx`; tsconfig.json `baseUrl` and `paths` (with `extends`, read as JSONC by src/select/jsonc.rs); package.json `imports` (`#alias`); workspace package names -> that package's files (its `exports`/`main`/`module`/`types` targets and the files they reach). A bare name in dependencies or devDependencies is third-party. If a vite, vitest or jest config file defines `alias`, `moduleNameMapper` or `modulePaths`, any specifier that is neither relative, tsconfig, workspace nor a dependency makes the unit Global. Asset imports (css, svg, json) are deps like any file.
+  4. global_files: package.json files of the project and workspace root, lock files (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lockb), tsconfig*.json, vite/vitest/jest/babel config files, .babelrc, setup files named in those configs when literal (else Global for every unit). Toolchain line: `node --version`.
+  5. Tests with temp projects: each import form, index and extension resolution, .js -> .ts, tsconfig paths with extends, #imports, a pnpm workspace package, vi.mock, import.meta.glob, non-literal import -> Global, alias config -> Global for unknown specifiers.
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Each JS/TS test file lists exactly the files it can reach, conservatively.
+- verify: cargo test --test select_js_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-184 · Dart/Flutter import graph for test selection
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: select
+- milestone: T-177
+- why: M23: which files each Dart or Flutter test file can reach, from import, export and part directives and path packages, without running Dart.
+- summary: The Dart StackGraph: test files and their exact file dependencies.
+- depends: T-178
+- files: src/select/dart.rs, tests/select_dart_tests.rs
+- read: src/select/mod.rs, src/select/engine.rs
+- steps:
+  1. Discover packages at each pubspec.yaml (name, path dependencies, whether it depends on flutter / flutter_test). Test files: `test/**/*_test.dart`; `integration_test/**/*_test.dart` only with [test_select] dart_integration_tests. Units `dart:<path>`.
+  2. Parser (skip comments and strings except directive URIs): `import`, `export`, `part`, `part of`, including conditional imports (`if (dart.library.io) 'a.dart'`: every branch is a dep) and `deferred as`.
+  3. Resolution: relative URIs; `package:<own name>/x.dart` -> lib/x.dart; `package:<path dependency>/x.dart` -> that package's lib/x.dart; other packages are third-party (pubspec.lock). Literal paths in `matchesGoldenFile('x.png')` add the golden file. Each test also depends on every `flutter_test_config.dart` from its folder up to the package root.
+  4. global_files: pubspec.yaml and pubspec.lock of the package and its path dependencies, analysis_options.yaml, l10n.yaml and generated l10n arb files folder when present. Toolchain line: first line of `flutter --version` for Flutter packages, `dart --version` otherwise.
+  5. Tests with temp packages: relative and package imports, a path dependency, part/part of, conditional imports, flutter_test_config chain, golden literals, integration_test off/on.
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Each Dart test file lists exactly the files it can reach, conservatively.
+- verify: cargo test --test select_dart_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-185 · phase test-changed command
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: select
+- milestone: T-177
+- why: M23: the command a project puts in test_cmd. It selects with the engine, runs the selected units per stack, records the passes and prints PHASE-STEP lines for phase run test.
+- summary: New command phase test-changed with --all, --dry-run and --explain.
+- depends: T-179, T-181, T-172
+- files: src/cli.rs, src/cmd/mod.rs, src/cmd/test_changed.rs, src/select/mod.rs, tests/test_changed_tests.rs, tests/cli_parse_tests.rs
+- read: src/select/engine.rs, src/select/rust.rs, src/select/rust_run.rs, src/config.rs, src/state.rs
+- steps:
+  1. src/cli.rs: `phase test-changed [--all] [--dry-run] [--explain <path>...] [--json]`; add it to tests/cli_parse_tests.rs.
+  2. src/select/mod.rs: a registry of (StackGraph, StackRunner) pairs; this task registers Rust (T-180, T-181). Python, JS/TS and Dart register in T-186 to T-188.
+  3. Run: build the FileUniverse, discover projects of every registered stack, select (T-178), print each selected unit with its reason and the count skipped, run the selected units per project with its runner (streaming output), record each result in the pass store, and print `PHASE-STEP <id> skipped 0` for skipped units. Exit 1 when any unit failed, 0 otherwise; JSON report with selected, skipped and results.
+  4. --dry-run prints the selection without running. --explain <path> prints every unit whose inputs contain that path and why. --all selects every unit.
+  5. Phase rule: refuse to run tests in CODE (gate_refused naming `phase advance`); --dry-run and --explain are allowed in every phase. With no cycle running everything is allowed.
+  6. Tests with a temp Cargo project: first run selects all; second run without changes selects none; editing one module selects only its units; --explain lists them; --dry-run runs nothing; CODE refuses.
+  7. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: phase test-changed selects, runs and records Rust units, and explains its choices.
+- verify: cargo test --test test_changed_tests --test cli_parse_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-186 · Python runner for phase test-changed
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: select
+- milestone: T-177
+- why: M23: run the selected pytest files and report each one's result.
+- summary: Runs selected Python test files with pytest and registers the Python stack.
+- depends: T-182, T-185
+- files: src/select/python_run.rs, src/select/mod.rs, tests/select_python_run_tests.rs
+- read: src/select/python.rs, src/runner.rs, src/config.rs
+- steps:
+  1. Runner: [test_select] python_runner, else `uv run pytest` when uv.lock exists, else `python -m pytest`. Run once per project in its dir with the selected files and `-o junit_family=xunit1 --junitxml=<phase_dir>/test-select/pytest.xml`.
+  2. Per test file: passed when every testcase of that file passed or was skipped; pytest exit 5 (no tests collected) counts as passed for those files; a missing or unreadable report fails every selected unit with the output shown.
+  3. Print PHASE-STEP lines per unit; register the Python (StackGraph, StackRunner) pair in src/select/mod.rs.
+  4. Tests that build the junit XML parsing from fixtures (no Python needed) and one end-to-end test that is skipped when no python is on PATH.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Selected pytest files run in one pytest call per project with a result each.
+- verify: cargo test --test select_python_run_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-187 · JS/TS runner for phase test-changed
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: select
+- milestone: T-177
+- why: M23: run the selected JS/TS test files with vitest or jest and report each one's result.
+- summary: Runs selected JS/TS test files and registers the JS/TS stack.
+- depends: T-183, T-186
+- files: src/select/js_run.rs, src/select/mod.rs, tests/select_js_run_tests.rs
+- read: src/select/js.rs, src/runner.rs, src/config.rs
+- steps:
+  1. Runner: [test_select] js_runner, else vitest when it is in the project's (dev)dependencies, else jest; package manager from the lock file (`pnpm exec`, `yarn`, `bunx`, else `npx`). Run once per project dir: vitest `run <files> --reporter=json --outputFile=<phase_dir>/test-select/js.json`, jest `<files> --json --outputFile=...` (jest with `--runTestsByPath`).
+  2. Per test file from the JSON report: passed when its suite passed; a missing report fails every selected unit with the output shown.
+  3. Print PHASE-STEP lines; register the JS/TS pair in src/select/mod.rs.
+  4. Tests for both report formats from fixtures and one end-to-end test skipped without node on PATH.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Selected JS/TS test files run in one runner call per project with a result each.
+- verify: cargo test --test select_js_run_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-188 · Dart/Flutter runner for phase test-changed
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: select
+- milestone: T-177
+- why: M23: run the selected Dart or Flutter test files and report each one's result.
+- summary: Runs selected Dart test files and registers the Dart stack.
+- depends: T-184, T-187
+- files: src/select/dart_run.rs, src/select/mod.rs, tests/select_dart_run_tests.rs
+- read: src/select/dart.rs, src/runner.rs
+- steps:
+  1. Runner per package: `flutter test --reporter json <files>` when the package depends on flutter, else `dart test --reporter json <files>`, in the package dir.
+  2. Parse the JSON event stream (suite, testStart, testDone with result and skipped, done): a test file passed when all its tests passed or were skipped; a load error fails that file.
+  3. Print PHASE-STEP lines; register the Dart pair in src/select/mod.rs.
+  4. Tests for the event parsing from fixtures and one end-to-end test skipped without dart on PATH.
+  5. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Selected Dart test files run in one call per package with a result each.
+- verify: cargo test --test select_dart_run_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-189 · Guard: phase test-changed follows the phase rules
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: feature · area: guard
+- milestone: T-177
+- why: M23: phase test-changed runs tests, so the guard treats it like a test runner; --all is a whole-suite run.
+- summary: The guard blocks phase test-changed in CODE and --all in TEST under test_scope = changed.
+- depends: T-185, T-170
+- files: src/guard/rules.rs, src/guard/whole_suite.rs, tests/guard_rules_tests.rs, tests/guard_whole_suite_tests.rs
+- read: src/cmd/test_changed.rs
+- steps:
+  1. In CODE the guard blocks `phase test-changed` unless it has --dry-run or --explain (the bare-phase allowance in rules.rs must not cover it).
+  2. In TEST with test_scope = changed, `phase test-changed --all` is whole-suite (src/guard/whole_suite.rs).
+  3. Tests for both, and that --dry-run / --explain pass in CODE.
+  4. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: phase test-changed is blocked in CODE and --all is refused in TEST under test_scope = changed.
+- verify: cargo test --test guard_rules_tests --test guard_whole_suite_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-190 · Docs: phase test-changed
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: docs · area: docs
+- milestone: T-177
+- why: M23.
+- summary: README, CHANGELOG and the playbooks describe phase test-changed.
+- depends: T-176, T-186, T-187, T-188, T-189
+- files: README.md, CHANGELOG.md, src/assets/orchestrator.md, src/assets/worker.md
+- read: src/select/mod.rs, src/select/engine.rs, src/cmd/test_changed.rs, src/config.rs
+- steps:
+  1. README.md: a 'Test selection' section: the rule (a test runs when the content of one of its inputs changed since it last passed), what counts as an input per language, the conservative cases that make a unit depend on everything, global and unknown files, the pass store, --all/--dry-run/--explain, [test_select], and `test_cmd = "phase test-changed"` examples per stack.
+  2. CHANGELOG.md: entries under '## Unreleased'.
+  3. src/assets/orchestrator.md and worker.md: use phase test-changed (and --explain to see why a test runs) instead of whole-suite commands.
+  4. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: The docs describe phase test-changed for all four languages.
+- verify: phase help orchestrator
+- note (2026-12-16, claude-opus-5.5): added
