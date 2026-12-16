@@ -3892,13 +3892,15 @@
 - note (2026-12-16, phase-T-176-claude): done — Docs updated: README (PHASE-STEP format, test_cmd variables, test_scope and max_test_minutes, whole-suite refusal per preset, baseline workflow, owner-only list), CHANGELOG Unreleased with #5 to #8 and T-161, both playbooks, AGENTS.md and CLAUDE.md; cargo fmt and clippy -D warnings clean; tests not run in CODE
 
 ### T-177 · [M23] phase test-changed: deterministic test selection for Rust, Python, JS/TS and Dart/Flutter
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase test-changed runs exactly the tests whose inputs changed since they last passed, chosen by a deterministic function of git file contents and each language's import graph (no LLM, no coverage). Every way a file can reach a test is either resolved exactly or treated as affecting every test of the project, so a needed test is never skipped. Rust, Python, JS/TS and Dart/Flutter are supported.
 - why: The owner asked for 100% deterministic test selection with git for the four languages of their projects (after GitHub #8). Decision: DEC-043.
 - summary: Deterministic test selection: changed file contents (git) + import graph -> exact test list.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — All 14 tasks landed; tests green, build, live check and hands-on checks on Rust/Python/JS/Dart passed. Follow-ups in M24 (T-193).
 
 ### T-178 · Selection engine: file contents, digests, pass store and the fixed rules
 - status: done
@@ -4297,3 +4299,67 @@
 - note (2026-12-16, phase-T-192-claude): done — project_inputs takes other stacks' sources and files outside the project; [test_select] separate; accepted + init updated
 - note (2026-12-16, phase): stuck — verify failed after done: units_of_a_separate_project_are_not_touched | test result: FAILED. 30 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s | error: test failed, to rerun pass `--test select_engine_tests`
 - note (2026-12-16, phase): done — verify passed again after give-back
+
+### T-193 · [M24] phase test-changed follow-ups from the M23 live test
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase test-changed reselects a unit only when a real input changed: files a test run generates itself do not count, a failed unit says it failed, and phase's own test fixtures no longer leak fake PHASE-STEP lines into the outer phase run test.
+- why: Found in the M23 LIVE_TEST hands-on checks on scratch Python, JS/TS and Dart repos and on the phase repo.
+- summary: Three test-changed fixes found in the M23 live test.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-194 · Selection: __pycache__ files are never inputs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug · area: select
+- milestone: T-193
+- why: M23 live test: in a Python repo without __pycache__ in .gitignore, every run recompiles the edited module, the new .pyc files are unknown-kind inputs of every unit, so the next run selects all units again. Python never imports a __pycache__ .pyc without its source (PEP 3147), so the source is the real input and excluding them is exact.
+- summary: Compiled Python caches no longer make every test run again.
+- files: src/select/files.rs, tests/select_engine_tests.rs
+- read: src/select/engine.rs
+- steps:
+  1. src/select/files.rs FileUniverse::from_git: skip every listed path that has a path segment equal to __pycache__ (split on '/'), next to the existing nested-repository skip, with a comment naming PEP 3147.
+  2. Add a unit test in src/select/files.rs or tests/select_engine_tests.rs: a temp git repo with pkg/a.py and an untracked pkg/__pycache__/a.cpython-313.pyc; the universe lists pkg/a.py and not the .pyc.
+  3. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command).
+- accept: A file under any __pycache__ directory is never a test input.
+- verify: cargo test --test select_engine_tests --lib select::files
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-195 · test-changed: a unit that failed says it failed, not new
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: bug · area: select
+- milestone: T-193
+- why: M23 live test: after a JS unit failed, the next dry run listed it as '(new)', because a failed result removes the pass record and decide() then cannot tell a failed unit from a new one.
+- summary: A unit that failed last time is listed as 'failed last run' instead of 'new'.
+- files: src/select/store.rs, src/select/engine.rs, tests/select_engine_tests.rs, tests/test_changed_tests.rs
+- read: src/cmd/test_changed.rs
+- steps:
+  1. src/select/store.rs: PassStore also keeps the ids of units whose last result was a failure (a serde-default field, so old passes.json files still load). record_result(passed=false) removes the pass record and adds the id; passed=true removes the id.
+  2. src/select/engine.rs: a Reason::Failed shown as 'failed last run'; decide() returns it when there is no pass record and the id is in the failed set (--all still wins).
+  3. Tests: a failed unit is selected with reason 'failed last run'; after it passes it is unchanged; an old passes.json without the new field loads.
+  4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say.
+- accept: A unit whose last run failed is listed as 'failed last run'.
+- verify: cargo test --test select_engine_tests --test test_changed_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-196 · Tests: in-process phase commands do not echo fixture output past the test capture
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: bug · area: cli
+- milestone: T-193
+- why: M23 TEST/LIVE_TEST: tests that run phase run test, phase baseline or phase test-changed in-process echo the fixture command's output straight to the process stdout/stderr, which libtest does not capture. The outer phase run test parsed those lines and reported fake failed steps (integration, api) and fake units (rust:demo:test:a_test), which would also feed PHASE_RERUN_STEPS and a baseline.
+- summary: phase's own tests stop printing fake PHASE-STEP lines that the outer phase run test then counts as real steps.
+- files: src/cmd/mod.rs, src/main.rs, src/cmd/run.rs, src/cmd/baseline.rs, src/cmd/finish.rs, src/cmd/test_changed.rs, tests/accepted_tests.rs, tests/agents_completions_tests.rs, tests/baseline_tests.rs, tests/finish_tests.rs, tests/init_tests.rs, tests/land_tests.rs, tests/next_help_tests.rs, tests/run_tests.rs, tests/skill_tests.rs, tests/test_changed_tests.rs
+- read: src/runner.rs
+- steps:
+  1. src/cmd/mod.rs: Ctx gets a field 'quiet: bool' (doc: run commands silently, for in-process callers such as tests); the CLI builds it with false (find where Ctx is built, src/main.rs or src/cmd/mod.rs).
+  2. Every place that picks Echo from ctx.json (src/cmd/run.rs run_options, src/cmd/baseline.rs, src/cmd/finish.rs, src/cmd/test_changed.rs) uses Echo::Silent when ctx.quiet; the captured output is still parsed as before.
+  3. Every Ctx built in tests/ sets quiet: true.
+  4. Add one test in tests/run_tests.rs: with quiet: true, a test_cmd that prints a PHASE-STEP line still records the step in the report (the output is captured, only not echoed).
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say.
+- accept: A full phase run test of the phase repo reports no step names that come from test fixtures.
+- verify: cargo test --test run_tests --test baseline_tests --test test_changed_tests
+- note (2026-12-16, claude-opus-5.5): added
