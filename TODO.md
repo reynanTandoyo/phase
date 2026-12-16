@@ -2147,8 +2147,10 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-106 · Worktree removal helpers move from phase finish into a shared module
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-106-claude
+- claimed: 2026-12-16T12:56+01:00
+- session: 18dc5fd2-61dd-448b-bfe5-24e20c09fbe5
 - priority: P1 · difficulty: 1 · type: feature · area: finish
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2166,8 +2168,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-107 · phase.toml gets land_check_cmd with preset defaults
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-107-claude
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2183,7 +2185,10 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: land_check_cmd parses, has preset defaults for Rust and Flutter, and effective_land_check_cmd resolves it; clippy is clean.
 - verify: cargo test --test config_tests
+- commit: b6f0327
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-107-claude): done — Added land_check_cmd to PhaseConfig (validated like unmerged_cmd), StackPreset::default_land_check_cmd (Rust cargo check --all-targets, Flutter flutter analyze, Python/Node none) and CompiledConfig::effective_land_check_cmd; tests added in tests/config_tests.rs. cargo fmt --check clean and cargo clippy --all-targets -- -D warnings passes; cargo test --test config_tests deferred to TEST. Gap for follow-up: src/accepted.rs classify() does not classify land_check_cmd changes, so a loosening change to it is not caught by the accept gate.
 
 ### T-108 · A change to land_check_cmd needs the owner, like clean_cmd
 - status: open
@@ -2205,8 +2210,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-109 · The phase.toml template mentions land_check_cmd
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-109-claude
 - priority: P3 · difficulty: 1 · type: feature · area: init
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2220,11 +2225,16 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The template has the commented land_check_cmd lines and still parses; clippy is clean.
 - verify: cargo test --test init_tests
+- commit: ab8d0c9
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-109-claude): done — Added the land_check_cmd comment lines to the phase.toml template in src/cmd/init.rs and a render_config test in tests/init_tests.rs that checks the comment and that the rendered file still parses with a live check set; cargo fmt and clippy -D warnings are clean. phase land does not exist yet, so finished with todo done --defer-verify; the init_tests verify runs in TEST.
 
 ### T-110 · git helper: rebase a worktree branch onto the target, aborting on conflict
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-110-claude
+- claimed: 2026-12-16T12:56+01:00
+- session: f304dfb4-173f-45e9-9500-5c9dbb00031d
 - priority: P1 · difficulty: 1 · type: feature · area: git
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2264,8 +2274,10 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-112 · Cycle state keeps a land record per landed task
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-112-claude
+- claimed: 2026-12-16T12:56+01:00
+- session: 2ac7b396-5a8b-4a9a-8c3e-e982f2f3f9af
 - priority: P1 · difficulty: 1 · type: feature · area: state
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2303,8 +2315,10 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-114 · phase land and phase leave commands exist
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-114-claude
+- claimed: 2026-12-16T12:57+01:00
+- session: c025b51d-a970-436d-9d1b-6a60dce9e025
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2570,8 +2584,10 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-127 · phase reads the parent milestone from todo 1.5 list output, so --only <milestone> scopes work again
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-127-claude
+- claimed: 2026-12-16T12:56+01:00
+- session: f20abda2-fe66-423d-bbd0-c46d73417b2c
 - priority: P0 · difficulty: 1 · type: bug · area: todo
 - milestone: T-105
 - why: Found at phase start --only T-105 on 2026-12-16: phase reported no open in-scope tasks, because todo list --json (todo 1.4+) omits the milestone unless --fields milestone is given. phase status and the CODE to TEST open-task gate missed every task of the milestone.
