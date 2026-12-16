@@ -23,7 +23,7 @@ pub mod store;
 // Stack modules. Each stack task replaces only its own `// stack:` line with
 // its `pub mod` lines; the blank lines between them keep the edits apart, so
 // tasks landing in any order do not conflict.
-// stack: rust (T-180: rust, T-181: rust_run)
+pub mod rust;
 
 pub mod python;
 
