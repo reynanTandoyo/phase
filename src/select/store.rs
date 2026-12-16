@@ -21,25 +21,70 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic::write_atomic_str;
 use crate::error::PhaseError;
-use crate::select::engine::Choice;
+use crate::select::TestUnit;
+use crate::select::engine::{
+    Choice, MISSING_SELF_REASON, digest, static_deps, trace_contains_unit,
+};
+use crate::select::files::FileUniverse;
+use crate::select::trace::Observation;
 
 /// Directory of the store inside the phase directory.
 pub const STORE_DIR: &str = "test-select";
 /// File name of the store.
 pub const STORE_FILE: &str = "passes.json";
-/// Format version written into the file.
-pub const STORE_VERSION: u32 = 1;
+/// Format version written into the file (v2: traced observations, M25).
+pub const STORE_VERSION: u32 = 2;
+
+/// The traced observations and environment of one passing run (M25, T-199).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TracedPass {
+    /// Every normalized observation and its digest at the pass.
+    #[serde(default, with = "observation_map")]
+    pub observations: BTreeMap<Observation, String>,
+    /// The environment digest at the pass (from [`crate::select::trace::env_digest`]).
+    #[serde(default)]
+    pub env: String,
+    /// Why this trace cannot be trusted to skip future runs, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untraceable: Option<String>,
+}
+
+/// Inputs for recording a traced pass of a unit (M25, T-199).
+#[derive(Debug, Clone)]
+pub struct TracedPassInput<'a> {
+    /// The unit that passed.
+    pub unit: &'a TestUnit,
+    /// The project's toolchain line.
+    pub toolchain: &'a str,
+    /// The file universe at the pass (used to record resolved static deps).
+    pub universe: &'a FileUniverse,
+    /// Every normalized observation and its digest at the pass.
+    pub observations: BTreeMap<Observation, String>,
+    /// The environment digest at the pass (`trace::env_digest`).
+    pub env: String,
+    /// Untraceable reason from the tracer or normalizer, if any.
+    pub untraceable: Option<String>,
+    /// For Rust units: the normalized path of the test executable that must
+    /// appear as opened in `observations`. Ignored for Python, JS/TS and Dart
+    /// units (which verify the unit's own test file).
+    pub executable: Option<&'a str>,
+}
 
 /// What was recorded when a unit last passed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassRecord {
-    /// The unit's digest at the pass.
+    /// The unit's static dependency digest at the pass.
     pub digest: String,
     /// The toolchain line at the pass.
     #[serde(default)]
     pub toolchain: String,
-    /// The unit's inputs at the pass: path -> blob id.
+    /// The unit's static inputs at the pass: path -> blob id.
+    #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+    /// The traced observations and environment of the pass, when the unit ran
+    /// under a tracer (`None` for an untraced pass).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<TracedPass>,
     /// When the unit passed (RFC 3339, UTC).
     pub at: String,
     /// The commit HEAD pointed at when the unit passed.
@@ -47,15 +92,92 @@ pub struct PassRecord {
 }
 
 impl PassRecord {
-    /// The record for a pass of `choice` at commit `sha` and time `at`.
+    /// The record for an untraced pass of `choice` at commit `sha` and time `at`.
     pub fn from_choice(choice: &Choice, sha: &str, at: &str) -> Self {
         Self {
             digest: choice.digest.clone(),
             toolchain: choice.toolchain.clone(),
             inputs: choice.inputs.clone(),
+            trace: None,
             at: at.to_string(),
             sha: sha.to_string(),
         }
+    }
+
+    /// The record for a traced pass at commit `sha` and time `at`.
+    ///
+    /// Static dependencies are the unit's resolved [`crate::select::Deps::Files`]
+    /// only (`Deps::Global` and `project_inputs` do not apply). If the trace is
+    /// not already untraceable and does not contain the unit itself (its own
+    /// test file for Python/JS/Dart, or its test executable for Rust), the
+    /// record is marked untraceable with [`MISSING_SELF_REASON`].
+    pub fn from_traced(input: TracedPassInput<'_>, sha: &str, at: &str) -> Self {
+        let toolchain = input.toolchain.trim().to_string();
+        let static_inputs = static_deps(input.unit, input.universe);
+        let static_digest = digest(&static_inputs, &toolchain);
+        let mut untraceable = input.untraceable;
+        if untraceable.is_none()
+            && !trace_contains_unit(input.unit, input.observations.keys(), input.executable)
+        {
+            untraceable = Some(MISSING_SELF_REASON.to_string());
+        }
+        Self {
+            digest: static_digest,
+            toolchain,
+            inputs: static_inputs,
+            trace: Some(TracedPass {
+                observations: input.observations,
+                env: input.env,
+                untraceable,
+            }),
+            at: at.to_string(),
+            sha: sha.to_string(),
+        }
+    }
+}
+
+/// Serializes `BTreeMap<Observation, String>` as a JSON array of
+/// `{ "observation": ..., "digest": ... }` entries, because `serde_json`
+/// requires JSON object keys to be strings.
+mod observation_map {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::select::trace::Observation;
+
+    #[derive(Serialize, Deserialize)]
+    struct Entry {
+        observation: Observation,
+        digest: String,
+    }
+
+    pub fn serialize<S>(
+        map: &BTreeMap<Observation, String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let entries: Vec<Entry> = map
+            .iter()
+            .map(|(observation, digest)| Entry {
+                observation: observation.clone(),
+                digest: digest.clone(),
+            })
+            .collect();
+        entries.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<BTreeMap<Observation, String>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let entries = Vec::<Entry>::deserialize(deserializer)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.observation, entry.digest))
+            .collect())
     }
 }
 
@@ -176,6 +298,26 @@ impl PassStore {
             self.record_pass(&choice.id, PassRecord::from_choice(choice, sha, at));
         } else {
             self.record_fail(&choice.id);
+        }
+    }
+
+    /// Records the result of a traced unit run: a pass stores its traced
+    /// observations, environment digest and resolved static dependencies
+    /// (marking it untraceable when the trace does not contain the unit
+    /// itself); a failure removes its pass record and adds it to the failed
+    /// set.
+    pub fn record_traced_result(
+        &mut self,
+        input: TracedPassInput<'_>,
+        passed: bool,
+        sha: &str,
+        at: &str,
+    ) {
+        if passed {
+            let id = input.unit.id.clone();
+            self.record_pass(&id, PassRecord::from_traced(input, sha, at));
+        } else {
+            self.record_fail(&input.unit.id);
         }
     }
 

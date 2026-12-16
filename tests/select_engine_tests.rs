@@ -8,8 +8,11 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use phase::select::engine::{Reason, changed_paths};
-use phase::select::store::{PassRecord, PassStore, STORE_VERSION};
+use phase::select::engine::{
+    MISSING_SELF_REASON, Reason, TraceContext, changed_paths, select_traced,
+};
+use phase::select::store::{PassRecord, PassStore, STORE_VERSION, TracedPassInput};
+use phase::select::trace::{ABS_PREFIX, DigestContext, Observation, digest_all, env_digest};
 use phase::select::{
     Deps, FileUniverse, Project, RunSpec, Stack, TestUnit, default_ignore, digest, id_path,
     is_ignored, is_source_file, select, unit_inputs,
@@ -891,6 +894,7 @@ fn saving_keeps_records_another_run_wrote() {
         digest: "d".to_string(),
         toolchain: "t".to_string(),
         inputs: BTreeMap::new(),
+        trace: None,
         at: AT.to_string(),
         sha: sha.to_string(),
     };
@@ -1036,4 +1040,594 @@ fn the_universe_comes_from_git_contents() {
     let reverted = FileUniverse::from_git(root).unwrap();
     assert_eq!(reverted.blob("src/edit.rs").unwrap(), hash("before\n"));
     assert_eq!(reverted.blob("src/clean.rs"), uni.blob("src/clean.rs"));
+}
+
+// ---------------------------------------------------------------------------
+// Pass store v2 and traced selection (M25, T-199)
+// ---------------------------------------------------------------------------
+
+fn py_unit(id: &str, project_dir: &str, test_file: &str, deps: Deps) -> TestUnit {
+    TestUnit {
+        id: id.to_string(),
+        stack: Stack::Python,
+        project_dir: project_dir.to_string(),
+        run: RunSpec {
+            kind: "file".to_string(),
+            package: String::new(),
+            target: test_file.to_string(),
+            args: Vec::new(),
+        },
+        deps,
+    }
+}
+
+fn py_project(dir: &str, units: Vec<TestUnit>, global: &[&str]) -> Project {
+    Project {
+        dir: dir.to_string(),
+        stack: Stack::Python,
+        units,
+        global_files: global.iter().map(|p| (*p).to_string()).collect(),
+        toolchain: "Python 3.13.0".to_string(),
+    }
+}
+
+fn init_traced_repo() -> (tempfile::TempDir, tempfile::TempDir, std::path::PathBuf) {
+    let repo_dir = tempfile::tempdir().unwrap();
+    let root = repo_dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "core.autocrlf", "false"]);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::create_dir_all(root.join("fixtures")).unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("src/used.py"), "X = 1\n").unwrap();
+    fs::write(root.join("src/unused.py"), "Y = 1\n").unwrap();
+    fs::write(root.join("tests/test_a.py"), "import used\n").unwrap();
+    fs::write(root.join("fixtures/a.json"), "{}\n").unwrap();
+    fs::write(root.join("docs/data.txt"), "note\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "init"]);
+
+    let outside_dir = tempfile::tempdir().unwrap();
+    let outside_file = outside_dir.path().join("external.cfg");
+    fs::write(&outside_file, "v1\n").unwrap();
+
+    (repo_dir, outside_dir, outside_file)
+}
+
+fn record_traced_py_pass(
+    root: &Path,
+    outside_file: &Path,
+    project: &Project,
+    unit: &TestUnit,
+    env: &str,
+    store: &mut PassStore,
+) -> (FileUniverse, String) {
+    let uni = FileUniverse::from_git(root).unwrap();
+    let abs_outside = format!("{ABS_PREFIX}{}", outside_file.display());
+    let obs_list = [
+        Observation::Read("tests/test_a.py".to_string()),
+        Observation::Read("src/used.py".to_string()),
+        Observation::Listed("fixtures".to_string()),
+        Observation::Absent("config.local.json".to_string()),
+        Observation::Read(abs_outside.clone()),
+    ];
+    let ctx = DigestContext::new(root, &uni);
+    let observations = digest_all(obs_list.iter(), &ctx).unwrap();
+    store.record_traced_result(
+        TracedPassInput {
+            unit,
+            toolchain: &project.toolchain,
+            universe: &uni,
+            observations,
+            env: env.to_string(),
+            untraceable: None,
+            executable: None,
+        },
+        true,
+        SHA_A,
+        AT,
+    );
+    (uni, abs_outside)
+}
+
+#[test]
+fn v1_store_loads_as_empty_and_selects_everything() {
+    assert_eq!(STORE_VERSION, 2);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = PassStore::path_in(tmp.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let v1 = format!(
+        r#"{{"version": 1, "units": {{"rust:demo:test:a_tests": {{"digest": "d", "toolchain": "rustc 1.89.0 (29483883e 2025-08-04)", "inputs": {{}}, "at": "{AT}", "sha": "{SHA_A}"}}}}, "failed": ["rust:demo:test:b_tests"]}}"#
+    );
+    fs::write(&path, v1).unwrap();
+
+    let store = PassStore::load(tmp.path()).unwrap();
+    assert!(store.is_empty());
+    assert!(store.records().is_empty());
+    assert!(store.failed().is_empty());
+
+    let selection = select(
+        &base_projects(),
+        &universe(&base_universe()),
+        &ignore(),
+        &[],
+        &store,
+        false,
+    );
+    assert_eq!(selection.selected.len(), 3);
+    assert!(selection.skipped.is_empty());
+    assert!(selection.selected.iter().all(|c| c.reason == Reason::New));
+}
+
+#[test]
+fn traced_pass_store_round_trips_through_its_file() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let project = py_project("", vec![unit.clone()], &[]);
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = PassStore::load(store_dir.path()).unwrap();
+    record_traced_py_pass(root, &outside_file, &project, &unit, &env, &mut store);
+    store.save().unwrap();
+
+    let loaded = PassStore::load(store_dir.path()).unwrap();
+    assert_eq!(loaded.records(), store.records());
+    let rec = loaded.get("python:tests/test_a.py").unwrap();
+    let traced = rec.trace.as_ref().expect("traced pass");
+    assert_eq!(traced.env, env);
+    assert!(traced.untraceable.is_none());
+    assert_eq!(traced.observations.len(), 5);
+
+    let text = fs::read_to_string(store.path()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["version"], 2);
+}
+
+#[test]
+fn traced_unit_skips_when_nothing_changed_and_ignores_unobserved_project_files() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &["docs/data.txt"])];
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let (uni, _) =
+        record_traced_py_pass(root, &outside_file, &projects[0], &unit, &env, &mut store);
+
+    // Nothing changed: skipped.
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert!(sel.selected.is_empty(), "{:?}", sel.selected);
+    assert_eq!(sel.skipped_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel.skipped[0].reason.to_string(),
+        "unchanged since it passed at aaaaaaaa"
+    );
+
+    // Editing an unobserved source file and an unobserved global/unknown-kind
+    // file does NOT select a traced unit, even when its static Deps is Global.
+    fs::write(root.join("src/unused.py"), "Y = 2\n").unwrap();
+    fs::write(root.join("docs/data.txt"), "edited\n").unwrap();
+    let uni2 = FileUniverse::from_git(root).unwrap();
+    let sel2 = select_traced(
+        &projects,
+        &uni2,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert!(sel2.selected.is_empty(), "{:?}", sel2.selected);
+    assert_eq!(sel2.skipped_ids(), vec!["python:tests/test_a.py"]);
+}
+
+#[test]
+fn traced_changed_read_file_selects_unit() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    record_traced_py_pass(root, &outside_file, &projects[0], &unit, &env, &mut store);
+
+    fs::write(root.join("src/used.py"), "X = 2\n").unwrap();
+    let uni = FileUniverse::from_git(root).unwrap();
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel.selected[0].reason,
+        Reason::Changed {
+            paths: vec!["src/used.py".to_string()],
+            more: 0
+        }
+    );
+}
+
+#[test]
+fn traced_changed_listed_folder_selects_unit() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    record_traced_py_pass(root, &outside_file, &projects[0], &unit, &env, &mut store);
+
+    fs::write(root.join("fixtures/b.json"), "{}\n").unwrap();
+    let uni = FileUniverse::from_git(root).unwrap();
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel.selected[0].reason,
+        Reason::Changed {
+            paths: vec!["fixtures".to_string()],
+            more: 0
+        }
+    );
+}
+
+#[test]
+fn traced_missing_path_that_now_exists_selects_unit() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    record_traced_py_pass(root, &outside_file, &projects[0], &unit, &env, &mut store);
+
+    fs::write(root.join("config.local.json"), "{\"debug\": true}\n").unwrap();
+    let uni = FileUniverse::from_git(root).unwrap();
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel.selected[0].reason,
+        Reason::Changed {
+            paths: vec!["config.local.json".to_string()],
+            more: 0
+        }
+    );
+}
+
+#[test]
+fn traced_changed_outside_repo_file_selects_unit() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let (uni, abs_outside) =
+        record_traced_py_pass(root, &outside_file, &projects[0], &unit, &env, &mut store);
+
+    fs::write(&outside_file, "v2-longer-content\n").unwrap();
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel.selected[0].reason,
+        Reason::Changed {
+            paths: vec![abs_outside],
+            more: 0
+        }
+    );
+}
+
+#[test]
+fn traced_changed_env_selects_unit() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env1 = env_digest([("MODE", "test")]);
+    let env2 = env_digest([("MODE", "prod")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let (uni, _) =
+        record_traced_py_pass(root, &outside_file, &projects[0], &unit, &env1, &mut store);
+
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env2),
+    )
+    .unwrap();
+    assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(sel.selected[0].reason, Reason::EnvChanged);
+    assert_eq!(sel.selected[0].reason.to_string(), "environment changed");
+}
+
+#[test]
+fn traced_untraceable_record_always_selects_unit() {
+    let (repo_dir, _outside_dir, _outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let uni = FileUniverse::from_git(root).unwrap();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let ctx = DigestContext::new(root, &uni);
+    let observations = digest_all(
+        [Observation::Read("tests/test_a.py".to_string())].iter(),
+        &ctx,
+    )
+    .unwrap();
+    store.record_traced_result(
+        TracedPassInput {
+            unit: &unit,
+            toolchain: &projects[0].toolchain,
+            universe: &uni,
+            observations,
+            env: env.clone(),
+            untraceable: Some("child process could not be traced".to_string()),
+            executable: None,
+        },
+        true,
+        SHA_A,
+        AT,
+    );
+
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel.selected[0].reason,
+        Reason::Untraceable("child process could not be traced".to_string())
+    );
+    assert_eq!(
+        sel.selected[0].reason.to_string(),
+        "always runs: child process could not be traced"
+    );
+}
+
+#[test]
+fn trace_without_units_own_file_or_executable_is_recorded_untraceable() {
+    let (repo_dir, _outside_dir, _outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let uni = FileUniverse::from_git(root).unwrap();
+    let env = env_digest([("MODE", "test")]);
+    let ctx = DigestContext::new(root, &uni);
+
+    // Python unit: trace only opened src/used.py, NOT tests/test_a.py.
+    let py = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![py.clone()], &[])];
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let obs_without_self =
+        digest_all([Observation::Read("src/used.py".to_string())].iter(), &ctx).unwrap();
+    store.record_traced_result(
+        TracedPassInput {
+            unit: &py,
+            toolchain: &projects[0].toolchain,
+            universe: &uni,
+            observations: obs_without_self,
+            env: env.clone(),
+            untraceable: None,
+            executable: None,
+        },
+        true,
+        SHA_A,
+        AT,
+    );
+
+    let sel = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel.selected[0].reason,
+        Reason::Untraceable(MISSING_SELF_REASON.to_string())
+    );
+    assert_eq!(
+        sel.selected[0].reason.to_string(),
+        "always runs: the trace does not contain the unit itself"
+    );
+
+    // Rust unit: must contain its test executable as opened.
+    let rust_unit = unit("rust:demo:test:a_tests", "", files(&["src/used.py"]));
+    let rust_projects = vec![project("", vec![rust_unit.clone()], &[])];
+    let exe_path = "target/debug/deps/a_tests-1234.exe";
+    let mut rust_store = store_in(store_dir.path());
+
+    // Missing executable -> untraceable.
+    let rec_bad = PassRecord::from_traced(
+        TracedPassInput {
+            unit: &rust_unit,
+            toolchain: &rust_projects[0].toolchain,
+            universe: &uni,
+            observations: BTreeMap::from([(
+                Observation::Read("src/used.py".to_string()),
+                uni.blob("src/used.py").unwrap().to_string(),
+            )]),
+            env: env.clone(),
+            untraceable: None,
+            executable: Some(exe_path),
+        },
+        SHA_A,
+        AT,
+    );
+    assert_eq!(
+        rec_bad.trace.as_ref().unwrap().untraceable.as_deref(),
+        Some(MISSING_SELF_REASON)
+    );
+
+    // Executable present -> valid traced record.
+    let exe_disk = root.join(exe_path);
+    fs::create_dir_all(exe_disk.parent().unwrap()).unwrap();
+    fs::write(&exe_disk, "bin").unwrap();
+    let exe_obs = digest_all([Observation::Read(exe_path.to_string())].iter(), &ctx).unwrap();
+    rust_store.record_traced_result(
+        TracedPassInput {
+            unit: &rust_unit,
+            toolchain: &rust_projects[0].toolchain,
+            universe: &uni,
+            observations: exe_obs,
+            env: env.clone(),
+            untraceable: None,
+            executable: Some(exe_path),
+        },
+        true,
+        SHA_A,
+        AT,
+    );
+    let sel_rust = select_traced(
+        &rust_projects,
+        &uni,
+        &ignore(),
+        &[],
+        &rust_store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert!(sel_rust.selected.is_empty(), "{:?}", sel_rust.selected);
+    assert_eq!(sel_rust.skipped_ids(), vec!["rust:demo:test:a_tests"]);
+
+    // Changing a static dep of the traced Rust unit selects it.
+    fs::write(root.join("src/used.py"), "X = 99\n").unwrap();
+    let uni_changed = FileUniverse::from_git(root).unwrap();
+    let sel_changed = select_traced(
+        &rust_projects,
+        &uni_changed,
+        &ignore(),
+        &[],
+        &rust_store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel_changed.selected_ids(), vec!["rust:demo:test:a_tests"]);
+    assert_eq!(
+        sel_changed.selected[0].reason,
+        Reason::Changed {
+            paths: vec!["src/used.py".to_string()],
+            more: 0
+        }
+    );
 }

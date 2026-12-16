@@ -23,17 +23,41 @@
 //! inputs and the project's toolchain line. [`select`] compares it with the
 //! digest recorded when the unit last passed; it is a pure function.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use crate::error::PhaseError;
 use crate::select::files::{FileUniverse, is_ignored};
 use crate::select::store::PassStore;
+use crate::select::trace::{self, ABS_PREFIX, DigestContext, Observation};
 use crate::select::{Deps, Project, Stack, TestUnit, id_path, in_dir, normalize_dir};
 
 /// How many changed paths a [`Reason::Changed`] names before `and N more`.
 pub const CHANGED_PATHS_SHOWN: usize = 3;
+
+/// Untraceable reason recorded when a trace does not contain the unit itself
+/// (M25, T-199).
+pub const MISSING_SELF_REASON: &str = "the trace does not contain the unit itself";
+
+/// Context for evaluating traced observations during selection (M25, T-199).
+#[derive(Debug, Clone, Copy)]
+pub struct TraceContext<'a> {
+    /// The work tree root that repository paths are relative to.
+    pub root: &'a Path,
+    /// The environment digest now (from [`crate::select::trace::env_digest`]
+    /// or [`crate::select::trace::current_env_digest`]).
+    pub env_digest: &'a str,
+}
+
+impl<'a> TraceContext<'a> {
+    /// A context for the work tree at `root` with environment digest `env_digest`.
+    pub fn new(root: &'a Path, env_digest: &'a str) -> Self {
+        Self { root, env_digest }
+    }
+}
 
 /// Why a unit was selected or skipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,13 +68,18 @@ pub enum Reason {
     New,
     /// The unit has no pass record and failed its last run.
     Failed,
+    /// The unit's last traced pass cannot be trusted to skip future runs.
+    Untraceable(String),
     /// The toolchain line differs from the one recorded at the last pass.
     ToolchainChanged,
-    /// The digest differs from the last pass. `paths` holds the first
-    /// [`CHANGED_PATHS_SHOWN`] changed input paths (added, modified or
-    /// removed), sorted; `more` counts the rest.
+    /// The environment digest differs from the one recorded at the last pass.
+    EnvChanged,
+    /// The digest or one or more traced observations differ from the last
+    /// pass. `paths` holds the first [`CHANGED_PATHS_SHOWN`] changed paths
+    /// (added, modified or removed), sorted; `more` counts the rest.
     Changed { paths: Vec<String>, more: usize },
-    /// The digest equals the last pass, recorded at commit `sha`.
+    /// The digest and every traced observation equal the last pass, recorded
+    /// at commit `sha`.
     Unchanged { sha: String },
 }
 
@@ -67,7 +96,9 @@ impl fmt::Display for Reason {
             Reason::All => f.write_str("all tests requested"),
             Reason::New => f.write_str("new"),
             Reason::Failed => f.write_str("failed last run"),
+            Reason::Untraceable(reason) => write!(f, "always runs: {reason}"),
             Reason::ToolchainChanged => f.write_str("toolchain changed"),
+            Reason::EnvChanged => f.write_str("environment changed"),
             Reason::Changed { paths, more } => {
                 if paths.is_empty() {
                     return f.write_str("changed: inputs differ");
@@ -264,7 +295,96 @@ pub fn digest(inputs: &BTreeMap<String, String>, toolchain: &str) -> String {
     out
 }
 
-/// Decides for every unit of `projects` whether it runs.
+/// The resolved static file dependencies of `unit` (used for traced units:
+/// [`Deps::Global`] and [`project_inputs`] do not apply because the trace
+/// observed what the unit actually read).
+pub fn static_deps(unit: &TestUnit, universe: &FileUniverse) -> BTreeMap<String, String> {
+    let mut inputs = BTreeMap::new();
+    if let Deps::Files(paths) = &unit.deps {
+        for path in paths {
+            if let Some(blob) = universe.blob(path) {
+                inputs.insert(path.clone(), blob.to_string());
+            }
+        }
+    }
+    inputs
+}
+
+/// The repository-relative test file path of a file-based unit (Python, JS/TS
+/// or Dart), or `None` for Rust or a unit with an empty target.
+pub fn unit_test_file(unit: &TestUnit) -> Option<String> {
+    let target = unit.run.target.trim().replace('\\', "/");
+    let target = target.strip_prefix("./").unwrap_or(&target);
+    if target.is_empty() {
+        return None;
+    }
+    match unit.stack {
+        Stack::Python => Some(target.to_string()),
+        Stack::Js | Stack::Dart => {
+            let dir = normalize_dir(&unit.project_dir);
+            if dir.is_empty() {
+                Some(target.to_string())
+            } else {
+                Some(format!("{dir}/{target}"))
+            }
+        }
+        Stack::Rust => None,
+    }
+}
+
+/// True when `observations` contains the unit itself as opened (M25, T-199):
+///
+/// - Python, JS/TS, Dart: the unit's own test file appears as
+///   [`Observation::Read`].
+/// - Rust: `executable` (the test binary path) appears as [`Observation::Read`].
+///   If `executable` is `None` or empty, returns `false`.
+pub fn trace_contains_unit<'a, I>(
+    unit: &TestUnit,
+    observations: I,
+    executable: Option<&str>,
+) -> bool
+where
+    I: IntoIterator<Item = &'a Observation>,
+{
+    let expected = match unit.stack {
+        Stack::Rust => match executable.map(str::trim).filter(|path| !path.is_empty()) {
+            Some(path) => path.to_string(),
+            None => return false,
+        },
+        Stack::Python | Stack::Js | Stack::Dart => match unit_test_file(unit) {
+            Some(path) => path,
+            None => return false,
+        },
+    };
+    observations.into_iter().any(|obs| match obs {
+        Observation::Read(path) => trace_paths_match(path, &expected),
+        Observation::Listed(_) | Observation::Absent(_) | Observation::Written(_) => false,
+    })
+}
+
+/// Compares a normalized observation path with an expected path (test file or
+/// executable), stripping `abs:` / `\\?\` prefixes and normalizing separators.
+fn trace_paths_match(observed: &str, expected: &str) -> bool {
+    let norm = |raw: &str| -> String {
+        let stripped = raw.strip_prefix(ABS_PREFIX).unwrap_or(raw);
+        let stripped = stripped
+            .strip_prefix(r"\\?\")
+            .or_else(|| stripped.strip_prefix(r"\??\"))
+            .unwrap_or(stripped);
+        let slashed = stripped.replace('\\', "/");
+        let trimmed = slashed.strip_prefix("./").unwrap_or(&slashed);
+        if cfg!(windows) {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let a = norm(observed);
+    let b = norm(expected);
+    !a.is_empty() && a == b
+}
+
+/// Decides for every unit of `projects` whether it runs (untraced selection).
 ///
 /// A unit is selected when `all` is set, when it has no pass record (`new`),
 /// when the toolchain line differs from the recorded one (`toolchain
@@ -279,14 +399,115 @@ pub fn select(
     store: &PassStore,
     all: bool,
 ) -> Selection {
+    let current_digests = BTreeMap::new();
+    select_with_digests(
+        projects,
+        universe,
+        ignore,
+        separate,
+        store,
+        all,
+        None,
+        &current_digests,
+    )
+}
+
+/// Decides for every unit of `projects` whether it runs, evaluating traced
+/// observations against `trace_ctx` (M25, T-199).
+///
+/// For units with a traced pass record, only the toolchain line, the
+/// environment digest, the resolved static dependencies (`Deps::Files`) and
+/// the recorded observations matter (`Deps::Global` and `project_inputs` no
+/// longer apply). Every recorded observation is re-digested in one batched
+/// call to [`trace::digest_all`]. Units without a traced record keep the
+/// static selection rules of [`select`].
+pub fn select_traced(
+    projects: &[Project],
+    universe: &FileUniverse,
+    ignore: &[String],
+    separate: &[String],
+    store: &PassStore,
+    all: bool,
+    trace_ctx: TraceContext<'_>,
+) -> Result<Selection, PhaseError> {
+    let current_digests = if all {
+        BTreeMap::new()
+    } else {
+        let mut needed: BTreeSet<&Observation> = BTreeSet::new();
+        for project in projects {
+            let toolchain = project.toolchain.trim();
+            for unit in &project.units {
+                let Some(record) = store.get(&unit.id) else {
+                    continue;
+                };
+                let Some(traced) = &record.trace else {
+                    continue;
+                };
+                if traced.untraceable.is_some()
+                    || record.toolchain.trim() != toolchain
+                    || traced.env != trace_ctx.env_digest
+                {
+                    continue;
+                }
+                needed.extend(traced.observations.keys());
+            }
+        }
+        if needed.is_empty() {
+            BTreeMap::new()
+        } else {
+            let digest_ctx = DigestContext::new(trace_ctx.root, universe);
+            trace::digest_all(needed, &digest_ctx)?
+        }
+    };
+    Ok(select_with_digests(
+        projects,
+        universe,
+        ignore,
+        separate,
+        store,
+        all,
+        Some(trace_ctx),
+        &current_digests,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_with_digests(
+    projects: &[Project],
+    universe: &FileUniverse,
+    ignore: &[String],
+    separate: &[String],
+    store: &PassStore,
+    all: bool,
+    trace_ctx: Option<TraceContext<'_>>,
+    current_digests: &BTreeMap<Observation, String>,
+) -> Selection {
     let mut selection = Selection::default();
     for project in projects {
-        let base = project_inputs(project, universe, ignore, separate);
+        let mut base: Option<BTreeMap<String, String>> = None;
         let toolchain = project.toolchain.trim().to_string();
         for unit in &project.units {
-            let inputs = with_deps(base.clone(), project, unit, universe, ignore);
-            let digest = digest(&inputs, &toolchain);
-            let reason = decide(store, &unit.id, &inputs, &toolchain, &digest, all);
+            let has_trace = store
+                .get(&unit.id)
+                .is_some_and(|record| record.trace.is_some());
+            let inputs = if has_trace {
+                static_deps(unit, universe)
+            } else {
+                let shared =
+                    base.get_or_insert_with(|| project_inputs(project, universe, ignore, separate));
+                with_deps(shared.clone(), project, unit, universe, ignore)
+            };
+            let unit_digest = digest(&inputs, &toolchain);
+            let reason = decide(
+                store,
+                &unit.id,
+                &inputs,
+                &toolchain,
+                &unit_digest,
+                all,
+                trace_ctx,
+                current_digests,
+            );
             let choice = Choice {
                 id: unit.id.clone(),
                 stack: unit.stack,
@@ -294,7 +515,7 @@ pub fn select(
                 reason,
                 inputs,
                 toolchain: toolchain.clone(),
-                digest,
+                digest: unit_digest,
             };
             if choice.reason.selects() {
                 selection.selected.push(choice);
@@ -309,6 +530,7 @@ pub fn select(
     selection
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decide(
     store: &PassStore,
     id: &str,
@@ -316,6 +538,8 @@ fn decide(
     toolchain: &str,
     digest: &str,
     all: bool,
+    trace_ctx: Option<TraceContext<'_>>,
+    current_digests: &BTreeMap<Observation, String>,
 ) -> Reason {
     if all {
         return Reason::All;
@@ -327,6 +551,45 @@ fn decide(
             Reason::New
         };
     };
+    if let Some(traced) = &record.trace {
+        if let Some(reason) = &traced.untraceable {
+            return Reason::Untraceable(reason.clone());
+        }
+        if record.toolchain.trim() != toolchain {
+            return Reason::ToolchainChanged;
+        }
+        let Some(trace_ctx) = trace_ctx else {
+            return Reason::Untraceable("no trace context available".to_string());
+        };
+        if traced.env != trace_ctx.env_digest {
+            return Reason::EnvChanged;
+        }
+        let mut changed: BTreeSet<String> = BTreeSet::new();
+        if record.digest != digest {
+            changed.extend(changed_paths(&record.inputs, inputs));
+        }
+        for (obs, recorded) in &traced.observations {
+            let current = current_digests.get(obs).map(String::as_str);
+            if current != Some(recorded.as_str()) {
+                let path = obs.path();
+                changed.insert(if path.is_empty() {
+                    ".".to_string()
+                } else {
+                    path.to_string()
+                });
+            }
+        }
+        if changed.is_empty() && record.digest == digest {
+            return Reason::Unchanged {
+                sha: record.sha.clone(),
+            };
+        }
+        let more = changed.len().saturating_sub(CHANGED_PATHS_SHOWN);
+        return Reason::Changed {
+            paths: changed.into_iter().take(CHANGED_PATHS_SHOWN).collect(),
+            more,
+        };
+    }
     if record.toolchain.trim() != toolchain {
         return Reason::ToolchainChanged;
     }

@@ -488,3 +488,37 @@ fn a_repository_without_test_units_runs_nothing_and_passes() {
     assert_eq!(report.data["units"], 0);
     assert!(report.human.contains("No test units"), "{}", report.human);
 }
+
+#[test]
+fn v1_pass_store_selects_every_unit_as_new() {
+    let project = Project::new();
+    let first = project.run(&args()).expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+
+    // Overwrite the v2 store with a v1 store; every unit must be selected as new.
+    let v1 = r#"{
+  "version": 1,
+  "units": {
+    "rust:demo:test:a_test": {
+      "digest": "d",
+      "toolchain": "t",
+      "inputs": {},
+      "at": "2026-12-16T20:00:00Z",
+      "sha": "aaaaaaaa11111111aaaaaaaa11111111aaaaaaaa"
+    }
+  }
+}
+"#;
+    fs::write(project.store_path(), v1).expect("write v1 store");
+
+    let report = project.run(&dry_run()).expect("dry run");
+    let selected = ids(&report, "selected");
+    for id in all_units() {
+        assert!(
+            selected.iter().any(|s| s == id),
+            "{id} missing: {selected:?}"
+        );
+        assert_eq!(reason_of(&report, "selected", id), "new");
+    }
+    assert!(ids(&report, "skipped").is_empty());
+}
