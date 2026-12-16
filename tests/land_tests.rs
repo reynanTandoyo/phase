@@ -1,8 +1,8 @@
-//! Integration tests for `phase land` (T-115, DEC-037).
+//! Integration tests for `phase land` (T-115, T-116, DEC-037).
 //!
-//! Every test uses a temporary repository. The land steps are not implemented
-//! yet, so a land that resolves its worktree ends with the not-implemented
-//! error, which these tests use as the success signal.
+//! Every test uses a temporary repository. The remaining land steps are not
+//! implemented yet, so a land that resolves its worktree and rebases ends with
+//! the not-implemented error, which these tests use as the success signal.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,8 @@ use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateSto
 use serde_json::json;
 use tempfile::TempDir;
 
-/// The error a land returns once its worktree resolved.
-const NOT_IMPLEMENTED: &str = "phase land: the land steps are not implemented yet";
+/// The error a land returns once its worktree resolved and rebased.
+const NOT_IMPLEMENTED: &str = "phase land: the remaining land steps are not implemented yet";
 
 struct TestRepo {
     tmp: TempDir,
@@ -80,6 +80,13 @@ impl TestRepo {
             .unwrap();
     }
 
+    /// Commits `content` to `file` on the main checkout (branch `main`).
+    fn commit_on_main(&self, file: &str, content: &str, message: &str) {
+        fs::write(self.root().join(file), content).unwrap();
+        git(self.root(), &["add", file]);
+        git(self.root(), &["commit", "-m", message]);
+    }
+
     /// Runs `phase land <task>` from `dir`; the success value is dropped because
     /// a land that resolves always ends with the not-implemented error.
     fn land(&self, task: &str, dir: &Path) -> Result<(), PhaseError> {
@@ -99,6 +106,11 @@ impl TestRepo {
 }
 
 fn git(dir: &Path, args: &[&str]) {
+    git_stdout(dir, args);
+}
+
+/// Runs git in `dir` and returns its trimmed standard output.
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -110,6 +122,7 @@ fn git(dir: &Path, args: &[&str]) {
         "git {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 fn record(task_id: &str, path: &Path, branch: &str) -> DispatchRecord {
@@ -268,6 +281,74 @@ fn missing_worktree_is_reported_as_not_found() {
         err.to_string()
             .contains("cannot find the worktree of T-001"),
         "{err}"
+    );
+}
+
+#[test]
+fn a_non_conflicting_branch_is_rebased_onto_the_moved_target() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    env.commit_on_main("main.txt", "newer main commit\n", "main: newer commit");
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.code(), "command_failed");
+    assert!(err.to_string().contains(NOT_IMPLEMENTED), "{err}");
+    // The task commit now sits on top of the newer main commit.
+    assert_eq!(
+        git_stdout(&path, &["rev-parse", "HEAD^"]),
+        git_stdout(env.root(), &["rev-parse", "main"])
+    );
+    assert_eq!(
+        git_stdout(&path, &["log", "-1", "--format=%s"]),
+        "t-001: work"
+    );
+    assert!(path.join("main.txt").is_file());
+    assert!(path.join("t-001.txt").is_file());
+}
+
+#[test]
+fn a_conflicting_branch_is_refused_and_its_worktree_is_left_unchanged() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    fs::write(path.join("app.txt"), "branch edit\n").unwrap();
+    git(&path, &["commit", "-am", "t-001: edit app"]);
+    env.commit_on_main("app.txt", "main edit\n", "main: edit app");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let head_before = git_stdout(&path, &["rev-parse", "HEAD"]);
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    let text = err.to_string();
+    assert!(
+        text.contains(
+            "land conflict: t-001 does not rebase cleanly onto main; conflicting files: app.txt; nothing was changed"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        err.hint(),
+        Some("report it to the orchestrator; do not resolve another task's conflict yourself")
+    );
+    assert!(
+        err.fixes().iter().any(|fix| fix
+            == "todo stuck T-001 --note \"land conflict: app.txt\" --agent phase-T-001-claude"),
+        "{:?}",
+        err.fixes()
+    );
+
+    // The rebase was aborted: same commit, branch still checked out, no
+    // rebase in progress, clean work tree, and the branch's own content.
+    assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git_stdout(&path, &["branch", "--show-current"]), "t-001");
+    assert_eq!(git_stdout(&path, &["status", "--porcelain"]), "");
+    assert!(!git_stdout(&path, &["status"]).contains("rebase in progress"));
+    assert_eq!(
+        fs::read_to_string(path.join("app.txt")).unwrap(),
+        "branch edit\n"
     );
 }
 
