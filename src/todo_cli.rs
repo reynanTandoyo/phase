@@ -230,6 +230,65 @@ impl TodoCli {
         parse_verify(&output, "todo verify --retry-given-back")
     }
 
+    /// Runs the deferred checks of the listed tasks only, via
+    /// `todo verify --wave --json --agent <agent> --only <ids>` (todo 1.6.0).
+    /// Empty `ids` runs nothing and returns an empty summary: `todo` must not
+    /// get an empty `--only`, which could widen the wave to every task.
+    pub fn verify_wave_only(
+        &self,
+        agent: &str,
+        ids: &[String],
+    ) -> Result<VerifyWaveOutcome, PhaseError> {
+        if ids.is_empty() {
+            return Ok(VerifyWaveOutcome::Ran {
+                checked: 0,
+                passed: Vec::new(),
+                failed: Vec::new(),
+                given_back: Vec::new(),
+            });
+        }
+        let only = ids.join(",");
+        let output = self.run(&[
+            "verify",
+            "--wave",
+            "--json",
+            "--agent",
+            agent,
+            "--only",
+            only.as_str(),
+        ])?;
+        parse_verify(&output, "todo verify --wave")
+    }
+
+    /// Finishes again only the listed tasks that a failed check gave back, via
+    /// `todo verify --retry-given-back --json --agent <agent> --only <ids>`
+    /// (todo 1.6.0). Empty `ids` runs nothing, as in [`TodoCli::verify_wave_only`].
+    pub fn retry_given_back_only(
+        &self,
+        agent: &str,
+        ids: &[String],
+    ) -> Result<VerifyWaveOutcome, PhaseError> {
+        if ids.is_empty() {
+            return Ok(VerifyWaveOutcome::Ran {
+                checked: 0,
+                passed: Vec::new(),
+                failed: Vec::new(),
+                given_back: Vec::new(),
+            });
+        }
+        let only = ids.join(",");
+        let output = self.run(&[
+            "verify",
+            "--retry-given-back",
+            "--json",
+            "--agent",
+            agent,
+            "--only",
+            only.as_str(),
+        ])?;
+        parse_verify(&output, "todo verify --retry-given-back")
+    }
+
     /// Returns true when `todo verify --help` lists `--retry-given-back`
     /// (todo 1.5.0), and false on any error.
     pub fn supports_retry_given_back(&self) -> bool {

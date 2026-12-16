@@ -687,6 +687,145 @@ fn retry_given_back_maps_verify_not_run_to_off() {
     assert_eq!(outcome, VerifyWaveOutcome::Off);
 }
 
+/// `todo verify --retry-given-back --only T-002,T-003` (todo 1.6.0): both tasks
+/// now pass and are made done again.
+const VERIFY_RETRY_PASS_SAMPLE: &str = r#"{"schema":"todo.verify.v1","ok":true,"data":{"checked":2,"passed":["T-002","T-003"],"failed":[],"given_back":[]},"warnings":[]}"#;
+
+#[test]
+fn verify_wave_only_passes_the_ids_after_only() {
+    let fake = FakeTodo::new(VERIFY_WAVE_PASS_SAMPLE, "", 0);
+    let ids = vec!["T-001".to_owned(), "T-002".to_owned()];
+    let outcome = fake
+        .cli()
+        .verify_wave_only("phase", &ids)
+        .expect("parse passing limited verify wave");
+
+    assert_eq!(
+        outcome,
+        VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-001".to_owned(), "T-002".to_owned()],
+            failed: Vec::new(),
+            given_back: Vec::new(),
+        }
+    );
+    assert_eq!(
+        fake.last_args().replace(['"', '\''], ""),
+        "verify --wave --json --agent phase --only T-001,T-002"
+    );
+}
+
+#[test]
+fn verify_wave_only_parses_failing_envelope_on_exit_one() {
+    let fake = FakeTodo::new(VERIFY_WAVE_FAIL_SAMPLE, "", 1);
+    let ids = vec!["T-001".to_owned(), "T-002".to_owned()];
+    let outcome = fake
+        .cli()
+        .verify_wave_only("phase", &ids)
+        .expect("parse failing limited verify wave");
+
+    assert_eq!(
+        outcome,
+        VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-001".to_owned()],
+            failed: vec![VerifyFailure {
+                task: "T-002".to_owned(),
+                exit_code: Some(1),
+                last_line: "test foo failed".to_owned(),
+                timed_out: false,
+                log: Some(".todo/logs/T-002.log".to_owned()),
+            }],
+            given_back: vec!["T-002".to_owned()],
+        }
+    );
+    assert_eq!(
+        fake.last_args().replace(['"', '\''], ""),
+        "verify --wave --json --agent phase --only T-001,T-002"
+    );
+}
+
+#[test]
+fn retry_given_back_only_passes_the_ids_after_only() {
+    let fake = FakeTodo::new(VERIFY_RETRY_PASS_SAMPLE, "", 0);
+    let ids = vec!["T-002".to_owned(), "T-003".to_owned()];
+    let outcome = fake
+        .cli()
+        .retry_given_back_only("phase", &ids)
+        .expect("parse passing limited retry");
+
+    assert_eq!(
+        outcome,
+        VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-002".to_owned(), "T-003".to_owned()],
+            failed: Vec::new(),
+            given_back: Vec::new(),
+        }
+    );
+    assert_eq!(
+        fake.last_args().replace(['"', '\''], ""),
+        "verify --retry-given-back --json --agent phase --only T-002,T-003"
+    );
+}
+
+#[test]
+fn retry_given_back_only_parses_passed_and_failed_envelope() {
+    let fake = FakeTodo::new(VERIFY_RETRY_MIXED_SAMPLE, "", 1);
+    let ids = vec!["T-002".to_owned(), "T-003".to_owned()];
+    let outcome = fake
+        .cli()
+        .retry_given_back_only("phase", &ids)
+        .expect("parse mixed limited retry");
+
+    assert_eq!(
+        outcome,
+        VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-002".to_owned()],
+            failed: vec![VerifyFailure {
+                task: "T-003".to_owned(),
+                exit_code: Some(1),
+                last_line: "test bar failed".to_owned(),
+                timed_out: false,
+                log: Some(".todo/logs/T-003.log".to_owned()),
+            }],
+            given_back: vec!["T-003".to_owned()],
+        }
+    );
+    assert_eq!(
+        fake.last_args().replace(['"', '\''], ""),
+        "verify --retry-given-back --json --agent phase --only T-002,T-003"
+    );
+}
+
+#[test]
+fn only_variants_with_no_ids_run_nothing() {
+    let fake = FakeTodo::new(VERIFY_WAVE_PASS_SAMPLE, "", 0);
+    let none: Vec<String> = Vec::new();
+    let empty = VerifyWaveOutcome::Ran {
+        checked: 0,
+        passed: Vec::new(),
+        failed: Vec::new(),
+        given_back: Vec::new(),
+    };
+
+    let wave = fake
+        .cli()
+        .verify_wave_only("phase", &none)
+        .expect("an empty wave runs nothing");
+    assert_eq!(wave, empty);
+    let retry = fake
+        .cli()
+        .retry_given_back_only("phase", &none)
+        .expect("an empty retry runs nothing");
+    assert_eq!(retry, empty);
+    assert!(
+        !fake.args_log.exists(),
+        "todo must not run with an empty --only"
+    );
+}
+
 #[test]
 fn supports_retry_given_back_is_true_when_help_lists_the_flag() {
     let help = "Usage: todo verify [OPTIONS]\n\nOptions:\n      --wave\n      --retry-given-back  Finish again the tasks a failed check gave back\n      --json\n";
