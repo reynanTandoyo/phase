@@ -27,5 +27,10 @@ run, and every refusal lists the fixes in `error.fixes`.
 | LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |
 
+## Worker commands
+
+- `phase land <id>`: rebases the task branch onto the target, runs `land_check_cmd`, fast-forwards the target and runs `todo done` (DEC-037).
+- `phase leave <id>`: removes the task worktree and branch after the land, through Orca or git (DEC-037).
+
 The playbooks below are the complete reference: the orchestrator loop first,
 then the worker rules.

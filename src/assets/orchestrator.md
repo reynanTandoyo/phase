@@ -11,7 +11,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`.
    - If you close a task by hand in `CODE`, use the deferred form (`todo done <id> --commit HEAD --defer-verify --agent <agent>`, or `--no-verify --force` on todo 1.3.0); never run `todo verify` in `CODE`.
-   - Wait for workers to finish, merge every worker branch into the target branch, then run `phase advance`.
+   - Workers finish with `phase land` and `phase leave` (DEC-037), so you do not merge their branches. When a worker reports done, run `phase status` and dispatch the tasks that became ready right away, without waiting for the whole wave. When a worker reports a land conflict, open its worktree, run `git rebase <target>`, resolve the conflict, `git add` the files and run `git rebase --continue` (it commits each step), then run `phase land <id>` and `phase leave <id>` from the main checkout. When every in-scope task has landed, run `phase advance`.
 5. In `TEST`:
    - Run `phase run test`. After `test_cmd` passes, it also runs `todo verify --wave` for deferred task checks. Fix failures and re-run until green; if a task is given back as stuck, fix it, unblock it with `todo unblock <id>`, finish it again, then run `phase run test` again. When green, run `phase advance`.
 6. In `BUILD`:
@@ -34,6 +34,13 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
   - Level 5: never dispatched; split the task in `todo` first.
   - Level 4 Antigravity defaults to `gemini-4-neon-xhigh` with no effort flag; Orca maps it to `gemini-4-neon` at `xhigh` (DEC-023).
 - Use `phase model <id>` to inspect the model/effort for a task, or `--runner claude|antigravity` to pick an allowed runner.
+
+## Landing and Leaving (DEC-037)
+
+- A worker ends its task with `phase land <id>`: it rebases the task branch onto the target, runs `land_check_cmd`, fast-forwards the target in the main checkout, pushes it when it has an upstream, and runs `todo done` for the task. On a rebase conflict it changes nothing and reports the conflict to you with `todo stuck`.
+- After it reports to you, the worker runs `phase leave <id>` as its last command. With Orca managing the worktree, `phase leave` runs `orca worktree rm --delete-branch`, which also ends the worker's session.
+- Without Orca, `phase leave` runs `git worktree remove` and `git branch -d` from the main checkout. If the folder is still in use (Windows keeps a shell in it), a detached `phase leave <id> --wait` retries every 10 seconds for up to 30 minutes, then journals `leave_failed` and gives up.
+- `phase dispatch` removes the worktrees of landed tasks whose workers could not leave, before it starts a worker. `phase finish` in `DONE` is the final sweep for any leftovers.
 
 ## Stamps, Deferral and Back
 
