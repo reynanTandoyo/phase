@@ -251,7 +251,7 @@ fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
                     format!(
                         "CODE defers task checks to TEST: `{command}` would run the task's verify command (DEC-029)"
                     ),
-                    "finish with `todo done <id> --commit HEAD --defer-verify --agent <agent> --note \"<result>\"` (todo 1.3.0: `--no-verify --force` instead of `--defer-verify`); `phase run test` runs the check in TEST",
+                    "finish with `todo done <id> --commit HEAD --defer-verify --agent <agent> --note \"<result>\"`; `phase run test` runs the check in TEST",
                 ))
             }
             _ => None,

@@ -1230,9 +1230,7 @@ fn an_open_task_waiting_on_dependencies_points_at_the_first_dependency_not_dispa
     );
     // A claimed in-scope task suggests the deferred finish command (DEC-029).
     assert!(
-        fixes.contains(
-            &"todo done T-040 --commit HEAD --no-verify --force --agent <agent>".to_string()
-        ),
+        fixes.contains(&"todo done T-040 --commit HEAD --defer-verify --agent <agent>".to_string()),
         "{fixes:?}"
     );
 }
