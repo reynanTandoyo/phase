@@ -19,7 +19,8 @@ const CLAUDE_FILE: &str = ".claude/settings.json";
 const ANTIGRAVITY_FILE: &str = ".agents/hooks.json";
 
 /// Source of a fake tool that answers `where --json` as installed and initialized.
-const FAKE_TOOL_SRC: &str = r#"fn main() { println!("{{\"ok\": true}}"); }"#;
+const FAKE_TOOL_SRC: &str =
+    r#"fn main() { println!("{{\"ok\": true, \"data\": {{\"running_version\": \"1.6.0\"}}}}"); }"#;
 
 /// A directory holding fake `todo` and `dossier` programs, built once per test
 /// binary. Bare names only resolve to executables on Windows, so the fake is a

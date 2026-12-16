@@ -58,7 +58,7 @@ const PHASE_TOML: &str = "live_check_cmd = \"echo ok\"\n";
 const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#;
 
 /// `todo where --json` and `dossier where --json`: both tools are ready.
-const WHERE_READY: &str = r#"{"ok": true}"#;
+const WHERE_READY: &str = r#"{"ok": true, "data": {"running_version": "1.6.0"}}"#;
 
 /// `todo list --json` with one open task, T-001.
 const LIST_ONE_OPEN: &str = r#"{"ok": true, "data": {"tasks": [{"id": "T-001", "title": "First task", "status": "open", "difficulty": 2}]}}"#;
