@@ -6,19 +6,24 @@
 //! `todo done`. `phase leave <id>` removes the task worktree and branch after
 //! the worker has reported to its orchestrator.
 //!
-//! So far `phase land` only resolves the task worktree and checks that it can
-//! land (see [`resolve`]); the land steps themselves are not implemented yet.
-//! `phase leave` is still a stub.
+//! So far `phase land` resolves the task worktree (see [`resolve`]), takes the
+//! land lock and rebases the task branch; the remaining land steps are not
+//! implemented yet. `phase leave` is still a stub.
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::accepted;
 use crate::cli::{LandArgs, LeaveArgs};
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
-use crate::git::Repo;
+use crate::git::{RebaseOutcome, Repo};
+use crate::lock::FileLock;
 use crate::state::{DispatchRecord, PhaseKind, StateStore};
+
+/// How long `phase land` waits for another land to release the land lock.
+const LAND_LOCK_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Everything `phase land` needs about one task, resolved before any change
 /// is made (DEC-037).
@@ -41,12 +46,33 @@ pub struct LandContext {
     pub store: StateStore,
 }
 
-/// Runs `phase land <id>` (DEC-037). It resolves the task worktree and then
-/// stops, because the land steps are not implemented yet.
+/// Runs `phase land <id>` (DEC-037). It resolves the task worktree, holds the
+/// land lock while it rebases the task branch onto the target, and then stops,
+/// because the remaining land steps are not implemented yet.
+///
+/// A rebase conflict is refused and nothing is changed: the orchestrator
+/// resolves it, so the worker only reports it with `todo stuck`.
 pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
-    let _land = resolve(&args.task, &ctx.dir)?;
+    let land = resolve(&args.task, &ctx.dir)?;
+    // Held until this function returns, so lands never overlap (DEC-037).
+    let _land_lock =
+        FileLock::acquire_with_timeout(land.main.phase_dir().join("land.lock"), LAND_LOCK_TIMEOUT)?;
+
+    if let RebaseOutcome::Conflict(files) = land.worktree.rebase_onto(&land.target)? {
+        let files = files.join(", ");
+        return Err(PhaseError::gate_refused(format!(
+            "land conflict: {} does not rebase cleanly onto {}; conflicting files: {files}; nothing was changed",
+            land.branch, land.target
+        ))
+        .with_hint("report it to the orchestrator; do not resolve another task's conflict yourself")
+        .with_fix(format!(
+            "todo stuck {} --note \"land conflict: {files}\" --agent {}",
+            land.record.task_id, land.record.agent_name
+        )));
+    }
+
     Err(PhaseError::command_failed(
-        "phase land: the land steps are not implemented yet",
+        "phase land: the remaining land steps are not implemented yet",
     ))
 }
 
