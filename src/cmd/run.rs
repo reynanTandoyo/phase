@@ -1,9 +1,9 @@
 //! Implementation of `phase run test|build|live-check|clean` (DEC-018, DEC-019,
-//! DEC-024, DEC-029).
+//! DEC-024, DEC-029, DEC-030).
 //!
 //! Executes the configured command from the frozen accepted `phase.toml`,
 //! streams output to the terminal while capturing it, runs deferred task checks
-//! via `todo verify --wave` after `test_cmd` passes, stamps `HEAD` on
+//! via `todo verify --wave` before `test_cmd` (DEC-030), stamps `HEAD` on
 //! completion, and bounces failed builds back to `CODE`.
 
 use std::io::{self, Write};
@@ -21,8 +21,8 @@ use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
 use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
 
-/// Runs deferred task verification checks (`todo verify --wave`) after
-/// `test_cmd` passes (DEC-029).
+/// Runs deferred task verification checks (`todo verify --wave`) before
+/// `test_cmd` runs (DEC-029, DEC-030).
 ///
 /// Implemented for [`TodoCli`] in production; tests can supply a fake.
 pub trait WaveVerifier {
@@ -193,17 +193,6 @@ where
                 .with_fix("phase config accept")
         })?;
 
-    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
-
-    if !outcome.success() {
-        return Err(PhaseError::command_failed(format!(
-            "test command failed with exit code {}; TEST remains open",
-            outcome.exit_code
-        ))
-        .with_hint("fix the failing tests and re-run `phase run test`")
-        .with_fix("phase run test"));
-    }
-
     echo_line(
         ctx,
         "Running deferred task checks (`todo verify --wave`)...",
@@ -223,17 +212,19 @@ where
                     .map(format_verify_failure)
                     .collect::<Vec<_>>()
                     .join(", ");
-                let mut err = PhaseError::command_failed(format!(
+                let ids = failed
+                    .iter()
+                    .map(|item| item.task.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Err(PhaseError::command_failed(format!(
                     "deferred task checks failed: {summary}; TEST remains open"
                 ))
                 .with_hint(
-                    "todo gave the failed tasks back as stuck: fix each one, reopen it with `todo unblock <id>`, finish it again, then run `phase run test`",
-                );
-                for item in &failed {
-                    err = err.with_fix(format!("todo show {}", item.task));
-                }
-                err = err.with_fix("phase run test");
-                return Err(err);
+                    "fix each failed check or its code (a wrong verify line: todo set <id> --verify \"<command>\"), finish the task again with `todo verify --retry-given-back`, then run `phase run test`",
+                )
+                .with_fix(format!("todo show {ids}"))
+                .with_fix("phase run test"));
             }
             let noun = if checked == 1 { "check" } else { "checks" };
             (
@@ -249,6 +240,17 @@ where
             "deferred task checks are off in todo.toml".to_owned(),
         ),
     };
+
+    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+
+    if !outcome.success() {
+        return Err(PhaseError::command_failed(format!(
+            "test command failed with exit code {}; TEST remains open",
+            outcome.exit_code
+        ))
+        .with_hint("fix the failing tests and re-run `phase run test`")
+        .with_fix("phase run test"));
+    }
 
     let sha = repo.head_sha()?;
     let stamp = Stamp {
@@ -278,7 +280,7 @@ where
     })?;
 
     let human = format!(
-        "Tests passed (exit 0) in {} ms. Stamped HEAD {}.\n{deferred_human}",
+        "{deferred_human}\nTests passed (exit 0) in {} ms. Stamped HEAD {}.",
         outcome.duration_ms,
         short_sha(&stamp.sha)
     );

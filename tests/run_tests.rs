@@ -145,6 +145,16 @@ fn pass_stamp(sha: &str, command: &str) -> Stamp {
     }
 }
 
+/// A `test_cmd` that creates `marker.txt` in the repo root, so a test can tell
+/// whether the command ran (DEC-030: the deferred checks run before it).
+fn marker_cmd() -> &'static str {
+    if cfg!(windows) {
+        "type nul > marker.txt"
+    } else {
+        "touch marker.txt"
+    }
+}
+
 #[test]
 fn run_refuses_without_accepted_config() {
     let env = TestRepo::new();
@@ -164,7 +174,7 @@ fn run_refuses_without_accepted_config() {
 #[test]
 fn run_test_stamps_head_on_success() {
     let env = TestRepo::new();
-    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
     env.set_state(|s| s.phase = PhaseKind::Test);
     let head = env.repo.head_sha().unwrap();
     let wave = FakeWave::new(|agent| {
@@ -186,6 +196,10 @@ fn run_test_stamps_head_on_success() {
     )
     .unwrap();
     assert_eq!(wave.call_count(), 1);
+    assert!(
+        env.repo.root().join("marker.txt").is_file(),
+        "a passing wave must let test_cmd run"
+    );
     assert_eq!(report.command, "run test");
     assert!(report.next.iter().any(|n| n == "phase advance"));
     assert_eq!(
@@ -195,6 +209,13 @@ fn run_test_stamps_head_on_success() {
     assert!(
         report.human.contains("2 deferred task checks passed"),
         "{}",
+        report.human
+    );
+    let checks_line = report.human.find("2 deferred task checks passed");
+    let tests_line = report.human.find("Tests passed (exit 0)");
+    assert!(
+        matches!((checks_line, tests_line), (Some(c), Some(t)) if c < t),
+        "the deferred-check line comes before the test line: {}",
         report.human
     );
 
@@ -253,8 +274,8 @@ fn run_test_leaves_test_open_on_failure() {
     assert!(!err.fixes().is_empty());
     assert_eq!(
         wave.call_count(),
-        0,
-        "failing test_cmd must never invoke the deferred wave"
+        1,
+        "the deferred wave runs before test_cmd, so it is called even when test_cmd fails"
     );
 
     let state = env.store.read_unlocked().unwrap();
@@ -265,7 +286,7 @@ fn run_test_leaves_test_open_on_failure() {
 #[test]
 fn run_test_fails_without_stamp_when_deferred_checks_fail() {
     let env = TestRepo::new();
-    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
     env.set_state(|s| s.phase = PhaseKind::Test);
     let wave = FakeWave::new(|_| {
         Ok(VerifyWaveOutcome::Ran {
@@ -273,21 +294,21 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
             passed: vec!["T-001".to_owned()],
             failed: vec![
                 VerifyFailure {
-                    task: "T-010".to_owned(),
+                    task: "T-002".to_owned(),
                     exit_code: Some(1),
                     last_line: "test foo failed".to_owned(),
                     timed_out: false,
-                    log: Some(".todo/logs/T-010.log".to_owned()),
+                    log: Some(".todo/logs/T-002.log".to_owned()),
                 },
                 VerifyFailure {
-                    task: "T-011".to_owned(),
+                    task: "T-003".to_owned(),
                     exit_code: Some(2),
                     last_line: "assertion failed".to_owned(),
                     timed_out: false,
                     log: None,
                 },
             ],
-            given_back: vec!["T-010".to_owned(), "T-011".to_owned()],
+            given_back: vec!["T-002".to_owned(), "T-003".to_owned()],
         })
     });
 
@@ -300,23 +321,26 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
     )
     .unwrap_err();
     assert_eq!(wave.call_count(), 1);
+    assert!(
+        !env.repo.root().join("marker.txt").exists(),
+        "a failed wave must refuse before test_cmd runs"
+    );
     assert_eq!(err.code(), "command_failed");
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert_eq!(
         err.to_string(),
-        "deferred task checks failed: T-010 (test foo failed), T-011 (assertion failed); TEST remains open"
+        "deferred task checks failed: T-002 (test foo failed), T-003 (assertion failed); TEST remains open"
     );
     assert_eq!(
         err.hint(),
         Some(
-            "todo gave the failed tasks back as stuck: fix each one, reopen it with `todo unblock <id>`, finish it again, then run `phase run test`"
+            "fix each failed check or its code (a wrong verify line: todo set <id> --verify \"<command>\"), finish the task again with `todo verify --retry-given-back`, then run `phase run test`"
         )
     );
     assert_eq!(
         err.fixes(),
         &[
-            "todo show T-010".to_owned(),
-            "todo show T-011".to_owned(),
+            "todo show T-002 T-003".to_owned(),
             "phase run test".to_owned(),
         ]
     );
@@ -329,7 +353,7 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
 #[test]
 fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
     let env = TestRepo::new();
-    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
     env.set_state(|s| s.phase = PhaseKind::Test);
     let wave = FakeWave::new(|_| {
         Err(PhaseError::gate_refused("tasks still claimed: T-012")
@@ -350,6 +374,10 @@ fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert!(err.to_string().contains("T-012"), "{err}");
     assert_eq!(err.fixes(), &["todo list".to_owned()]);
+    assert!(
+        !env.repo.root().join("marker.txt").exists(),
+        "a refused wave must refuse before test_cmd runs"
+    );
 
     let state = env.store.read_unlocked().unwrap();
     assert_eq!(state.phase, PhaseKind::Test);
@@ -359,7 +387,7 @@ fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
 #[test]
 fn run_test_stamps_when_deferred_checks_are_off() {
     let env = TestRepo::new();
-    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
     env.set_state(|s| s.phase = PhaseKind::Test);
     let head = env.repo.head_sha().unwrap();
     let wave = FakeWave::new(|_| Ok(VerifyWaveOutcome::Off));
@@ -373,6 +401,10 @@ fn run_test_stamps_when_deferred_checks_are_off() {
     )
     .unwrap();
     assert_eq!(wave.call_count(), 1);
+    assert!(
+        env.repo.root().join("marker.txt").is_file(),
+        "with checks off, test_cmd still runs"
+    );
     assert_eq!(report.data["deferred_checks"], json!("off"));
     assert!(
         report
