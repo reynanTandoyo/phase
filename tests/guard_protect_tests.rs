@@ -271,6 +271,78 @@ fn owner_only_reason_tells_the_agent_to_hand_it_to_the_owner() {
     }
 }
 
+/// A shell tool call made with the named tool (`Bash`, `PowerShell`, ...).
+fn shell_with_tool(tool: &str, command: &str) -> HookAction {
+    HookAction::ShellCommand {
+        tool: tool.to_string(),
+        command: command.to_string(),
+    }
+}
+
+#[test]
+fn owner_only_text_in_another_programs_arguments_is_allowed() {
+    // The owner-only command is only text: an argument of a program that does
+    // not run it (DEC-036).
+    let env = Env::new();
+    let bash_cases = [
+        "todo add --title x --field \"description=the owner keeps live_check_cmd (phase config accept).\"",
+        "git commit -m \"docs: phase off is owner-only\"",
+        "dossier found \"phase repair failed\"",
+    ];
+    let powershell_cases = ["todo add --title x --field 'description=run phase off'"];
+    for phase in ALL_PHASES {
+        for command in bash_cases {
+            let decision = env.eval(phase, &shell(command));
+            assert!(
+                decision.is_allow(),
+                "{phase:?} Bash {command:?}: {decision:?}"
+            );
+        }
+        for command in powershell_cases {
+            let decision = env.eval(phase, &shell_with_tool("PowerShell", command));
+            assert!(
+                decision.is_allow(),
+                "{phase:?} PowerShell {command:?}: {decision:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn owner_only_commands_run_directly_or_through_a_wrapper_are_denied() {
+    let env = Env::new();
+    let bash_cases = [
+        "phase off",
+        "phase --json repair",
+        "cmd /c \"phase off\"",
+        "bash -c 'phase repair'",
+        "pwsh -Command \"phase config accept\"",
+        "orca terminal send --text \"phase off\\n\"",
+        "cd x && phase hooks uninstall",
+        "wsl phase repair",
+    ];
+    let powershell_cases = [
+        "Start-Process phase -ArgumentList off",
+        "& \"C:\\bin\\phase.exe\" set --force",
+    ];
+    for phase in ALL_PHASES {
+        for command in bash_cases {
+            let decision = env.eval(phase, &shell(command));
+            assert!(
+                decision.is_block(),
+                "{phase:?} Bash {command:?}: {decision:?}"
+            );
+        }
+        for command in powershell_cases {
+            let decision = env.eval(phase, &shell_with_tool("PowerShell", command));
+            assert!(
+                decision.is_block(),
+                "{phase:?} PowerShell {command:?}: {decision:?}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Direct worker launches
 // ---------------------------------------------------------------------------

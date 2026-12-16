@@ -304,7 +304,7 @@ fn judged_command(action: &HookAction) -> Option<(&str, Dialect)> {
 /// The dialect a shell tool reads (DEC-029): PowerShell for a tool named
 /// `powershell` or `pwsh` once lowercased without `_` and `-`, POSIX for every
 /// other tool (`Bash`, `run_command`, ...).
-fn tool_dialect(tool: &str) -> Dialect {
+pub(crate) fn tool_dialect(tool: &str) -> Dialect {
     let name: String = tool
         .chars()
         .filter(|c| *c != '_' && *c != '-')

@@ -8,8 +8,10 @@
 //!
 //! 1. Owner-only commands: a shell command that runs `phase off`,
 //!    `phase set ... --force`, `phase repair`, `phase config accept` or
-//!    `phase hooks uninstall`, also when it is only text inside another command
-//!    such as `orca terminal send`.
+//!    `phase hooks uninstall` is refused where it is run, also when it runs
+//!    through a wrapper such as `cmd /c`, `bash -c`, `Start-Process` or
+//!    `orca terminal send`. Text inside the argument of any other program, such
+//!    as a `todo add` description or a commit message, is allowed (DEC-036).
 //! 2. Direct worker launches: a subagent whose prompt or description names a
 //!    todo task ID, and an `orca` worker launch that names one. The only way to
 //!    start a task worker is `phase dispatch <id>`.
@@ -29,6 +31,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{CONFIG_FILE_NAME, CompiledConfig};
 use crate::git::normalize_path;
 use crate::guard::parse::{EditContent, HookAction};
+use crate::guard::shell::{self, Dialect};
 use crate::hookcheck;
 use crate::state::PhaseKind;
 
@@ -87,8 +90,8 @@ pub struct ProtectContext<'a> {
 #[must_use]
 pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decision {
     match action {
-        HookAction::ShellCommand { command, .. } => {
-            let decision = owner_only(command);
+        HookAction::ShellCommand { tool, command } => {
+            let decision = owner_only(command, crate::guard::rules::tool_dialect(tool));
             if decision.is_block() {
                 return decision;
             }
@@ -208,23 +211,77 @@ fn owner_command(words: &[String]) -> Option<&'static str> {
     }
 }
 
+/// The refusal for the owner-only command `owner_command`.
+fn owner_refusal(owner_command: &str) -> Decision {
+    Decision::block(
+        format!("`{owner_command}` is owner-only; an agent must not run it"),
+        format!(
+            "Hand this command to the owner and ask them to run it in their own terminal: {owner_command}"
+        ),
+    )
+}
+
 /// Denies `phase off`, `phase set --force`, `phase repair`,
 /// `phase config accept` and `phase hooks uninstall` anywhere in the text.
-fn owner_only(command: &str) -> Decision {
-    for words in segments(command) {
+///
+/// This judges every word of `text`, so it is used only where the text cannot
+/// be split into command starts, and for the arguments of a program that runs
+/// its text (see [`owner_only`]).
+fn owner_only_anywhere(text: &str) -> Decision {
+    for words in segments(text) {
         for (index, word) in words.iter().enumerate() {
             if program_name(word) != "phase" {
                 continue;
             }
             if let Some(owner_command) = owner_command(&words[index..]) {
-                return Decision::block(
-                    format!("`{owner_command}` is owner-only; an agent must not run it"),
-                    format!(
-                        "Hand this command to the owner and ask them to run it in their own terminal: {}",
-                        owner_command
-                    ),
-                );
+                return owner_refusal(owner_command);
             }
+        }
+    }
+    Decision::Allow
+}
+
+/// Denies an owner-only command that `command` runs (DEC-036).
+///
+/// The command is split into its command starts in `dialect` (see
+/// [`shell::command_starts_in`]), and each start is judged by its program:
+///
+/// * `orca`, `start-process` and `wsl` run the text of their arguments, so the
+///   whole start is judged as text ([`owner_only_anywhere`]).
+/// * `phase` is judged by its own words ([`owner_command`]).
+/// * Any other program, such as `todo add` or `git commit`, is allowed: text in
+///   its arguments is not run.
+///
+/// Text that cannot be split is judged as text ([`owner_only_anywhere`]).
+fn owner_only(command: &str, dialect: Dialect) -> Decision {
+    let Some(starts) = shell::command_starts_in(command, dialect) else {
+        return owner_only_anywhere(command);
+    };
+    for start in &starts {
+        // The first word of the start is its program, and the first segment
+        // holds it with its arguments. A path-qualified program also has its
+        // bare name as a start of its own (`C:\tools\phase.exe off` gives
+        // `phase off`), so a path that `segments` cuts (`C:\tools` reads as
+        // `C:`) is still judged through that start.
+        let Some(words) = segments(start).into_iter().next() else {
+            continue;
+        };
+        let Some(program) = words.first() else {
+            continue;
+        };
+        match program_name(program).as_str() {
+            "orca" | "start-process" | "wsl" => {
+                let decision = owner_only_anywhere(start);
+                if decision.is_block() {
+                    return decision;
+                }
+            }
+            "phase" => {
+                if let Some(owner_command) = owner_command(&words) {
+                    return owner_refusal(owner_command);
+                }
+            }
+            _ => {}
         }
     }
     Decision::Allow
