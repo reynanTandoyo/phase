@@ -1,31 +1,42 @@
 //! `phase land` and `phase leave` (DEC-037): the worker's own finish.
 //!
-//! `phase land <id>` rebases the task branch onto the target branch, runs
-//! `land_check_cmd` in the worktree, fast-forwards the target branch in the
-//! main checkout, pushes it when it has an upstream, and finishes the task with
-//! `todo done`. `phase leave <id>` removes the task worktree and branch after
-//! the worker has reported to its orchestrator.
+//! `phase land <id>` (DEC-037) runs in the worker's worktree. It rebases the
+//! task branch onto the target branch, runs `land_check_cmd` in the worktree,
+//! fast-forwards the target branch in the main checkout (rebasing and checking
+//! again when the target moved, up to three rounds), and pushes the target when
+//! the main checkout tracks it on an upstream. It reports the landed commit.
+//! Recording the land and `todo done` are not implemented yet.
 //!
-//! So far `phase land` resolves the task worktree (see [`resolve`]), takes the
-//! land lock, rebases the task branch and runs the land check; the remaining
-//! land steps are not implemented yet. `phase leave` is still a stub.
+//! `phase leave <id>` removes the task worktree and branch after the worker has
+//! reported to its orchestrator. It is still a stub.
 
 use std::io::{self, Write};
 use std::path::Path;
+use std::thread;
 use std::time::Duration;
+
+use serde_json::json;
 
 use crate::accepted;
 use crate::cli::{LandArgs, LeaveArgs};
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
-use crate::git::{RebaseOutcome, Repo};
+use crate::git::{FfOutcome, RebaseOutcome, Repo};
 use crate::lock::FileLock;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{DispatchRecord, PhaseKind, StateStore};
 
 /// How long `phase land` waits for another land to release the land lock.
 const LAND_LOCK_TIMEOUT: Duration = Duration::from_secs(600);
+/// How many rounds of rebase, land check and fast-forward `phase land` runs
+/// before it gives up because the target branch keeps moving.
+const MAX_LAND_ATTEMPTS: u32 = 3;
+/// How many times a fast-forward is retried while another git process holds
+/// the index lock of the main checkout.
+const MAX_BUSY_RETRIES: u32 = 5;
+/// The wait before each retry of a busy main checkout.
+const BUSY_WAIT: Duration = Duration::from_secs(2);
 
 /// Everything `phase land` needs about one task, resolved before any change
 /// is made (DEC-037).
@@ -48,20 +59,102 @@ pub struct LandContext {
     pub store: StateStore,
 }
 
-/// Runs `phase land <id>` (DEC-037). It resolves the task worktree, holds the
-/// land lock while it rebases the task branch onto the target, runs the land
-/// check in the worktree, and then stops, because the remaining land steps are
-/// not implemented yet.
+/// Runs `phase land <id>` (DEC-037). It holds the land lock while it checks that
+/// the main checkout is on the target branch, then rebases the task branch,
+/// runs the land check in the worktree and fast-forwards the target in the main
+/// checkout. When the target moved in between, it rebases and checks again, up
+/// to [`MAX_LAND_ATTEMPTS`] rounds. Then it pushes the target when the main
+/// checkout tracks an upstream of that branch.
 ///
-/// A rebase conflict is refused and nothing is changed: the orchestrator
-/// resolves it, so the worker only reports it with `todo stuck`. A failing land
-/// check is refused too; the target branch is not moved.
+/// A rebase conflict and a failing land check are refused and nothing is
+/// changed: the orchestrator resolves a conflict, so the worker only reports it
+/// with `todo stuck`. The recording and `todo done` steps follow in a later change.
 pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let land = resolve(&args.task, &ctx.dir)?;
     // Held until this function returns, so lands never overlap (DEC-037).
     let _land_lock =
         FileLock::acquire_with_timeout(land.main.phase_dir().join("land.lock"), LAND_LOCK_TIMEOUT)?;
+    ensure_target_checked_out(&land)?;
 
+    let mut attempt = 1;
+    loop {
+        rebase_or_refuse(&land)?;
+        run_land_check(ctx, &land)?;
+        match fast_forward(ctx, &land)? {
+            FfOutcome::Merged => break,
+            FfOutcome::NotFastForward if attempt < MAX_LAND_ATTEMPTS => attempt += 1,
+            FfOutcome::NotFastForward => {
+                return Err(PhaseError::command_failed(
+                    "the target branch kept moving; run phase land again",
+                )
+                .with_fix(format!("phase land {}", land.record.task_id)));
+            }
+            FfOutcome::LocalChanges(message) => {
+                return Err(PhaseError::gate_refused(format!(
+                    "the main checkout has uncommitted changes in files this task changes: {}",
+                    message.trim()
+                ))
+                .with_fix("git status"));
+            }
+            FfOutcome::Busy(message) => {
+                return Err(PhaseError::command_failed(format!(
+                    "the main checkout is busy: {}",
+                    message.trim()
+                ))
+                .with_hint("another git process holds its index lock; run phase land again")
+                .with_fix(format!("phase land {}", land.record.task_id)));
+            }
+        }
+    }
+
+    let sha = land.worktree.head_sha()?;
+    let (pushed, push_warning) = push_target(&land);
+    let short = sha.get(..8).unwrap_or(&sha);
+    let mut human = format!(
+        "Landed {}: {} is now at {short}.",
+        land.record.task_id, land.target
+    );
+    if let Some(warning) = &push_warning {
+        human.push_str(&format!("\nWarning: {warning}"));
+    }
+    let data = json!({
+        "task": land.record.task_id,
+        "branch": land.branch,
+        "target": land.target,
+        "sha": sha,
+        "pushed": pushed,
+        "push_warning": push_warning,
+    });
+    Ok(Report::new("land", data, human))
+}
+
+/// Refuses unless the main checkout has the target branch checked out. The
+/// fast-forward moves the branch checked out there, so any other branch would
+/// be moved by mistake.
+fn ensure_target_checked_out(land: &LandContext) -> Result<(), PhaseError> {
+    let on = land.main.current_branch()?;
+    if on.as_deref() == Some(land.target.as_str()) {
+        return Ok(());
+    }
+    let on = on.map_or_else(
+        || "a detached HEAD".to_owned(),
+        |name| format!("branch {name}"),
+    );
+    Err(PhaseError::gate_refused(format!(
+        "the main checkout {} is on {on}, not {}; nothing was changed",
+        land.main.root().display(),
+        land.target
+    ))
+    .with_fix(format!(
+        "git -C \"{}\" checkout {}",
+        land.main.root().display(),
+        land.target
+    )))
+}
+
+/// Rebases the task branch onto the target branch. A conflict is refused and
+/// nothing is changed (DEC-037).
+fn rebase_or_refuse(land: &LandContext) -> Result<(), PhaseError> {
     if let RebaseOutcome::Conflict(files) = land.worktree.rebase_onto(&land.target)? {
         let files = files.join(", ");
         return Err(PhaseError::gate_refused(format!(
@@ -74,26 +167,65 @@ pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
             land.record.task_id, land.record.agent_name
         )));
     }
+    Ok(())
+}
 
-    if let Some(check) = land.config.effective_land_check_cmd() {
-        echo_line(ctx, &format!("Running land check (`{check}`)..."));
-        let options = RunOptions::new()
-            .cwd(land.worktree.root())
-            .echo(Echo::Stderr);
-        let outcome = runner::run_shell(check, &options)?;
-        if !outcome.success() {
-            return Err(PhaseError::command_failed(format!(
-                "land check `{check}` failed with exit {} after rebasing onto {}; nothing was merged",
-                outcome.exit_code, land.target
-            ))
-            .with_hint("if the error is in your task's files, fix it, commit and run phase land again; otherwise report it with todo stuck")
-            .with_fix(format!("phase land {}", land.record.task_id)));
+/// Runs `land_check_cmd` in the task worktree, when one is configured. A failing
+/// check is refused and the target branch is not moved.
+fn run_land_check(ctx: &Ctx, land: &LandContext) -> Result<(), PhaseError> {
+    let Some(check) = land.config.effective_land_check_cmd() else {
+        return Ok(());
+    };
+    echo_line(ctx, &format!("Running land check (`{check}`)..."));
+    let options = RunOptions::new()
+        .cwd(land.worktree.root())
+        .echo(Echo::Stderr);
+    let outcome = runner::run_shell(check, &options)?;
+    if !outcome.success() {
+        return Err(PhaseError::command_failed(format!(
+            "land check `{check}` failed with exit {} after rebasing onto {}; nothing was merged",
+            outcome.exit_code, land.target
+        ))
+        .with_hint("if the error is in your task's files, fix it, commit and run phase land again; otherwise report it with todo stuck")
+        .with_fix(format!("phase land {}", land.record.task_id)));
+    }
+    Ok(())
+}
+
+/// Fast-forwards the target branch in the main checkout to the task branch. A
+/// busy main checkout is retried after a short wait, up to [`MAX_BUSY_RETRIES`]
+/// times; the last outcome is returned.
+fn fast_forward(ctx: &Ctx, land: &LandContext) -> Result<FfOutcome, PhaseError> {
+    let mut retries = 0;
+    loop {
+        match land.main.ff_merge(&land.branch)? {
+            FfOutcome::Busy(_) if retries < MAX_BUSY_RETRIES => {
+                retries += 1;
+                echo_line(
+                    ctx,
+                    "The main checkout is busy; retrying the fast-forward...",
+                );
+                thread::sleep(BUSY_WAIT);
+            }
+            outcome => return Ok(outcome),
         }
     }
+}
 
-    Err(PhaseError::command_failed(
-        "phase land: the remaining land steps are not implemented yet",
-    ))
+/// Pushes the target branch when the main checkout tracks it on its upstream
+/// (DEC-037). A failed push is only a warning: the local target is already
+/// fast-forwarded. Returns whether it pushed, and the warning when it did not.
+fn push_target(land: &LandContext) -> (bool, Option<String>) {
+    let Some((remote, branch)) = land.main.upstream(&land.target) else {
+        return (false, None);
+    };
+    if branch != land.target {
+        return (false, None);
+    }
+    match land.main.push(&remote, &land.target) {
+        Ok(()) => (true, None),
+        Err(message) => (false, Some(format!("push to {remote} failed: {message}"))),
+    }
 }
 
 /// Prints one progress line: to stderr with `--json`, so stdout stays a single

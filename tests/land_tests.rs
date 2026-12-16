@@ -1,9 +1,8 @@
-//! Integration tests for `phase land` (T-115, T-116, T-117, DEC-037).
+//! Integration tests for `phase land` (T-115, T-116, T-117, T-118, DEC-037).
 //!
-//! Every test uses a temporary repository. The remaining land steps are not
-//! implemented yet, so a land that resolves its worktree, rebases and passes
-//! the land check ends with the not-implemented error, which these tests use as
-//! the success signal.
+//! Every test uses a temporary repository. A land that resolves, rebases, passes
+//! the land check and fast-forwards returns the land report. The recording and
+//! `todo done` steps are not implemented yet.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,16 +10,22 @@ use std::process::Command;
 
 use phase::accepted;
 use phase::cli::LandArgs;
-use phase::cmd::Ctx;
 use phase::cmd::land::{resolve, run_land};
+use phase::cmd::{Ctx, Report};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::{Repo, normalize_path};
 use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
 use serde_json::json;
 use tempfile::TempDir;
 
-/// The error a land returns once its worktree resolved and rebased.
-const NOT_IMPLEMENTED: &str = "phase land: the remaining land steps are not implemented yet";
+/// A land check that commits an empty commit to main the first time it runs and
+/// does nothing after that. It runs after the rebase and before the
+/// fast-forward, so main moves in between. The syntax works in both cmd and sh,
+/// and the relative path reaches the main checkout from the task worktree.
+const MOVE_MAIN_ONCE: &str = "git -C ../../repo rev-parse -q --verify refs/heads/moved || (git -C ../../repo branch moved && git -C ../../repo commit --allow-empty -q -m main-moved)";
+
+/// A land check that commits an empty commit to main every time it runs.
+const MOVE_MAIN_EACH_TIME: &str = "git -C ../../repo commit --allow-empty -q -m main-moved";
 
 struct TestRepo {
     tmp: TempDir,
@@ -70,6 +75,30 @@ impl TestRepo {
         normalize_path(&path)
     }
 
+    /// Adds a bare `origin` next to the repository, pushes `main` to it and
+    /// makes `main` track `origin/main`. Returns the bare repository path.
+    fn with_origin(&self) -> PathBuf {
+        let origin = self.tmp.path().join("origin.git");
+        git(
+            self.tmp.path(),
+            &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
+        );
+        git(
+            self.root(),
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(self.root(), &["push", "-u", "origin", "main"]);
+        origin
+    }
+
+    /// Points `origin` at `url` (the upstream of `main` stays as it is).
+    fn set_origin_url(&self, url: &Path) {
+        git(
+            self.root(),
+            &["remote", "set-url", "origin", url.to_str().unwrap()],
+        );
+    }
+
     fn set_state(&self, phase: PhaseKind, dispatches: Vec<DispatchRecord>) {
         let entry = JournalEntry::new("test", "setup", json!({}));
         self.store
@@ -92,9 +121,13 @@ impl TestRepo {
         git(self.root(), &["commit", "-m", message]);
     }
 
-    /// Runs `phase land <task>` from `dir`; the success value is dropped because
-    /// a land that resolves always ends with the not-implemented error.
-    fn land(&self, task: &str, dir: &Path) -> Result<(), PhaseError> {
+    /// The commit `main` points at in the main checkout.
+    fn main_sha(&self) -> String {
+        git_stdout(self.root(), &["rev-parse", "main"])
+    }
+
+    /// Runs `phase land <task>` from `dir`.
+    fn land(&self, task: &str, dir: &Path) -> Result<Report, PhaseError> {
         let ctx = Ctx {
             json: false,
             dir: dir.to_path_buf(),
@@ -106,7 +139,6 @@ impl TestRepo {
             },
             &ctx,
         )
-        .map(|_| ())
     }
 }
 
@@ -169,17 +201,9 @@ fn land_resolves_the_task_worktree_from_the_worktree_and_from_the_main_checkout(
     assert_eq!(from_main.worktree.root(), path.as_path());
     assert_eq!(from_main.main.root(), env.root());
 
-    let land_from_worktree = env.land("T-001", &path).unwrap_err();
-    assert_eq!(land_from_worktree.code(), "command_failed");
-    assert!(
-        land_from_worktree.to_string().contains(NOT_IMPLEMENTED),
-        "{land_from_worktree}"
-    );
-    let land_from_main = env.land("T-001", env.root()).unwrap_err();
-    assert!(
-        land_from_main.to_string().contains(NOT_IMPLEMENTED),
-        "{land_from_main}"
-    );
+    let landed = env.land("T-001", &path).unwrap();
+    assert_eq!(landed.data["task"].as_str(), Some("T-001"));
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
 }
 
 #[test]
@@ -193,8 +217,8 @@ fn land_finds_the_worktree_from_its_checkout_when_no_path_is_recorded() {
     let ctx = resolve("T-001", &path).unwrap();
     assert_eq!(ctx.worktree.root(), path.as_path());
 
-    let err = env.land("T-001", &path).unwrap_err();
-    assert!(err.to_string().contains(NOT_IMPLEMENTED), "{err}");
+    env.land("T-001", &path).unwrap();
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
 }
 
 #[test]
@@ -297,25 +321,44 @@ fn missing_worktree_is_reported_as_not_found() {
 }
 
 #[test]
-fn a_non_conflicting_branch_is_rebased_onto_the_moved_target() {
+fn land_is_refused_when_the_main_checkout_is_not_on_the_target() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    git(env.root(), &["checkout", "-b", "other"]);
+    let other_before = git_stdout(env.root(), &["rev-parse", "other"]);
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    assert!(
+        err.to_string().contains("is on branch other, not main"),
+        "{err}"
+    );
+    assert_eq!(
+        git_stdout(env.root(), &["rev-parse", "other"]),
+        other_before
+    );
+}
+
+#[test]
+fn a_non_conflicting_branch_is_rebased_onto_the_moved_target_and_lands() {
     let env = TestRepo::new();
     let path = env.add_worktree("t-001");
     env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
     env.commit_on_main("main.txt", "newer main commit\n", "main: newer commit");
+    let main_before = env.main_sha();
 
-    let err = env.land("T-001", &path).unwrap_err();
+    env.land("T-001", &path).unwrap();
 
-    assert_eq!(err.code(), "command_failed");
-    assert!(err.to_string().contains(NOT_IMPLEMENTED), "{err}");
-    // The task commit now sits on top of the newer main commit.
-    assert_eq!(
-        git_stdout(&path, &["rev-parse", "HEAD^"]),
-        git_stdout(env.root(), &["rev-parse", "main"])
-    );
+    // The task commit sat on top of the newer main commit, and main now points at it.
+    assert_eq!(git_stdout(&path, &["rev-parse", "HEAD^"]), main_before);
     assert_eq!(
         git_stdout(&path, &["log", "-1", "--format=%s"]),
         "t-001: work"
     );
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
     assert!(path.join("main.txt").is_file());
     assert!(path.join("t-001.txt").is_file());
 }
@@ -371,7 +414,7 @@ fn a_failing_land_check_refuses_after_the_rebase_and_leaves_the_target_unchanged
     let path = env.add_worktree("t-001");
     env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
     env.commit_on_main("main.txt", "newer main commit\n", "main: newer commit");
-    let main_before = git_stdout(env.root(), &["rev-parse", "main"]);
+    let main_before = env.main_sha();
 
     let err = env.land("T-001", &path).unwrap_err();
 
@@ -393,11 +436,11 @@ fn a_failing_land_check_refuses_after_the_rebase_and_leaves_the_target_unchanged
         "{:?}",
         err.fixes()
     );
-    assert_eq!(git_stdout(env.root(), &["rev-parse", "main"]), main_before);
+    assert_eq!(env.main_sha(), main_before);
 }
 
 #[test]
-fn a_passing_land_check_runs_in_the_task_worktree_and_goes_on() {
+fn a_passing_land_check_runs_in_the_task_worktree_and_lands() {
     let env = TestRepo::new();
     // t-001.txt is tracked only in the task worktree, so this check passes there
     // and fails in the main checkout: it proves where the check runs.
@@ -405,10 +448,135 @@ fn a_passing_land_check_runs_in_the_task_worktree_and_goes_on() {
     let path = env.add_worktree("t-001");
     env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
 
-    let err = env.land("T-001", env.root()).unwrap_err();
+    env.land("T-001", env.root()).unwrap();
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn a_branch_lands_in_the_main_checkout_and_is_pushed_to_origin() {
+    let env = TestRepo::new();
+    let origin = env.with_origin();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let branch_sha = git_stdout(&path, &["rev-parse", "HEAD"]);
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(env.main_sha(), branch_sha);
+    assert_eq!(
+        git_stdout(env.root(), &["rev-parse", "origin/main"]),
+        branch_sha
+    );
+    assert_eq!(git_stdout(&origin, &["rev-parse", "main"]), branch_sha);
+    assert_eq!(landed.command, "land");
+    assert_eq!(landed.data["sha"].as_str(), Some(branch_sha.as_str()));
+    assert_eq!(landed.data["pushed"].as_bool(), Some(true));
+    assert!(landed.data["push_warning"].is_null());
+    assert_eq!(
+        landed.human,
+        format!("Landed T-001: main is now at {}.", &branch_sha[..8])
+    );
+}
+
+#[test]
+fn a_target_that_moved_after_the_rebase_still_lands() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    // The check runs after the rebase and before the fast-forward. Its first run
+    // moves main, so the first fast-forward is refused. The second round rebases
+    // onto the moved main, and the check does nothing, so the land goes through.
+    env.set_land_check(MOVE_MAIN_ONCE);
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        git_stdout(env.root(), &["log", "--format=%s", "-n", "3", "main"]),
+        "t-001: work\nmain-moved\ninitial commit"
+    );
+    assert_eq!(landed.data["pushed"].as_bool(), Some(false));
+    assert!(landed.data["push_warning"].is_null());
+}
+
+#[test]
+fn a_land_gives_up_after_three_rounds_when_the_target_keeps_moving() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    env.set_land_check(MOVE_MAIN_EACH_TIME);
+    let main_before = env.main_sha();
+
+    let err = env.land("T-001", &path).unwrap_err();
 
     assert_eq!(err.code(), "command_failed");
-    assert!(err.to_string().contains(NOT_IMPLEMENTED), "{err}");
+    assert!(
+        err.to_string()
+            .contains("the target branch kept moving; run phase land again"),
+        "{err}"
+    );
+    // One commit per round, three rounds, and the task commit is not on main.
+    assert_eq!(
+        git_stdout(
+            env.root(),
+            &["rev-list", "--count", &format!("{main_before}..main")]
+        ),
+        "3"
+    );
+    assert_ne!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn a_local_change_in_the_main_checkout_to_a_file_the_branch_changes_is_refused() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    fs::write(path.join("app.txt"), "branch edit\n").unwrap();
+    git(&path, &["commit", "-am", "t-001: edit app"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    fs::write(env.root().join("app.txt"), "local edit\n").unwrap();
+    let main_before = env.main_sha();
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    assert!(
+        err.to_string()
+            .contains("the main checkout has uncommitted changes in files this task changes:"),
+        "{err}"
+    );
+    assert!(
+        err.fixes().iter().any(|fix| fix == "git status"),
+        "{:?}",
+        err.fixes()
+    );
+    assert_eq!(env.main_sha(), main_before);
+    assert_eq!(
+        fs::read_to_string(env.root().join("app.txt")).unwrap(),
+        "local edit\n"
+    );
+}
+
+#[test]
+fn a_push_failure_still_lands_and_sets_the_push_warning() {
+    let env = TestRepo::new();
+    env.with_origin();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    // origin keeps the upstream of main, but its path does not exist, so the push fails.
+    env.set_origin_url(&env.tmp.path().join("missing.git"));
+    let branch_sha = git_stdout(&path, &["rev-parse", "HEAD"]);
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(env.main_sha(), branch_sha);
+    assert_eq!(landed.data["pushed"].as_bool(), Some(false));
+    let warning = landed.data["push_warning"]
+        .as_str()
+        .expect("a push warning");
+    assert!(warning.starts_with("push to origin failed: "), "{warning}");
+    assert!(landed.human.contains("\nWarning: push to origin failed: "));
 }
 
 #[test]
