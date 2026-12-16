@@ -27,6 +27,11 @@ run, and every refusal lists the fixes in `error.fixes`.
 | LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |
 
+## Worker commands
+
+- `phase land <id>`: rebases the task branch onto the target, runs `land_check_cmd`, fast-forwards the target and runs `todo done` (DEC-037).
+- `phase leave <id>`: removes the task worktree and branch after the land, through Orca or git (DEC-037).
+
 The playbooks below are the complete reference: the orchestrator loop first,
 then the worker rules.
 
@@ -43,7 +48,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`.
    - If you close a task by hand in `CODE`, use the deferred form (`todo done <id> --commit HEAD --defer-verify --agent <agent>`, or `--no-verify --force` on todo 1.3.0); never run `todo verify` in `CODE`.
-   - Wait for workers to finish, merge every worker branch into the target branch, then run `phase advance`.
+   - Workers finish with `phase land` and `phase leave` (DEC-037), so you do not merge their branches. When a worker reports done, run `phase status` and dispatch the tasks that became ready right away, without waiting for the whole wave. When a worker reports a land conflict, open its worktree, run `git rebase <target>`, resolve the conflict, `git add` the files and run `git rebase --continue` (it commits each step), then run `phase land <id>` and `phase leave <id>` from the main checkout. When every in-scope task has landed, run `phase advance`.
 5. In `TEST`:
    - Run `phase run test`. After `test_cmd` passes, it also runs `todo verify --wave` for deferred task checks. Fix failures and re-run until green; if a task is given back as stuck, fix it, unblock it with `todo unblock <id>`, finish it again, then run `phase run test` again. When green, run `phase advance`.
 6. In `BUILD`:
@@ -66,6 +71,13 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
   - Level 5: never dispatched; split the task in `todo` first.
   - Level 4 Antigravity defaults to `gemini-4-neon-xhigh` with no effort flag; Orca maps it to `gemini-4-neon` at `xhigh` (DEC-023).
 - Use `phase model <id>` to inspect the model/effort for a task, or `--runner claude|antigravity` to pick an allowed runner.
+
+## Landing and Leaving (DEC-037)
+
+- A worker ends its task with `phase land <id>`: it rebases the task branch onto the target, runs `land_check_cmd`, fast-forwards the target in the main checkout, pushes it when it has an upstream, and runs `todo done` for the task. On a rebase conflict it changes nothing and reports the conflict to you with `todo stuck`.
+- After it reports to you, the worker runs `phase leave <id>` as its last command. With Orca managing the worktree, `phase leave` runs `orca worktree rm --delete-branch`, which also ends the worker's session.
+- Without Orca, `phase leave` runs `git worktree remove` and `git branch -d` from the main checkout. If the folder is still in use (Windows keeps a shell in it), a detached `phase leave <id> --wait` retries every 10 seconds for up to 30 minutes, then journals `leave_failed` and gives up.
+- `phase dispatch` removes the worktrees of landed tasks whose workers could not leave, before it starts a worker. `phase finish` in `DONE` is the final sweep for any leftovers.
 
 ## Stamps, Deferral and Back
 
@@ -91,10 +103,12 @@ Follow the rules for the active phase and report back to your orchestrator.
 ## Claiming and Finishing Your Task
 
 - Your work order gives you a task ID (for example `T-012`) and an exact todo agent name `phase-<id>-<runner>`.
-- Pass `--agent phase-<id>-<runner>` on every `todo` command (`todo claim`, `todo brief`, `todo done`, `todo stuck`).
+- Pass `--agent phase-<id>-<runner>` on every `todo` command you run (`todo claim`, `todo brief`, `todo stuck`); `phase land` passes it to `todo done`.
 - Transition gates verify that every finished in-scope task has a dispatch record and was closed under its assigned todo agent name.
-- Change only the files listed in your brief, commit them on your branch, and finish with `todo done <id> --commit HEAD --defer-verify --agent phase-<id>-<runner>` (or `todo done <id> --commit HEAD --no-verify --force --agent phase-<id>-<runner>` on todo 1.3.0).
-- Your task's verify check runs in `TEST` (`phase run test` runs `todo verify --wave`): in `CODE` never run `todo done` without that flag and never run `todo verify`. If a check fails during `CODE`, report it with `todo stuck` and do not debug it.
+- Change only the files listed in your brief and commit them on your branch. Then run `phase land <id> --note "<result>"`: it rebases onto the target branch, runs the land check, fast-forwards and pushes the target, and runs `todo done <id> --commit <sha> --defer-verify --agent phase-<id>-<runner>` for you (`--no-verify --force` on todo 1.3.0).
+- If `phase land` reports a land conflict, it changes nothing: run the `todo stuck` command it prints and report to the orchestrator. Never resolve another task's conflict. If the land check fails in your own files, fix them, commit and run `phase land` again.
+- After a successful land, report to the orchestrator (with Orca: `worker_done`), then run `phase leave <id>` as your very last command. It removes your worktree and branch and may end your session.
+- Your task's verify check runs in `TEST` (`phase run test` runs `todo verify --wave`): in `CODE` never run `todo done` or `todo verify` yourself; `phase land` finishes the task with the check deferred. If a check fails during `CODE`, report it with `todo stuck` and do not debug it.
 
 ## Rules Per Phase
 
