@@ -1,0 +1,650 @@
+//! Tests for the trace model of traced test selection (T-198): merging trace
+//! logs, normalizing raw tracer paths into observations, and the digest of
+//! each observation and of the environment.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use phase::select::FileUniverse;
+use phase::select::trace::{
+    ABSENT, DIR, DigestContext, Observation, Observed, TraceLog, TraceRoots, digest, digest_all,
+    env_digest, is_run_variable, normalize,
+};
+
+fn set(paths: &[&str]) -> BTreeSet<String> {
+    paths.iter().map(|p| (*p).to_string()).collect()
+}
+
+fn read(path: &str) -> Observation {
+    Observation::Read(path.to_string())
+}
+
+fn listed(path: &str) -> Observation {
+    Observation::Listed(path.to_string())
+}
+
+fn absent(path: &str) -> Observation {
+    Observation::Absent(path.to_string())
+}
+
+fn written(path: &str) -> Observation {
+    Observation::Written(path.to_string())
+}
+
+/// Windows rules on a fake `C:\Repo` with a temp folder and a git common
+/// folder outside it, independent of the system the test runs on.
+fn win_roots() -> TraceRoots {
+    TraceRoots::new(r"C:\Repo")
+        .with_dropped(r"C:\Users\u\AppData\Local\Temp")
+        .with_dropped(r"C:\Main\.git")
+        .with_windows_rules(true)
+}
+
+fn win_universe() -> FileUniverse {
+    FileUniverse::from_entries([
+        ("src/a.py", "blob-a"),
+        ("Src2/Lib/Mod.py", "blob-mod"),
+        ("tests/test_a.py", "blob-t"),
+    ])
+}
+
+fn opened(paths: &[&str]) -> TraceLog {
+    TraceLog {
+        opened: set(paths),
+        ..TraceLog::default()
+    }
+}
+
+fn observations(observed: &Observed) -> Vec<Observation> {
+    observed.observations.iter().cloned().collect()
+}
+
+// ---- TraceLog ----------------------------------------------------------
+
+#[test]
+fn merge_unions_every_set_and_keeps_each_reason_once() {
+    let first = TraceLog {
+        opened: set(&["a"]),
+        written: set(&["w1"]),
+        listed: set(&["d1"]),
+        absent: set(&["m1"]),
+        untraceable: Some("child not traced".to_string()),
+    };
+    let second = TraceLog {
+        opened: set(&["a", "b"]),
+        written: set(&["w2"]),
+        listed: set(&["d2"]),
+        absent: set(&["m2"]),
+        untraceable: Some("32-bit child".to_string()),
+    };
+    let third = TraceLog {
+        untraceable: Some("child not traced".to_string()),
+        ..TraceLog::default()
+    };
+    let all = TraceLog::merged([first, second, third]);
+    assert_eq!(all.opened, set(&["a", "b"]));
+    assert_eq!(all.written, set(&["w1", "w2"]));
+    assert_eq!(all.listed, set(&["d1", "d2"]));
+    assert_eq!(all.absent, set(&["m1", "m2"]));
+    assert_eq!(
+        all.untraceable.as_deref(),
+        Some("child not traced; 32-bit child")
+    );
+    assert!(TraceLog::merged(Vec::new()).is_empty());
+
+    let mut log = TraceLog::default();
+    log.mark_untraceable("x");
+    assert_eq!(log.untraceable.as_deref(), Some("x"));
+    assert!(!log.is_empty());
+}
+
+#[test]
+fn trace_log_and_observed_round_trip_through_json() {
+    let log = TraceLog {
+        opened: set(&[r"C:\Repo\src\a.py"]),
+        ..TraceLog::default()
+    };
+    let text = serde_json::to_string(&log).unwrap();
+    assert_eq!(serde_json::from_str::<TraceLog>(&text).unwrap(), log);
+    // Missing sets load as empty.
+    assert_eq!(
+        serde_json::from_str::<TraceLog>("{}").unwrap(),
+        TraceLog::default()
+    );
+
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    let text = serde_json::to_string(&observed).unwrap();
+    assert!(text.contains(r#"{"read":"src/a.py"}"#), "{text}");
+    assert_eq!(serde_json::from_str::<Observed>(&text).unwrap(), observed);
+}
+
+// ---- normalize ---------------------------------------------------------
+
+#[test]
+fn repo_paths_become_relative_with_slashes() {
+    let observed = normalize(
+        &opened(&[r"C:\Repo\src\a.py", r"C:\Repo\tests\test_a.py"]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert_eq!(
+        observations(&observed),
+        vec![read("src/a.py"), read("tests/test_a.py")]
+    );
+    assert_eq!(observed.untraceable, None);
+}
+
+#[test]
+fn windows_paths_compare_case_insensitively_and_take_the_universe_casing() {
+    let observed = normalize(
+        &opened(&[
+            r"c:\repo\SRC\A.PY",
+            r"C:\REPO\src2\lib\mod.py",
+            // Not in the universe: the known folder takes the universe's
+            // casing, the rest keeps the reported one.
+            r"C:\REPO\SRC2\LIB\New.py",
+        ]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert_eq!(
+        observations(&observed),
+        vec![
+            read("Src2/Lib/Mod.py"),
+            read("Src2/Lib/New.py"),
+            read("src/a.py"),
+        ]
+    );
+}
+
+#[test]
+fn unix_rules_are_case_sensitive() {
+    let roots = TraceRoots::new("/home/u/repo").with_windows_rules(false);
+    let observed = normalize(
+        &opened(&["/home/u/repo/src/a.py", "/home/u/Repo/src/a.py"]),
+        &roots,
+        &win_universe(),
+    );
+    assert_eq!(
+        observations(&observed),
+        vec![read("abs:/home/u/Repo/src/a.py"), read("src/a.py")]
+    );
+}
+
+#[test]
+fn verbatim_and_nt_prefixes_are_stripped() {
+    let observed = normalize(
+        &opened(&[
+            r"\\?\C:\Repo\src\a.py",
+            r"\??\C:\Repo\tests\test_a.py",
+            r"\\?\UNC\server\share\data.txt",
+            r"\\.\C:\Tools\tool.exe",
+        ]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert_eq!(
+        observations(&observed),
+        vec![
+            read(r"abs:C:\Tools\tool.exe"),
+            read(r"abs:\\server\share\data.txt"),
+            read("src/a.py"),
+            read("tests/test_a.py"),
+        ]
+    );
+}
+
+#[test]
+fn outside_paths_stay_absolute_with_the_abs_prefix() {
+    let observed = normalize(
+        &opened(&[
+            r"c:\Python313\Lib\os.py",
+            "C:/Python313/Lib/json/__init__.py",
+            r"C:\Python313\Lib\..\python.exe",
+            r"C:\RepoOther\x.txt",
+        ]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert_eq!(
+        observations(&observed),
+        vec![
+            read(r"abs:C:\Python313\Lib\json\__init__.py"),
+            read(r"abs:C:\Python313\Lib\os.py"),
+            read(r"abs:C:\Python313\python.exe"),
+            read(r"abs:C:\RepoOther\x.txt"),
+        ]
+    );
+}
+
+#[test]
+fn dot_and_dot_dot_are_resolved() {
+    let observed = normalize(
+        &opened(&[r"C:\Repo\tests\.\..\src\a.py"]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert_eq!(observations(&observed), vec![read("src/a.py")]);
+}
+
+#[test]
+fn temp_git_common_dir_and_dot_git_are_dropped() {
+    let log = TraceLog {
+        opened: set(&[
+            r"C:\Users\u\AppData\Local\Temp\pytest-1\x.txt",
+            r"c:\users\U\appdata\local\temp\y.txt",
+            r"C:\Main\.git\objects\ab\cd",
+            r"C:\Repo\.git",
+            r"C:\Repo\.GIT\HEAD",
+            r"C:\Repo\src\a.py",
+        ]),
+        written: set(&[r"C:\Users\u\AppData\Local\Temp\out.bin"]),
+        listed: set(&[r"C:\Main\.git\refs"]),
+        absent: set(&[r"C:\Users\u\AppData\Local\Temp\nope"]),
+        untraceable: None,
+    };
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(observations(&observed), vec![read("src/a.py")]);
+}
+
+#[test]
+fn a_repo_inside_the_temp_folder_keeps_its_paths() {
+    // Tests build repositories in the temp folder: the more specific root
+    // decides.
+    let roots = TraceRoots::new(r"C:\Temp\repo1")
+        .with_dropped(r"C:\Temp")
+        .with_dropped(r"C:\Temp\repo1\.git")
+        .with_windows_rules(true);
+    let observed = normalize(
+        &opened(&[
+            r"C:\Temp\repo1\src\a.py",
+            r"C:\Temp\other.txt",
+            r"C:\Temp\repo1\.git\index",
+        ]),
+        &roots,
+        &win_universe(),
+    );
+    assert_eq!(observations(&observed), vec![read("src/a.py")]);
+}
+
+#[test]
+fn a_repo_alias_is_a_repo_path() {
+    let roots = win_roots().with_repo_alias(r"D:\Junction\Repo");
+    let observed = normalize(
+        &opened(&[r"D:\Junction\Repo\src\a.py"]),
+        &roots,
+        &win_universe(),
+    );
+    assert_eq!(observations(&observed), vec![read("src/a.py")]);
+}
+
+#[test]
+fn pycache_reads_map_to_their_source() {
+    let observed = normalize(
+        &opened(&[
+            r"C:\Repo\src\__pycache__\a.cpython-313.pyc",
+            r"C:\Repo\pkg\__pycache__\b.cpython-312.opt-1.pyc",
+            r"C:\Repo\pkg\__pycache__\c.cpython-313.opt-2.pyc",
+            r"C:\Python313\Lib\__pycache__\os.cpython-313.pyc",
+        ]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert_eq!(
+        observations(&observed),
+        vec![
+            read(r"abs:C:\Python313\Lib\os.py"),
+            read("pkg/b.py"),
+            read("pkg/c.py"),
+            read("src/a.py"),
+        ]
+    );
+}
+
+#[test]
+fn other_pycache_entries_are_dropped() {
+    let log = TraceLog {
+        opened: set(&[
+            // Not a PEP 3147 name, a nested folder, the folder itself.
+            r"C:\Repo\src\__pycache__\a.pyc",
+            r"C:\Repo\src\__pycache__\notes.txt",
+            r"C:\Repo\src\__pycache__\deep\a.cpython-313.pyc",
+            r"C:\Repo\src\__pycache__",
+            // A name that only contains `__pycache__` is an ordinary path.
+            r"C:\Repo\src\__pycache__backup\keep.txt",
+        ]),
+        // Python writes the cache and looks up missing cache files.
+        written: set(&[r"C:\Repo\src\__pycache__\a.cpython-313.pyc"]),
+        listed: set(&[r"C:\Repo\src\__pycache__"]),
+        absent: set(&[r"C:\Repo\src\__pycache__\a.cpython-313.pyc"]),
+        untraceable: None,
+    };
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(
+        observations(&observed),
+        vec![read("src/__pycache__backup/keep.txt")]
+    );
+}
+
+#[test]
+fn written_wins_over_opened_and_absent() {
+    let log = TraceLog {
+        opened: set(&[r"C:\Repo\out\report.json", r"C:\Repo\src\a.py"]),
+        written: set(&[r"C:\Repo\out\report.json", r"C:\Repo\out\new.txt"]),
+        listed: set(&[r"C:\Repo\out"]),
+        absent: set(&[r"C:\Repo\out\new.txt", r"C:\Repo\missing.cfg"]),
+        untraceable: None,
+    };
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(
+        observations(&observed),
+        vec![
+            read("src/a.py"),
+            listed("out"),
+            absent("missing.cfg"),
+            written("out/new.txt"),
+            written("out/report.json"),
+        ]
+    );
+    let after: Vec<&Observation> = observed.after_run().collect();
+    assert_eq!(
+        after,
+        vec![&written("out/new.txt"), &written("out/report.json")]
+    );
+    assert_eq!(observed.before_run().count(), 3);
+}
+
+#[test]
+fn a_listed_folder_is_not_also_read_and_the_root_is_only_listed() {
+    let log = TraceLog {
+        opened: set(&[r"C:\Repo\src", r"C:\Repo", r"C:\Repo\"]),
+        listed: set(&[r"C:\Repo\src", r"C:\Repo"]),
+        absent: set(&[r"C:\Repo\src"]),
+        ..TraceLog::default()
+    };
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(observations(&observed), vec![listed(""), listed("src")]);
+    assert_eq!(listed("").to_string(), "listed .");
+    assert_eq!(read("src/a.py").to_string(), "read src/a.py");
+}
+
+#[test]
+fn a_relative_path_makes_the_trace_untraceable() {
+    let log = TraceLog {
+        opened: set(&[r"src\a.py", r"C:\Repo\tests\test_a.py", "C:rel.txt"]),
+        untraceable: Some("child not traced".to_string()),
+        ..TraceLog::default()
+    };
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(observations(&observed), vec![read("tests/test_a.py")]);
+    let reason = observed.untraceable.unwrap();
+    assert!(reason.starts_with("child not traced; "), "{reason}");
+    assert!(reason.contains(r"not absolute: src\a.py"), "{reason}");
+    assert!(reason.contains("not absolute: C:rel.txt"), "{reason}");
+}
+
+#[test]
+fn device_paths_and_empty_paths_are_dropped() {
+    let observed = normalize(
+        &opened(&[r"\\.\pipe\x", r"\\.\NUL", r"\\?\Volume{1234}\a", ""]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert!(observed.observations.is_empty());
+    assert_eq!(observed.untraceable, None);
+}
+
+#[test]
+fn only_written_observations_are_digested_after_the_run() {
+    assert!(written("a").after_run());
+    assert!(!read("a").after_run());
+    assert!(!listed("a").after_run());
+    assert!(!absent("a").after_run());
+    assert!(read(r"abs:C:\x").is_outside_repo());
+    assert!(!read("x").is_outside_repo());
+    assert_eq!(absent("x").kind(), "absent");
+    assert_eq!(absent("x").path(), "x");
+}
+
+// ---- digest ------------------------------------------------------------
+
+fn git_ok(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Phase Test",
+            "-c",
+            "user.email=phase@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A git repository with `.gitignore` (`build/`, `*.log`), `src/a.py` and
+/// `data/one.txt`, committed.
+fn repo() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    git_ok(root, &["init", "-q"]);
+    fs::write(root.join(".gitignore"), "build/\n*.log\n").unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.py"), "x = 1\n").unwrap();
+    fs::create_dir_all(root.join("data")).unwrap();
+    fs::write(root.join("data/one.txt"), "one\n").unwrap();
+    git_ok(root, &["add", "-A"]);
+    git_ok(root, &["commit", "-q", "-m", "init"]);
+    tmp
+}
+
+fn digest_of(root: &Path, observation: &Observation) -> String {
+    let universe = FileUniverse::from_git(root).unwrap();
+    digest(observation, &DigestContext::new(root, &universe)).unwrap()
+}
+
+#[test]
+fn a_repo_file_digests_to_its_blob_id_and_a_missing_one_to_absent() {
+    let tmp = repo();
+    let root = tmp.path();
+    let universe = FileUniverse::from_git(root).unwrap();
+    let blob = universe.blob("src/a.py").unwrap().to_string();
+    assert_eq!(digest_of(root, &read("src/a.py")), blob);
+    assert_eq!(digest_of(root, &written("src/a.py")), blob);
+    assert_eq!(digest_of(root, &read("src/gone.py")), ABSENT);
+    assert_eq!(digest_of(root, &read("src")), DIR);
+
+    fs::write(root.join("src/a.py"), "x = 2\n").unwrap();
+    let changed = digest_of(root, &read("src/a.py"));
+    assert_ne!(changed, blob);
+    assert_eq!(changed.len(), 40, "{changed}");
+}
+
+#[test]
+fn a_git_ignored_repo_file_digests_by_length_and_mtime() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("build")).unwrap();
+    fs::write(root.join("build/out.bin"), "1234").unwrap();
+    let first = digest_of(root, &read("build/out.bin"));
+    assert!(first.starts_with("len:4:mtime:"), "{first}");
+    fs::write(root.join("build/out.bin"), "123456").unwrap();
+    let second = digest_of(root, &read("build/out.bin"));
+    assert!(second.starts_with("len:6:mtime:"), "{second}");
+}
+
+#[test]
+fn an_outside_file_digests_by_length_and_mtime_or_absent() {
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("tool.cfg");
+    fs::write(&file, "abc").unwrap();
+    let tmp = repo();
+    let root = tmp.path();
+    let obs = read(&format!("abs:{}", file.display()));
+    let meta = fs::metadata(&file).unwrap();
+    let ns = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    assert_eq!(digest_of(root, &obs), format!("len:3:mtime:{ns}"));
+
+    let missing = read(&format!(
+        "abs:{}",
+        outside.path().join("missing.cfg").display()
+    ));
+    assert_eq!(digest_of(root, &missing), ABSENT);
+    let folder = read(&format!("abs:{}", outside.path().display()));
+    assert_eq!(digest_of(root, &folder), DIR);
+}
+
+#[test]
+fn an_absent_path_stays_absent_until_something_is_there() {
+    let tmp = repo();
+    let root = tmp.path();
+    assert_eq!(digest_of(root, &absent("conftest.py")), ABSENT);
+    fs::write(root.join("conftest.py"), "import os\n").unwrap();
+    let now = digest_of(root, &absent("conftest.py"));
+    assert_ne!(now, ABSENT);
+    assert_eq!(now, digest_of(root, &read("conftest.py")));
+
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("site.cfg");
+    let obs = absent(&format!("abs:{}", path.display()));
+    assert_eq!(digest_of(root, &obs), ABSENT);
+    fs::write(&path, "x").unwrap();
+    assert!(digest_of(root, &obs).starts_with("len:1:mtime:"));
+}
+
+#[test]
+fn a_listed_repo_folder_ignores_git_ignored_entries_and_pycache() {
+    let tmp = repo();
+    let root = tmp.path();
+    let before = digest_of(root, &listed("data"));
+    assert_eq!(before.len(), 64, "{before}");
+
+    // Ignored by git, or compiled output: the listing does not change.
+    fs::write(root.join("data/run.log"), "log").unwrap();
+    fs::create_dir_all(root.join("data/build")).unwrap();
+    fs::write(root.join("data/build/x"), "x").unwrap();
+    fs::create_dir_all(root.join("data/__pycache__")).unwrap();
+    fs::write(root.join("data/__pycache__/m.cpython-313.pyc"), "b").unwrap();
+    assert_eq!(digest_of(root, &listed("data")), before);
+
+    // Changing a file's content does not change the listing either.
+    fs::write(root.join("data/one.txt"), "changed\n").unwrap();
+    assert_eq!(digest_of(root, &listed("data")), before);
+
+    // A new untracked file does.
+    fs::write(root.join("data/two.txt"), "two\n").unwrap();
+    let added = digest_of(root, &listed("data"));
+    assert_ne!(added, before);
+
+    // So does a new empty folder: git does not ignore it.
+    fs::create_dir_all(root.join("data/empty")).unwrap();
+    assert_ne!(digest_of(root, &listed("data")), added);
+
+    // A missing folder is absent; the root can be listed.
+    assert_eq!(digest_of(root, &listed("nope")), ABSENT);
+    assert_eq!(digest_of(root, &listed("")).len(), 64);
+}
+
+#[test]
+fn a_listed_outside_folder_hashes_its_sorted_names_without_pycache() {
+    let tmp = repo();
+    let root = tmp.path();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    // Same names, different content and creation order: same digest.
+    for name in ["b.txt", "a.txt"] {
+        fs::write(first.path().join(name), "1").unwrap();
+    }
+    for name in ["a.txt", "b.txt"] {
+        fs::write(second.path().join(name), "22").unwrap();
+    }
+    fs::create_dir_all(second.path().join("__pycache__")).unwrap();
+    let one = digest_of(root, &listed(&format!("abs:{}", first.path().display())));
+    let two = digest_of(root, &listed(&format!("abs:{}", second.path().display())));
+    assert_eq!(one, two);
+    // `*.log` is git-ignored in the repo but counts outside it.
+    fs::write(first.path().join("c.log"), "").unwrap();
+    assert_ne!(
+        digest_of(root, &listed(&format!("abs:{}", first.path().display()))),
+        one
+    );
+    let gone = listed(&format!("abs:{}", first.path().join("gone").display()));
+    assert_eq!(digest_of(root, &gone), ABSENT);
+}
+
+#[test]
+fn digest_all_digests_every_observation_at_once() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::write(root.join("data/x.log"), "x").unwrap();
+    let universe = FileUniverse::from_git(root).unwrap();
+    let ctx = DigestContext::new(root, &universe);
+    let list = [
+        read("src/a.py"),
+        listed("data"),
+        listed("src"),
+        absent("missing.txt"),
+        written("out.txt"),
+    ];
+    let all = digest_all(list.iter(), &ctx).unwrap();
+    assert_eq!(all.len(), list.len());
+    for observation in &list {
+        assert_eq!(all[observation], digest(observation, &ctx).unwrap());
+    }
+    assert_eq!(all[&absent("missing.txt")], ABSENT);
+    assert_eq!(all[&written("out.txt")], ABSENT);
+}
+
+// ---- environment -------------------------------------------------------
+
+#[test]
+fn env_digest_sorts_pairs_and_leaves_out_run_variables() {
+    let base = env_digest([("PATH", "C:\\bin"), ("LANG", "en")]);
+    assert_eq!(base.len(), 64);
+    assert_eq!(base, env_digest([("LANG", "en"), ("PATH", "C:\\bin")]));
+    assert_eq!(
+        base,
+        env_digest([
+            ("LANG", "en"),
+            ("PHASE_CHANGED_FILES", "a.rs"),
+            ("phase_step", "test"),
+            ("=C:", "C:\\Repo"),
+            ("PATH", "C:\\bin"),
+        ])
+    );
+    assert_ne!(base, env_digest([("PATH", "C:\\bin"), ("LANG", "de")]));
+    assert_ne!(base, env_digest([("PATH", "C:\\bin")]));
+    assert_ne!(
+        base,
+        env_digest([("PATH", "C:\\bin"), ("LANG", "en"), ("PYTHONPATH", "x")])
+    );
+    // A name with `=` cannot exist, so `A=B` + `C` cannot collide with
+    // `A` + `B=C`: it is left out.
+    assert_eq!(
+        env_digest([("A=B", "C")]),
+        env_digest(Vec::<(&str, &str)>::new())
+    );
+    assert_ne!(env_digest([("A", "B=C")]), env_digest([("A=B", "C")]));
+
+    assert!(is_run_variable("PHASE_CHANGED_FILES"));
+    assert!(is_run_variable("Phase_x"));
+    assert!(!is_run_variable("PHASER"));
+    assert!(!is_run_variable("MY_PHASE_X"));
+}
