@@ -2257,10 +2257,8 @@
 - note (2026-12-16, phase-T-110-claude): done — Added git::Repo::rebase_onto and RebaseOutcome (Rebased, Conflict(files)); conflicts are read before git rebase --abort, non-conflict failures return git_error. Three integration tests in tests/git_tests.rs cover clean rebase, conflict with clean worktree, and missing/option-like target. cargo fmt and cargo clippy --all-targets -- -D warnings are clean; cargo test deferred to TEST via todo verify --wave.
 
 ### T-111 · git helpers: fast-forward the target in the main checkout, find its upstream, push
-- status: claimed
+- status: done
 - owner: phase-T-111-claude
-- claimed: 2026-12-16T12:59+01:00
-- session: 63f17f0c-5f06-4f23-9cc0-fadc008f4b8c
 - priority: P1 · difficulty: 1 · type: feature · area: git
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2278,7 +2276,10 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: ff_merge, upstream and push behave as described against a real temporary repository and bare remote; clippy is clean.
 - verify: cargo test --test git_tests
+- commit: 28e096c
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-111-claude): done — Added git::Repo::ff_merge with FfOutcome (Merged, NotFastForward, LocalChanges, Busy), upstream returning (remote, branch) or None, and push returning the last stderr line on failure; option-like branch and remote names are refused. Seven integration tests in tests/git_tests.rs cover fast-forward, diverged, local change, upstream with and without a remote, push, and push errors, using a temporary bare origin. cargo fmt and cargo clippy --all-targets -- -D warnings are clean; cargo test deferred to TEST via todo verify --wave.
 
 ### T-112 · Cycle state keeps a land record per landed task
 - status: done
