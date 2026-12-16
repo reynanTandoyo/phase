@@ -2493,8 +2493,8 @@
 - note (2026-12-16, phase-T-120-claude): done — phase leave removes the worktree and branch through Orca when Orca manages it: refuses before land, else records left_at and a leave journal entry (method orca) and runs orca worktree rm --delete-branch; without Orca it is refused (git path is T-121). Tests added in tests/land_tests.rs; cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests is deferred to todo verify in TEST. Not landed: the installed phase has no land command and phase land cannot run in CODE, so commit be82611 is on reynanTandoyo/t-120 and needs phase land T-120 then phase leave T-120 later.
 
 ### T-121 · phase leave removes the worktree with git without Orca, and retries in the background while it is in use
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-121-claude
 - priority: P1 · difficulty: 1 · type: feature · area: land
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2511,7 +2511,10 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Without Orca, phase leave removes the worktree and branch with git, or schedules a detached retry when the folder is in use, and records the leave; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: 6c0958f
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-121-claude): done — phase leave without Orca removes the worktree and branch with git from the main checkout and records left_at (method git); when the folder is in use it starts a detached phase leave --wait that retries every 10 seconds for up to 30 minutes, journaling leave_failed when it gives up. Tests: leave_without_orca_removes_the_worktree_and_branch_with_git_from_the_main_checkout in tests/land_tests.rs; cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests is deferred to todo verify in TEST. The installed phase has no land or leave command yet, so commit 6c0958f is on reynanTandoyo/t-121 and needs phase land T-121 then phase leave T-121 once it is installed.
 
 ### T-122 · phase dispatch removes worktrees of tasks that landed but could not leave
 - status: done
