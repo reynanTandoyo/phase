@@ -2680,13 +2680,15 @@
 - note (2026-12-16, phase-T-127-claude): done — open_tasks and max_task_id ask todo for --fields milestone, read values.milestone when the top-level milestone is missing, and retry once without --fields when an older todo rejects the flag; tests added in tests/todo_cli_tests.rs. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test not run in CODE, verify deferred to TEST.
 
 ### T-128 · [M17] Fixes from the M16 live test
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: phase leave finishes a worktree that git only half removed, also from the detached retry; phase dispatch always creates the worker in the repository it runs in; the playbook says who commits TODO.md after workers land.
 - why: Found in the M16 LIVE_TEST on 2026-12-16 with a real land/leave run in a scratch repository.
 - summary: Fixes three problems the live test of phase land and phase leave found.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — M17 delivered: leave finishes half-removed worktrees (live-tested from inside the worktree on Windows), dispatch passes --repo (live-tested: unknown repo refused, no stray worktree), playbook says to commit TODO.md after lands
 
 ### T-129 · worktree_ops::remove finishes a worktree git has already unregistered
 - status: done
@@ -2706,6 +2708,7 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: remove(Git) removes a leftover unregistered worktree folder and its branch, returns an in-use error while the folder is busy, and still removes normal worktrees; clippy is clean.
 - verify: cargo test --test worktree_ops_tests
+- verified: 2026-12-16
 - commit: 6d48f03f246c601d57fe82749a0cc385200a6a50
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -2730,6 +2733,7 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase leave and phase leave --wait finish a worktree that is empty, unregistered or already gone, using the dispatch record's path and branch; clippy is clean.
 - verify: cargo test --test land_tests
+- verified: 2026-12-16
 - commit: 393edea46ccfb9031af393e41c8ff338270a538a
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -2751,6 +2755,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The default template contains --repo path:{repo} and {repo} is a valid placeholder; clippy is clean.
 - verify: cargo test --test config_tests
+- verified: 2026-12-16
 - commit: e3f4593c5b19fe3b8eeccd1e0c94db44e8092f9d
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -2774,6 +2779,7 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The Orca launch phase dispatch runs contains --repo path:<main checkout>; clippy is clean.
 - verify: cargo test --test dispatch_tests
+- verified: 2026-12-16
 - commit: ec9214ae0ef1acacfd8a070862f0b7de7e41bd91
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -2796,6 +2802,7 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: README, CHANGELOG and orchestrator.md describe the changes; the orchestrator playbook says to commit TODO.md after lands.
 - verify: phase help orchestrator
+- verified: 2026-12-16
 - commit: bea4a82b943adccf950647c07f012bbf00a35d0c
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
