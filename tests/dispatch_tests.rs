@@ -25,7 +25,7 @@ use phase::gates::TodoInspector;
 use phase::git::Repo;
 use phase::integrity;
 use phase::runner::RunOptions;
-use phase::state::{CycleState, Deferral, JournalEntry, PhaseKind, StateStore};
+use phase::state::{CycleState, Deferral, JournalEntry, LandRecord, PhaseKind, StateStore};
 use phase::todo_cli::TaskInfo;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -256,6 +256,10 @@ impl FakeOrca {
             format!("  type \"{dir}\\installed.json\""),
             "  exit /b 0".to_string(),
             ")".to_string(),
+            "if /I \"%~1\"==\"worktree\" (".to_string(),
+            "  >&2 echo not managed by orca".to_string(),
+            "  exit /b 1".to_string(),
+            ")".to_string(),
             "set \"AGENT=\"".to_string(),
             ":loop".to_string(),
             "if \"%~1\"==\"\" goto done".to_string(),
@@ -283,6 +287,7 @@ impl FakeOrca {
             "#!/bin/sh\n\
              printf '%s\\n' \"$*\" >> '{log}'\n\
              if [ \"$1\" = agent ]; then cat '{dir}/installed.json'; exit 0; fi\n\
+             if [ \"$1\" = worktree ]; then echo 'not managed by orca' >&2; exit 1; fi\n\
              agent=\n\
              while [ $# -gt 0 ]; do\n\
              \x20 if [ \"$1\" = --agent ]; then agent=$2; fi\n\
@@ -1215,6 +1220,80 @@ fn a_dispatch_is_recorded_in_state_and_journal() {
     );
     assert!(report.human.contains("ctx_fake_claude"), "{}", report.human);
     assert!(!report.next.is_empty());
+}
+
+/// Records a landed `id` in the cycle state, as `phase land` does, with no
+/// `left_at` yet.
+fn landed(fx: &Fixture, id: &str) {
+    let id = id.to_string();
+    fx.edit_state(|state| {
+        state.lands.push(LandRecord {
+            task_id: id,
+            sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            at: "2026-12-16T12:00:00+00:00".to_string(),
+            left_at: None,
+        });
+    });
+}
+
+#[test]
+fn a_landed_tasks_worktree_is_removed_by_the_next_dispatch() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(1)),
+        task("T-002", "open", Some(1)),
+    ]);
+    fx.start(&todo, &[]);
+    let worktree = add_worktree(&fx, "wt-t-001", "feat/t-001");
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+    landed(&fx, "T-001");
+
+    let report = dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+
+    assert!(!worktree.exists(), "the landed worktree is still there");
+    assert!(git(&fx.root, &["branch", "--list", "feat/t-001"]).is_empty());
+    let state = fx.state();
+    assert!(state.land_for("T-001").unwrap().left_at.is_some());
+    assert_eq!(state.dispatches.len(), 2);
+    let leave = fx
+        .journal()
+        .into_iter()
+        .find(|entry| entry.action == "leave")
+        .unwrap();
+    assert_eq!(leave.details["task"], "T-001");
+    assert_eq!(leave.details["method"], "git");
+    assert_eq!(leave.details["by"], "dispatch");
+    integrity::verify(&fx.store()).unwrap();
+    assert!(
+        report
+            .human
+            .contains("Cleaned up the worktree of T-001 (landed)."),
+        "{}",
+        report.human
+    );
+    assert_eq!(report.data["cleaned_up"][0], "T-001");
+}
+
+#[test]
+fn a_dispatched_task_without_a_land_record_keeps_its_worktree() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(1)),
+        task("T-002", "open", Some(1)),
+    ]);
+    fx.start(&todo, &[]);
+    let worktree = add_worktree(&fx, "wt-t-001", "feat/t-001");
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let report = dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+
+    assert!(worktree.exists(), "an unlanded worktree was removed");
+    let state = fx.state();
+    assert!(state.lands.is_empty());
+    assert!(!journal_actions(&fx).iter().any(|action| action == "leave"));
+    assert!(!report.human.contains("Cleaned up"), "{}", report.human);
 }
 
 #[test]
