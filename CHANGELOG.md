@@ -9,6 +9,8 @@ Fixes #1: task verify checks now run in TEST instead of CODE (DEC-029).
 - `phase run test`: after `test_cmd` passes, run `todo verify --wave` so every deferred task check runs once in TEST, keeping TEST open while any check fails.
 - Worker brief, gate fix, and playbooks: close CODE tasks with `--defer-verify` when the installed `todo` supports it (or `--no-verify --force` on todo 1.3.0), and report CODE check failures with `todo stuck`.
 - Guard: in LIVE_TEST, edits to files outside the repository and its linked worktrees are no longer blocked, so agents can keep notes and helper scripts elsewhere while live-testing.
+- `phase dispatch` passes `--repo path:<main checkout>` to the default Orca launch (`{repo}` in the template), so Orca never creates a worker in another repository.
+- `phase leave` and its detached `--wait` retry find a worktree that git only half removed (from the recorded worktree path), and finish it instead of failing.
 
 ### Added
 

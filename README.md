@@ -214,10 +214,10 @@ Level 5 tasks are never dispatched: split them in `todo` first. `effort` is opti
 The default launch template is:
 
 ```
-orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title "{id}: {title}" --worktree new-child --name {id_lower} --json
+orca orchestration worker-start --agent {runner} --model {model} --effort {effort} --spec-file {brief} --task-title "{id}: {title}" --worktree new-child --repo path:{repo} --name {id_lower} --json
 ```
 
-Override it per runner with `[runners.claude] launch = "..."`. The placeholders are `{runner}`, `{model}`, `{effort}`, `{brief}`, `{id}`, `{id_lower}` and `{title}`.
+Override it per runner with `[runners.claude] launch = "..."`. The placeholders are `{runner}`, `{model}`, `{effort}`, `{brief}`, `{repo}`, `{id}`, `{id_lower}` and `{title}`. `{repo}` is the main checkout of the repository `phase dispatch` runs in, so Orca creates the worker there even when the caller sits in another repository.
 
 ### Custom launchers
 
