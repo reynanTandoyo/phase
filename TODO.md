@@ -4645,3 +4645,89 @@
 - accept: The docs describe traced selection, its prerequisites and its limits.
 - verify: cargo test --test skill_tests
 - note (2026-12-16, claude-opus-5.5): added
+
+### T-211 · [M26] GitHub #9-#13: status and run test say what they mean, live-check keeps the app running
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase status shows deferred checks as counts with a safe clear command that never touches the running cycle, phase run test reports the result of each deferred-check step, phase run live-check leaves the app it started running, and LIVE_TEST names the one command that closes each deferred live-check task.
+- why: GitHub issues #9, #10, #11, #12 and #13, filed by the owner on 2026-12-16.
+- summary: Fixes for GitHub issues #9 to #13.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-212 · status: deferred checks as counts; the clear hint names only earlier tasks (GitHub #9, #12)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: cli
+- milestone: T-211
+- why: GitHub #9: the hint 'todo verify --mark-verified --before <first cycle check>' takes the first cycle task among the pending checks, not the lowest cycle task, and even the lowest would cover earlier tasks numbered between cycle tasks, so it marks cycle tasks verified without running them. GitHub #12: ~400 ids on every status call bury the rest.
+- summary: phase status shows deferred checks as two counts; phase status --deferred lists the ids and a clear command that can never mark a task of the running cycle.
+- files: src/cli.rs, src/cmd/status.rs, tests/lifecycle_tests.rs, tests/cli_parse_tests.rs
+- read: src/todo_cli.rs, src/gates.rs
+- steps:
+  1. src/cli.rs: phase status --deferred.
+  2. src/cmd/status.rs human report: by default one line 'Deferred checks pending: <n> (<c> from this cycle, run by phase run test; <e> from earlier tasks, not run by phase run test; phase status --deferred lists them)'. With --deferred also list the cycle ids and the earlier ids, then the clear command(s) for the earlier ones: 'todo verify --mark-verified --only <ids> --note "..."' with the before_cycle ids, at most 100 ids per command (several commands when longer). Never print --before.
+  3. JSON: keep pending, cycle_tasks and before_cycle; add clear_commands (the same commands) always.
+  4. Tests: default report shows counts and no ids; --deferred lists ids and only --only commands whose ids are exactly the before_cycle ids (a cycle with tasks T-5..T-6 and T-9 and earlier pending tasks T-1, T-7, T-8 gives --only T-1,T-7,T-8); 250 earlier ids give 3 commands; cli parse of --deferred.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: The status clear hint lists exactly the earlier tasks; the default status shows counts only.
+- verify: cargo test --test lifecycle_tests --test cli_parse_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-213 · run test: one result line per deferred-check step (GitHub #10)
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: cli
+- milestone: T-211
+- why: GitHub #10: after the two deferred-check steps phase run test prints nothing about their result, and '(28)' reads as the number of checks although only 23 scope tasks have one.
+- summary: phase run test says how many deferred checks ran, passed and were given back, and how many scope tasks have no check.
+- files: src/cmd/run.rs, tests/run_tests.rs
+- read: src/todo_cli.rs
+- steps:
+  1. src/cmd/run.rs: the progress lines name the scope as '<n> cycle tasks' (not checks). After the retry step print 'given-back retry: <r> retried, <p> passed' (or 'given-back retry: none'); after the wave print 'deferred checks: <checked> run, <passed> passed, <given back> given back (<k> scope tasks without a check)', where k = scope size minus tasks with a verify command (use the todo inspector the scope came from; leave the parenthesis out when it cannot tell).
+  2. On a failure, list each failed task id with the path of its log (VerifyFailure.log) and exit code in the refusal message and the JSON.
+  3. JSON deferred_checks gains given_back and without_check.
+  4. Tests with the fake wave verifier for the passing, given-back and failing cases.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: A run with 23 checks prints how many ran, passed and were given back, and how many scope tasks had no check.
+- verify: cargo test --test run_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-214 · run live-check: processes the command starts keep running after it ends (GitHub #11)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: cli
+- milestone: T-211
+- why: GitHub #11: phase run live-check kills the whole process tree when live_check_cmd ends (Job Object with KILL_ON_JOB_CLOSE on Windows, killpg on Unix, src/runner.rs), so the app it started is gone before the LIVE_TEST hand checks and leaves unclean session data behind.
+- summary: The app that live_check_cmd starts is no longer killed when the command finishes.
+- depends: T-213
+- files: src/runner.rs, src/cmd/run.rs, tests/runner_tests.rs, tests/run_tests.rs, README.md
+- read: src/cmd/run.rs
+- steps:
+  1. src/runner.rs: RunOptions gets keep_survivors (default false). With it, Windows does not set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (no job at all is fine) and Unix does not killpg after the shell exits. Because a survivor can hold the stdout/stderr pipes open, after the shell exits wait for the readers at most 2 seconds, then return what was read so far and leave the reader threads detached (they end when the survivor closes the pipes). Keep today's behaviour for every other caller (test_cmd, build_cmd, checks).
+  2. src/cmd/run.rs run_live_check uses keep_survivors.
+  3. Update the module doc of src/runner.rs and the live-check part of README.md: processes started by live_check_cmd keep running; stop them yourself (or in the next live_check_cmd).
+  4. Tests: in tests/runner_tests.rs a command that starts a background process (Windows: 'start "" /b ping -n 30 127.0.0.1 >nul' or a small helper; Unix: 'sleep 30 &') returns within a few seconds with keep_survivors and the survivor is still alive afterwards (check by pid or a marker file it writes later), then kill it in the test; without keep_survivors it is gone. A run_tests case that live-check passes options with keep_survivors.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: After phase run live-check passes, the app it started is still running.
+- verify: cargo test --test runner_tests --test run_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-215 · LIVE_TEST: status names the command that closes each deferred live-check task (GitHub #13)
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: cli
+- milestone: T-211
+- why: GitHub #13: closing a blocked, deferred live-check task took several tries (done refuses blocked tasks, done runs a manual verify); 'todo done --from-blocked --no-verify --force' does it in one step but nothing in phase says so.
+- summary: In LIVE_TEST, phase status lists each deferred task with the one todo command that closes it after the hand check.
+- depends: T-212
+- files: src/cmd/status.rs, src/assets/orchestrator.md, tests/lifecycle_tests.rs
+- read: src/cmd/defer.rs, src/todo_cli.rs
+- steps:
+  1. src/cmd/status.rs: in LIVE_TEST, each deferred task line is followed by '  close after the hand check: todo done <id> --from-blocked --no-verify --force --commit HEAD --note "<what the hand check showed>" --agent <agent>' (use the open/blocked state from todo so a task that is not blocked drops --from-blocked); add these commands to next; JSON deferred entries gain close_command.
+  2. src/assets/orchestrator.md, LIVE_TEST part: one paragraph on closing a deferred live-check task with that command after the hand check.
+  3. Tests: LIVE_TEST status with a blocked deferred task shows the command with --from-blocked; an open one without it; other phases show no close command.
+  4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: In LIVE_TEST the status names each deferred task and one command that closes it without running its manual verify.
+- verify: cargo test --test lifecycle_tests --test skill_tests --test next_help_tests
+- note (2026-12-16, claude-opus-5.5): added
