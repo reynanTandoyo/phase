@@ -581,6 +581,18 @@ fn changed_list_options(
     Ok(options)
 }
 
+/// Every variable `phase run test` may give test_cmd.
+const PHASE_RUN_VARS: [&str; 8] = [
+    "PHASE_RERUN_STEPS",
+    "PHASE_CHANGED_SINCE",
+    "PHASE_CHANGED_FILES",
+    "PHASE_CHANGED_FILES_PATH",
+    "PHASE_CHANGED_FILES_TRUNCATED",
+    "PHASE_CHANGED_SINCE_LAST_RUN",
+    "PHASE_CHANGED_SINCE_LAST_RUN_PATH",
+    "PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED",
+];
+
 fn run_test<W>(
     repo: &Repo,
     config: &CompiledConfig,
@@ -628,7 +640,11 @@ where
         run_deferred_checks(ctx, verifier, scope.as_deref())?
     };
 
-    let mut options = run_options(repo, ctx);
+    // A phase run inside another phase run (the phase repo's own tests) must
+    // not inherit the outer run's variables: only the ones set below apply.
+    let mut options = PHASE_RUN_VARS
+        .iter()
+        .fold(run_options(repo, ctx), |options, var| options.unset(*var));
     let rerun_steps = state
         .runs
         .test

@@ -56,6 +56,8 @@ pub struct RunOptions {
     pub echo: Echo,
     /// Extra environment variables, added to the inherited environment.
     pub env: Vec<(OsString, OsString)>,
+    /// Inherited environment variables removed before `env` is applied.
+    pub unset: Vec<OsString>,
 }
 
 impl RunOptions {
@@ -82,6 +84,13 @@ impl RunOptions {
     #[must_use]
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// Removes one inherited environment variable for the command.
+    #[must_use]
+    pub fn unset(mut self, key: impl Into<OsString>) -> Self {
+        self.unset.push(key.into());
         self
     }
 }
@@ -150,6 +159,9 @@ pub fn run_shell(command: &str, options: &RunOptions) -> Result<RunOutcome, Phas
         .stderr(Stdio::piped());
     if let Some(cwd) = &options.cwd {
         cmd.current_dir(cwd);
+    }
+    for key in &options.unset {
+        cmd.env_remove(key);
     }
     for (key, value) in &options.env {
         cmd.env(key, value);
