@@ -1,0 +1,288 @@
+//! Integration tests for `phase land` (T-115, DEC-037).
+//!
+//! Every test uses a temporary repository. The land steps are not implemented
+//! yet, so a land that resolves its worktree ends with the not-implemented
+//! error, which these tests use as the success signal.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use phase::accepted;
+use phase::cli::LandArgs;
+use phase::cmd::Ctx;
+use phase::cmd::land::{resolve, run_land};
+use phase::error::{EXIT_REFUSED, PhaseError};
+use phase::git::{Repo, normalize_path};
+use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
+use serde_json::json;
+use tempfile::TempDir;
+
+/// The error a land returns once its worktree resolved.
+const NOT_IMPLEMENTED: &str = "phase land: the land steps are not implemented yet";
+
+struct TestRepo {
+    tmp: TempDir,
+    repo: Repo,
+    store: StateStore,
+}
+
+impl TestRepo {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test User"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        fs::write(root.join("app.txt"), "initial\n").unwrap();
+        git(&root, &["add", "app.txt"]);
+        git(&root, &["commit", "-m", "initial commit"]);
+
+        let repo = Repo::discover(&root).unwrap();
+        let store = StateStore::from_repo(&repo);
+        let toml = "target_branch = \"main\"\ntest_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"echo clean\"\n";
+        accepted::write_accepted_bytes(&repo, toml.as_bytes()).unwrap();
+        Self { tmp, repo, store }
+    }
+
+    fn root(&self) -> &Path {
+        self.repo.root()
+    }
+
+    /// Adds a linked worktree `<tmp>/worktrees/<name>` on a new branch
+    /// `<name>` with one commit, and returns its normalized path.
+    fn add_worktree(&self, name: &str) -> PathBuf {
+        let path = self.tmp.path().join("worktrees").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        git(
+            self.root(),
+            &["worktree", "add", "-b", name, path.to_str().unwrap()],
+        );
+        fs::write(path.join(format!("{name}.txt")), "work\n").unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-m", &format!("{name}: work")]);
+        normalize_path(&path)
+    }
+
+    fn set_state(&self, phase: PhaseKind, dispatches: Vec<DispatchRecord>) {
+        let entry = JournalEntry::new("test", "setup", json!({}));
+        self.store
+            .mutate_locked_with_journal(entry, |state| {
+                *state = CycleState {
+                    phase,
+                    dispatches,
+                    journal_head: state.journal_head.clone(),
+                    ..CycleState::default()
+                };
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Runs `phase land <task>` from `dir`; the success value is dropped because
+    /// a land that resolves always ends with the not-implemented error.
+    fn land(&self, task: &str, dir: &Path) -> Result<(), PhaseError> {
+        let ctx = Ctx {
+            json: false,
+            dir: dir.to_path_buf(),
+        };
+        run_land(
+            &LandArgs {
+                task: task.to_owned(),
+                note: None,
+            },
+            &ctx,
+        )
+        .map(|_| ())
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn record(task_id: &str, path: &Path, branch: &str) -> DispatchRecord {
+    DispatchRecord {
+        task_id: task_id.to_owned(),
+        level: 1,
+        runner: "claude".to_owned(),
+        model: "claude-haiku-5-5".to_owned(),
+        effort: "xhigh".to_owned(),
+        agent_name: format!("phase-{task_id}-claude"),
+        at: "2026-12-16T12:00:00Z".to_owned(),
+        fallback_reason: None,
+        worktree_path: Some(path.display().to_string()),
+        branch: Some(branch.to_owned()),
+    }
+}
+
+#[test]
+fn land_resolves_the_task_worktree_from_the_worktree_and_from_the_main_checkout() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    let from_worktree = resolve("T-001", &path).unwrap();
+    assert_eq!(from_worktree.worktree.root(), path.as_path());
+    assert_eq!(from_worktree.main.root(), env.root());
+    assert_eq!(from_worktree.branch, "t-001");
+    assert_eq!(from_worktree.target, "main");
+    assert_eq!(from_worktree.record.task_id, "T-001");
+
+    let from_main = resolve("t-001", env.root()).unwrap();
+    assert_eq!(from_main.worktree.root(), path.as_path());
+    assert_eq!(from_main.main.root(), env.root());
+
+    let land_from_worktree = env.land("T-001", &path).unwrap_err();
+    assert_eq!(land_from_worktree.code(), "command_failed");
+    assert!(
+        land_from_worktree.to_string().contains(NOT_IMPLEMENTED),
+        "{land_from_worktree}"
+    );
+    let land_from_main = env.land("T-001", env.root()).unwrap_err();
+    assert!(
+        land_from_main.to_string().contains(NOT_IMPLEMENTED),
+        "{land_from_main}"
+    );
+}
+
+#[test]
+fn land_finds_the_worktree_from_its_checkout_when_no_path_is_recorded() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    let mut without_path = record("T-001", &path, "t-001");
+    without_path.worktree_path = None;
+    env.set_state(PhaseKind::Code, vec![without_path]);
+
+    let ctx = resolve("T-001", &path).unwrap();
+    assert_eq!(ctx.worktree.root(), path.as_path());
+
+    let err = env.land("T-001", &path).unwrap_err();
+    assert!(err.to_string().contains(NOT_IMPLEMENTED), "{err}");
+}
+
+#[test]
+fn land_is_refused_outside_code() {
+    for phase in [
+        PhaseKind::Off,
+        PhaseKind::Test,
+        PhaseKind::Build,
+        PhaseKind::LiveTest,
+        PhaseKind::Done,
+    ] {
+        let env = TestRepo::new();
+        let path = env.add_worktree("t-001");
+        env.set_state(phase, vec![record("T-001", &path, "t-001")]);
+
+        let err = env.land("T-001", &path).unwrap_err();
+
+        assert_eq!(err.exit_code(), EXIT_REFUSED, "{phase}");
+        assert_eq!(err.code(), "gate_refused", "{phase}");
+        assert!(
+            err.to_string()
+                .contains(&format!("phase land runs in CODE; the cycle is in {phase}")),
+            "{phase}: {err}"
+        );
+        assert!(err.fixes().iter().any(|fix| fix == "phase status"));
+    }
+}
+
+#[test]
+fn unknown_task_is_refused() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    let err = env.land("T-002", &path).unwrap_err();
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    assert!(
+        err.to_string()
+            .contains("T-002 was not started by phase dispatch in this cycle"),
+        "{err}"
+    );
+    assert!(err.fixes().iter().any(|fix| fix == "phase status"));
+
+    env.set_state(PhaseKind::Code, Vec::new());
+    let err = env.land("T-001", &path).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("T-001 was not started by phase dispatch in this cycle"),
+        "{err}"
+    );
+}
+
+#[test]
+fn dirty_worktree_is_refused_and_names_the_paths() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    fs::write(path.join("notes.txt"), "not committed\n").unwrap();
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    assert!(err.to_string().contains("commit your work first"), "{err}");
+    assert!(err.to_string().contains("notes.txt"), "{err}");
+}
+
+#[test]
+fn wrong_branch_is_refused_and_names_both_branches() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    git(&path, &["checkout", "-b", "other"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    let text = err.to_string();
+    assert!(text.contains("branch other"), "{text}");
+    assert!(text.contains("branch t-001"), "{text}");
+}
+
+#[test]
+fn missing_worktree_is_reported_as_not_found() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    fs::remove_dir_all(&path).unwrap();
+
+    let err = env.land("T-001", env.root()).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert!(
+        err.to_string()
+            .contains("cannot find the worktree of T-001"),
+        "{err}"
+    );
+}
+
+#[test]
+fn main_checkout_is_never_the_task_worktree() {
+    let env = TestRepo::new();
+    let root = env.root().to_path_buf();
+    env.set_state(PhaseKind::Code, vec![record("T-001", &root, "main")]);
+
+    let err = env.land("T-001", &root).unwrap_err();
+
+    assert_eq!(err.code(), "gate_refused");
+    assert!(
+        err.to_string()
+            .contains("cannot find the worktree of T-001"),
+        "{err}"
+    );
+}
