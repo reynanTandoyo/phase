@@ -1,11 +1,12 @@
-//! Integration tests for `phase land` (T-115, T-116, T-117, T-118, T-119, DEC-037)
-//! and `phase leave` through Orca (T-120).
+//! Integration tests for `phase land` (T-115, T-116, T-117, T-118, T-119, DEC-037),
+//! `phase leave` through Orca (T-120) and `phase leave` with git (T-121).
 //!
 //! Every test uses a temporary repository. A land that resolves, rebases, passes
 //! the land check and fast-forwards records the landed commit, runs `todo done`
 //! and returns the land report. `todo` is a fake script, passed to the land as
 //! the `TodoCli` program, so no test runs the real `todo`. `orca` is a fake
-//! script too, found through the search path that `phase leave` is given.
+//! script too, found through the search path that `phase leave` is given. The
+//! git removal tests give `phase leave` an empty search path, so no `orca` is found.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -44,6 +45,8 @@ struct TestRepo {
     store: StateStore,
     /// The fake `todo` script the land runs for `todo done`.
     todo: PathBuf,
+    /// An empty directory to use as the search path for `orca`: none is found.
+    no_orca: PathBuf,
 }
 
 impl TestRepo {
@@ -62,11 +65,14 @@ impl TestRepo {
         let store = StateStore::from_repo(&repo);
         accepted::write_accepted_bytes(&repo, accepted_toml("exit 0").as_bytes()).unwrap();
         let todo = install_fake_todo(tmp.path(), DONE_OK, 0);
+        let no_orca = tmp.path().join("no-orca");
+        fs::create_dir_all(&no_orca).unwrap();
         Self {
             tmp,
             repo,
             store,
             todo,
+            no_orca,
         }
     }
 
@@ -941,17 +947,51 @@ fn leave_after_the_land_records_left_at_and_removes_the_worktree_through_orca() 
 }
 
 #[test]
-fn leave_without_orca_is_refused_and_records_nothing() {
+fn leave_without_orca_removes_the_worktree_and_branch_with_git_from_the_main_checkout() {
     let env = TestRepo::new();
     let path = env.add_worktree("t-001");
     env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
     env.land("T-001", &path).unwrap();
 
-    let err = env.leave("T-001", &path, None).unwrap_err();
+    let report = env
+        .leave("T-001", env.root(), Some(env.no_orca.as_os_str()))
+        .unwrap();
 
-    assert_eq!(err.code(), "command_failed");
-    assert!(err.to_string().contains("not implemented yet"), "{err}");
-    assert!(path.is_dir());
+    assert_eq!(report.command, "leave");
+    assert_eq!(report.data["task"].as_str(), Some("T-001"));
+    assert_eq!(report.data["method"].as_str(), Some("git"));
+    assert_eq!(report.data["removed"].as_bool(), Some(true));
+    assert_eq!(report.human, "Left T-001: worktree and branch removed.");
+
+    // git removed the worktree folder and its branch, and unregistered the worktree.
+    assert!(!path.exists());
+    assert_eq!(git_stdout(env.root(), &["branch", "--list", "t-001"]), "");
+    let listed = git_stdout(env.root(), &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        listed
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        1,
+        "only the main checkout is still listed: {listed}"
+    );
+
+    // The land record says when the worktree left; the record itself is kept.
     let state = env.store.read_unlocked().unwrap();
-    assert!(state.land_for("T-001").unwrap().left_at.is_none());
+    let land_record = state.land_for("T-001").expect("the land is still recorded");
+    let left_at = land_record.left_at.as_deref().expect("left_at is set");
+    chrono::DateTime::parse_from_rfc3339(left_at).expect("an RFC 3339 time");
+
+    // The journal has one leave entry with the git method, under the worker's agent name.
+    let journal = fs::read_to_string(env.store.journal_path()).unwrap();
+    let entry = journal
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|entry| entry["action"] == "leave")
+        .expect("a leave journal entry");
+    assert_eq!(entry["agent"], "phase-T-001-claude");
+    assert_eq!(entry["details"]["task"], "T-001");
+    assert_eq!(entry["details"]["method"], "git");
+    assert!(entry["details"]["scheduled"].is_null(), "{entry}");
+    assert!(entry["details"]["waited"].is_null(), "{entry}");
 }

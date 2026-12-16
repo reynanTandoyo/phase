@@ -10,18 +10,20 @@
 //!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
 //! reported to its orchestrator. When Orca manages the worktree it does the
-//! removal and ends the worker's session (T-120); the git removal without Orca
-//! is not implemented yet (T-121), so `phase leave` refuses without Orca.
+//! removal and ends the worker's session (T-120). Otherwise git removes it
+//! (T-121). When the folder is still in use, a detached `phase leave --wait`
+//! retries in the background for up to 30 minutes.
 
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cli::{LandArgs, LeaveArgs};
@@ -48,6 +50,21 @@ const MAX_LAND_ATTEMPTS: u32 = 3;
 const MAX_BUSY_RETRIES: u32 = 5;
 /// The wait before each retry of a busy main checkout.
 const BUSY_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a detached `phase leave --wait` waits between two removal attempts.
+const LEAVE_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+/// How long a detached `phase leave --wait` keeps retrying before it gives up.
+const LEAVE_WAIT_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// Windows process creation flags of the detached `phase leave --wait` (DEC-037).
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 /// Everything `phase land` needs about one task, resolved before any change
 /// is made (DEC-037).
@@ -364,7 +381,7 @@ pub fn run_leave(args: &LeaveArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
 /// `leave` journal entry first, prints the line before the removal, then runs
 /// `orca worktree rm --delete-branch`. Orca stops this process after its
 /// checks, so nothing may be left to do after the removal starts. Without Orca
-/// the removal is refused: the git removal is T-121.
+/// the git removal runs (see [`leave_with_git`]).
 pub fn run_leave_in(
     args: &LeaveArgs,
     ctx: &Ctx,
@@ -386,16 +403,7 @@ pub fn run_leave_in(
         .and_then(find_orca)
         .filter(|orca| orca_manages(orca, &worktree, &main_root));
     let Some(orca) = orca else {
-        return Err(PhaseError::command_failed(format!(
-            "phase leave removes the worktree of {task} with git when Orca does not manage it; that is not implemented yet"
-        ))
-        .with_hint(format!(
-            "remove it by hand: git -C \"{}\" worktree remove \"{}\", then git -C \"{}\" branch -d {}",
-            main_root.display(),
-            worktree.display(),
-            main_root.display(),
-            site.branch
-        )));
+        return leave_with_git(args, &cycle, &site);
     };
 
     let entry = JournalEntry::new(
@@ -432,6 +440,194 @@ pub fn run_leave_in(
         Err(error) => Err(PhaseError::command_failed(error).with_fix("phase finish")),
     }
 }
+
+/// Removes the worktree and branch of a landed task with git, when Orca does not
+/// manage it (DEC-037, T-121).
+///
+/// The removal runs with the main checkout as `git -C`. When git cannot remove
+/// the folder, because a shell is still in it on Windows, the command either
+/// retries in the foreground (`--wait`, see [`wait_for_git_removal`]) or starts a
+/// detached `phase leave --wait` that does the same in the background. Both
+/// record `left_at` once the removal succeeds, and the removal of a worktree that
+/// is still in use is reported as scheduled, not as a failure.
+fn leave_with_git(args: &LeaveArgs, cycle: &Cycle, site: &TaskSite) -> Result<Report, PhaseError> {
+    let task = site.record.task_id.clone();
+    let worktree = site.worktree.root();
+    let main_root = cycle.main.root();
+    match remove(RemovalMethod::Git, None, worktree, &site.branch, main_root) {
+        Ok(()) => {
+            journal_leave(
+                cycle,
+                site,
+                "leave",
+                json!({ "task": task, "method": RemovalMethod::Git.as_str() }),
+                true,
+            )?;
+            Ok(git_removed_report(
+                &task,
+                format!("Left {task}: worktree and branch removed."),
+            ))
+        }
+        Err(error) if args.wait => wait_for_git_removal(cycle, site, error),
+        Err(error) => {
+            let exe = env::current_exe().map_err(|err| {
+                PhaseError::command_failed(format!(
+                    "the worktree of {task} is in use ({error}), and the phase binary cannot be found: {err}"
+                ))
+                .with_fix(format!("phase leave {task}"))
+            })?;
+            // Windows may refuse the breakaway from a job object; then start it without the flag.
+            let started = spawn_detached_leave(&exe, main_root, &task, true)
+                .or_else(|_| spawn_detached_leave(&exe, main_root, &task, false));
+            let _child: Child = started.map_err(|spawn_error| {
+                PhaseError::command_failed(format!(
+                    "the worktree of {task} is in use ({error}), and the background phase leave could not start: {spawn_error}"
+                ))
+                .with_fix(format!("phase leave {task}"))
+            })?;
+            journal_leave(
+                cycle,
+                site,
+                "leave",
+                json!({ "task": task, "method": RemovalMethod::Git.as_str(), "scheduled": true }),
+                false,
+            )?;
+            Ok(Report::new(
+                "leave",
+                json!({ "task": task, "method": RemovalMethod::Git.as_str(), "removed": false, "scheduled": true }),
+                format!(
+                    "Left {task}: the worktree is still in use; a background phase leave removes it when it is free (phase dispatch and phase finish also clean it up)."
+                ),
+            ))
+        }
+    }
+}
+
+/// Retries the git removal every [`LEAVE_RETRY_INTERVAL`] until it succeeds or
+/// [`LEAVE_WAIT_LIMIT`] has passed (the detached `phase leave --wait`, DEC-037).
+///
+/// On success it records `left_at` and a `leave` journal entry with `waited`.
+/// When it gives up, it journals `leave_failed` with the last error and returns
+/// normally: the worktree is then left for `phase dispatch` or `phase finish`.
+fn wait_for_git_removal(
+    cycle: &Cycle,
+    site: &TaskSite,
+    first_error: String,
+) -> Result<Report, PhaseError> {
+    let task = site.record.task_id.clone();
+    let started = Instant::now();
+    let mut last_error = first_error;
+    while started.elapsed() < LEAVE_WAIT_LIMIT {
+        thread::sleep(LEAVE_RETRY_INTERVAL);
+        match remove(
+            RemovalMethod::Git,
+            None,
+            site.worktree.root(),
+            &site.branch,
+            cycle.main.root(),
+        ) {
+            Ok(()) => {
+                journal_leave(
+                    cycle,
+                    site,
+                    "leave",
+                    json!({ "task": task, "method": RemovalMethod::Git.as_str(), "waited": true }),
+                    true,
+                )?;
+                return Ok(git_removed_report(
+                    &task,
+                    format!("Left {task}: worktree and branch removed after waiting."),
+                ));
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    journal_leave(
+        cycle,
+        site,
+        "leave_failed",
+        json!({ "task": task, "error": last_error }),
+        false,
+    )?;
+    Ok(Report::new(
+        "leave",
+        json!({ "task": task, "method": RemovalMethod::Git.as_str(), "removed": false }),
+        format!(
+            "Left {task}: the worktree is still in use after 30 minutes; phase dispatch and phase finish still remove it."
+        ),
+    ))
+}
+
+/// The report of a git removal that succeeded, with `human` as its text.
+fn git_removed_report(task: &str, human: String) -> Report {
+    let data = json!({ "task": task, "method": RemovalMethod::Git.as_str(), "removed": true });
+    Report::new("leave", data, human)
+}
+
+/// Writes one journal entry of `action` under the worker's agent name (DEC-037).
+/// When `left` is true, it also sets `left_at` on the task's land record.
+fn journal_leave(
+    cycle: &Cycle,
+    site: &TaskSite,
+    action: &str,
+    details: Value,
+    left: bool,
+) -> Result<(), PhaseError> {
+    let task = site.record.task_id.as_str();
+    let entry = JournalEntry::new(site.record.agent_name.clone(), action, details);
+    cycle.store.mutate_locked_with_journal(entry, |state| {
+        if left {
+            let land = state.land_for_mut(task).ok_or_else(|| {
+                PhaseError::gate_refused(format!("{task} has not landed yet"))
+                    .with_fix(format!("phase land {task}"))
+            })?;
+            land.left_at = Some(Utc::now().to_rfc3339());
+        }
+        Ok(())
+    })
+}
+
+/// Starts `<exe> leave <task> --wait --dir <main_root>` detached from this
+/// process, with no stdio and `main_root` as its working directory, so the
+/// folder of the worktree is not held by the child (DEC-037). `breakaway` adds
+/// `CREATE_BREAKAWAY_FROM_JOB` on Windows. The child is not waited for.
+fn spawn_detached_leave(
+    exe: &Path,
+    main_root: &Path,
+    task: &str,
+    breakaway: bool,
+) -> io::Result<Child> {
+    let mut command = Command::new(exe);
+    command
+        .arg("leave")
+        .arg(task)
+        .arg("--wait")
+        .arg("--dir")
+        .arg(main_root)
+        .current_dir(main_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command, breakaway);
+    command.spawn()
+}
+
+/// Gives the command the Windows flags that keep it running after this process
+/// and its console end (DEC-037).
+#[cfg(windows)]
+fn detach(command: &mut Command, breakaway: bool) {
+    use std::os::windows::process::CommandExt;
+
+    let mut flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+    if breakaway {
+        flags |= CREATE_BREAKAWAY_FROM_JOB;
+    }
+    command.creation_flags(flags);
+}
+
+/// Nothing to set on this platform: the child is detached by its stdio being null.
+#[cfg(not(windows))]
+fn detach(_command: &mut Command, _breakaway: bool) {}
 
 /// Finds the task worktree and the target branch for `task`, seen from `dir`
 /// (a worktree or the main checkout). It changes nothing.
