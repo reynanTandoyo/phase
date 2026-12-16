@@ -70,11 +70,6 @@ pub trait DispatchTodo {
 
     /// The work order text of a task (`todo brief <id>`).
     fn brief(&self, id: &str) -> Result<String, PhaseError>;
-
-    /// Whether the installed `todo` supports `todo done --defer-verify` (DEC-029).
-    fn supports_defer_verify(&self) -> bool {
-        false
-    }
 }
 
 impl DispatchTodo for TodoCli {
@@ -84,10 +79,6 @@ impl DispatchTodo for TodoCli {
 
     fn brief(&self, id: &str) -> Result<String, PhaseError> {
         TodoCli::brief(self, id)
-    }
-
-    fn supports_defer_verify(&self) -> bool {
-        TodoCli::supports_defer_verify(self)
     }
 }
 
@@ -389,7 +380,6 @@ where
     let cleaned_up = clean_up_landed(&store, repo, &state, options);
     let level = task.difficulty.unwrap_or_default();
     let brief_text = todo.brief(&task.id)?;
-    let defer_verify = todo.supports_defer_verify();
 
     let needs_orca = candidates
         .iter()
@@ -415,18 +405,7 @@ where
     for (index, spec) in candidates.iter().enumerate() {
         let name = agent_name(&task.id, spec.runner);
         let attempt = check_runner_installed(&config, spec.runner, &orca_installed, options)
-            .and_then(|()| {
-                launch(
-                    &config,
-                    spec,
-                    &task,
-                    &name,
-                    &brief,
-                    &brief_text,
-                    defer_verify,
-                    options,
-                )
-            });
+            .and_then(|()| launch(&config, spec, &task, &name, &brief, &brief_text, options));
         match attempt {
             Ok(started) => {
                 let (worktree_path, branch) =
@@ -610,7 +589,6 @@ struct Started {
 }
 
 /// Writes the work order for `spec` and runs its launch template.
-#[allow(clippy::too_many_arguments)]
 fn launch(
     config: &CompiledConfig,
     spec: &AgentSpec,
@@ -618,14 +596,10 @@ fn launch(
     name: &str,
     brief: &Path,
     brief_text: &str,
-    defer_verify: bool,
     options: &RunOptions,
 ) -> Result<Started, String> {
-    write_atomic_str(
-        brief,
-        &work_order(task, spec, name, brief_text, defer_verify),
-    )
-    .map_err(|error| format!("cannot write the work order {}: {error}", brief.display()))?;
+    write_atomic_str(brief, &work_order(task, spec, name, brief_text))
+        .map_err(|error| format!("cannot write the work order {}: {error}", brief.display()))?;
     let command = render_launch(
         config.launch_template(spec.runner),
         &LaunchValues {
@@ -772,25 +746,9 @@ fn strip_heads(branch: &str) -> String {
 
 /// The work order the worker reads: the worker rules, its todo agent name and
 /// the output of `todo brief`.
-fn work_order(
-    task: &TaskInfo,
-    spec: &AgentSpec,
-    name: &str,
-    brief_text: &str,
-    defer_verify: bool,
-) -> String {
+fn work_order(task: &TaskInfo, spec: &AgentSpec, name: &str, brief_text: &str) -> String {
     let id = &task.id;
-    let finish_cmd = if defer_verify {
-        format!("todo done {id} --commit HEAD --defer-verify --agent {name} --note \"<result>\"")
-    } else {
-        format!(
-            "todo done {id} --commit HEAD --no-verify --force --agent {name} --note \"<result>\""
-        )
-    };
-    let rules = WORKER_RULES
-        .replace("{finish_cmd}", &finish_cmd)
-        .replace("{id}", id)
-        .replace("{agent}", name);
+    let rules = WORKER_RULES.replace("{id}", id).replace("{agent}", name);
     let model_effort = format_model_effort(&spec.model, effort_label(spec.effort));
     format!(
         "# Work order for {id}: {title}\n\n\
@@ -816,8 +774,10 @@ const WORKER_RULES: &str = "\
 - In LIVE_TEST do not edit source files.
 - Change only the files your brief lists.
 - Do not start other task workers; only `phase dispatch` starts them.
-- Commit with a message starting with `{id}:`, then finish with `{finish_cmd}`.
-- Your task's verify check runs in TEST (`phase run test` runs `todo verify --wave`): in CODE never run `todo done` without that flag and never run `todo verify`. If a check fails during CODE, report it with `todo stuck` and do not debug it.
+- Commit with a message starting with `{id}:`, then run `phase land {id} --note \"<result>\"`: it rebases onto the target branch, runs the land check, merges, pushes and runs todo done for you.
+- If phase land reports a land conflict, run the todo stuck command it prints and report to the orchestrator; never resolve another task's conflict. If the land check fails in your own files, fix them, commit and run phase land again.
+- After a successful land, report to the orchestrator (with Orca: worker_done), then run `phase leave {id}` as your very last command: it removes your worktree and branch and may end this session.
+- Your task's verify check runs in TEST: never run `todo done` or `todo verify` yourself in CODE; phase land finishes the task with the check deferred. If a check fails during CODE, report it with `todo stuck` and do not debug it.
 - If you cannot finish, run `todo stuck {id} --note \"<problem>\" --agent {agent}`.
 ";
 
