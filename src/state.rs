@@ -172,6 +172,28 @@ pub struct DispatchRecord {
     pub branch: Option<String>,
 }
 
+/// Record of a task landed by `phase land` (DEC-037).
+///
+/// `phase land` fast-forwards the target branch to the worker's rebased commit
+/// and appends one record here; `phase leave` later sets [`Self::left_at`] when
+/// it has removed the worker's worktree and branch. A task can have several
+/// records, for example after a land conflict was resolved and landed again, so
+/// lookups use the last one (see [`CycleState::land_for`]). Skipped when empty
+/// so state written before this field existed hashes the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandRecord {
+    /// Task identifier (e.g. `"T-112"`).
+    pub task_id: String,
+    /// Full SHA of the commit that `phase land` fast-forwarded the target branch to.
+    pub sha: String,
+    /// RFC 3339 UTC timestamp when the target branch was fast-forwarded.
+    pub at: String,
+    /// RFC 3339 UTC timestamp when `phase leave` removed the worker's worktree
+    /// and branch. `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at: Option<String>,
+}
+
 /// Final outcome recorded when a cycle reaches `DONE` (DEC-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,6 +245,11 @@ pub struct CycleState {
     /// Workers dispatched during this cycle.
     #[serde(default)]
     pub dispatches: Vec<DispatchRecord>,
+    /// Tasks landed by `phase land` during this cycle, in the order they landed
+    /// (DEC-037). Skipped when empty so the state hash of a state written before
+    /// this field existed does not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lands: Vec<LandRecord>,
     /// Most recent `phase run test` stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_stamp: Option<Stamp>,
@@ -255,6 +282,7 @@ impl Default for CycleState {
             open_at_start: Vec::new(),
             deferred: Vec::new(),
             dispatches: Vec::new(),
+            lands: Vec::new(),
             test_stamp: None,
             build_stamp: None,
             live_stamp: None,
@@ -262,6 +290,26 @@ impl Default for CycleState {
             outcome: None,
             journal_head: None,
         }
+    }
+}
+
+impl CycleState {
+    /// Returns the last [`LandRecord`] for `task_id` (DEC-037), comparing IDs
+    /// ignoring case, or `None` when the task has not landed in this cycle.
+    pub fn land_for(&self, task_id: &str) -> Option<&LandRecord> {
+        self.lands
+            .iter()
+            .rev()
+            .find(|land| land.task_id.eq_ignore_ascii_case(task_id))
+    }
+
+    /// Mutable form of [`Self::land_for`]: returns the last [`LandRecord`] for
+    /// `task_id`, comparing IDs ignoring case, so `phase leave` can set `left_at`.
+    pub fn land_for_mut(&mut self, task_id: &str) -> Option<&mut LandRecord> {
+        self.lands
+            .iter_mut()
+            .rev()
+            .find(|land| land.task_id.eq_ignore_ascii_case(task_id))
     }
 }
 
