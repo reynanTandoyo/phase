@@ -2611,8 +2611,8 @@
 - note (2026-12-16, phase-T-125-claude): done — Orchestrator playbook now says workers finish with phase land and phase leave (DEC-037): dispatch ready tasks as each worker reports, handle land conflicts with git rebase in the worktree, then phase land and phase leave from the main checkout. Added a Landing and Leaving section (Orca rm, git remove with 10 s retry for 30 min, dispatch and finish sweep leftovers) and a Worker commands list in SKILL.md. cargo fmt and cargo clippy --all-targets -- -D warnings pass; the skill_tests and next_help_tests verify runs in TEST via todo verify --wave. phase land/leave are not in the installed binary, so todo done was used with the deferred check.
 
 ### T-126 · README and CHANGELOG describe phase land, phase leave and land_check_cmd
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-126-claude
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2627,7 +2627,10 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: README and CHANGELOG describe phase land, phase leave, land_check_cmd and the new worker flow; clippy is clean.
 - verify: cargo test --test skill_tests
+- commit: 625b459
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-126-claude): done — README documents phase land and phase leave (command list, worker flow in the delivery-cycle section, the CODE row and the cleanup section) and land_check_cmd (config table, owner-only change list). CHANGELOG Unreleased has Added entries for land, leave and the setting, and a Changed entry for the worker brief and orchestrator playbook (DEC-037). cargo fmt --check and cargo clippy --all-targets -- -D warnings pass; the skill_tests check runs in TEST via todo verify --wave. The installed phase 0.2.0 has no land or leave subcommand, so todo done was used with the deferred check.
 
 ### T-127 · phase reads the parent milestone from todo 1.5 list output, so --only <milestone> scopes work again
 - status: done
