@@ -40,8 +40,10 @@ pub const CHANGED_PATHS_SHOWN: usize = 3;
 pub enum Reason {
     /// Every unit was requested (`--all`).
     All,
-    /// The unit has no pass record: it never passed, or failed last time.
+    /// The unit has no pass record: it has never passed.
     New,
+    /// The unit has no pass record and failed its last run.
+    Failed,
     /// The toolchain line differs from the one recorded at the last pass.
     ToolchainChanged,
     /// The digest differs from the last pass. `paths` holds the first
@@ -64,6 +66,7 @@ impl fmt::Display for Reason {
         match self {
             Reason::All => f.write_str("all tests requested"),
             Reason::New => f.write_str("new"),
+            Reason::Failed => f.write_str("failed last run"),
             Reason::ToolchainChanged => f.write_str("toolchain changed"),
             Reason::Changed { paths, more } => {
                 if paths.is_empty() {
@@ -318,7 +321,11 @@ fn decide(
         return Reason::All;
     }
     let Some(record) = store.get(id) else {
-        return Reason::New;
+        return if store.is_failed(id) {
+            Reason::Failed
+        } else {
+            Reason::New
+        };
     };
     if record.toolchain.trim() != toolchain {
         return Reason::ToolchainChanged;

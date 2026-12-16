@@ -408,10 +408,11 @@ fn a_failing_unit_fails_the_run_and_stays_selected() {
     assert!(!results_passed(&report, B_TEST));
     assert_eq!(ids(&report, "selected"), [B_TEST]);
 
-    // The failure removed the record: the unit is selected again, as new.
+    // The failure removed the pass record and recorded the failure:
+    // the unit is selected again as failed last run.
     let again = project.run(&dry_run()).expect("dry run");
     assert_eq!(ids(&again, "selected"), [B_TEST]);
-    assert_eq!(reason_of(&again, "selected", B_TEST), "new");
+    assert_eq!(reason_of(&again, "selected", B_TEST), "failed last run");
 
     // Fixed, it passes and is recorded.
     write(

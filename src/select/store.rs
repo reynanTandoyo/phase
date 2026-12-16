@@ -11,7 +11,7 @@
 //! (corrupt) file counts as an empty store: every unit is then selected,
 //! which is always safe.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,8 @@ struct StoreFile {
     version: u32,
     #[serde(default)]
     units: BTreeMap<String, PassRecord>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    failed: BTreeSet<String>,
 }
 
 /// The pass records of every unit, loaded from and saved to one file.
@@ -72,6 +74,8 @@ struct StoreFile {
 pub struct PassStore {
     path: PathBuf,
     records: BTreeMap<String, PassRecord>,
+    /// Units whose last recorded result was a failure.
+    failed: BTreeSet<String>,
     /// Records set (`Some`) or removed (`None`) since the last load or save.
     changes: BTreeMap<String, Option<PassRecord>>,
 }
@@ -87,6 +91,7 @@ impl PassStore {
         Self {
             path: path.into(),
             records: BTreeMap::new(),
+            failed: BTreeSet::new(),
             changes: BTreeMap::new(),
         }
     }
@@ -100,10 +105,11 @@ impl PassStore {
     /// store; any other read failure is an error.
     pub fn load_file(path: impl Into<PathBuf>) -> Result<Self, PhaseError> {
         let path = path.into();
-        let records = read_records(&path)?;
+        let file = read_store_file(&path)?;
         Ok(Self {
             path,
-            records,
+            records: file.units,
+            failed: file.failed,
             changes: BTreeMap::new(),
         })
     }
@@ -128,9 +134,19 @@ impl PassStore {
         self.records.len()
     }
 
-    /// True when no unit has a record.
+    /// True when unit `id` failed its last recorded run.
+    pub fn is_failed(&self, id: &str) -> bool {
+        self.failed.contains(id)
+    }
+
+    /// Units whose last recorded result was a failure, sorted by unit id.
+    pub fn failed(&self) -> &BTreeSet<String> {
+        &self.failed
+    }
+
+    /// True when no unit has a pass or failure record.
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
+        self.records.is_empty() && self.failed.is_empty()
     }
 
     /// True when records changed since the last load or save.
@@ -141,12 +157,15 @@ impl PassStore {
     /// Records that unit `id` passed.
     pub fn record_pass(&mut self, id: &str, record: PassRecord) {
         self.records.insert(id.to_string(), record.clone());
+        self.failed.remove(id);
         self.changes.insert(id.to_string(), Some(record));
     }
 
-    /// Records that unit `id` failed: its pass record is removed.
+    /// Records that unit `id` failed: its pass record is removed and its id is
+    /// added to the failed set.
     pub fn record_fail(&mut self, id: &str) {
         self.records.remove(id);
+        self.failed.insert(id.to_string());
         self.changes.insert(id.to_string(), None);
     }
 
@@ -164,20 +183,23 @@ impl PassStore {
     /// the units this store changed are applied to it, so a concurrent run
     /// in another worktree keeps its records.
     pub fn save(&mut self) -> Result<(), PhaseError> {
-        let mut records = read_records(&self.path)?;
+        let mut current = read_store_file(&self.path)?;
         for (id, change) in &self.changes {
             match change {
                 Some(record) => {
-                    records.insert(id.clone(), record.clone());
+                    current.units.insert(id.clone(), record.clone());
+                    current.failed.remove(id);
                 }
                 None => {
-                    records.remove(id);
+                    current.units.remove(id);
+                    current.failed.insert(id.clone());
                 }
             }
         }
         let file = StoreFile {
             version: STORE_VERSION,
-            units: records,
+            units: current.units,
+            failed: current.failed,
         };
         let mut text = serde_json::to_string_pretty(&file).map_err(|err| {
             PhaseError::command_failed(format!("cannot serialize the pass store: {err}"))
@@ -185,6 +207,7 @@ impl PassStore {
         text.push('\n');
         write_atomic_str(&self.path, &text)?;
         self.records = file.units;
+        self.failed = file.failed;
         self.changes.clear();
         Ok(())
     }
@@ -195,18 +218,18 @@ pub fn timestamp_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn read_records(path: &Path) -> Result<BTreeMap<String, PassRecord>, PhaseError> {
+fn read_store_file(path: &Path) -> Result<StoreFile, PhaseError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(StoreFile::default()),
         // Not UTF-8: as corrupt as bad JSON.
-        Err(err) if err.kind() == io::ErrorKind::InvalidData => return Ok(BTreeMap::new()),
+        Err(err) if err.kind() == io::ErrorKind::InvalidData => return Ok(StoreFile::default()),
         Err(err) => return Err(err.into()),
     };
     match serde_json::from_str::<StoreFile>(&text) {
-        Ok(file) if file.version == STORE_VERSION => Ok(file.units),
+        Ok(file) if file.version == STORE_VERSION => Ok(file),
         // A corrupt file or another format version: start over, which only
         // selects more units.
-        _ => Ok(BTreeMap::new()),
+        _ => Ok(StoreFile::default()),
     }
 }

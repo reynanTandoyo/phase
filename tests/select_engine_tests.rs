@@ -363,15 +363,25 @@ fn a_failed_unit_stays_selected_until_it_passes() {
     let b = all.get("rust:demo:test:b_tests").unwrap();
     store.record_result(b, false, SHA_B, AT);
     assert!(store.get("rust:demo:test:b_tests").is_none());
+    assert!(store.is_failed("rust:demo:test:b_tests"));
 
     for _ in 0..2 {
         let selection = select(&projects, &uni, &ignore(), &[], &store, false);
         assert_eq!(selection.selected_ids(), vec!["rust:demo:test:b_tests"]);
-        assert_eq!(selection.selected[0].reason, Reason::New);
+        assert_eq!(selection.selected[0].reason, Reason::Failed);
+        assert_eq!(selection.selected[0].reason.to_string(), "failed last run");
     }
+
+    // --all still wins over Reason::Failed.
+    let all_again = select(&projects, &uni, &ignore(), &[], &store, true);
+    assert_eq!(
+        all_again.get("rust:demo:test:b_tests").unwrap().reason,
+        Reason::All
+    );
 
     let again = select(&projects, &uni, &ignore(), &[], &store, false);
     store.record_result(&again.selected[0], true, SHA_B, AT);
+    assert!(!store.is_failed("rust:demo:test:b_tests"));
     assert!(selected(&projects, &uni, &store).is_empty());
 }
 
@@ -900,6 +910,24 @@ fn saving_keeps_records_another_run_wrote() {
     let merged = PassStore::load(tmp.path()).unwrap();
     let ids: Vec<&str> = merged.records().keys().map(String::as_str).collect();
     assert_eq!(ids, vec!["from-one", "from-two", "x"]);
+    assert!(merged.is_failed("gone"));
+    assert!(!merged.is_failed("x"));
+}
+
+#[test]
+fn an_old_pass_store_without_failed_field_loads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = PassStore::path_in(tmp.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let legacy = format!(
+        r#"{{"version": {STORE_VERSION}, "units": {{"u": {{"digest": "d", "toolchain": "t", "inputs": {{}}, "at": "{AT}", "sha": "{SHA_A}"}}}}}}"#
+    );
+    fs::write(&path, legacy).unwrap();
+
+    let store = PassStore::load(tmp.path()).unwrap();
+    assert!(store.get("u").is_some());
+    assert!(store.failed().is_empty());
+    assert!(!store.is_failed("u"));
 }
 
 #[test]
