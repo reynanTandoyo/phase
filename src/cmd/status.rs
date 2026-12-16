@@ -103,6 +103,28 @@ pub struct DeferredChecksStatus {
     /// The pending IDs of tasks finished before this cycle: not open at its
     /// start and not dispatched during it.
     pub before_cycle: Vec<String>,
+    /// The commands that mark exactly the `before_cycle` checks verified
+    /// (`todo verify --mark-verified --only <ids> --note "..."`), at most
+    /// [`CLEAR_IDS_PER_COMMAND`] IDs each. Empty when `phase run test` runs every
+    /// pending check (`deferred_checks = "all"`) or nothing is from before the cycle.
+    pub clear_commands: Vec<String>,
+}
+
+/// The most task IDs one clear command names, so the command line stays short.
+pub const CLEAR_IDS_PER_COMMAND: usize = 100;
+
+/// The commands that clear `before_cycle` without touching any cycle task:
+/// `--only` names exactly those IDs, never `--before`.
+fn clear_commands(before_cycle: &[String]) -> Vec<String> {
+    before_cycle
+        .chunks(CLEAR_IDS_PER_COMMAND)
+        .map(|ids| {
+            format!(
+                "todo verify --mark-verified --only {} --note \"...\"",
+                ids.join(",")
+            )
+        })
+        .collect()
 }
 
 /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
@@ -263,7 +285,7 @@ pub fn run(args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     } else {
         CustomCommands::Skip
     };
-    run_in_with_options(&repo, &todo, &dossier, refresh, custom)
+    run_in_listing(&repo, &todo, &dossier, refresh, custom, args.deferred)
 }
 
 /// The status data plus what the next-step hints need: the frozen cycle state,
@@ -324,9 +346,27 @@ where
     T: TodoInspector + ?Sized,
     D: DossierInspector + ?Sized,
 {
+    run_in_listing(repo, todo, dossier, refresh_cache, custom, false)
+}
+
+/// Like [`run_in_with_options`]. With `list_deferred` (`phase status
+/// --deferred`) the human report lists the pending deferred checks by task ID
+/// and prints the commands that clear the ones from earlier tasks.
+pub fn run_in_listing<T, D>(
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+    refresh_cache: bool,
+    custom: CustomCommands,
+    list_deferred: bool,
+) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
     let gathered = gather(repo, todo, dossier, refresh_cache, custom)?;
     let next = next_for(&gathered);
-    let human = render_human(&gathered.data);
+    let human = render_human_with(&gathered.data, list_deferred);
     let value = serde_json::to_value(&gathered.data)
         .map_err(|err| PhaseError::command_failed(format!("cannot encode the report: {err}")))?;
     Ok(Report::new("status", value, human).with_next(next))
@@ -641,11 +681,16 @@ where
         .filter(|id| !cycle_tasks.iter().any(|task| task.eq_ignore_ascii_case(id)))
         .cloned()
         .collect();
+    let clear_commands = match mode {
+        DeferredChecks::Cycle => clear_commands(&before_cycle),
+        DeferredChecks::All => Vec::new(),
+    };
     Some(DeferredChecksStatus {
         pending,
         mode,
         cycle_tasks,
         before_cycle,
+        clear_commands,
     })
 }
 
@@ -729,6 +774,62 @@ fn fallback_next(data: &StatusData) -> Vec<String> {
 
 /// The human report of [`StatusData`].
 pub fn render_human(data: &StatusData) -> String {
+    render_human_with(data, false)
+}
+
+/// The deferred-check lines (DEC-038): one count line, and with `list_ids`
+/// (`phase status --deferred`) the task IDs and the commands that clear the
+/// checks from earlier tasks. The clear commands name those IDs with `--only`
+/// and never `--before`, which would also cover cycle tasks.
+fn deferred_check_lines(checks: &DeferredChecksStatus, list_ids: bool) -> Vec<String> {
+    let total = checks.pending.len();
+    let mut lines = Vec::new();
+    match checks.mode {
+        DeferredChecks::All => {
+            lines.push(format!(
+                "Deferred checks pending: {total} (phase run test runs them all; phase status --deferred lists them)"
+            ));
+            if list_ids {
+                lines.push(format!("  pending: {}", checks.pending.join(", ")));
+            }
+        }
+        DeferredChecks::Cycle => {
+            let earlier = checks.before_cycle.len();
+            let from_cycle = total.saturating_sub(earlier);
+            let earlier_text = if earlier == 0 {
+                String::new()
+            } else {
+                format!("; {earlier} from earlier tasks, not run by phase run test")
+            };
+            lines.push(format!(
+                "Deferred checks pending: {total} ({from_cycle} from this cycle, run by phase run test{earlier_text}; phase status --deferred lists them)"
+            ));
+            if list_ids {
+                if !checks.cycle_tasks.is_empty() {
+                    lines.push(format!(
+                        "  from this cycle (phase run test runs them): {}",
+                        checks.cycle_tasks.join(", ")
+                    ));
+                }
+                if earlier > 0 {
+                    lines.push(format!(
+                        "  from earlier tasks (not run by phase run test): {}",
+                        checks.before_cycle.join(", ")
+                    ));
+                    lines.push("  clear the earlier ones:".to_owned());
+                    for command in &checks.clear_commands {
+                        lines.push(format!("    {command}"));
+                    }
+                }
+            }
+        }
+    }
+    lines
+}
+
+/// Like [`render_human`]. With `list_deferred` (`phase status --deferred`) the
+/// pending deferred checks are listed by task ID instead of only counted.
+pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
 
     let mut head = format!("Phase: {}", data.phase);
@@ -775,29 +876,7 @@ pub fn render_human(data: &StatusData) -> String {
     }
 
     if let Some(checks) = &data.deferred_checks {
-        match checks.mode {
-            DeferredChecks::All => lines.push(format!(
-                "Deferred checks pending: {} (phase run test runs them all)",
-                checks.pending.len()
-            )),
-            DeferredChecks::Cycle => {
-                let from_cycle = checks.pending.len() - checks.before_cycle.len();
-                lines.push(format!(
-                    "Deferred checks pending: {} ({from_cycle} from this cycle; phase run test runs those)",
-                    checks.pending.len()
-                ));
-                if !checks.before_cycle.is_empty() {
-                    let first = checks
-                        .cycle_tasks
-                        .first()
-                        .map_or("<first cycle task>", String::as_str);
-                    lines.push(format!(
-                        "  from tasks finished before this cycle (not run by phase run test; todo verify --mark-verified --before {first} --note \"...\" clears them): {}",
-                        checks.before_cycle.join(", ")
-                    ));
-                }
-            }
-        }
+        lines.extend(deferred_check_lines(checks, list_deferred));
     }
 
     lines.extend(config_lines(&data.config));

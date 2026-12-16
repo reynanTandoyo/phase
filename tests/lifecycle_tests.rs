@@ -937,17 +937,143 @@ fn status_lists_pending_deferred_checks_and_those_from_before_the_cycle() {
     assert_eq!(checks["mode"], "cycle");
     assert_eq!(checks["cycle_tasks"], json!(["T-001"]));
     assert_eq!(checks["before_cycle"], json!(["T-009"]));
+    assert_eq!(
+        checks["clear_commands"],
+        json!(["todo verify --mark-verified --only T-009 --note \"...\""])
+    );
+    assert!(report.human.contains(COUNT_LINE_1_OF_2), "{}", report.human);
+    assert!(
+        !report.human.contains("T-009") && !report.human.contains("--before"),
+        "the default report shows counts and no ids: {}",
+        report.human
+    );
+}
+
+const COUNT_LINE_1_OF_2: &str = "Deferred checks pending: 2 (1 from this cycle, run by phase run test; 1 from earlier tasks, not run by phase run test; phase status --deferred lists them)";
+
+/// Runs `phase status --deferred` with an empty [`FakeDossier`].
+fn status_listing<T>(repo: &Repo, todo: &T) -> Report
+where
+    T: TodoInspector + ?Sized,
+{
+    status::run_in_listing(
+        repo,
+        todo,
+        &FakeDossier::default(),
+        false,
+        CustomCommands::Skip,
+        true,
+    )
+    .unwrap()
+}
+
+#[test]
+fn status_deferred_lists_ids_and_clears_only_the_earlier_tasks() {
+    let fx = Fixture::new();
+    let mut todo = FakeTodo::with(&[task("T-005", "open", 2), task("T-006", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    fx.edit_state(|state| {
+        state
+            .dispatches
+            .push(dispatch("T-009", "phase-T-009-claude"))
+    });
+    // T-007 and T-008 sit between the cycle tasks T-006 and T-009 by number.
+    todo.pending = ["T-001", "T-005", "T-006", "T-007", "T-008", "T-009"]
+        .map(String::from)
+        .to_vec();
+
+    let report = status_listing(&fx.repo(), &todo);
+    let envelope = json_envelope(&report);
+
+    let checks = &envelope["data"]["deferred_checks"];
+    assert_eq!(checks["cycle_tasks"], json!(["T-005", "T-006", "T-009"]));
+    assert_eq!(checks["before_cycle"], json!(["T-001", "T-007", "T-008"]));
+    let commands = vec![String::from(
+        "todo verify --mark-verified --only T-001,T-007,T-008 --note \"...\"",
+    )];
+    assert_eq!(checks["clear_commands"], json!(commands));
     assert!(
         report
             .human
-            .contains("Deferred checks pending: 2 (1 from this cycle; phase run test runs those)"),
+            .contains("  from this cycle (phase run test runs them): T-005, T-006, T-009"),
         "{}",
         report.human
     );
     assert!(
+        report
+            .human
+            .contains("  from earlier tasks (not run by phase run test): T-001, T-007, T-008"),
+        "{}",
+        report.human
+    );
+    assert!(
+        report.human.contains(&format!("    {}", commands[0])),
+        "{}",
+        report.human
+    );
+    assert!(
+        !report.human.contains("--before"),
+        "no clear command may name --before: {}",
+        report.human
+    );
+}
+
+#[test]
+fn status_deferred_splits_many_earlier_ids_into_commands_of_at_most_100() {
+    let fx = Fixture::new();
+    let mut todo = FakeTodo::with(&[task("T-900", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let earlier: Vec<String> = (1..=250).map(|n| format!("T-{n:03}")).collect();
+    todo.pending = earlier.clone();
+    todo.pending.push("T-900".to_string());
+
+    let report = status_listing(&fx.repo(), &todo);
+    let envelope = json_envelope(&report);
+
+    let checks = &envelope["data"]["deferred_checks"];
+    assert_eq!(checks["before_cycle"], json!(earlier));
+    let commands: Vec<&str> = checks["clear_commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| command.as_str().unwrap())
+        .collect();
+    assert_eq!(commands.len(), 3, "{commands:?}");
+    let mut named: Vec<String> = Vec::new();
+    for (command, expected) in commands.iter().zip([100, 100, 50]) {
+        let ids = command
+            .strip_prefix("todo verify --mark-verified --only ")
+            .and_then(|rest| rest.strip_suffix(" --note \"...\""))
+            .unwrap_or_else(|| panic!("unexpected command {command}"));
+        let ids: Vec<String> = ids.split(',').map(String::from).collect();
+        assert_eq!(ids.len(), expected);
+        named.extend(ids);
+    }
+    assert_eq!(named, earlier);
+    for command in &commands {
+        assert!(report.human.contains(&format!("    {command}")));
+    }
+}
+
+#[test]
+fn status_default_report_counts_250_earlier_ids_without_listing_them() {
+    let fx = Fixture::new();
+    let mut todo = FakeTodo::with(&[task("T-900", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    todo.pending = (1..=250).map(|n| format!("T-{n:03}")).collect();
+    todo.pending.push("T-900".to_string());
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert!(
         report.human.contains(
-            "  from tasks finished before this cycle (not run by phase run test; todo verify --mark-verified --before T-001 --note \"...\" clears them): T-009"
+            "Deferred checks pending: 251 (1 from this cycle, run by phase run test; 250 from earlier tasks, not run by phase run test; phase status --deferred lists them)"
         ),
+        "{}",
+        report.human
+    );
+    assert!(
+        !report.human.contains("T-001") && !report.human.contains("--mark-verified"),
         "{}",
         report.human
     );
@@ -978,7 +1104,7 @@ fn status_counts_a_task_dispatched_this_cycle_as_from_this_cycle() {
     assert!(
         report
             .human
-            .contains("Deferred checks pending: 3 (2 from this cycle; phase run test runs those)"),
+            .contains("Deferred checks pending: 3 (2 from this cycle, run by phase run test; 1 from earlier tasks, not run by phase run test; phase status --deferred lists them)"),
         "{}",
         report.human
     );
@@ -1042,13 +1168,7 @@ fn status_counts_a_task_created_in_scope_during_the_cycle_as_from_this_cycle() {
     let checks = &envelope["data"]["deferred_checks"];
     assert_eq!(checks["cycle_tasks"], json!(["T-001", "T-002"]));
     assert_eq!(checks["before_cycle"], json!(["T-009"]));
-    assert!(
-        report
-            .human
-            .contains("Deferred checks pending: 2 (1 from this cycle; phase run test runs those)"),
-        "{}",
-        report.human
-    );
+    assert!(report.human.contains(COUNT_LINE_1_OF_2), "{}", report.human);
 }
 
 #[test]
@@ -1107,18 +1227,17 @@ fn status_with_deferred_checks_all_says_phase_run_test_runs_them_all() {
     let checks = &envelope["data"]["deferred_checks"];
     assert_eq!(checks["mode"], "all");
     assert_eq!(checks["before_cycle"], json!(["T-009"]));
+    assert_eq!(checks["clear_commands"], json!([]));
     assert!(
         report
             .human
-            .contains("Deferred checks pending: 2 (phase run test runs them all)"),
+            .contains("Deferred checks pending: 2 (phase run test runs them all; phase status --deferred lists them)"),
         "{}",
         report.human
     );
     assert!(
         !report.human.contains("not run by phase run test")
-            && !report
-                .human
-                .contains("from tasks finished before this cycle"),
+            && !report.human.contains("from earlier tasks"),
         "with deferred_checks = all nothing is skipped: {}",
         report.human
     );

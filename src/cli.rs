@@ -164,6 +164,10 @@ pub struct StatusArgs {
     /// it phase status lists them as not run (DEC-032).
     #[arg(long)]
     pub gates: bool,
+    /// List the task IDs of the pending deferred checks, with the commands that
+    /// clear the ones from earlier tasks; without it phase status shows counts.
+    #[arg(long)]
+    pub deferred: bool,
 }
 
 /// Arguments of `phase start`.

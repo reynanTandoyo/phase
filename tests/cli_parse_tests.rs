@@ -183,6 +183,16 @@ fn init_force_flag() -> TestResult {
 }
 
 #[test]
+fn status_deferred_flag() -> TestResult {
+    assert!(matches!(command(&["status"])?, Command::Status(a) if !a.deferred));
+    assert!(matches!(
+        command(&["status", "--deferred"])?,
+        Command::Status(a) if a.deferred && !a.gates && !a.refresh_cache
+    ));
+    Ok(())
+}
+
+#[test]
 fn status_refresh_cache_flag() -> TestResult {
     assert!(matches!(command(&["status"])?, Command::Status(a) if !a.refresh_cache));
     assert!(matches!(
