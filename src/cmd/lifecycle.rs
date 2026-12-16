@@ -132,8 +132,9 @@ pub struct StartData {
     pub scope: ScopeData,
     /// In-scope tasks todo reported open, claimed or blocked at start.
     pub open_at_start: Vec<String>,
-    /// Done tasks whose deferred verify check has not run yet (DEC-030). Each
-    /// was finished before this cycle, so `phase run test` runs its check in TEST.
+    /// Done tasks whose deferred verify check has not run yet (DEC-038). Each
+    /// was finished before this cycle, so `phase run test` runs its check only
+    /// with `deferred_checks = "all"`.
     pub deferred_checks_pending: Vec<String>,
     /// What happened to phase.toml at start.
     pub config: ConfigAcceptData,
@@ -315,7 +316,7 @@ fn render_start(data: &StartData) -> String {
     }
     if let Some(first) = data.deferred_checks_pending.first() {
         lines.push(format!(
-            "Deferred checks pending from tasks finished before this cycle ({}): {}; phase run test runs them in TEST, so check their verify lines now (todo show {first})",
+            "Deferred checks pending from tasks finished before this cycle ({}): {}; they are not run by phase run test unless deferred_checks = \"all\" (todo show {first})",
             data.deferred_checks_pending.len(),
             data.deferred_checks_pending.join(", ")
         ));
