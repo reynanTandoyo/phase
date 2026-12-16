@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.6.0 -->
+<!-- todo-tool: 1.7.0 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -4301,13 +4301,15 @@
 - note (2026-12-16, phase): done — verify passed again after give-back
 
 ### T-193 · [M24] phase test-changed follow-ups from the M23 live test
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase test-changed reselects a unit only when a real input changed: files a test run generates itself do not count, a failed unit says it failed, and phase's own test fixtures no longer leak fake PHASE-STEP lines into the outer phase run test.
 - why: Found in the M23 LIVE_TEST hands-on checks on scratch Python, JS/TS and Dart repos and on the phase repo.
 - summary: Three test-changed fixes found in the M23 live test.
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done — T-194..T-196 landed; tests green with no leaked PHASE-STEP lines; build, live check and a hands-on Python check passed.
 
 ### T-194 · Selection: __pycache__ files are never inputs
 - status: done
