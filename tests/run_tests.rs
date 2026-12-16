@@ -1414,7 +1414,7 @@ fn passing_steps_cmd() -> &'static str {
 /// `env.txt` and exits 0.
 fn dump_env_cmd() -> &'static str {
     if cfg!(windows) {
-        "(if defined PHASE_CHANGED_SINCE (echo since=%PHASE_CHANGED_SINCE%) else (echo since=UNSET))> env.txt & echo rerun=[%PHASE_RERUN_STEPS%]>> env.txt"
+        "(if defined PHASE_CHANGED_SINCE (echo since=%PHASE_CHANGED_SINCE%) else (echo since=UNSET))> env.txt & (if defined PHASE_RERUN_STEPS (echo rerun=[%PHASE_RERUN_STEPS%]) else (echo rerun=[]))>> env.txt"
     } else {
         "printf 'since=%s\\nrerun=[%s]\\n' \"${PHASE_CHANGED_SINCE-UNSET}\" \"$PHASE_RERUN_STEPS\" > env.txt"
     }

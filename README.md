@@ -297,6 +297,8 @@ PHASE-STEP lint skipped 0
 | `PHASE_CHANGED_SINCE` | The SHA of the last `phase run test`. Set only when there is an earlier run. |
 | `PHASE_RERUN_STEPS` | The names of the failed steps of the last `phase run test`, separated by commas. Empty when there are none; always set. |
 
+On Windows, `cmd.exe` treats a variable set to an empty value as not defined, so test an empty list with `if defined PHASE_RERUN_STEPS` rather than `%PHASE_RERUN_STEPS%`.
+
 ### Warnings
 
 `phase run test` warns about three things. The warnings appear in the human report, in `data.warnings` and in the journal, and they never change the outcome (T-167):
