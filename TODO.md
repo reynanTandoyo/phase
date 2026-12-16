@@ -2147,10 +2147,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-106 · Worktree removal helpers move from phase finish into a shared module
-- status: claimed
+- status: done
 - owner: phase-T-106-claude
-- claimed: 2026-12-16T12:56+01:00
-- session: 18dc5fd2-61dd-448b-bfe5-24e20c09fbe5
 - priority: P1 · difficulty: 1 · type: feature · area: finish
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2165,7 +2163,10 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The removal helpers live in src/worktree_ops.rs, finish uses them, and finish behaves exactly as before; clippy is clean.
 - verify: cargo test --test finish_tests
+- commit: 7f6dd8c
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-106-claude): done — Moved RemovalMethod and the worktree removal helpers (remove, branch_exists, delete_branch, orca_manages, reported_failure, run_quiet, last_line, find_orca, quote_arg, the git helper and GitOut) from src/cmd/finish.rs into src/worktree_ops.rs as pub items, with quote_arg's unit test moved too; finish.rs re-exports RemovalMethod. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test finish_tests is deferred to todo verify --wave in TEST. phase land and phase leave do not exist yet, so this used todo done.
 
 ### T-107 · phase.toml gets land_check_cmd with preset defaults
 - status: done
@@ -2191,8 +2192,10 @@
 - note (2026-12-16, phase-T-107-claude): done — Added land_check_cmd to PhaseConfig (validated like unmerged_cmd), StackPreset::default_land_check_cmd (Rust cargo check --all-targets, Flutter flutter analyze, Python/Node none) and CompiledConfig::effective_land_check_cmd; tests added in tests/config_tests.rs. cargo fmt --check clean and cargo clippy --all-targets -- -D warnings passes; cargo test --test config_tests deferred to TEST. Gap for follow-up: src/accepted.rs classify() does not classify land_check_cmd changes, so a loosening change to it is not caught by the accept gate.
 
 ### T-108 · A change to land_check_cmd needs the owner, like clean_cmd
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-108-claude
+- claimed: 2026-12-16T12:58+01:00
+- session: a0e320f6-daa7-4d1e-a230-bd74df4334f4
 - priority: P1 · difficulty: 1 · type: feature · area: config
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2231,10 +2234,8 @@
 - note (2026-12-16, phase-T-109-claude): done — Added the land_check_cmd comment lines to the phase.toml template in src/cmd/init.rs and a render_config test in tests/init_tests.rs that checks the comment and that the rendered file still parses with a live check set; cargo fmt and clippy -D warnings are clean. phase land does not exist yet, so finished with todo done --defer-verify; the init_tests verify runs in TEST.
 
 ### T-110 · git helper: rebase a worktree branch onto the target, aborting on conflict
-- status: claimed
+- status: done
 - owner: phase-T-110-claude
-- claimed: 2026-12-16T12:56+01:00
-- session: f304dfb4-173f-45e9-9500-5c9dbb00031d
 - priority: P1 · difficulty: 1 · type: feature · area: git
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2249,7 +2250,10 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: rebase_onto rebases cleanly or aborts and returns the conflicting files, leaving the worktree clean; clippy is clean.
 - verify: cargo test --test git_tests
+- commit: 6f4c852
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-110-claude): done — Added git::Repo::rebase_onto and RebaseOutcome (Rebased, Conflict(files)); conflicts are read before git rebase --abort, non-conflict failures return git_error. Three integration tests in tests/git_tests.rs cover clean rebase, conflict with clean worktree, and missing/option-like target. cargo fmt and cargo clippy --all-targets -- -D warnings are clean; cargo test deferred to TEST via todo verify --wave.
 
 ### T-111 · git helpers: fast-forward the target in the main checkout, find its upstream, push
 - status: open
@@ -2274,10 +2278,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-112 · Cycle state keeps a land record per landed task
-- status: claimed
+- status: done
 - owner: phase-T-112-claude
-- claimed: 2026-12-16T12:56+01:00
-- session: 2ac7b396-5a8b-4a9a-8c3e-e982f2f3f9af
 - priority: P1 · difficulty: 1 · type: feature · area: state
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2293,7 +2295,10 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: CycleState has a lands list that is absent from the JSON when empty, with land_for helpers; existing state verifies; clippy is clean.
 - verify: cargo test --test state_tests --test integrity_tests
+- commit: 85993d5
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-112-claude): done — Added LandRecord (task_id, sha, at, left_at) and CycleState.lands with land_for/land_for_mut; empty lands is skipped in JSON so existing state hashes do not change. Tests cover round-trip without the key, last-record lookup ignoring case, and left_at round-trip; cargo fmt and clippy -D warnings pass; tests run in TEST.
 
 ### T-113 · todo_cli can finish a task with a given commit and agent
 - status: open
@@ -2315,10 +2320,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-114 · phase land and phase leave commands exist
-- status: claimed
+- status: done
 - owner: phase-T-114-claude
-- claimed: 2026-12-16T12:57+01:00
-- session: c025b51d-a970-436d-9d1b-6a60dce9e025
 - priority: P1 · difficulty: 1 · type: feature · area: cli
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2333,7 +2336,10 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land <task> [--note] and phase leave <task> parse and reach land.rs; clippy is clean.
 - verify: cargo test --test cli_parse_tests
+- commit: e564358
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-114-claude): done — Added Command::Land and Command::Leave with LandArgs/LeaveArgs in src/cli.rs, and src/cmd/land.rs with run_land and run_leave stubs routed from src/cmd/mod.rs. cargo fmt is clean and cargo clippy --all-targets -- -D warnings passes; cargo test and todo verify were not run (CODE). phase land and phase leave still return not-implemented, so the task is finished with todo done and the deferred check.
 
 ### T-115 · phase land finds the task worktree and refuses outside CODE or with uncommitted work
 - status: open
@@ -2584,10 +2590,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-127 · phase reads the parent milestone from todo 1.5 list output, so --only <milestone> scopes work again
-- status: claimed
+- status: done
 - owner: phase-T-127-claude
-- claimed: 2026-12-16T12:56+01:00
-- session: f20abda2-fe66-423d-bbd0-c46d73417b2c
 - priority: P0 · difficulty: 1 · type: bug · area: todo
 - milestone: T-105
 - why: Found at phase start --only T-105 on 2026-12-16: phase reported no open in-scope tasks, because todo list --json (todo 1.4+) omits the milestone unless --fields milestone is given. phase status and the CODE to TEST open-task gate missed every task of the milestone.
@@ -2603,4 +2607,7 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: TaskInfo.milestone is filled from todo 1.5 list output (values.milestone) and from older output; phase falls back when --fields is unknown; clippy is clean.
 - verify: cargo test --test todo_cli_tests
+- commit: 7fec812
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-127-claude): done — open_tasks and max_task_id ask todo for --fields milestone, read values.milestone when the top-level milestone is missing, and retry once without --fields when an older todo rejects the flag; tests added in tests/todo_cli_tests.rs. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test not run in CODE, verify deferred to TEST.
