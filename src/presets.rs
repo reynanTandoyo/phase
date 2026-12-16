@@ -98,6 +98,16 @@ impl StackPreset {
         }
     }
 
+    /// The default `land_check_cmd` of this stack (DEC-037), or `None` when the
+    /// stack has no land check. `phase land` runs it in the worktree after rebasing.
+    pub fn default_land_check_cmd(self) -> Option<&'static str> {
+        match self {
+            Self::Rust => Some("cargo check --all-targets"),
+            Self::Flutter => Some("flutter analyze"),
+            Self::Python | Self::Node => None,
+        }
+    }
+
     /// Build-cache folders of this stack (DEC-024), relative to a checkout root.
     /// `phase status` sums their sizes across the repository and its linked
     /// worktrees.

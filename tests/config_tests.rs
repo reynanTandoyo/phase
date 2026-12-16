@@ -1207,3 +1207,56 @@ fn empty_clean_cmd_falls_back_to_the_preset_default() {
     let bare = ok("clean_cmd = \"\"\nlive_check_cmd = \"x\"\n");
     assert_eq!(bare.effective_clean_cmd(), None);
 }
+
+// ------------------------------------------------------------ land_check_cmd
+
+#[test]
+fn land_check_cmd_defaults_to_none_and_is_read_when_set() {
+    assert_eq!(ok(MINIMAL).raw.land_check_cmd, None);
+    let config = ok("live_check_cmd = \"x\"\nland_check_cmd = \"make check\"\n");
+    assert_eq!(config.raw.land_check_cmd.as_deref(), Some("make check"));
+}
+
+#[test]
+fn empty_land_check_cmd_is_rejected_with_its_line() {
+    let message = failure(&format!(
+        "{MINIMAL}presets = [\"rust\"]\nland_check_cmd = \"  \"\n"
+    ));
+    assert!(message.contains("land_check_cmd"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+}
+
+#[test]
+fn explicit_land_check_cmd_wins_over_the_preset_default() {
+    let config =
+        ok("presets = [\"rust\"]\nland_check_cmd = \"make check\"\nlive_check_cmd = \"x\"\n");
+    assert_eq!(config.effective_land_check_cmd(), Some("make check"));
+}
+
+#[test]
+fn rust_preset_lands_with_cargo_check_all_targets() {
+    let config = ok("presets = [\"rust\"]\nlive_check_cmd = \"x\"\n");
+    assert_eq!(
+        config.effective_land_check_cmd(),
+        Some("cargo check --all-targets")
+    );
+    assert_eq!(
+        StackPreset::Rust.default_land_check_cmd(),
+        Some("cargo check --all-targets")
+    );
+}
+
+#[test]
+fn flutter_preset_lands_with_flutter_analyze() {
+    let config = ok("presets = [\"flutter\"]\nlive_check_cmd = \"x\"\n");
+    assert_eq!(config.effective_land_check_cmd(), Some("flutter analyze"));
+}
+
+#[test]
+fn python_preset_has_no_land_check_default() {
+    assert_eq!(StackPreset::Python.default_land_check_cmd(), None);
+    assert_eq!(StackPreset::Node.default_land_check_cmd(), None);
+    let python = ok("presets = [\"python\"]\nlive_check_cmd = \"x\"\n");
+    assert_eq!(python.effective_land_check_cmd(), None);
+    assert_eq!(ok(MINIMAL).effective_land_check_cmd(), None);
+}

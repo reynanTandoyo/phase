@@ -192,6 +192,9 @@ pub struct PhaseConfig {
     /// The command `phase run clean` runs in DONE or OFF. When unset or empty,
     /// the default of the first preset that has one applies (DEC-024).
     pub clean_cmd: Option<String>,
+    /// Command `phase land` runs in the worktree after rebasing, before merging (DEC-037).
+    /// When unset or empty, the default of the first preset that has one applies.
+    pub land_check_cmd: Option<String>,
     /// Maximum build-cache size in GB before `phase status` warns (DEC-024).
     /// Defaults to 20; `0` turns the check off.
     pub max_build_cache_gb: f64,
@@ -222,6 +225,7 @@ impl Default for PhaseConfig {
             open_tasks_cmd: None,
             unmerged_cmd: None,
             clean_cmd: None,
+            land_check_cmd: None,
             max_build_cache_gb: DEFAULT_MAX_BUILD_CACHE_GB,
             blocked_in_code: Vec::new(),
             blocked_in_test: Vec::new(),
@@ -288,6 +292,7 @@ impl PhaseConfig {
         for (key, value) in [
             ("open_tasks_cmd", &self.open_tasks_cmd),
             ("unmerged_cmd", &self.unmerged_cmd),
+            ("land_check_cmd", &self.land_check_cmd),
         ] {
             if value.as_deref().is_some_and(|cmd| cmd.trim().is_empty()) {
                 return Err(src
@@ -537,6 +542,25 @@ impl CompiledConfig {
                 .iter()
                 .filter_map(|name| StackPreset::from_name(name))
                 .find_map(StackPreset::default_clean_cmd)
+        })
+    }
+
+    /// The command `phase land` runs in the worktree (DEC-037): `land_check_cmd`
+    /// when it is set and not empty, else the default of the first preset in
+    /// `presets` that has one, else `None`.
+    pub fn effective_land_check_cmd(&self) -> Option<&str> {
+        let configured = self
+            .raw
+            .land_check_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty());
+        configured.or_else(|| {
+            self.raw
+                .presets
+                .iter()
+                .filter_map(|name| StackPreset::from_name(name))
+                .find_map(StackPreset::default_land_check_cmd)
         })
     }
 
