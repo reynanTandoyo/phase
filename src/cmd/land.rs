@@ -2,11 +2,12 @@
 //!
 //! `phase land <id>` (DEC-037) runs in the worker's worktree. It rebases the
 //! task branch onto the target branch, runs `land_check_cmd` in the worktree,
-//! fast-forwards the target branch in the main checkout (rebasing and checking
-//! again when the target moved, up to three rounds), and pushes the target when
-//! the main checkout tracks it on an upstream. It records the landed commit in
-//! the cycle state and the journal, then runs `todo done` for the task from the
-//! worktree under the worker's agent name.
+//! runs `todo done --dry-run` for the rebased commit (T-138), fast-forwards the
+//! target branch in the main checkout (rebasing and checking again when the
+//! target moved, up to three rounds), and pushes the target when the main
+//! checkout tracks it on an upstream. It records the landed commit in the cycle
+//! state and the journal, then runs `todo done` for the task from the worktree
+//! under the worker's agent name.
 //!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
 //! reported to its orchestrator. When Orca manages the worktree it does the
@@ -21,7 +22,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -92,38 +93,44 @@ pub struct LandContext {
 
 /// Runs `phase land <id>` (DEC-037) with the `todo` on `PATH` for `todo done`.
 pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
-    run_land_with_todo(args, ctx, &TodoCli::default())
+    run_land_with_todo(args, ctx, OsStr::new("todo"))
 }
 
-/// Runs `phase land <id>` (DEC-037), with `todo` as the program that runs `todo done`.
+/// Runs `phase land <id>` (DEC-037), with `todo_program` as the program that runs
+/// `todo` (`todo done` and its `--dry-run` check, T-138).
 ///
 /// It holds the land lock while it checks that the main checkout is on the
 /// target branch, then rebases the task branch, runs the land check in the
-/// worktree and fast-forwards the target in the main checkout. When the target
-/// moved in between, it rebases and checks again, up to [`MAX_LAND_ATTEMPTS`]
-/// rounds. Then it pushes the target when the main checkout tracks an upstream
-/// of that branch, records the landed commit in the cycle state and the journal,
-/// and runs `todo done` from the task worktree under the worker's agent name.
+/// worktree and runs `todo done --dry-run` for the rebased commit. A refusal
+/// there stops the land before anything moves. Then it fast-forwards the target
+/// in the main checkout. When the target moved in between, it rebases and checks
+/// again, up to [`MAX_LAND_ATTEMPTS`] rounds. Then it pushes the target when the
+/// main checkout tracks an upstream of that branch, records the landed commit in
+/// the cycle state and the journal, and runs `todo done` from the task worktree
+/// under the worker's agent name.
 ///
-/// A rebase conflict and a failing land check are refused and nothing is
-/// changed: the orchestrator resolves a conflict, so the worker only reports it
-/// with `todo stuck`. A failing `todo done` comes after the land is recorded, so
-/// its error names the `todo done` command to run by hand.
+/// A rebase conflict, a failing land check and a refused dry run are refused and
+/// nothing is changed: the orchestrator resolves a conflict, so the worker only
+/// reports it with `todo stuck`. A failing real `todo done` comes after the land
+/// is recorded, so its error names the `todo done` command to run by hand.
 pub fn run_land_with_todo(
     args: &LandArgs,
     ctx: &Ctx,
-    todo: &TodoCli,
+    todo_program: &OsStr,
 ) -> Result<Report, PhaseError> {
     let land = resolve(&args.task, &ctx.dir)?;
     // Held until this function returns, so lands never overlap (DEC-037).
     let _land_lock =
         FileLock::acquire_with_timeout(land.main.phase_dir().join("land.lock"), LAND_LOCK_TIMEOUT)?;
     ensure_target_checked_out(&land)?;
+    let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
+    let todo = TodoCli::new(todo_program);
 
     let mut attempt = 1;
     loop {
         rebase_or_refuse(&land)?;
         run_land_check(ctx, &land)?;
+        check_todo_done(&land, todo_program, note)?;
         match fast_forward(ctx, &land)? {
             FfOutcome::Merged => break,
             FfOutcome::NotFastForward if attempt < MAX_LAND_ATTEMPTS => attempt += 1,
@@ -154,8 +161,7 @@ pub fn run_land_with_todo(
     let sha = land.worktree.head_sha()?;
     let push = push_target(&land);
     record_land(&land, &sha, &push)?;
-    let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
-    finish_task(&land, &sha, note, todo)?;
+    finish_task(&land, &sha, note, &todo)?;
 
     let task = land.record.task_id.as_str();
     let short = sha.get(..8).unwrap_or(&sha);
@@ -296,6 +302,84 @@ fn run_land_check(ctx: &Ctx, land: &LandContext) -> Result<(), PhaseError> {
         .with_fix(format!("phase land {}", land.record.task_id)));
     }
     Ok(())
+}
+
+/// Runs `todo done --dry-run` for the task in its worktree, with the rebased
+/// commit and the arguments [`finish_task`] uses (T-138, DEC-037). todo checks the
+/// task's files against that commit before it finishes the task, so a refusal
+/// shows here, before the target branch moves or is pushed. The real `todo done`
+/// after the push would refuse the same way, but only after the commit is on the
+/// target.
+fn check_todo_done(land: &LandContext, todo_program: &OsStr, note: &str) -> Result<(), PhaseError> {
+    let sha = land.worktree.head_sha()?;
+    let task = land.record.task_id.as_str();
+    let agent = land.record.agent_name.as_str();
+    let check = if TodoCli::new(todo_program).supports_defer_verify() {
+        vec!["--defer-verify"]
+    } else {
+        vec!["--no-verify", "--force"]
+    };
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+
+    let mut command = Command::new(todo_program);
+    command
+        .args([
+            "done",
+            task,
+            "--commit",
+            sha.as_str(),
+            "--agent",
+            agent,
+            "--note",
+            note,
+            "--json",
+        ])
+        .args(&check)
+        .arg("--dry-run")
+        .current_dir(land.worktree.root());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = command.output().map_err(|err| {
+        PhaseError::command_failed(format!(
+            "failed to run todo for the dry run of {task}: {err}"
+        ))
+    })?;
+
+    let envelope: Option<Value> = serde_json::from_slice(&output.stdout).ok();
+    let ok = envelope
+        .as_ref()
+        .and_then(|env| env["ok"].as_bool())
+        .unwrap_or(true);
+    if output.status.success() && ok {
+        return Ok(());
+    }
+    let message = envelope
+        .as_ref()
+        .and_then(|env| env["error"]["message"].as_str())
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map_or_else(|| last_output_line(&output), str::to_owned);
+    Err(PhaseError::gate_refused(format!(
+        "todo done --dry-run refused {task}: {message}; nothing was merged"
+    ))
+    .with_hint("fix what todo reports (for example add the file to the task's files with todo set, if the orchestrator agrees), then run phase land again")
+    .with_fix(format!("phase land {task}")))
+}
+
+/// The last non-empty line of the standard error, else of the standard output,
+/// else the exit status of a command that printed nothing.
+fn last_output_line(output: &Output) -> String {
+    let last_line = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map(|line| line.trim().to_owned())
+    };
+    last_line(&output.stderr)
+        .or_else(|| last_line(&output.stdout))
+        .unwrap_or_else(|| format!("todo exited with status {}", output.status))
 }
 
 /// Fast-forwards the target branch in the main checkout to the task branch. A

@@ -21,7 +21,6 @@ use phase::cmd::{Ctx, Report};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::{Repo, normalize_path};
 use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
-use phase::todo_cli::TodoCli;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -30,6 +29,9 @@ const DONE_OK: &str = r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-001"
 
 /// The reply of a `todo done` that refuses the task.
 const DONE_REFUSED: &str = r#"{"schema":"todo.done.v1","ok":false,"error":{"code":"NOT_CLAIMED","message":"T-001 is not claimed by phase-T-001-claude","task":"T-001"},"warnings":[]}"#;
+
+/// The reply of a `todo done --dry-run` that finds a changed file outside the task's files.
+const DRY_RUN_OUT_OF_SCOPE: &str = r#"{"schema":"todo.done.v1","ok":false,"error":{"code":"OUT_OF_SCOPE","message":"T-001 changed files outside its files list: notes.txt","task":"T-001"},"warnings":[]}"#;
 
 /// A land check that commits an empty commit to main the first time it runs and
 /// does nothing after that. It runs after the rebase and before the
@@ -44,8 +46,12 @@ struct TestRepo {
     tmp: TempDir,
     repo: Repo,
     store: StateStore,
-    /// The fake `todo` script the land runs for `todo done`.
+    /// The fake `todo` script the land runs for `todo done` and its dry run.
     todo: PathBuf,
+    /// The reply and exit code of the fake for the real `todo done`.
+    done_reply: (String, i32),
+    /// The reply and exit code of the fake for `todo done --dry-run`.
+    dry_run_reply: (String, i32),
     /// An empty directory to use as the search path for `orca`: none is found.
     no_orca: PathBuf,
 }
@@ -68,7 +74,9 @@ impl TestRepo {
         let repo = Repo::discover(&root).unwrap();
         let store = StateStore::from_repo(&repo);
         accepted::write_accepted_bytes(&repo, accepted_toml("exit 0").as_bytes()).unwrap();
-        let todo = install_fake_todo(tmp.path(), DONE_OK, 0);
+        let done_reply = (DONE_OK.to_owned(), 0);
+        let dry_run_reply = (DONE_OK.to_owned(), 0);
+        let todo = install_fake_todo(tmp.path(), (DONE_OK, 0), (DONE_OK, 0));
         let no_orca = tmp.path().join("no-orca");
         fs::create_dir_all(&no_orca).unwrap();
         Self {
@@ -76,13 +84,30 @@ impl TestRepo {
             repo,
             store,
             todo,
+            done_reply,
+            dry_run_reply,
             no_orca,
         }
     }
 
     /// Makes the fake `todo` answer later `todo done` calls with `reply` and `exit_code`.
     fn set_todo_done_reply(&mut self, reply: &str, exit_code: i32) {
-        self.todo = install_fake_todo(self.tmp.path(), reply, exit_code);
+        self.done_reply = (reply.to_owned(), exit_code);
+        self.reinstall_todo();
+    }
+
+    /// Makes the fake `todo` answer later `todo done --dry-run` calls with `reply` and `exit_code`.
+    fn set_todo_dry_run_reply(&mut self, reply: &str, exit_code: i32) {
+        self.dry_run_reply = (reply.to_owned(), exit_code);
+        self.reinstall_todo();
+    }
+
+    fn reinstall_todo(&mut self) {
+        self.todo = install_fake_todo(
+            self.tmp.path(),
+            (&self.done_reply.0, self.done_reply.1),
+            (&self.dry_run_reply.0, self.dry_run_reply.1),
+        );
     }
 
     /// The arguments of every call the fake `todo` received, one call per line.
@@ -187,7 +212,7 @@ impl TestRepo {
                 note: None,
             },
             &ctx,
-            &TodoCli::new(&self.todo),
+            self.todo.as_os_str(),
         )
     }
 
@@ -284,23 +309,28 @@ const TODO_CWD_FILE: &str = "todo_cwd.txt";
 
 /// Writes a fake `todo` script into `dir` and returns its path. The script
 /// appends each call's arguments to `todo_args.txt` and writes its working
-/// directory to `todo_cwd.txt`. `todo done --help` lists `--defer-verify`. Any
-/// other call prints `reply` and exits with `exit_code`.
-fn install_fake_todo(dir: &Path, reply: &str, exit_code: i32) -> PathBuf {
+/// directory to `todo_cwd.txt`. `todo done --help` lists `--defer-verify`. A call
+/// with `--dry-run` prints `dry_run.0` and exits with `dry_run.1`. Any other call
+/// prints `done.0` and exits with `done.1`.
+fn install_fake_todo(dir: &Path, done: (&str, i32), dry_run: (&str, i32)) -> PathBuf {
     let args_log = dir.join(TODO_ARGS_FILE);
     let cwd_log = dir.join(TODO_CWD_FILE);
     let reply_file = dir.join("todo_reply.txt");
-    fs::write(&reply_file, reply).unwrap();
+    let dry_run_file = dir.join("todo_dry_run_reply.txt");
+    fs::write(&reply_file, done.0).unwrap();
+    fs::write(&dry_run_file, dry_run.0).unwrap();
 
     #[cfg(windows)]
     let script = {
         let path = dir.join("fake_todo.cmd");
         let content = format!(
-            "@echo off\r\necho %*>> \"{args}\"\r\ncd > \"{cwd}\"\r\necho %* | findstr /C:\"--help\" >nul\r\nif errorlevel 1 goto reply\r\necho usage: todo done [--defer-verify]\r\nexit /b 0\r\n:reply\r\ntype \"{reply}\"\r\nexit /b {code}\r\n",
+            "@echo off\r\necho %*>> \"{args}\"\r\ncd > \"{cwd}\"\r\necho %* | findstr /C:\"--help\" >nul\r\nif errorlevel 1 goto dry\r\necho usage: todo done [--defer-verify]\r\nexit /b 0\r\n:dry\r\necho %* | findstr /C:\"--dry-run\" >nul\r\nif errorlevel 1 goto reply\r\ntype \"{dry_run}\"\r\nexit /b {dry_code}\r\n:reply\r\ntype \"{reply}\"\r\nexit /b {code}\r\n",
             args = args_log.display(),
             cwd = cwd_log.display(),
+            dry_run = dry_run_file.display(),
+            dry_code = dry_run.1,
             reply = reply_file.display(),
-            code = exit_code,
+            code = done.1,
         );
         fs::write(&path, content).unwrap();
         path
@@ -311,11 +341,13 @@ fn install_fake_todo(dir: &Path, reply: &str, exit_code: i32) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("fake_todo.sh");
         let content = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{args}\"\npwd > \"{cwd}\"\ncase \"$*\" in\n*--help*)\necho 'usage: todo done [--defer-verify]'\nexit 0\n;;\nesac\ncat \"{reply}\"\nexit {code}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{args}\"\npwd > \"{cwd}\"\ncase \"$*\" in\n*--help*)\necho 'usage: todo done [--defer-verify]'\nexit 0\n;;\n*--dry-run*)\ncat \"{dry_run}\"\nexit {dry_code}\n;;\nesac\ncat \"{reply}\"\nexit {code}\n",
             args = args_log.display(),
             cwd = cwd_log.display(),
+            dry_run = dry_run_file.display(),
+            dry_code = dry_run.1,
             reply = reply_file.display(),
-            code = exit_code,
+            code = done.1,
         );
         fs::write(&path, content).unwrap();
         let mut perms = fs::metadata(&path).unwrap().permissions();
@@ -537,6 +569,15 @@ fn a_non_conflicting_branch_is_rebased_onto_the_moved_target_and_lands() {
 
     env.land("T-001", &path).unwrap();
 
+    // The dry run checked the rebased commit, the one that was fast-forwarded.
+    let rebased = git_stdout(&path, &["rev-parse", "HEAD"]);
+    assert!(
+        env.todo_calls()
+            .iter()
+            .any(|call| call.contains("--dry-run") && call.contains(&format!("--commit {rebased}"))),
+        "{:?}",
+        env.todo_calls()
+    );
     // The task commit sat on top of the newer main commit, and main now points at it.
     assert_eq!(git_stdout(&path, &["rev-parse", "HEAD^"]), main_before);
     assert_eq!(
@@ -829,12 +870,35 @@ fn a_land_records_the_commit_runs_todo_done_and_puts_phase_leave_first() {
     assert_eq!(entry["details"]["sha"], branch_sha.as_str());
     assert_eq!(entry["details"]["pushed"], false);
 
-    // todo done ran from the worktree, with the commit, the agent name and the deferred check.
+    // todo done --dry-run ran first, with the same arguments as the real todo done.
     let calls = env.todo_calls();
-    let done = calls
+    let dry_run = calls
         .iter()
-        .find(|call| call.starts_with("done T-001 "))
+        .position(|call| call.starts_with("done T-001 ") && call.contains("--dry-run"))
+        .expect("todo done --dry-run was run");
+    assert!(
+        calls[dry_run].contains(&format!("--commit {branch_sha}")),
+        "{}",
+        calls[dry_run]
+    );
+    assert!(
+        calls[dry_run].contains("--agent phase-T-001-claude"),
+        "{}",
+        calls[dry_run]
+    );
+    assert!(
+        calls[dry_run].contains("--defer-verify"),
+        "{}",
+        calls[dry_run]
+    );
+
+    // todo done ran from the worktree, with the commit, the agent name and the deferred check.
+    let done_at = calls
+        .iter()
+        .position(|call| call.starts_with("done T-001 ") && !call.contains("--dry-run"))
         .expect("todo done was run");
+    assert!(dry_run < done_at, "the dry run comes first: {calls:?}");
+    let done = &calls[done_at];
     assert!(done.contains(&format!("--commit {branch_sha}")), "{done}");
     assert!(done.contains("--agent phase-T-001-claude"), "{done}");
     assert!(done.contains("landed by phase land"), "{done}");
@@ -869,6 +933,62 @@ fn a_refused_todo_done_keeps_the_land_and_names_the_todo_done_command() {
     assert_eq!(
         state.land_for("T-001").map(|land| land.sha.as_str()),
         Some(branch_sha.as_str())
+    );
+}
+
+#[test]
+fn a_refused_todo_dry_run_refuses_the_land_before_the_target_moves_or_is_pushed() {
+    let mut env = TestRepo::new();
+    let origin = env.with_origin();
+    env.set_todo_dry_run_reply(DRY_RUN_OUT_OF_SCOPE, 1);
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let main_before = env.main_sha();
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    assert!(
+        err.to_string().contains(
+            "todo done --dry-run refused T-001: T-001 changed files outside its files list: notes.txt; nothing was merged"
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        err.hint(),
+        Some(
+            "fix what todo reports (for example add the file to the task's files with todo set, if the orchestrator agrees), then run phase land again"
+        )
+    );
+    assert!(
+        err.fixes().iter().any(|fix| fix == "phase land T-001"),
+        "{:?}",
+        err.fixes()
+    );
+    // The local target and origin are untouched, nothing is recorded, and the
+    // real todo done never ran.
+    assert_eq!(env.main_sha(), main_before);
+    assert_eq!(git_stdout(&origin, &["rev-parse", "main"]), main_before);
+    assert!(
+        env.store
+            .read_unlocked()
+            .unwrap()
+            .land_for("T-001")
+            .is_none()
+    );
+    let calls = env.todo_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("done T-001 ") && call.contains("--dry-run")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| !call.starts_with("done T-001 ") || call.contains("--dry-run")),
+        "{calls:?}"
     );
 }
 
