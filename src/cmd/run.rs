@@ -507,6 +507,9 @@ fn run_build(
     Ok(Report::new("run build", data, human).with_next(next))
 }
 
+/// Exit code that most commands use for a usage error rather than a failed check.
+const USAGE_ERROR_EXIT: i32 = 2;
+
 fn run_live_check(
     repo: &Repo,
     config: &CompiledConfig,
@@ -533,6 +536,16 @@ fn run_live_check(
     let cmd = config.raw.live_check_cmd.trim();
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    // A command that cannot be found is a misconfiguration, not a failed live
+    // run: refuse before any stamp or journal entry (DEC-034).
+    if outcome.command_not_found() {
+        return Err(PhaseError::config_error(format!(
+            "live_check_cmd (`{cmd}`) could not be started: the program was not found (exit {}); no live-check stamp was recorded",
+            outcome.exit_code
+        ))
+        .with_hint("correct live_check_cmd in phase.toml and ask the owner to run `phase config accept`")
+        .with_fix("phase status"));
+    }
     let after = repo.dirty_paths().unwrap_or_default();
     let changed = changed_by_command(&before, &after, config.clean_ignore());
     let stamp_outcome = if outcome.success() {
@@ -576,18 +589,25 @@ fn run_live_check(
             ),
             vec!["phase advance".to_string()],
         ),
-        StampOutcome::Fail => (
-            format!(
+        StampOutcome::Fail => {
+            let mut human = format!(
                 "Live check failed (exit {}) in {} ms. Recorded Fail stamp on HEAD {}. File each failure as a todo task before advancing.",
                 outcome.exit_code,
                 outcome.duration_ms,
                 short_sha(&stamp.sha)
-            ),
-            vec![
-                "todo add \"<describe live-check failure>\"".to_string(),
-                "phase advance".to_string(),
-            ],
-        ),
+            );
+            let mut next = Vec::new();
+            if outcome.exit_code == USAGE_ERROR_EXIT {
+                human.push('\n');
+                human.push_str(&format!(
+                    "Exit 2 is usually a usage error, not a failed check: run `{cmd}` on its own and check live_check_cmd before filing tasks."
+                ));
+                next.push(cmd.to_owned());
+            }
+            next.push("todo add \"<describe live-check failure>\"".to_string());
+            next.push("phase advance".to_string());
+            (human, next)
+        }
     };
 
     let mut data = json!({

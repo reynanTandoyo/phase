@@ -9,7 +9,7 @@ use phase::accepted;
 use phase::cli::{RunArgs, RunTarget};
 use phase::cmd::Ctx;
 use phase::cmd::run::{WaveVerifier, run as run_cmd, run_with_verifier};
-use phase::error::{EXIT_REFUSED, PhaseError};
+use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::git::Repo;
 use phase::integrity;
 use phase::state::{JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
@@ -910,6 +910,92 @@ fn run_live_check_refuses_when_build_stamp_is_stale_or_wrong_phase() {
     .unwrap_err();
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert!(!err.fixes().is_empty());
+}
+
+fn live_check_run() -> RunArgs {
+    RunArgs {
+        target: RunTarget::LiveCheck,
+    }
+}
+
+#[test]
+fn run_live_check_refuses_a_command_that_cannot_be_found_and_records_no_stamp() {
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    env.write_accepted_config("exit 0", "exit 0", "phase-no-such-program-xyz");
+    env.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.build_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+
+    let err = run_cmd(&live_check_run(), &env.ctx()).unwrap_err();
+    assert_eq!(err.code(), "config_error");
+    assert_eq!(err.exit_code(), EXIT_USAGE);
+    assert!(err.to_string().contains("live_check_cmd"), "{err}");
+    assert!(
+        err.to_string().contains("phase-no-such-program-xyz"),
+        "{err}"
+    );
+    assert!(err.fixes().iter().any(|f| f == "phase status"));
+
+    let state = env.store.read_unlocked().unwrap();
+    assert!(state.live_stamp.is_none(), "no live stamp may be recorded");
+    let journal = env.store.read_journal().unwrap();
+    assert!(
+        journal.iter().all(|entry| entry.action != "run_live_check"),
+        "no live-check journal entry may be written"
+    );
+    assert!(integrity::verify(&env.store).is_ok());
+}
+
+#[test]
+fn run_live_check_exit_2_records_fail_and_points_at_the_command_first() {
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    env.write_accepted_config("exit 0", "exit 0", "exit 2");
+    env.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.build_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+
+    let report = run_cmd(&live_check_run(), &env.ctx()).unwrap();
+    assert_eq!(report.next[0], "exit 2");
+    assert!(report.next.iter().any(|n| n.starts_with("todo add")));
+    assert!(
+        report.human.lines().any(|line| line
+            == "Exit 2 is usually a usage error, not a failed check: run `exit 2` on its own and check live_check_cmd before filing tasks."),
+        "{}",
+        report.human
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    let stamp = state.live_stamp.expect("live_stamp should be recorded");
+    assert_eq!(stamp.outcome, StampOutcome::Fail);
+    assert_eq!(stamp.exit_code, 2);
+}
+
+#[test]
+fn run_live_check_exit_1_has_no_usage_error_line() {
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    env.write_accepted_config("exit 0", "exit 0", "exit 1");
+    env.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.build_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+
+    let report = run_cmd(&live_check_run(), &env.ctx()).unwrap();
+    assert!(!report.human.contains("usage error"), "{}", report.human);
+    assert!(
+        !report.next.iter().any(|n| n == "exit 1"),
+        "{:?}",
+        report.next
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    let stamp = state.live_stamp.expect("live_stamp should be recorded");
+    assert_eq!(stamp.outcome, StampOutcome::Fail);
+    assert_eq!(stamp.exit_code, 1);
 }
 
 // ------------------------------------------------------------ run clean (DEC-024)
