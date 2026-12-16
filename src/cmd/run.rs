@@ -2,9 +2,10 @@
 //! DEC-024, DEC-029, DEC-030).
 //!
 //! Executes the configured command from the frozen accepted `phase.toml`,
-//! streams output to the terminal while capturing it, runs deferred task checks
-//! via `todo verify --wave` before `test_cmd` (DEC-030), stamps `HEAD` on
-//! completion, and bounces failed builds back to `CODE`.
+//! streams output to the terminal while capturing it, retries the tasks a failed
+//! check gave back and runs deferred task checks via `todo verify --wave` before
+//! `test_cmd` (DEC-030), stamps `HEAD` on completion, and bounces failed builds
+//! back to `CODE`.
 
 use std::io::{self, Write};
 
@@ -21,20 +22,39 @@ use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
 use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
 
-/// Runs deferred task verification checks (`todo verify --wave`) before
-/// `test_cmd` runs (DEC-029, DEC-030).
+/// Runs the task checks that `phase run test` makes before `test_cmd` runs:
+/// the retry of tasks a failed check gave back, then the deferred checks
+/// (DEC-029, DEC-030).
 ///
 /// Implemented for [`TodoCli`] in production; tests can supply a fake.
 pub trait WaveVerifier {
     /// Runs the deferred task checks as `agent`.
     fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError>;
+
+    /// Finishes again the tasks that a failed check gave back, whose check now
+    /// passes (`todo verify --retry-given-back`, todo 1.5.0). Returns `None`
+    /// when the installed todo has no `--retry-given-back`, so nothing is retried.
+    fn retry_given_back(&self, _agent: &str) -> Result<Option<VerifyWaveOutcome>, PhaseError> {
+        Ok(None)
+    }
 }
 
 impl WaveVerifier for TodoCli {
     fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
         TodoCli::verify_wave(self, agent)
     }
+
+    fn retry_given_back(&self, agent: &str) -> Result<Option<VerifyWaveOutcome>, PhaseError> {
+        if self.supports_retry_given_back() {
+            Ok(Some(TodoCli::retry_given_back(self, agent)?))
+        } else {
+            Ok(None)
+        }
+    }
 }
+
+/// Hint for a refused `phase run test` whose task checks failed (DEC-030).
+const DEFERRED_FAILURE_HINT: &str = "fix each failed check or its code (a wrong verify line: todo set <id> --verify \"<command>\"), then run `phase run test` again; it retries the tasks a failed check gave back";
 
 /// Runs `phase run`.
 pub fn run(args: &RunArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
@@ -166,6 +186,26 @@ fn format_verify_failure(failure: &VerifyFailure) -> String {
     }
 }
 
+/// Refusal for task checks that failed, in the retry of given-back tasks or in
+/// the deferred wave. `label` names the step; the hint and fixes are the same
+/// for both, and TEST stays open.
+fn deferred_checks_refusal(label: &str, failed: &[VerifyFailure]) -> PhaseError {
+    let summary = failed
+        .iter()
+        .map(format_verify_failure)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ids = failed
+        .iter()
+        .map(|item| item.task.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    PhaseError::command_failed(format!("{label}: {summary}; TEST remains open"))
+        .with_hint(DEFERRED_FAILURE_HINT)
+        .with_fix(format!("todo show {ids}"))
+        .with_fix("phase run test")
+}
+
 fn run_test<W>(
     repo: &Repo,
     config: &CompiledConfig,
@@ -195,6 +235,31 @@ where
 
     echo_line(
         ctx,
+        "Retrying tasks given back by a failed check (`todo verify --retry-given-back`)...",
+    );
+    let retried = match verifier.retry_given_back("phase")? {
+        Some(VerifyWaveOutcome::Ran { passed, failed, .. }) => {
+            if !failed.is_empty() {
+                return Err(deferred_checks_refusal(
+                    "given-back tasks still fail",
+                    &failed,
+                ));
+            }
+            passed
+        }
+        Some(VerifyWaveOutcome::Off) | None => Vec::new(),
+    };
+    let retried_line = (!retried.is_empty()).then(|| {
+        let noun = if retried.len() == 1 { "task" } else { "tasks" };
+        format!(
+            "Retried {} given-back {noun}: {}",
+            retried.len(),
+            retried.join(", ")
+        )
+    });
+
+    echo_line(
+        ctx,
         "Running deferred task checks (`todo verify --wave`)...",
     );
     let wave = verifier.verify_wave("phase")?;
@@ -207,30 +272,17 @@ where
             ..
         } => {
             if !failed.is_empty() {
-                let summary = failed
-                    .iter()
-                    .map(format_verify_failure)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let ids = failed
-                    .iter()
-                    .map(|item| item.task.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                return Err(PhaseError::command_failed(format!(
-                    "deferred task checks failed: {summary}; TEST remains open"
-                ))
-                .with_hint(
-                    "fix each failed check or its code (a wrong verify line: todo set <id> --verify \"<command>\"), finish the task again with `todo verify --retry-given-back`, then run `phase run test`",
-                )
-                .with_fix(format!("todo show {ids}"))
-                .with_fix("phase run test"));
+                return Err(deferred_checks_refusal(
+                    "deferred task checks failed",
+                    &failed,
+                ));
             }
             let noun = if checked == 1 { "check" } else { "checks" };
             (
                 json!({
                     "checked": checked,
                     "passed": passed,
+                    "retried": retried,
                 }),
                 format!("{checked} deferred task {noun} passed"),
             )
@@ -239,6 +291,10 @@ where
             json!("off"),
             "deferred task checks are off in todo.toml".to_owned(),
         ),
+    };
+    let deferred_human = match retried_line {
+        Some(line) => format!("{line}\n{deferred_human}"),
+        None => deferred_human,
     };
 
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;

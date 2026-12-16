@@ -22,6 +22,8 @@ type WaveOutcomeFn = Box<dyn Fn(&str) -> Result<VerifyWaveOutcome, PhaseError>>;
 struct FakeWave {
     calls: AtomicUsize,
     outcome: WaveOutcomeFn,
+    /// What `retry_given_back` returns; `None` plays a todo without `--retry-given-back`.
+    retry: Option<VerifyWaveOutcome>,
 }
 
 impl FakeWave {
@@ -29,6 +31,7 @@ impl FakeWave {
         Self {
             calls: AtomicUsize::new(0),
             outcome: Box::new(outcome),
+            retry: None,
         }
     }
 
@@ -44,6 +47,12 @@ impl FakeWave {
         })
     }
 
+    /// Makes `retry_given_back` return `outcome` (todo 1.5.0).
+    fn with_retry(mut self, outcome: VerifyWaveOutcome) -> Self {
+        self.retry = Some(outcome);
+        self
+    }
+
     fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -53,6 +62,10 @@ impl WaveVerifier for FakeWave {
     fn verify_wave(&self, agent: &str) -> Result<VerifyWaveOutcome, PhaseError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         (self.outcome)(agent)
+    }
+
+    fn retry_given_back(&self, _agent: &str) -> Result<Option<VerifyWaveOutcome>, PhaseError> {
+        Ok(self.retry.clone())
     }
 }
 
@@ -204,7 +217,7 @@ fn run_test_stamps_head_on_success() {
     assert!(report.next.iter().any(|n| n == "phase advance"));
     assert_eq!(
         report.data["deferred_checks"],
-        json!({ "checked": 2, "passed": ["T-001", "T-002"] })
+        json!({ "checked": 2, "passed": ["T-001", "T-002"], "retried": [] })
     );
     assert!(
         report.human.contains("2 deferred task checks passed"),
@@ -334,7 +347,7 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
     assert_eq!(
         err.hint(),
         Some(
-            "fix each failed check or its code (a wrong verify line: todo set <id> --verify \"<command>\"), finish the task again with `todo verify --retry-given-back`, then run `phase run test`"
+            "fix each failed check or its code (a wrong verify line: todo set <id> --verify \"<command>\"), then run `phase run test` again; it retries the tasks a failed check gave back"
         )
     );
     assert_eq!(
@@ -419,6 +432,143 @@ fn run_test_stamps_when_deferred_checks_are_off() {
     assert_eq!(stamp.sha, head);
     assert_eq!(stamp.outcome, StampOutcome::Pass);
     assert!(integrity::verify(&env.store).is_ok());
+}
+
+#[test]
+fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(1, &["T-001"]).with_retry(VerifyWaveOutcome::Ran {
+        checked: 1,
+        passed: vec!["T-004".to_owned()],
+        failed: Vec::new(),
+        given_back: Vec::new(),
+    });
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(wave.call_count(), 1);
+    assert!(
+        env.repo.root().join("marker.txt").is_file(),
+        "a passing retry and wave must let test_cmd run"
+    );
+    assert_eq!(
+        report.data["deferred_checks"],
+        json!({ "checked": 1, "passed": ["T-001"], "retried": ["T-004"] })
+    );
+    assert!(
+        report.human.contains("Retried 1 given-back task: T-004"),
+        "{}",
+        report.human
+    );
+    let retried_at = report.human.find("Retried 1 given-back task: T-004");
+    let checks_at = report.human.find("1 deferred task check passed");
+    assert!(
+        matches!((retried_at, checks_at), (Some(r), Some(c)) if r < c),
+        "the retry line comes before the deferred-check line: {}",
+        report.human
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    assert!(state.test_stamp.is_some(), "test_stamp should be recorded");
+}
+
+#[test]
+fn run_test_refuses_when_a_given_back_task_still_fails() {
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::passing(0, &[]).with_retry(VerifyWaveOutcome::Ran {
+        checked: 1,
+        passed: Vec::new(),
+        failed: vec![VerifyFailure {
+            task: "T-004".to_owned(),
+            exit_code: Some(1),
+            last_line: "still broken".to_owned(),
+            timed_out: false,
+            log: None,
+        }],
+        given_back: vec!["T-004".to_owned()],
+    });
+
+    let err = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap_err();
+    assert_eq!(
+        wave.call_count(),
+        0,
+        "a failed retry refuses before the deferred wave runs"
+    );
+    assert!(
+        !env.repo.root().join("marker.txt").exists(),
+        "a failed retry must refuse before test_cmd runs"
+    );
+    assert_eq!(err.code(), "command_failed");
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(
+        err.to_string(),
+        "given-back tasks still fail: T-004 (still broken); TEST remains open"
+    );
+    assert_eq!(
+        err.fixes(),
+        &["todo show T-004".to_owned(), "phase run test".to_owned()]
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    assert_eq!(state.phase, PhaseKind::Test);
+    assert!(state.test_stamp.is_none());
+}
+
+#[test]
+fn run_test_retries_nothing_without_retry_support_or_when_checks_are_off() {
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+
+    // No retry outcome: a todo without --retry-given-back.
+    let wave = FakeWave::passing(1, &["T-001"]);
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(wave.call_count(), 1);
+    assert_eq!(
+        report.data["deferred_checks"],
+        json!({ "checked": 1, "passed": ["T-001"], "retried": [] })
+    );
+    assert!(!report.human.contains("Retried"), "{}", report.human);
+
+    // Retry outcome Off: verification is disabled, so nothing is retried.
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| s.phase = PhaseKind::Test);
+    let wave = FakeWave::new(|_| Ok(VerifyWaveOutcome::Off)).with_retry(VerifyWaveOutcome::Off);
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(report.data["deferred_checks"], json!("off"));
+    assert!(!report.human.contains("Retried"), "{}", report.human);
 }
 
 #[test]
