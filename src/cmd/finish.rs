@@ -107,6 +107,9 @@ pub struct CleanData {
     /// Why it could not be started, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Whether the clean command failed: it ran and exited non-zero, or it
+    /// could not be started. Set after the command runs; never an exit code.
+    pub failed: bool,
 }
 
 impl CleanData {
@@ -186,6 +189,7 @@ pub fn run_in(
             exit_code: None,
             duration_ms: None,
             error: None,
+            failed: false,
         },
     };
 
@@ -249,6 +253,7 @@ pub fn run_in(
     if !args.dry_run {
         if let Some(command) = data.clean.command.clone() {
             run_clean(&command, &main_root, ctx.json, &mut data.clean);
+            data.clean.failed = data.clean.failed();
         }
         let details = serde_json::to_value(&data).map_err(|error| {
             PhaseError::command_failed(format!("failed to serialize the finish report: {error}"))
@@ -257,16 +262,21 @@ pub fn run_in(
         store.mutate_locked_with_journal(entry, |_| Ok(()))?;
     }
 
-    let human = render(&data);
-    if !data.failed.is_empty() || data.clean.failed() {
-        let what = match (data.failed.is_empty(), data.clean.failed()) {
-            (false, true) => "some worktrees could not be removed and the clean command failed",
-            (false, false) => "some worktrees could not be removed",
-            _ => "the clean command failed",
+    let mut human = render(&data);
+    // A failed clean is only a warning: every removal succeeded, so the
+    // cycle's cleanup is done, and the failure is reported in `clean.failed`.
+    if !data.failed.is_empty() {
+        let what = if data.clean.failed {
+            "some worktrees could not be removed and the clean command failed"
+        } else {
+            "some worktrees could not be removed"
         };
         return Err(PhaseError::command_failed(format!("{what}:\n{human}"))
             .with_hint("fix the errors listed above, then run phase finish again; it never forces a removal")
             .with_fix("phase finish --dry-run"));
+    }
+    if data.clean.failed {
+        human.push_str("\nWarning: the clean command failed; every worktree removal succeeded.");
     }
 
     let value = serde_json::to_value(&data).map_err(|error| {
@@ -540,6 +550,7 @@ mod tests {
             exit_code: Some(0),
             duration_ms: Some(1),
             error: None,
+            failed: false,
         };
         assert!(!clean.failed());
         clean.exit_code = Some(2);

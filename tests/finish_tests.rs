@@ -9,8 +9,8 @@ use std::process::Command;
 
 use phase::accepted;
 use phase::cli::FinishArgs;
-use phase::cmd::Ctx;
 use phase::cmd::finish::run_in;
+use phase::cmd::{Ctx, Report};
 use phase::error::EXIT_REFUSED;
 use phase::git::{Repo, normalize_path};
 use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
@@ -95,7 +95,7 @@ impl TestRepo {
             .unwrap();
     }
 
-    fn finish(&self, dry_run: bool) -> Result<Value, phase::error::PhaseError> {
+    fn finish_report(&self, dry_run: bool) -> Result<Report, phase::error::PhaseError> {
         let ctx = Ctx {
             json: true,
             dir: self.root().to_path_buf(),
@@ -105,7 +105,10 @@ impl TestRepo {
             &ctx,
             Some(self.no_orca.as_os_str()),
         )
-        .map(|report| report.data)
+    }
+
+    fn finish(&self, dry_run: bool) -> Result<Value, phase::error::PhaseError> {
+        self.finish_report(dry_run).map(|report| report.data)
     }
 
     fn branch_exists(&self, branch: &str) -> bool {
@@ -325,6 +328,7 @@ fn the_clean_command_runs_and_is_reported() {
     assert_eq!(data["clean"]["command"], CLEAN_CMD);
     assert_eq!(data["clean"]["ran"], true);
     assert_eq!(data["clean"]["exit_code"], 0);
+    assert_eq!(data["clean"]["failed"], false);
     let journal = env.store.read_journal().unwrap();
     assert_eq!(
         journal.last().map(|entry| entry.action.as_str()),
@@ -333,14 +337,23 @@ fn the_clean_command_runs_and_is_reported() {
 }
 
 #[test]
-fn a_failed_clean_command_exits_one() {
+fn a_failed_clean_command_is_a_warning_when_every_removal_succeeded() {
     let env = TestRepo::new();
     let toml = "test_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"exit 3\"\n";
     accepted::write_accepted_bytes(&env.repo, toml.as_bytes()).unwrap();
     env.set_state(PhaseKind::Done, Vec::new());
 
-    let err = env.finish(false).unwrap_err();
+    let report = env.finish_report(false).unwrap();
 
-    assert_eq!(err.exit_code(), EXIT_REFUSED);
-    assert!(err.to_string().contains("clean"), "{err}");
+    assert_eq!(report.data["clean"]["ran"], true, "{}", report.data);
+    assert_eq!(report.data["clean"]["exit_code"], 3, "{}", report.data);
+    assert_eq!(report.data["clean"]["failed"], true, "{}", report.data);
+    assert!(report.data["failed"].as_array().unwrap().is_empty());
+    assert!(
+        report
+            .human
+            .ends_with("Warning: the clean command failed; every worktree removal succeeded."),
+        "{}",
+        report.human
+    );
 }
