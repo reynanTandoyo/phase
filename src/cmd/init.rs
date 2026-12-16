@@ -94,6 +94,10 @@ model = "gemini-4-neon-xhigh"
 # land_check_cmd = "<command>"
 # deferred_checks: "cycle" lets phase run test check only the tasks of this cycle; "all" checks every task (DEC-038).
 # deferred_checks = "cycle"
+# test_scope: "changed" makes the guard refuse whole-suite test commands in TEST; "all" does not (DEC-041).
+# test_scope = "changed"
+# max_test_minutes: phase run test warns when a run takes longer than this many minutes (DEC-040).
+# max_test_minutes = 30
 
 # Launch templates default to the Orca worker-start command (DEC-016).
 # Override one per runner with [runners.<name>] and launch = "...".

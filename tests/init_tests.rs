@@ -9,7 +9,7 @@ use std::process::Command;
 use phase::cli::InitArgs;
 use phase::cmd::init::{detect_presets, render_config, run};
 use phase::cmd::{Ctx, Report};
-use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner};
+use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner, TestScope};
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::presets::StackPreset;
 use serde_json::json;
@@ -193,6 +193,25 @@ fn rendered_file_documents_deferred_checks_and_still_parses() {
     assert!(text.contains("# deferred_checks = \"cycle\""), "{text}");
     PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
         .expect("the rendered file should still parse with a live check set");
+}
+
+#[test]
+fn rendered_file_documents_test_scope_and_max_test_minutes_and_still_parses() {
+    let text = render_config(&[StackPreset::Rust]);
+
+    assert!(text.contains("# test_scope = \"changed\""), "{text}");
+    assert!(text.contains("# max_test_minutes = 30"), "{text}");
+    PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("the rendered file should still parse with a live check set");
+
+    // Uncommenting the two lines gives valid values with the documented meaning.
+    let uncommented = with_live_check(&text)
+        .replace("# test_scope = \"changed\"", "test_scope = \"changed\"")
+        .replace("# max_test_minutes = 30", "max_test_minutes = 30");
+    let config = PhaseConfig::from_toml(&uncommented, "phase.toml")
+        .expect("the uncommented template lines should parse");
+    assert_eq!(config.test_scope, TestScope::Changed);
+    assert_eq!(config.max_test_minutes, Some(30.0));
 }
 
 #[test]

@@ -131,6 +131,17 @@ pub enum DeferredChecks {
     All,
 }
 
+/// Whether the guard refuses whole-suite test commands in TEST (DEC-041).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TestScope {
+    /// Only the changed tests: the guard refuses whole-suite test commands, the default.
+    #[default]
+    Changed,
+    /// The guard lets whole-suite test commands through.
+    All,
+}
+
 /// One allowed worker for a todo level: the runner, the exact model id and an
 /// optional effort (DEC-016, DEC-023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +224,12 @@ pub struct PhaseConfig {
     /// Which unverified done tasks `phase run test` checks: `cycle` (the default)
     /// checks only the cycle's tasks, `all` checks the whole wave (DEC-038).
     pub deferred_checks: DeferredChecks,
+    /// Whether the guard refuses whole-suite test commands in TEST: `changed`
+    /// (the default) refuses them, `all` allows them (DEC-041).
+    pub test_scope: TestScope,
+    /// Minutes after which `phase run test` warns that a run was slow (DEC-040).
+    /// Unset by default; a value of 0 or less is a configuration error.
+    pub max_test_minutes: Option<f64>,
     /// Maximum build-cache size in GB before `phase status` warns (DEC-024).
     /// Defaults to 20; `0` turns the check off.
     pub max_build_cache_gb: f64,
@@ -245,6 +262,8 @@ impl Default for PhaseConfig {
             clean_cmd: None,
             land_check_cmd: None,
             deferred_checks: DeferredChecks::Cycle,
+            test_scope: TestScope::Changed,
+            max_test_minutes: None,
             max_build_cache_gb: DEFAULT_MAX_BUILD_CACHE_GB,
             blocked_in_code: Vec::new(),
             blocked_in_test: Vec::new(),
@@ -328,6 +347,21 @@ impl PhaseConfig {
             if list.iter().any(|entry| entry.trim().is_empty()) {
                 return Err(src.error(src.key_line(key), format!("{key} contains an empty entry")));
             }
+        }
+        if let Some(minutes) = self
+            .max_test_minutes
+            .filter(|minutes| !minutes.is_finite() || *minutes <= 0.0)
+        {
+            return Err(src
+                .error(
+                    src.key_line("max_test_minutes"),
+                    format!(
+                        "max_test_minutes must be a positive number of minutes (got {minutes})"
+                    ),
+                )
+                .with_hint(
+                    "remove max_test_minutes to turn the warning off, or set it to a positive number of minutes such as 30",
+                ));
         }
         if !self.max_build_cache_gb.is_finite() || self.max_build_cache_gb < 0.0 {
             return Err(src
@@ -608,6 +642,17 @@ impl CompiledConfig {
     /// Which unverified done tasks `phase run test` checks (DEC-038).
     pub fn deferred_checks(&self) -> DeferredChecks {
         self.raw.deferred_checks
+    }
+
+    /// Whether the guard refuses whole-suite test commands in TEST (DEC-041).
+    pub fn test_scope(&self) -> TestScope {
+        self.raw.test_scope
+    }
+
+    /// Minutes after which `phase run test` warns that a run was slow, or `None`
+    /// when the warning is off (DEC-040).
+    pub fn max_test_minutes(&self) -> Option<f64> {
+        self.raw.max_test_minutes
     }
 
     /// Maximum build-cache size in GB before `phase status` warns; `0.0` turns

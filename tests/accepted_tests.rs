@@ -10,7 +10,9 @@ use phase::accepted::{
 };
 use phase::cli::{ConfigAcceptArgs, ConfigAction, ConfigArgs, ConfigDiffArgs};
 use phase::cmd::{self, Ctx};
-use phase::config::{AgentSpec, DeferredChecks, Effort, PhaseConfig, Runner, RunnerConfig};
+use phase::config::{
+    AgentSpec, DeferredChecks, Effort, PhaseConfig, Runner, RunnerConfig, TestScope,
+};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::Repo;
 use tempfile::TempDir;
@@ -377,6 +379,78 @@ fn classify_deferred_checks_unchanged_reports_nothing() {
 }
 
 #[test]
+fn classify_test_scope_all_to_changed_is_stricter() {
+    let all = PhaseConfig::from_toml(&format!("test_scope = \"all\"\n{BASE_TOML}"), "phase.toml")
+        .expect("parse config with test_scope = all");
+
+    // Removing the key restores the default `changed`, which is the same stricter change.
+    let changes = classify(&all, &base_config());
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_scope");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+    assert_eq!(changes[0].summary, "changed from `all` to `changed`");
+}
+
+#[test]
+fn classify_test_scope_changed_to_all_is_loosening() {
+    let old = base_config();
+    let mut new = old.clone();
+    new.test_scope = TestScope::All;
+
+    let changes = classify(&old, &new);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_scope");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "changed from `changed` to `all`");
+}
+
+#[test]
+fn classify_test_scope_unchanged_reports_nothing() {
+    let changed = base_config();
+    assert!(classify(&changed, &changed.clone()).is_empty());
+
+    let all = PhaseConfig::from_toml(&format!("test_scope = \"all\"\n{BASE_TOML}"), "phase.toml")
+        .expect("parse config with test_scope = all");
+    assert!(classify(&all, &all.clone()).is_empty());
+}
+
+#[test]
+fn classify_max_test_minutes_changes_are_neutral() {
+    let old = base_config();
+    let mut set = old.clone();
+    set.max_test_minutes = Some(30.0);
+
+    let changes = classify(&old, &set);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "max_test_minutes");
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+    assert_eq!(changes[0].summary, "set to `30`");
+
+    let mut longer = set.clone();
+    longer.max_test_minutes = Some(45.0);
+    let changes = classify(&set, &longer);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+    assert_eq!(changes[0].summary, "changed from `30` to `45`");
+
+    // Removing the limit only turns the warning off, so it is neutral as well.
+    let changes = classify(&longer, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+    assert_eq!(changes[0].summary, "removed `45`");
+}
+
+#[test]
+fn classify_max_test_minutes_unchanged_reports_nothing() {
+    let unset = base_config();
+    assert!(classify(&unset, &unset.clone()).is_empty());
+
+    let mut set = unset.clone();
+    set.max_test_minutes = Some(30.0);
+    assert!(classify(&set, &set.clone()).is_empty());
+}
+
+#[test]
 fn clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts() {
     let (_dir, repo) = init_temp_repo();
     write_phase_toml(repo.root(), BASE_TOML);
@@ -441,6 +515,50 @@ fn max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically() 
     assert_eq!(outcome.changes.len(), 1);
     assert_eq!(outcome.changes[0].kind, ChangeKind::Stricter);
     assert_eq!(outcome.config.max_build_cache_gb(), 5.0);
+}
+
+#[test]
+fn test_scope_all_refuses_start_and_changed_is_accepted_automatically() {
+    let (_dir, repo) = init_temp_repo();
+    let all = format!("test_scope = \"all\"\n{BASE_TOML}");
+    write_phase_toml(repo.root(), &all);
+    accept_for_start(&repo).expect("first accept");
+
+    // Back to the default is stricter, so it is accepted without the owner.
+    write_phase_toml(repo.root(), BASE_TOML);
+    let outcome = accept_for_start(&repo).expect("test_scope = changed is stricter");
+    assert!(outcome.updated);
+    assert_eq!(outcome.changes.len(), 1);
+    assert_eq!(outcome.changes[0].kind, ChangeKind::Stricter);
+    assert_eq!(outcome.config.test_scope(), TestScope::Changed);
+
+    // Allowing whole-suite test commands again loosens the guard: the owner must accept it.
+    write_phase_toml(repo.root(), &all);
+    let err = accept_for_start(&repo).expect_err("test_scope = all must refuse");
+    assert!(matches!(err, PhaseError::GateRefused { .. }));
+    assert!(
+        err.to_string().contains("test_scope"),
+        "message missing test_scope: {err}"
+    );
+    let loaded = load_accepted(&repo)
+        .expect("load_accepted")
+        .expect("accepted config");
+    assert_eq!(loaded.test_scope(), TestScope::Changed);
+}
+
+#[test]
+fn max_test_minutes_changes_are_accepted_automatically() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    accept_for_start(&repo).expect("first accept");
+
+    let with_minutes = format!("max_test_minutes = 30\n{BASE_TOML}");
+    write_phase_toml(repo.root(), &with_minutes);
+    let outcome = accept_for_start(&repo).expect("max_test_minutes is neutral");
+    assert!(outcome.updated);
+    assert_eq!(outcome.changes.len(), 1);
+    assert_eq!(outcome.changes[0].kind, ChangeKind::Neutral);
+    assert_eq!(outcome.config.max_test_minutes(), Some(30.0));
 }
 
 #[test]

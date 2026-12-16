@@ -12,13 +12,16 @@
 //! owner runs `phase config accept` in an interactive terminal.
 
 use std::collections::BTreeSet;
+use std::fmt::Display;
 use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::atomic;
-use crate::config::{self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks, PhaseConfig};
+use crate::config::{
+    self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks, PhaseConfig, TestScope,
+};
 use crate::error::PhaseError;
 use crate::git::Repo;
 
@@ -251,6 +254,30 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
             key: "deferred_checks".to_string(),
             kind,
             summary: summary.to_string(),
+        });
+    }
+
+    // test_scope (DEC-041): `changed` (the default, also when the key is removed)
+    // refuses whole-suite test commands in TEST, `all` allows them. Moving from
+    // `all` to `changed` is Stricter, moving back to `all` is Loosening.
+    if old.test_scope != new.test_scope {
+        let (kind, summary) = match new.test_scope {
+            TestScope::Changed => (ChangeKind::Stricter, "changed from `all` to `changed`"),
+            TestScope::All => (ChangeKind::Loosening, "changed from `changed` to `all`"),
+        };
+        changes.push(Change {
+            key: "test_scope".to_string(),
+            kind,
+            summary: summary.to_string(),
+        });
+    }
+
+    // max_test_minutes (DEC-040) only makes `phase run test` warn, so any change is Neutral.
+    if old.max_test_minutes != new.max_test_minutes {
+        changes.push(Change {
+            key: "max_test_minutes".to_string(),
+            kind: ChangeKind::Neutral,
+            summary: format_opt_change(&old.max_test_minutes, &new.max_test_minutes),
         });
     }
 
@@ -489,7 +516,7 @@ fn classify_set_diff(
     }
 }
 
-fn format_opt_change(old: &Option<String>, new: &Option<String>) -> String {
+fn format_opt_change<T: Display>(old: &Option<T>, new: &Option<T>) -> String {
     match (old, new) {
         (None, Some(n)) => format!("set to `{n}`"),
         (Some(o), None) => format!("removed `{o}`"),

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use phase::config::{
     AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks,
-    Effort, LAUNCH_PLACEHOLDERS, PhaseConfig, Runner, discover_config, load_config,
+    Effort, LAUNCH_PLACEHOLDERS, PhaseConfig, Runner, TestScope, discover_config, load_config,
     load_discovered,
 };
 use phase::error::{EXIT_USAGE, PhaseError};
@@ -1406,4 +1406,75 @@ fn unknown_deferred_checks_value_names_both_allowed_values() {
     assert!(message.contains("some"), "{message}");
     assert!(message.contains("cycle"), "{message}");
     assert!(message.contains("all"), "{message}");
+}
+
+// ------------------------------------------------ test_scope, max_test_minutes
+
+#[test]
+fn test_scope_defaults_to_changed_when_the_key_is_missing() {
+    assert_eq!(ok(MINIMAL).raw.test_scope, TestScope::Changed);
+    assert_eq!(ok(MINIMAL).test_scope(), TestScope::Changed);
+    assert_eq!(PhaseConfig::default().test_scope, TestScope::Changed);
+}
+
+#[test]
+fn test_scope_all_and_changed_are_read_when_set() {
+    let all = ok("live_check_cmd = \"x\"\ntest_scope = \"all\"\n");
+    assert_eq!(all.raw.test_scope, TestScope::All);
+    assert_eq!(all.test_scope(), TestScope::All);
+
+    let changed = ok("live_check_cmd = \"x\"\ntest_scope = \"changed\"\n");
+    assert_eq!(changed.test_scope(), TestScope::Changed);
+}
+
+#[test]
+fn unknown_test_scope_value_names_both_allowed_values() {
+    let message = failure("live_check_cmd = \"x\"\ntest_scope = \"some\"\n");
+    assert!(message.contains("some"), "{message}");
+    assert!(message.contains("changed"), "{message}");
+    assert!(message.contains("all"), "{message}");
+}
+
+#[test]
+fn max_test_minutes_is_unset_by_default() {
+    assert_eq!(ok(MINIMAL).raw.max_test_minutes, None);
+    assert_eq!(ok(MINIMAL).max_test_minutes(), None);
+    assert_eq!(PhaseConfig::default().max_test_minutes, None);
+}
+
+#[test]
+fn max_test_minutes_is_read_when_set() {
+    let whole = ok("live_check_cmd = \"x\"\nmax_test_minutes = 30\n");
+    assert_eq!(whole.raw.max_test_minutes, Some(30.0));
+    assert_eq!(whole.max_test_minutes(), Some(30.0));
+
+    let fractional = ok("live_check_cmd = \"x\"\nmax_test_minutes = 2.5\n");
+    assert_eq!(fractional.max_test_minutes(), Some(2.5));
+}
+
+#[test]
+fn max_test_minutes_zero_or_less_is_a_config_error_on_its_line() {
+    for value in ["0", "-5", "0.0"] {
+        let message = failure(&format!(
+            "live_check_cmd = \"x\"\nmax_test_minutes = {value}\n"
+        ));
+        assert!(message.contains("max_test_minutes"), "{message}");
+        assert!(message.contains("line 2"), "{message}");
+        assert!(message.contains("positive"), "{message}");
+    }
+}
+
+#[test]
+fn max_test_minutes_nan_or_infinite_is_a_config_error() {
+    for value in ["nan", "inf"] {
+        let message = failure(&format!(
+            "live_check_cmd = \"x\"\nmax_test_minutes = {value}\n"
+        ));
+        assert!(message.contains("max_test_minutes"), "{message}");
+    }
+}
+
+#[test]
+fn max_test_minutes_that_is_not_a_number_is_a_config_error() {
+    assert!(!failure("live_check_cmd = \"x\"\nmax_test_minutes = \"30\"\n").is_empty());
 }
