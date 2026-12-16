@@ -851,9 +851,9 @@ fn check_custom_command(
             let stdout = outcome.stdout.trim();
             let stderr = outcome.stderr.trim();
             let detail = if !stdout.is_empty() {
-                first_lines_summary(stdout)
+                summarize_output(stdout)
             } else if !stderr.is_empty() {
-                first_lines_summary(stderr)
+                summarize_output(stderr)
             } else {
                 format!("exited with code {}", outcome.exit_code)
             };
@@ -917,14 +917,31 @@ fn same_worktree_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn first_lines_summary(text: &str) -> String {
+/// Summarizes command output on one line: all non-empty lines when there are
+/// five or fewer; otherwise the first two, a `... (K more)` marker and the last
+/// three, where K is the number of lines left out.
+fn summarize_output(text: &str) -> String {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .take(5)
         .collect();
-    lines.join("; ")
+    if lines.len() <= 5 {
+        return lines.join("; ");
+    }
+    let mut parts: Vec<String> = lines
+        .iter()
+        .take(2)
+        .map(|line| (*line).to_owned())
+        .collect();
+    parts.push(format!("... ({} more)", lines.len() - 5));
+    parts.extend(
+        lines
+            .iter()
+            .skip(lines.len() - 3)
+            .map(|line| (*line).to_owned()),
+    );
+    parts.join("; ")
 }
 
 fn build_refusal_error(current: PhaseKind, blockers: &[GateBlocker]) -> PhaseError {
@@ -950,4 +967,32 @@ fn build_refusal_error(current: PhaseKind, blockers: &[GateBlocker]) -> PhaseErr
         }
     }
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarize_output_keeps_all_lines_when_there_are_three() {
+        assert_eq!(summarize_output("a\nb\nc"), "a; b; c");
+    }
+
+    #[test]
+    fn summarize_output_keeps_first_two_and_last_three_of_twenty_lines() {
+        let text: String = (1..=20).map(|n| format!("l{n}\n")).collect();
+        assert_eq!(
+            summarize_output(&text),
+            "l1; l2; ... (15 more); l18; l19; l20"
+        );
+    }
+
+    #[test]
+    fn summarize_output_skips_blank_and_whitespace_only_lines() {
+        assert_eq!(summarize_output("  a  \n\n   \nb\n\t\nc\n"), "a; b; c");
+        assert_eq!(
+            summarize_output("1\n\n2\n \n3\n4\n\n5\n6\n\n"),
+            "1; 2; ... (1 more); 4; 5; 6"
+        );
+    }
 }
