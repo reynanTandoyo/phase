@@ -22,7 +22,7 @@ use phase::cmd::lifecycle::{self, Lifecycle};
 use phase::config::Runner;
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::gates::TodoInspector;
-use phase::git::Repo;
+use phase::git::{Repo, normalize_path};
 use phase::integrity;
 use phase::runner::RunOptions;
 use phase::state::{CycleState, Deferral, JournalEntry, LandRecord, PhaseKind, StateStore};
@@ -473,6 +473,11 @@ fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
         assert!(call.contains("T-007.md"), "{call}");
         assert!(call.contains("T-007: Task T-007"), "{call}");
         assert!(call.contains("--worktree new-child"), "{call}");
+        assert_eq!(
+            launch_repo_path(call),
+            Some(normalize_path(&fx.root)),
+            "{call}"
+        );
         assert!(call.contains("--name t-007"), "{call}");
         assert!(call.trim_end().ends_with("--json"), "{call}");
 
@@ -522,6 +527,43 @@ fn a_custom_launch_template_from_the_accepted_config_is_used() {
             .as_str()
             .unwrap()
             .contains("--name custom-t-001")
+    );
+}
+
+/// The repository path a launch passes after `--repo path:`, unquoted and in
+/// canonical form, or `None` when the launch passes no `--repo path:`.
+fn launch_repo_path(call: &str) -> Option<PathBuf> {
+    let rest = call.split_once("--repo path:")?.1;
+    let value = rest.split(" --").next()?.trim().trim_matches('"');
+    Some(normalize_path(Path::new(value)))
+}
+
+#[test]
+fn dispatch_from_a_linked_worktree_starts_the_worker_in_the_main_checkout() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let worktree = add_worktree(&fx, "t-001-wt", "t-001");
+
+    let args = DispatchArgs {
+        id: "T-001".to_string(),
+        runner: None,
+    };
+    run_in(
+        &Dispatch::Dispatch(&args),
+        &Repo::discover(&worktree).unwrap(),
+        &todo,
+        &orca.options(),
+    )
+    .unwrap();
+
+    let launches = orca.launches();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(
+        launch_repo_path(&launches[0]),
+        Some(normalize_path(&fx.root)),
+        "{launches:?}"
     );
 }
 

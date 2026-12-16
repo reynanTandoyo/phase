@@ -141,6 +141,9 @@ pub struct LaunchValues<'a> {
     pub effort: Option<&'a str>,
     /// The path of the work order file.
     pub brief: &'a Path,
+    /// The main checkout of the repository `phase dispatch` runs in (DEC-016),
+    /// not the linked worktree the caller may sit in.
+    pub repo: &'a Path,
     /// The task ID, such as `T-042`.
     pub id: &'a str,
     /// The task title.
@@ -273,6 +276,7 @@ fn placeholder_value(name: &str, values: &LaunchValues<'_>) -> Option<String> {
         "model" => values.model.to_owned(),
         "effort" => values.effort.unwrap_or_default().to_owned(),
         "brief" => quote_path(values.brief),
+        "repo" => quote_path(values.repo),
         "id" => values.id.to_owned(),
         "id_lower" => values.id.to_ascii_lowercase(),
         "title" => shell_safe_title(values.title),
@@ -400,12 +404,23 @@ where
         Ok(Vec::new())
     };
     let brief = brief_path(repo, &task.id);
+    let main_root = main_checkout_root(repo)?;
     let mut failed: Vec<FailedAttempt> = Vec::new();
 
     for (index, spec) in candidates.iter().enumerate() {
         let name = agent_name(&task.id, spec.runner);
         let attempt = check_runner_installed(&config, spec.runner, &orca_installed, options)
-            .and_then(|()| launch(&config, spec, &task, &name, &brief, &brief_text, options));
+            .and_then(|()| {
+                launch(
+                    &config,
+                    spec,
+                    &task,
+                    &brief,
+                    &brief_text,
+                    &main_root,
+                    options,
+                )
+            });
         match attempt {
             Ok(started) => {
                 let (worktree_path, branch) =
@@ -445,6 +460,17 @@ where
     }
 
     Err(all_failed_error(&task.id, &failed, needs_orca))
+}
+
+/// The main checkout of the repository `repo` belongs to: the first worktree
+/// git lists, also when `repo` is a linked worktree (DEC-016). A failure to
+/// list the worktrees is returned, so no worker is started in a wrong
+/// repository.
+fn main_checkout_root(repo: &Repo) -> Result<PathBuf, PhaseError> {
+    let worktrees = repo.worktrees()?;
+    Ok(worktrees
+        .first()
+        .map_or_else(|| repo.root().to_path_buf(), |main| main.path.clone()))
 }
 
 /// Removes the worktrees of landed tasks that their workers did not leave
@@ -588,17 +614,19 @@ struct Started {
     receipt: Option<Value>,
 }
 
-/// Writes the work order for `spec` and runs its launch template.
+/// Writes the work order for `spec` and runs its launch template. `repo` is the
+/// main checkout the worker is started in (DEC-016).
 fn launch(
     config: &CompiledConfig,
     spec: &AgentSpec,
     task: &TaskInfo,
-    name: &str,
     brief: &Path,
     brief_text: &str,
+    repo: &Path,
     options: &RunOptions,
 ) -> Result<Started, String> {
-    write_atomic_str(brief, &work_order(task, spec, name, brief_text))
+    let name = agent_name(&task.id, spec.runner);
+    write_atomic_str(brief, &work_order(task, spec, &name, brief_text))
         .map_err(|error| format!("cannot write the work order {}: {error}", brief.display()))?;
     let command = render_launch(
         config.launch_template(spec.runner),
@@ -607,6 +635,7 @@ fn launch(
             model: &spec.model,
             effort: spec.effort.map(Effort::as_str),
             brief,
+            repo,
             id: &task.id,
             title: &task.title,
         },
@@ -1271,6 +1300,7 @@ mod tests {
             model: "claude-opus-5-5",
             effort: Some("high"),
             brief,
+            repo: Path::new("/repo"),
             id: "T-042",
             title,
         }
@@ -1285,7 +1315,7 @@ mod tests {
         );
         assert_eq!(
             command,
-            "orca orchestration worker-start --agent claude --model claude-opus-5-5 --effort high --spec-file /repo/.git/phase/briefs/T-042.md --task-title \"T-042: Implement dispatch\" --worktree new-child --name t-042 --json"
+            "orca orchestration worker-start --agent claude --model claude-opus-5-5 --effort high --spec-file /repo/.git/phase/briefs/T-042.md --task-title \"T-042: Implement dispatch\" --worktree new-child --repo path:/repo --name t-042 --json"
         );
     }
 
@@ -1297,13 +1327,14 @@ mod tests {
             model: "gemini-4-neon-xhigh",
             effort: None,
             brief,
+            repo: Path::new("/repo"),
             id: "T-042",
             title: "Implement dispatch",
         };
         let command = render_launch(config::DEFAULT_LAUNCH_TEMPLATE, &vals);
         assert_eq!(
             command,
-            "orca orchestration worker-start --agent antigravity --model gemini-4-neon-xhigh --spec-file /repo/.git/phase/briefs/T-042.md --task-title \"T-042: Implement dispatch\" --worktree new-child --name t-042 --json"
+            "orca orchestration worker-start --agent antigravity --model gemini-4-neon-xhigh --spec-file /repo/.git/phase/briefs/T-042.md --task-title \"T-042: Implement dispatch\" --worktree new-child --repo path:/repo --name t-042 --json"
         );
         assert!(!command.contains("--effort"));
 
@@ -1326,6 +1357,22 @@ mod tests {
         let brief = Path::new("b.md");
         let command = render_launch("x {title} {nope} {", &values(brief, "say {model}"));
         assert_eq!(command, "x say {model} {nope} {");
+    }
+
+    #[test]
+    fn repo_placeholder_is_the_main_checkout_and_quoted_when_needed() {
+        let brief = Path::new("b.md");
+        let mut vals = values(brief, "t");
+        vals.repo = Path::new("/a b/main");
+        assert_eq!(
+            render_launch("--repo path:{repo}", &vals),
+            "--repo path:\"/a b/main\""
+        );
+        vals.repo = Path::new("/main");
+        assert_eq!(
+            render_launch("--repo path:{repo}", &vals),
+            "--repo path:/main"
+        );
     }
 
     #[test]
