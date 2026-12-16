@@ -361,3 +361,41 @@ fn every_optional_key_can_be_uncommented_and_stays_top_level() {
     assert_eq!(config.test_scope, TestScope::All);
     assert_eq!(config.max_test_minutes, Some(30.0));
 }
+
+#[test]
+fn rendered_file_documents_test_select_and_still_parses() {
+    let text = render_config(&[StackPreset::Python]);
+
+    assert!(text.contains("# [test_select]"), "{text}");
+    assert!(text.contains("# python_runner = "), "{text}");
+    PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
+        .expect("the rendered file should still parse with a live check set");
+}
+
+#[test]
+fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
+    let text = with_live_check(&render_config(&[StackPreset::Python]));
+    let header = text.find("# [test_select]").expect("header is documented");
+    let agents = text.find("\n[agents]\n").expect("agents table exists");
+    assert!(header < agents, "[test_select] must sit above [agents]");
+
+    let uncommented = text
+        .replace("# [test_select]", "[test_select]")
+        .replace("# ignore = ", "ignore = ")
+        .replace("# global = ", "global = ")
+        .replace("# python_runner = ", "python_runner = ")
+        .replace("# js_runner = ", "js_runner = ")
+        .replace("# dart_integration_tests = ", "dart_integration_tests = ")
+        .replace("# python_roots = ", "python_roots = ");
+    let config = PhaseConfig::from_toml(&uncommented, "phase.toml")
+        .expect("the uncommented [test_select] example should parse");
+    assert_eq!(config.test_select.ignore, vec!["docs/**".to_string()]);
+    assert_eq!(config.test_select.global, vec!["schema/**".to_string()]);
+    assert_eq!(
+        config.test_select.python_runner.as_deref(),
+        Some("pytest -q")
+    );
+    assert_eq!(config.test_select.js_runner.as_deref(), Some("npm test"));
+    assert!(!config.test_select.dart_integration_tests);
+    assert_eq!(config.test_select.python_roots, vec!["src".to_string()]);
+}

@@ -733,3 +733,148 @@ fn cmd_config_accept_requires_owner_terminal() {
         .expect("accepted config");
     assert_eq!(loaded.raw.test_cmd.as_deref(), Some("cargo test"));
 }
+
+#[test]
+fn classify_test_select_ignore_added_loosens_and_removed_tightens() {
+    let old = base_config();
+
+    let mut added = old.clone();
+    added.test_select.ignore.push("docs/**".to_string());
+    let changes = classify(&old, &added);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.ignore");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "added ignore pattern `docs/**`");
+
+    let changes = classify(&added, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.ignore");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+    assert_eq!(changes[0].summary, "removed ignore pattern `docs/**`");
+}
+
+#[test]
+fn classify_test_select_global_added_tightens_and_removed_loosens() {
+    let old = base_config();
+
+    let mut added = old.clone();
+    added.test_select.global.push("schema/**".to_string());
+    let changes = classify(&old, &added);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.global");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+
+    let changes = classify(&added, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.global");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "removed global pattern `schema/**`");
+}
+
+#[test]
+fn classify_test_select_runner_and_python_roots_changes_are_neutral() {
+    let old = base_config();
+
+    let mut runners = old.clone();
+    runners.test_select.python_runner = Some("pytest -q".to_string());
+    runners.test_select.js_runner = Some("npm test".to_string());
+    let changes = classify(&old, &runners);
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|c| c.kind == ChangeKind::Neutral));
+    let keys: Vec<&str> = changes.iter().map(|c| c.key.as_str()).collect();
+    assert!(keys.contains(&"test_select.python_runner"));
+    assert!(keys.contains(&"test_select.js_runner"));
+
+    let mut replaced = runners.clone();
+    replaced.test_select.python_runner = Some("uv run pytest".to_string());
+    let changes = classify(&runners, &replaced);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.python_runner");
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+
+    let mut roots = old.clone();
+    roots.test_select.python_roots.push("src".to_string());
+    let changes = classify(&old, &roots);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.python_roots");
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+    let changes = classify(&roots, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+}
+
+#[test]
+fn classify_test_select_dart_integration_tests_off_loosens_and_on_tightens() {
+    let old = base_config();
+
+    let mut on = old.clone();
+    on.test_select.dart_integration_tests = true;
+    let changes = classify(&old, &on);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.dart_integration_tests");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+
+    let changes = classify(&on, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.dart_integration_tests");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "turned off");
+}
+
+#[test]
+fn classify_test_select_unchanged_reports_nothing() {
+    let mut old = base_config();
+    old.test_select.ignore = vec!["docs/**".to_string()];
+    old.test_select.python_runner = Some("pytest -q".to_string());
+    old.test_select.dart_integration_tests = true;
+    let new = old.clone();
+    assert!(classify(&old, &new).is_empty());
+}
+
+#[test]
+fn test_select_ignore_addition_refuses_start_until_owner_accepts() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    accept_for_start(&repo).expect("first accept");
+
+    let with_ignore = format!("{BASE_TOML}\n[test_select]\nignore = [\"docs/**\"]\n");
+    write_phase_toml(repo.root(), &with_ignore);
+    let err = accept_for_start(&repo).expect_err("ignore addition must refuse");
+    assert!(matches!(err, PhaseError::GateRefused { .. }));
+    assert!(
+        err.to_string().contains("test_select.ignore"),
+        "message missing test_select.ignore key: {err}"
+    );
+    let loaded = load_accepted(&repo)
+        .expect("load_accepted")
+        .expect("accepted config");
+    assert!(loaded.raw.test_select.ignore.is_empty());
+}
+
+#[test]
+fn test_select_stricter_and_neutral_changes_are_accepted_at_start() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    accept_for_start(&repo).expect("first accept");
+
+    let with_table = format!(
+        "{BASE_TOML}\n[test_select]\nglobal = [\"schema/**\"]\npython_runner = \"pytest -q\"\npython_roots = [\"src\"]\n"
+    );
+    write_phase_toml(repo.root(), &with_table);
+    let outcome = accept_for_start(&repo).expect("stricter and neutral changes are accepted");
+    assert!(outcome.updated);
+    assert!(
+        outcome
+            .changes
+            .iter()
+            .all(|c| c.kind != ChangeKind::Loosening)
+    );
+    let loaded = load_accepted(&repo)
+        .expect("load_accepted")
+        .expect("accepted config");
+    assert_eq!(loaded.raw.test_select.global, vec!["schema/**".to_string()]);
+    assert_eq!(
+        loaded.raw.test_select.python_runner.as_deref(),
+        Some("pytest -q")
+    );
+}

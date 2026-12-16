@@ -412,6 +412,75 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         }
     }
 
+    // [test_select] (M23): an added ignore pattern or a removed global pattern
+    // loosens test selection; the opposite tightens it.
+    classify_set_diff(
+        &mut changes,
+        "test_select.ignore",
+        &old.test_select.ignore,
+        &new.test_select.ignore,
+        ChangeKind::Loosening,
+        ChangeKind::Stricter,
+        "added ignore pattern",
+        "removed ignore pattern",
+    );
+    classify_set_diff(
+        &mut changes,
+        "test_select.global",
+        &old.test_select.global,
+        &new.test_select.global,
+        ChangeKind::Stricter,
+        ChangeKind::Loosening,
+        "added global pattern",
+        "removed global pattern",
+    );
+    // Runners and Python import roots only say how tests run and where imports
+    // resolve, so any change is Neutral.
+    for (key, old_cmd, new_cmd) in [
+        (
+            "test_select.python_runner",
+            &old.test_select.python_runner,
+            &new.test_select.python_runner,
+        ),
+        (
+            "test_select.js_runner",
+            &old.test_select.js_runner,
+            &new.test_select.js_runner,
+        ),
+    ] {
+        if old_cmd != new_cmd {
+            changes.push(Change {
+                key: key.to_string(),
+                kind: ChangeKind::Neutral,
+                summary: format_opt_change(old_cmd, new_cmd),
+            });
+        }
+    }
+    classify_set_diff(
+        &mut changes,
+        "test_select.python_roots",
+        &old.test_select.python_roots,
+        &new.test_select.python_roots,
+        ChangeKind::Neutral,
+        ChangeKind::Neutral,
+        "added Python root",
+        "removed Python root",
+    );
+    // Turning the Dart integration tests on runs more tests (Stricter); turning
+    // them off selects fewer (Loosening).
+    if old.test_select.dart_integration_tests != new.test_select.dart_integration_tests {
+        let (kind, summary) = if new.test_select.dart_integration_tests {
+            (ChangeKind::Stricter, "turned on".to_string())
+        } else {
+            (ChangeKind::Loosening, "turned off".to_string())
+        };
+        changes.push(Change {
+            key: "test_select.dart_integration_tests".to_string(),
+            kind,
+            summary,
+        });
+    }
+
     changes
 }
 

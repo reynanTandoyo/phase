@@ -36,6 +36,15 @@ pub const DEFAULT_CLEAN_IGNORE: &[&str] = &["TODO.md", "TODO-archive.md", "DOSSI
 /// `0.0` disables the check.
 pub const DEFAULT_MAX_BUILD_CACHE_GB: f64 = 20.0;
 
+/// The file whose presence makes [`UV_PYTHON_RUNNER`] the default Python runner (M23).
+pub const UV_LOCK_FILE_NAME: &str = "uv.lock";
+
+/// The default Python test command of a project with a `uv.lock` (M23).
+pub const UV_PYTHON_RUNNER: &str = "uv run pytest";
+
+/// The default Python test command of a project without a `uv.lock` (M23).
+pub const DEFAULT_PYTHON_RUNNER: &str = "python -m pytest";
+
 /// Launch template of every runner when `[runners.<name>]` does not set one
 /// (DEC-016). `phase dispatch` fills in the placeholders in
 /// [`LAUNCH_PLACEHOLDERS`].
@@ -140,6 +149,26 @@ pub enum TestScope {
     Changed,
     /// The guard lets whole-suite test commands through.
     All,
+}
+
+/// The `[test_select]` table: paths that never or always trigger tests, the
+/// command of each stack's tests and extra Python import roots (M23).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TestSelectConfig {
+    /// Glob-like path patterns that never trigger tests, added to the built-in ignore list.
+    pub ignore: Vec<String>,
+    /// Glob-like path patterns whose change triggers every test of the project.
+    pub global: Vec<String>,
+    /// The command that runs the Python tests. Unset picks [`UV_PYTHON_RUNNER`]
+    /// when the project has a `uv.lock`, else [`DEFAULT_PYTHON_RUNNER`].
+    pub python_runner: Option<String>,
+    /// The command that runs the JS/TS tests. Unset lets phase detect the runner.
+    pub js_runner: Option<String>,
+    /// Whether the tests under `integration_test/` of Dart packages are selected too.
+    pub dart_integration_tests: bool,
+    /// Extra Python import roots, as repository-relative folders.
+    pub python_roots: Vec<String>,
 }
 
 /// One allowed worker for a todo level: the runner, the exact model id and an
@@ -247,6 +276,8 @@ pub struct PhaseConfig {
     pub agents: AgentsConfig,
     /// The `[runners.<name>]` tables.
     pub runners: BTreeMap<String, RunnerConfig>,
+    /// The `[test_select]` table (M23).
+    pub test_select: TestSelectConfig,
 }
 
 impl Default for PhaseConfig {
@@ -278,6 +309,7 @@ impl Default for PhaseConfig {
                 .collect(),
             agents: AgentsConfig::default(),
             runners: BTreeMap::new(),
+            test_select: TestSelectConfig::default(),
         }
     }
 }
@@ -376,8 +408,41 @@ impl PhaseConfig {
                     "set max_build_cache_gb to 0 to turn the check off, or a positive number of GB",
                 ));
         }
+        self.validate_test_select(src)?;
         self.validate_agents(src)?;
         self.validate_runners(src)
+    }
+
+    fn validate_test_select(&self, src: &Source<'_>) -> Result<(), PhaseError> {
+        let select = &self.test_select;
+        for (key, list) in [
+            ("ignore", &select.ignore),
+            ("global", &select.global),
+            ("python_roots", &select.python_roots),
+        ] {
+            if list.iter().any(|entry| entry.trim().is_empty()) {
+                return Err(src.error(
+                    src.key_line(key),
+                    format!("test_select.{key} contains an empty entry"),
+                ));
+            }
+        }
+        for (key, value) in [
+            ("python_runner", &select.python_runner),
+            ("js_runner", &select.js_runner),
+        ] {
+            if value.as_deref().is_some_and(|cmd| cmd.trim().is_empty()) {
+                return Err(src
+                    .error(
+                        src.key_line(key),
+                        format!("test_select.{key} is set but empty"),
+                    )
+                    .with_hint(format!(
+                        "remove {key} to use the default runner, or set it to a command"
+                    )));
+            }
+        }
+        Ok(())
     }
 
     fn validate_agents(&self, src: &Source<'_>) -> Result<(), PhaseError> {
@@ -678,6 +743,56 @@ impl CompiledConfig {
             }
         }
         dirs
+    }
+
+    /// The `[test_select] ignore` patterns: paths that never trigger tests, on
+    /// top of the built-in list.
+    pub fn test_select_ignore(&self) -> &[String] {
+        &self.raw.test_select.ignore
+    }
+
+    /// The `[test_select] global` patterns: a change to a matching path triggers every test.
+    pub fn test_select_global(&self) -> &[String] {
+        &self.raw.test_select.global
+    }
+
+    /// The command that runs the Python tests of the project in `project_dir`:
+    /// `[test_select] python_runner` when set, else [`UV_PYTHON_RUNNER`] when
+    /// `project_dir` has a `uv.lock`, else [`DEFAULT_PYTHON_RUNNER`].
+    pub fn python_runner_in(&self, project_dir: &Path) -> String {
+        let configured = self
+            .raw
+            .test_select
+            .python_runner
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty());
+        match configured {
+            Some(cmd) => cmd.to_owned(),
+            None if project_dir.join(UV_LOCK_FILE_NAME).is_file() => UV_PYTHON_RUNNER.to_owned(),
+            None => DEFAULT_PYTHON_RUNNER.to_owned(),
+        }
+    }
+
+    /// The configured JS/TS test command, or `None` when the selection engine
+    /// detects the runner from the project.
+    pub fn js_runner(&self) -> Option<&str> {
+        self.raw
+            .test_select
+            .js_runner
+            .as_deref()
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty())
+    }
+
+    /// Whether the tests under `integration_test/` of Dart packages are selected too.
+    pub fn dart_integration_tests(&self) -> bool {
+        self.raw.test_select.dart_integration_tests
+    }
+
+    /// The extra Python import roots of `[test_select] python_roots`.
+    pub fn python_roots(&self) -> &[String] {
+        &self.raw.test_select.python_roots
     }
 
     /// The first CODE pattern that matches `command`, if any.

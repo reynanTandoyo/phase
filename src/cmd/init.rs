@@ -59,6 +59,15 @@ live_check_cmd = ""
 # max_test_minutes: phase run test warns when a run takes longer than this many minutes (DEC-040).
 # max_test_minutes = 30
 
+# Test selection for `phase test-changed` (M23). Uncomment the header and the keys you need.
+# [test_select]
+# ignore = ["docs/**"]  # extra paths that never trigger tests, added to the built-in list
+# global = ["schema/**"]  # paths whose change triggers every test of the project
+# python_runner = "pytest -q"  # Python test command (default: uv run pytest with uv.lock, else python -m pytest)
+# js_runner = "npm test"  # JS/TS test command (default: detected from the project)
+# dart_integration_tests = false  # also select the tests under integration_test/
+# python_roots = ["src"]  # extra Python import roots, as repository-relative folders
+
 # Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
 # the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.
 [agents]

@@ -2,8 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use phase::config::{
-    AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks,
-    Effort, LAUNCH_PLACEHOLDERS, PhaseConfig, Runner, TestScope, discover_config, load_config,
+    AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE,
+    DEFAULT_PYTHON_RUNNER, DeferredChecks, Effort, LAUNCH_PLACEHOLDERS, PhaseConfig, Runner,
+    TestScope, TestSelectConfig, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER, discover_config, load_config,
     load_discovered,
 };
 use phase::error::{EXIT_USAGE, PhaseError};
@@ -1477,4 +1478,106 @@ fn max_test_minutes_nan_or_infinite_is_a_config_error() {
 #[test]
 fn max_test_minutes_that_is_not_a_number_is_a_config_error() {
     assert!(!failure("live_check_cmd = \"x\"\nmax_test_minutes = \"30\"\n").is_empty());
+}
+
+// --------------------------------------------------------------- test_select
+
+#[test]
+fn test_select_defaults_when_the_table_is_missing() {
+    let config = ok(MINIMAL);
+    assert_eq!(config.raw.test_select, TestSelectConfig::default());
+    assert_eq!(
+        PhaseConfig::default().test_select,
+        TestSelectConfig::default()
+    );
+    assert!(config.test_select_ignore().is_empty());
+    assert!(config.test_select_global().is_empty());
+    assert_eq!(config.js_runner(), None);
+    assert!(!config.dart_integration_tests());
+    assert!(config.python_roots().is_empty());
+}
+
+#[test]
+fn test_select_table_is_read_field_by_field() {
+    let text = format!(
+        "{MINIMAL}[test_select]\n\
+         ignore = [\"docs/**\", \"*.md\"]\n\
+         global = [\"Cargo.lock\"]\n\
+         python_runner = \"pytest -q\"\n\
+         js_runner = \"npm test --\"\n\
+         dart_integration_tests = true\n\
+         python_roots = [\"backend/src\"]\n"
+    );
+    let config = ok(&text);
+    let select = &config.raw.test_select;
+    assert_eq!(select.ignore, strings(&["docs/**", "*.md"]));
+    assert_eq!(select.global, strings(&["Cargo.lock"]));
+    assert_eq!(select.python_runner.as_deref(), Some("pytest -q"));
+    assert_eq!(select.js_runner.as_deref(), Some("npm test --"));
+    assert!(select.dart_integration_tests);
+    assert_eq!(select.python_roots, strings(&["backend/src"]));
+
+    assert_eq!(config.test_select_ignore(), strings(&["docs/**", "*.md"]));
+    assert_eq!(config.test_select_global(), strings(&["Cargo.lock"]));
+    assert_eq!(config.js_runner(), Some("npm test --"));
+    assert!(config.dart_integration_tests());
+    assert_eq!(config.python_roots(), strings(&["backend/src"]));
+}
+
+#[test]
+fn python_runner_defaults_to_uv_only_when_the_project_has_a_uv_lock() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let config = ok(MINIMAL);
+    assert_eq!(config.python_runner_in(dir.path()), DEFAULT_PYTHON_RUNNER);
+    assert_eq!(DEFAULT_PYTHON_RUNNER, "python -m pytest");
+
+    fs::write(dir.path().join(UV_LOCK_FILE_NAME), "").expect("write uv.lock");
+    assert_eq!(config.python_runner_in(dir.path()), UV_PYTHON_RUNNER);
+    assert_eq!(UV_PYTHON_RUNNER, "uv run pytest");
+}
+
+#[test]
+fn configured_runners_win_over_the_defaults_and_are_trimmed() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    fs::write(dir.path().join(UV_LOCK_FILE_NAME), "").expect("write uv.lock");
+    let config = ok(&format!(
+        "{MINIMAL}[test_select]\npython_runner = \"  pytest -q  \"\njs_runner = \" npm test \"\n"
+    ));
+    assert_eq!(config.python_runner_in(dir.path()), "pytest -q");
+    assert_eq!(config.js_runner(), Some("npm test"));
+}
+
+#[test]
+fn test_select_rejects_an_empty_entry_with_its_line() {
+    for (key, value) in [
+        ("ignore", "[\"docs/\", \" \"]"),
+        ("global", "[\"\"]"),
+        ("python_roots", "[\" \"]"),
+    ] {
+        let message = failure(&format!("{MINIMAL}[test_select]\n{key} = {value}\n"));
+        assert!(message.contains(&format!("test_select.{key}")), "{message}");
+        assert!(message.contains("line 3"), "{message}");
+    }
+}
+
+#[test]
+fn test_select_runner_set_but_empty_is_a_config_error_with_its_line() {
+    for key in ["python_runner", "js_runner"] {
+        let message = failure(&format!("{MINIMAL}[test_select]\n{key} = \"  \"\n"));
+        assert!(
+            message.contains(&format!("test_select.{key} is set but empty")),
+            "{message}"
+        );
+        assert!(message.contains("line 3"), "{message}");
+    }
+}
+
+#[test]
+fn test_select_unknown_key_and_wrong_type_are_config_errors() {
+    let message = failure(&format!("{MINIMAL}[test_select]\nignore_files = []\n"));
+    assert!(message.contains("ignore_files"), "{message}");
+    let message = failure(&format!(
+        "{MINIMAL}[test_select]\ndart_integration_tests = \"yes\"\n"
+    ));
+    assert!(message.contains("line 3"), "{message}");
 }
