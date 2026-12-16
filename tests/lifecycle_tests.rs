@@ -1368,6 +1368,121 @@ fn status_human_output_names_phase_tasks_and_deferrals() {
     assert!(text.contains("Next:"), "{text}");
 }
 
+/// Starts a cycle with one blocked and one open task, defers both, and moves
+/// the cycle to `phase`.
+fn deferred_cycle(fx: &Fixture, todo: &FakeTodo, phase: PhaseKind) {
+    start(fx, todo, &[], &[]).unwrap();
+    fx.edit_state(|state| {
+        state.phase = phase;
+        for id in ["T-001", "T-002"] {
+            state.deferred.push(Deferral {
+                task_id: id.to_string(),
+                reason: "needs a hand check".to_string(),
+                at: "2026-12-15T00:00:00Z".to_string(),
+                by: None,
+            });
+        }
+    });
+}
+
+const CLOSE_BLOCKED: &str = "todo done T-001 --from-blocked --no-verify --force --commit HEAD --note \"<what the hand check showed>\" --agent <agent>";
+const CLOSE_OPEN: &str = "todo done T-002 --no-verify --force --commit HEAD --note \"<what the hand check showed>\" --agent <agent>";
+
+#[test]
+fn live_test_status_names_the_command_that_closes_each_deferred_task() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "blocked", 2), task("T-002", "open", 2)]);
+    deferred_cycle(&fx, &todo, PhaseKind::LiveTest);
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    // A blocked task: `--from-blocked`; an open one: none.
+    let deferred = envelope["data"]["deferred"].as_array().unwrap();
+    assert_eq!(deferred[0]["task_id"], "T-001");
+    assert_eq!(deferred[0]["close_command"], CLOSE_BLOCKED);
+    assert_eq!(deferred[1]["task_id"], "T-002");
+    assert_eq!(deferred[1]["close_command"], CLOSE_OPEN);
+    assert!(!CLOSE_OPEN.contains("--from-blocked"));
+
+    let text = human_output(&report);
+    assert!(
+        text.contains(&format!("  close after the hand check: {CLOSE_BLOCKED}")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("  close after the hand check: {CLOSE_OPEN}")),
+        "{text}"
+    );
+    let reason = text.find("T-001: needs a hand check").unwrap();
+    assert!(text.find(CLOSE_BLOCKED).unwrap() > reason, "{text}");
+
+    let next: Vec<&str> = envelope["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect();
+    assert!(next.contains(&CLOSE_BLOCKED), "{next:?}");
+    assert!(next.contains(&CLOSE_OPEN), "{next:?}");
+}
+
+#[test]
+fn live_test_status_names_no_close_command_for_a_finished_deferred_task() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "blocked", 2), task("T-002", "open", 2)]);
+    deferred_cycle(&fx, &todo, PhaseKind::LiveTest);
+    todo.finish("T-002", "owner");
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let envelope = json_envelope(&report);
+
+    let deferred = envelope["data"]["deferred"].as_array().unwrap();
+    assert_eq!(deferred[0]["close_command"], CLOSE_BLOCKED);
+    assert!(deferred[1]["close_command"].is_null());
+    assert!(
+        !report.human.contains("todo done T-002"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn status_in_other_phases_shows_no_close_command() {
+    for phase in [
+        PhaseKind::Code,
+        PhaseKind::Test,
+        PhaseKind::Build,
+        PhaseKind::Done,
+    ] {
+        let fx = Fixture::new();
+        let todo = FakeTodo::with(&[task("T-001", "blocked", 2), task("T-002", "open", 2)]);
+        deferred_cycle(&fx, &todo, phase);
+
+        let report = status_run_in(&fx.repo(), &todo).unwrap();
+        let envelope = json_envelope(&report);
+
+        let deferred = envelope["data"]["deferred"].as_array().unwrap();
+        assert_eq!(deferred.len(), 2, "{phase}");
+        assert!(
+            deferred.iter().all(|d| d["close_command"].is_null()),
+            "{phase}"
+        );
+        assert!(
+            !report.human.contains("close after the hand check"),
+            "{phase}"
+        );
+        assert!(
+            !envelope["next"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item.as_str().unwrap().starts_with("todo done")),
+            "{phase}"
+        );
+    }
+}
+
 #[test]
 fn status_shows_landed_and_left_tasks_in_human_and_json() {
     let fx = Fixture::new();

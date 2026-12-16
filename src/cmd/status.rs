@@ -73,8 +73,9 @@ pub struct StatusData {
     pub tasks: Vec<TaskStatus>,
     /// Why the task list could not be read, if it could not.
     pub tasks_error: Option<String>,
-    /// Tasks deferred out of the cycle, with their reasons.
-    pub deferred: Vec<Deferral>,
+    /// Tasks deferred out of the cycle, with their reasons. In LIVE_TEST each
+    /// carries the command that closes it after the hand check.
+    pub deferred: Vec<DeferralStatus>,
     /// The deferred verify checks still pending (DEC-038). `None` when there are
     /// none, when the phase is OFF, or when todo cannot tell.
     pub deferred_checks: Option<DeferredChecksStatus>,
@@ -87,6 +88,63 @@ pub struct StatusData {
     pub build_cache: BuildCacheStatus,
     /// Whether state and journal verify against the hash chain.
     pub integrity: IntegrityStatus,
+}
+
+/// One task deferred out of the cycle, as `phase status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeferralStatus {
+    /// The deferral as recorded in the cycle state.
+    #[serde(flatten)]
+    pub deferral: Deferral,
+    /// In LIVE_TEST, the command that closes the task after the hand check
+    /// (GitHub #13). `None` in every other phase, and when the task is already
+    /// finished or todo cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_command: Option<String>,
+}
+
+/// The command that closes a deferred live-check task once the hand check is
+/// done. `blocked` adds `--from-blocked`: `todo done` refuses a blocked task
+/// without it. `--no-verify --force` skips the manual verify of the check.
+fn close_command(task_id: &str, blocked: bool) -> String {
+    let from_blocked = if blocked { " --from-blocked" } else { "" };
+    format!(
+        "todo done {task_id}{from_blocked} --no-verify --force --commit HEAD --note \"<what the hand check showed>\" --agent <agent>"
+    )
+}
+
+/// The deferred tasks with their close commands. Only LIVE_TEST names one, and
+/// only for a task todo still shows as open, claimed or blocked.
+fn deferral_statuses<T>(state: &CycleState, tasks: &[TaskStatus], todo: &T) -> Vec<DeferralStatus>
+where
+    T: TodoInspector + ?Sized,
+{
+    state
+        .deferred
+        .iter()
+        .map(|deferral| {
+            let close_command = if state.phase == PhaseKind::LiveTest {
+                let status = tasks
+                    .iter()
+                    .find(|task| task.id.eq_ignore_ascii_case(&deferral.task_id))
+                    .map(|task| task.status.clone())
+                    .or_else(|| todo.task(&deferral.task_id).ok().map(|task| task.status));
+                status.and_then(|status| {
+                    let blocked = status.eq_ignore_ascii_case("blocked");
+                    let unfinished = blocked
+                        || status.eq_ignore_ascii_case("open")
+                        || status.eq_ignore_ascii_case("claimed");
+                    unfinished.then(|| close_command(&deferral.task_id, blocked))
+                })
+            } else {
+                None
+            };
+            DeferralStatus {
+                deferral: deferral.clone(),
+                close_command,
+            }
+        })
+        .collect()
 }
 
 /// The deferred verify checks still pending (DEC-038): done tasks whose check
@@ -453,6 +511,7 @@ where
         }
     };
 
+    let deferred = deferral_statuses(&state, &tasks, todo);
     let deferred_checks = if state.phase == PhaseKind::Off {
         None
     } else {
@@ -494,7 +553,7 @@ where
         gates,
         tasks,
         tasks_error,
-        deferred: state.deferred.clone(),
+        deferred,
         deferred_checks,
         config: config_status,
         warnings,
@@ -524,6 +583,13 @@ fn next_for(gathered: &Gathered) -> Vec<String> {
         None => fallback_next(&gathered.data),
     };
     next.extend(baseline_next(gathered.data.baseline.as_ref()));
+    next.extend(
+        gathered
+            .data
+            .deferred
+            .iter()
+            .filter_map(|deferral| deferral.close_command.clone()),
+    );
     if gathered.data.build_cache.over {
         let cleanup = match gathered.state.phase {
             PhaseKind::Done => Some("phase finish"),
@@ -871,7 +937,13 @@ pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
     if !data.deferred.is_empty() {
         lines.push(format!("Deferred ({}):", data.deferred.len()));
         for deferral in &data.deferred {
-            lines.push(format!("  {}: {}", deferral.task_id, deferral.reason));
+            lines.push(format!(
+                "  {}: {}",
+                deferral.deferral.task_id, deferral.deferral.reason
+            ));
+            if let Some(command) = &deferral.close_command {
+                lines.push(format!("  close after the hand check: {command}"));
+            }
         }
     }
 
