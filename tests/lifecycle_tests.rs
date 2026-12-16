@@ -1019,6 +1019,41 @@ fn status_deferred_lists_ids_and_clears_only_the_earlier_tasks() {
 }
 
 #[test]
+fn status_deferred_lists_only_cycle_tasks_whose_check_is_pending() {
+    let fx = Fixture::new();
+    let mut todo = FakeTodo::with(&[task("T-001", "open", 2), task("T-003", "blocked", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    // T-001 is finished, so its check is pending; T-003 is blocked and has no check.
+    todo.finish("T-001", "phase-T-001-claude");
+    todo.pending = vec!["T-001".to_string()];
+
+    let report = status_listing(&fx.repo(), &todo);
+    let envelope = json_envelope(&report);
+
+    let checks = &envelope["data"]["deferred_checks"];
+    assert_eq!(checks["pending"], json!(["T-001"]));
+    assert_eq!(checks["cycle_tasks"], json!(["T-001", "T-003"]));
+    assert_eq!(checks["before_cycle"], json!([]));
+    assert!(
+        report.human.contains(
+            "Deferred checks pending: 1 (1 from this cycle, run by phase run test; phase status --deferred lists them)"
+        ),
+        "{}",
+        report.human
+    );
+    let listed = report
+        .human
+        .lines()
+        .find(|line| line.starts_with("  from this cycle"))
+        .unwrap();
+    assert_eq!(
+        listed, "  from this cycle (phase run test runs them): T-001",
+        "{}",
+        report.human
+    );
+}
+
+#[test]
 fn status_deferred_splits_many_earlier_ids_into_commands_of_at_most_100() {
     let fx = Fixture::new();
     let mut todo = FakeTodo::with(&[task("T-900", "open", 2)]);

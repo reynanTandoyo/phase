@@ -871,10 +871,23 @@ fn deferred_check_lines(checks: &DeferredChecksStatus, list_ids: bool) -> Vec<St
                 "Deferred checks pending: {total} ({from_cycle} from this cycle, run by phase run test{earlier_text}; phase status --deferred lists them)"
             ));
             if list_ids {
-                if !checks.cycle_tasks.is_empty() {
+                // `cycle_tasks` is the whole cycle scope, so a task with no pending
+                // check (a blocked one, say) is left out: only the pending ones count.
+                let listed: Vec<&str> = checks
+                    .cycle_tasks
+                    .iter()
+                    .filter(|id| {
+                        checks
+                            .pending
+                            .iter()
+                            .any(|pending| pending.eq_ignore_ascii_case(id.as_str()))
+                    })
+                    .map(String::as_str)
+                    .collect();
+                if !listed.is_empty() {
                     lines.push(format!(
                         "  from this cycle (phase run test runs them): {}",
-                        checks.cycle_tasks.join(", ")
+                        listed.join(", ")
                     ));
                 }
                 if earlier > 0 {
