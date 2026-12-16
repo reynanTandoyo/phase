@@ -7,9 +7,10 @@
 //! the worker has reported to its orchestrator.
 //!
 //! So far `phase land` resolves the task worktree (see [`resolve`]), takes the
-//! land lock and rebases the task branch; the remaining land steps are not
-//! implemented yet. `phase leave` is still a stub.
+//! land lock, rebases the task branch and runs the land check; the remaining
+//! land steps are not implemented yet. `phase leave` is still a stub.
 
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use crate::config::CompiledConfig;
 use crate::error::PhaseError;
 use crate::git::{RebaseOutcome, Repo};
 use crate::lock::FileLock;
+use crate::runner::{self, Echo, RunOptions};
 use crate::state::{DispatchRecord, PhaseKind, StateStore};
 
 /// How long `phase land` waits for another land to release the land lock.
@@ -47,11 +49,13 @@ pub struct LandContext {
 }
 
 /// Runs `phase land <id>` (DEC-037). It resolves the task worktree, holds the
-/// land lock while it rebases the task branch onto the target, and then stops,
-/// because the remaining land steps are not implemented yet.
+/// land lock while it rebases the task branch onto the target, runs the land
+/// check in the worktree, and then stops, because the remaining land steps are
+/// not implemented yet.
 ///
 /// A rebase conflict is refused and nothing is changed: the orchestrator
-/// resolves it, so the worker only reports it with `todo stuck`.
+/// resolves it, so the worker only reports it with `todo stuck`. A failing land
+/// check is refused too; the target branch is not moved.
 pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let land = resolve(&args.task, &ctx.dir)?;
     // Held until this function returns, so lands never overlap (DEC-037).
@@ -71,9 +75,37 @@ pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
         )));
     }
 
+    if let Some(check) = land.config.effective_land_check_cmd() {
+        echo_line(ctx, &format!("Running land check (`{check}`)..."));
+        let options = RunOptions::new()
+            .cwd(land.worktree.root())
+            .echo(Echo::Stderr);
+        let outcome = runner::run_shell(check, &options)?;
+        if !outcome.success() {
+            return Err(PhaseError::command_failed(format!(
+                "land check `{check}` failed with exit {} after rebasing onto {}; nothing was merged",
+                outcome.exit_code, land.target
+            ))
+            .with_hint("if the error is in your task's files, fix it, commit and run phase land again; otherwise report it with todo stuck")
+            .with_fix(format!("phase land {}", land.record.task_id)));
+        }
+    }
+
     Err(PhaseError::command_failed(
         "phase land: the remaining land steps are not implemented yet",
     ))
+}
+
+/// Prints one progress line: to stderr with `--json`, so stdout stays a single
+/// JSON envelope, else to stdout (the same rule as `phase run`).
+fn echo_line(ctx: &Ctx, line: &str) {
+    let _ = if ctx.json {
+        let mut err = io::stderr().lock();
+        writeln!(err, "{line}").and_then(|()| err.flush())
+    } else {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{line}").and_then(|()| out.flush())
+    };
 }
 
 /// Runs `phase leave <id>` (DEC-037). Not implemented yet.

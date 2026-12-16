@@ -1,8 +1,9 @@
-//! Integration tests for `phase land` (T-115, T-116, DEC-037).
+//! Integration tests for `phase land` (T-115, T-116, T-117, DEC-037).
 //!
 //! Every test uses a temporary repository. The remaining land steps are not
-//! implemented yet, so a land that resolves its worktree and rebases ends with
-//! the not-implemented error, which these tests use as the success signal.
+//! implemented yet, so a land that resolves its worktree, rebases and passes
+//! the land check ends with the not-implemented error, which these tests use as
+//! the success signal.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,13 +42,17 @@ impl TestRepo {
 
         let repo = Repo::discover(&root).unwrap();
         let store = StateStore::from_repo(&repo);
-        let toml = "target_branch = \"main\"\ntest_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"echo clean\"\n";
-        accepted::write_accepted_bytes(&repo, toml.as_bytes()).unwrap();
+        accepted::write_accepted_bytes(&repo, accepted_toml("exit 0").as_bytes()).unwrap();
         Self { tmp, repo, store }
     }
 
     fn root(&self) -> &Path {
         self.repo.root()
+    }
+
+    /// Rewrites the accepted phase.toml so that `land_check_cmd` is `land_check`.
+    fn set_land_check(&self, land_check: &str) {
+        accepted::write_accepted_bytes(&self.repo, accepted_toml(land_check).as_bytes()).unwrap();
     }
 
     /// Adds a linked worktree `<tmp>/worktrees/<name>` on a new branch
@@ -103,6 +108,13 @@ impl TestRepo {
         )
         .map(|_| ())
     }
+}
+
+/// The accepted phase.toml of the fixture, with `land_check_cmd` set to `land_check`.
+fn accepted_toml(land_check: &str) -> String {
+    format!(
+        "target_branch = \"main\"\nland_check_cmd = \"{land_check}\"\ntest_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"echo clean\"\n"
+    )
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -350,6 +362,53 @@ fn a_conflicting_branch_is_refused_and_its_worktree_is_left_unchanged() {
         fs::read_to_string(path.join("app.txt")).unwrap(),
         "branch edit\n"
     );
+}
+
+#[test]
+fn a_failing_land_check_refuses_after_the_rebase_and_leaves_the_target_unchanged() {
+    let env = TestRepo::new();
+    env.set_land_check("exit 1");
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    env.commit_on_main("main.txt", "newer main commit\n", "main: newer commit");
+    let main_before = git_stdout(env.root(), &["rev-parse", "main"]);
+
+    let err = env.land("T-001", &path).unwrap_err();
+
+    assert_eq!(err.code(), "command_failed");
+    assert!(
+        err.to_string().contains(
+            "land check `exit 1` failed with exit 1 after rebasing onto main; nothing was merged"
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        err.hint(),
+        Some(
+            "if the error is in your task's files, fix it, commit and run phase land again; otherwise report it with todo stuck"
+        )
+    );
+    assert!(
+        err.fixes().iter().any(|fix| fix == "phase land T-001"),
+        "{:?}",
+        err.fixes()
+    );
+    assert_eq!(git_stdout(env.root(), &["rev-parse", "main"]), main_before);
+}
+
+#[test]
+fn a_passing_land_check_runs_in_the_task_worktree_and_goes_on() {
+    let env = TestRepo::new();
+    // t-001.txt is tracked only in the task worktree, so this check passes there
+    // and fails in the main checkout: it proves where the check runs.
+    env.set_land_check("git ls-files --error-unmatch t-001.txt");
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    let err = env.land("T-001", env.root()).unwrap_err();
+
+    assert_eq!(err.code(), "command_failed");
+    assert!(err.to_string().contains(NOT_IMPLEMENTED), "{err}");
 }
 
 #[test]
