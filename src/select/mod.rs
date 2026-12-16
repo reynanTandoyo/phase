@@ -1,0 +1,236 @@
+//! Deterministic test selection for `phase test-changed` (M23).
+//!
+//! A test unit runs exactly when the content of one of its inputs differs
+//! from the last time it passed. Content means git blob ids, never history,
+//! so the answer is the same after a rebase, a revert or a fresh clone.
+//!
+//! This module holds the interface every stack implements:
+//!
+//! - [`FileUniverse`]: every file of the checkout with its blob id
+//!   (built by [`files::FileUniverse::from_git`]).
+//! - [`StackGraph`]: finds the projects of one stack and the test units of
+//!   each project with their file dependencies ([`Deps`]).
+//! - [`StackRunner`]: runs selected units of one project and reports a
+//!   [`UnitResult`] per unit.
+//!
+//! [`engine`] turns units into inputs, digests and a [`engine::Selection`];
+//! [`store`] keeps the record of every unit's last pass.
+
+pub mod engine;
+pub mod files;
+pub mod store;
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::PhaseError;
+use crate::runner::Echo;
+
+pub use engine::{Choice, Reason, Selection, digest, select, unit_inputs};
+pub use files::{FileUniverse, default_ignore, is_ignored};
+pub use store::{PassRecord, PassStore};
+
+/// A language stack whose tests `phase test-changed` can select.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stack {
+    /// Cargo packages and workspaces.
+    Rust,
+    /// Python projects run with pytest.
+    Python,
+    /// JavaScript and TypeScript projects.
+    Js,
+    /// Dart and Flutter packages.
+    Dart,
+}
+
+impl Stack {
+    /// Every stack, in a fixed order.
+    pub const ALL: [Stack; 4] = [Stack::Rust, Stack::Python, Stack::Js, Stack::Dart];
+
+    /// The stack's short name, as used in unit ids and reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stack::Rust => "rust",
+            Stack::Python => "python",
+            Stack::Js => "js",
+            Stack::Dart => "dart",
+        }
+    }
+
+    /// File extensions (lower case, without the dot) of this stack's source
+    /// files. The import graph of the stack resolves these exactly; every
+    /// other file is of a kind the stack does not know.
+    pub fn source_extensions(self) -> &'static [&'static str] {
+        match self {
+            Stack::Rust => &["rs"],
+            Stack::Python => &["py", "pyi"],
+            Stack::Js => &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"],
+            Stack::Dart => &["dart"],
+        }
+    }
+}
+
+impl fmt::Display for Stack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// True when `path` is a source file of any stack (judged by its extension,
+/// case-insensitively).
+pub fn is_source_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() {
+        return false;
+    }
+    let ext = ext.to_ascii_lowercase();
+    Stack::ALL
+        .iter()
+        .any(|stack| stack.source_extensions().contains(&ext.as_str()))
+}
+
+/// The files a test unit depends on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Deps {
+    /// Exactly these repository-relative paths (`/` separated).
+    Files(BTreeSet<String>),
+    /// Every file of the unit's project: the stack could not resolve the
+    /// unit's dependencies exactly, so any change in the project selects it.
+    Global,
+}
+
+/// How a stack runner starts one unit. The meaning of the fields belongs to
+/// the stack: a Rust unit uses `package`, `kind` (`test`, `bin`, `doc`,
+/// `lib`) and `target`; a file-based stack sets `kind = "file"` and the test
+/// file in `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunSpec {
+    /// The kind of target, as the stack defines it.
+    pub kind: String,
+    /// The package or sub-project selector, empty when the stack has none.
+    pub package: String,
+    /// The target: a target name, a module path or a test file.
+    pub target: String,
+    /// Extra arguments the runner passes on, such as test-name filters.
+    pub args: Vec<String>,
+}
+
+/// One independently runnable group of tests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestUnit {
+    /// Unique, stable id without whitespace, such as
+    /// `rust:phase:test:git_tests`. Paths inside it go through
+    /// [`id_path`], so a space is written `%20`.
+    pub id: String,
+    /// The unit's stack.
+    pub stack: Stack,
+    /// The unit's project directory, repository-relative with `/` and
+    /// without a trailing slash; empty for the repository root.
+    pub project_dir: String,
+    /// How the stack's runner starts the unit.
+    pub run: RunSpec,
+    /// The files the unit depends on.
+    pub deps: Deps,
+}
+
+/// One project of one stack: a Cargo workspace, a Python project, a
+/// `package.json` or a `pubspec.yaml` with its tests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    /// The project directory, repository-relative with `/` and without a
+    /// trailing slash; empty for the repository root.
+    pub dir: String,
+    /// The project's stack.
+    pub stack: Stack,
+    /// The project's test units.
+    pub units: Vec<TestUnit>,
+    /// Files that every unit of the project depends on, such as
+    /// `Cargo.toml`, `Cargo.lock` or `package.json`.
+    pub global_files: BTreeSet<String>,
+    /// One line naming the toolchain that runs the tests, such as the output
+    /// of `rustc -V`. A different line selects every unit of the project.
+    pub toolchain: String,
+}
+
+/// Finds the projects and test units of one stack.
+pub trait StackGraph {
+    /// Every project of this stack in `universe`, with its units and their
+    /// dependencies. `root` is the work tree root that `universe` is relative to.
+    fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError>;
+}
+
+/// Runs selected units of one stack.
+pub trait StackRunner {
+    /// Runs `units` (all from `project`) and reports one result per unit.
+    fn run(
+        &self,
+        root: &Path,
+        project: &Project,
+        units: &[&TestUnit],
+        echo: Echo,
+    ) -> Result<Vec<UnitResult>, PhaseError>;
+}
+
+/// The outcome of one unit run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitResult {
+    /// The unit's id.
+    pub id: String,
+    /// True when every test of the unit passed.
+    pub passed: bool,
+    /// How long the unit took, in seconds.
+    pub seconds: f64,
+}
+
+/// Writes a path for use inside a unit id: `%` becomes `%25` and every
+/// whitespace character becomes its `%XX` code (a space is `%20`), so the
+/// id stays one word and can be decoded again.
+pub fn id_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        if ch == '%' {
+            out.push_str("%25");
+        } else if ch.is_whitespace() {
+            let mut buf = [0u8; 4];
+            for byte in ch.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Normalizes a project directory: `/` separators, no `./` prefix and no
+/// trailing slash; `.` and the empty string both mean the repository root.
+pub fn normalize_dir(dir: &str) -> String {
+    let dir = dir.replace('\\', "/");
+    let mut dir = dir.as_str();
+    while let Some(rest) = dir.strip_prefix("./") {
+        dir = rest;
+    }
+    let dir = dir.trim_end_matches('/');
+    if dir == "." {
+        String::new()
+    } else {
+        dir.to_string()
+    }
+}
+
+/// True when the repository-relative `path` lies inside the project
+/// directory `dir` (normalized as by [`normalize_dir`]; empty is the root).
+pub fn in_dir(path: &str, dir: &str) -> bool {
+    dir.is_empty()
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
