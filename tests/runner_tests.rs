@@ -198,8 +198,8 @@ fn background_children_are_killed_when_the_shell_exits() {
 fn keep_survivors_leaves_background_children_alive_and_returns_promptly() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("marker.txt");
-    // The background child holds the inherited pipes open for ~4 seconds and
-    // writes marker.txt only if it survives past run_shell returning.
+    // The background child holds the inherited log file open for ~4 seconds
+    // and writes marker.txt only if it survives past run_shell returning.
     let command = if cfg!(windows) {
         "start \"\" /b cmd /c \"ping -n 5 127.0.0.1 >nul && echo alive> marker.txt\" && echo started"
     } else {
@@ -213,7 +213,7 @@ fn keep_survivors_leaves_background_children_alive_and_returns_promptly() {
     assert_eq!(outcome.stdout.trim(), "started");
     assert!(
         elapsed < Duration::from_secs(10),
-        "run took {elapsed:?}; pipe readers did not time out"
+        "run took {elapsed:?}; the run waited for the survivor"
     );
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -245,6 +245,161 @@ fn without_keep_survivors_background_child_is_killed_before_it_can_finish() {
     assert!(
         !marker.exists(),
         "background child survived without keep_survivors and wrote marker.txt"
+    );
+}
+
+#[test]
+fn keep_survivors_still_reports_a_missing_command() {
+    let options = RunOptions::new().keep_survivors(true);
+    let outcome = run_shell("phase-no-such-command-4f2a --version", &options).unwrap();
+    assert!(!outcome.success());
+    assert!(outcome.command_not_found(), "exit {}", outcome.exit_code);
+    // stdout and stderr share the log file, returned as stdout.
+    assert_eq!(outcome.stderr, "");
+    assert!(
+        outcome.stdout.contains("phase-no-such-command-4f2a"),
+        "stdout: {}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn keep_survivors_captures_stdout_and_stderr_together() {
+    let options = RunOptions::new().keep_survivors(true).echo(Echo::Stderr);
+    let outcome = run_shell("echo out&& 1>&2 echo err&& exit 4", &options).unwrap();
+    assert_eq!(outcome.exit_code, 4);
+    let lines: Vec<&str> = outcome.stdout.lines().map(str::trim).collect();
+    assert_eq!(lines, ["out", "err"]);
+    assert_eq!(outcome.stderr, "");
+}
+
+/// Set for the child test process that plays `phase run live-check`.
+#[cfg(windows)]
+const SURVIVOR_CHILD_ENV: &str = "PHASE_RUNNER_SURVIVOR_CHILD";
+
+/// The keep-survivors run of the pipe test below, in its own process so its
+/// stdout is a pipe the test reads (like an agent's shell tool reads phase).
+/// It does nothing unless that test starts it.
+#[cfg(windows)]
+#[test]
+#[ignore = "helper: run only as a child process of keep_survivors_does_not_hold_the_callers_output_pipe"]
+fn survivor_child_process() {
+    if std::env::var_os(SURVIVOR_CHILD_ENV).is_none() {
+        return;
+    }
+    let options = RunOptions::new().keep_survivors(true);
+    let outcome = run_shell(
+        "start \"\" /b ping -n 20 127.0.0.1&& echo survivor-started",
+        &options,
+    )
+    .unwrap();
+    println!(
+        "exit={} captured={}",
+        outcome.exit_code,
+        outcome.stdout.contains("survivor-started")
+    );
+}
+
+/// The ids of the running ping processes whose command line contains `args`.
+#[cfg(windows)]
+fn ping_pids(args: &str) -> std::collections::BTreeSet<u32> {
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -eq 'PING.EXE' -and $_.CommandLine -like '*{args}*' }} | ForEach-Object {{ $_.ProcessId }}"
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect()
+}
+
+/// Kills the listed processes when dropped, also when an assertion fails.
+#[cfg(windows)]
+struct KillOnDrop(Vec<u32>);
+
+#[cfg(windows)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn keep_survivors_does_not_hold_the_callers_output_pipe() {
+    use std::process::{Command, Stdio};
+
+    let pattern = "-n 20 127.0.0.1";
+    let before = ping_pids(pattern);
+    let started = Instant::now();
+    // The child's stdout and stderr are pipes: output() returns only once
+    // every holder of their write ends, survivors included, has closed them.
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "survivor_child_process",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(SURVIVOR_CHILD_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    let survivors: Vec<u32> = ping_pids(pattern).difference(&before).copied().collect();
+    let _cleanup = KillOnDrop(survivors.clone());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "child failed: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("exit=0 captured=true"),
+        "child stdout: {stdout}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the caller waited {elapsed:?}; the survivor held its output pipe"
+    );
+    assert!(
+        !survivors.is_empty(),
+        "the started ping is not running after the run returned"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_normal_run_kills_the_started_ping() {
+    let pattern = "-n 21 127.0.0.1";
+    let before = ping_pids(pattern);
+    let outcome = capture("start \"\" /b ping -n 21 127.0.0.1&& echo started").unwrap();
+    let mut leftover: Vec<u32> = ping_pids(pattern).difference(&before).copied().collect();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !leftover.is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(200));
+        leftover = ping_pids(pattern).difference(&before).copied().collect();
+    }
+    let _cleanup = KillOnDrop(leftover.clone());
+    assert!(outcome.success(), "stderr: {}", outcome.stderr);
+    assert!(outcome.stdout.contains("started"), "{}", outcome.stdout);
+    assert!(
+        leftover.is_empty(),
+        "the ping survived a normal run: {leftover:?}"
     );
 }
 

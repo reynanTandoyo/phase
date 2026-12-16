@@ -5,7 +5,7 @@
 //! A phase.toml author who needs PowerShell writes `pwsh -NoProfile -Command
 //! ...` inside the command.
 //!
-//! The child's stdout and stderr are always read through pipes, so the
+//! By default the child's stdout and stderr are read through pipes, so the
 //! outcome carries both, decoded lossily so non-UTF-8 bytes never fail a run.
 //! [`Echo`] chooses whether the output is also streamed live to the terminal.
 //!
@@ -19,16 +19,27 @@
 //! When [`RunOptions::keep_survivors`] is set (used by `phase run live-check`),
 //! containment is skipped so processes started by `live_check_cmd` keep running
 //! after the shell exits; stop them yourself (or in the next `live_check_cmd`).
-//! Because a survivor may still hold stdout or stderr open, pipe readers are
-//! waited on for at most two seconds after the shell exits and then detached.
+//! The shell's stdout and stderr then both go to one log file in a temp folder
+//! instead of pipes. `phase` tails that file while the shell runs, reads the
+//! rest once the shell exits and returns the whole text as stdout (stderr is
+//! empty). Survivors keep writing to the log file, which phase no longer
+//! reads: a write never blocks and never breaks when phase exits. The file is
+//! deleted only when no survivor still holds it.
+//!
+//! On Windows every run first clears the inherit flag of phase's own standard
+//! input, output and error handles, so no started process inherits them: a
+//! survivor never keeps the caller's output pipe (an agent's shell tool, a
+//! PowerShell capture) open after phase exits.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,9 +52,15 @@ const NOT_FOUND_EXIT: i32 = 9009;
 #[cfg(not(windows))]
 const NOT_FOUND_EXIT: i32 = 127;
 
-/// How long to wait for stdout/stderr readers to reach EOF after the shell
-/// exits when [`RunOptions::keep_survivors`] is enabled.
-const SURVIVOR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often the log file of a [`RunOptions::keep_survivors`] run is polled
+/// for new output while the shell runs.
+const TAIL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The temp subfolder that holds the log files of keep-survivors runs.
+const LOG_DIR: &str = "phase-run";
+
+/// Makes every log file name of this process unique.
+static LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Where the child's output goes while it runs, in addition to being captured.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -72,8 +89,9 @@ pub struct RunOptions {
     /// Keep processes the command started alive after the shell exits.
     ///
     /// When `false` (the default), the command's whole process tree is killed
-    /// when the shell exits. When `true`, survivors are left running and pipe
-    /// readers are waited on for at most two seconds after the shell exits.
+    /// when the shell exits. When `true`, survivors are left running, the
+    /// shell's stdout and stderr both go to a log file instead of pipes, and
+    /// the outcome carries that whole text as stdout with an empty stderr.
     pub keep_survivors: bool,
 }
 
@@ -142,12 +160,18 @@ impl RunOutcome {
     /// True when the shell reported that the command does not exist: 127
     /// from `sh`; 9009 from `cmd.exe`, or exit 1 with cmd's "is not
     /// recognized as an internal or external command" message, which is
-    /// what `cmd /D /S /C` reports on some Windows machines.
+    /// what `cmd /D /S /C` reports on some Windows machines. A keep-survivors
+    /// run has its stderr in stdout, so stdout is checked when stderr is empty.
     pub fn command_not_found(&self) -> bool {
         if self.exit_code == NOT_FOUND_EXIT {
             return true;
         }
-        cfg!(windows) && self.exit_code == 1 && cmd_reported_not_found(&self.stderr)
+        let message = if self.stderr.is_empty() {
+            &self.stdout
+        } else {
+            &self.stderr
+        };
+        cfg!(windows) && self.exit_code == 1 && cmd_reported_not_found(message)
     }
 }
 
@@ -178,9 +202,7 @@ pub fn run_shell(command: &str, options: &RunOptions) -> Result<RunOutcome, Phas
     validate(command)?;
 
     let mut cmd = shell_command(command);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdin(Stdio::null());
     if let Some(cwd) = &options.cwd {
         cmd.current_dir(cwd);
     }
@@ -191,39 +213,224 @@ pub fn run_shell(command: &str, options: &RunOptions) -> Result<RunOutcome, Phas
         cmd.env(key, value);
     }
 
-    let started = Instant::now();
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| spawn_error(command, options, &err))?;
-    let tree = (!options.keep_survivors).then(|| ProcessTree::attach(&child));
-
     let (out_sink, err_sink) = match options.echo {
         Echo::Silent => (Sink::None, Sink::None),
         Echo::Split => (Sink::Stdout, Sink::Stderr),
         Echo::Stderr => (Sink::Stderr, Sink::Stderr),
     };
+    keep_own_std_handles_private();
+    if options.keep_survivors {
+        run_keeping_survivors(cmd, command, options, out_sink)
+    } else {
+        run_contained(cmd, command, options, out_sink, err_sink)
+    }
+}
+
+/// Runs the shell with piped output and kills its whole tree when it exits.
+fn run_contained(
+    mut cmd: Command,
+    command: &str,
+    options: &RunOptions,
+    out_sink: Sink,
+    err_sink: Sink,
+) -> Result<RunOutcome, PhaseError> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let started = Instant::now();
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| spawn_error(command, options, &err))?;
+    let tree = ProcessTree::attach(&child);
+
     let stdout_reader = child.stdout.take().map(|pipe| pump(pipe, out_sink));
     let stderr_reader = child.stderr.take().map(|pipe| pump(pipe, err_sink));
 
     let status = wait(&mut child);
-    if let Some(tree) = tree {
-        // Kill whatever the command left behind before draining the pipes, so a
-        // background grandchild holding them open cannot hang the run.
-        tree.kill();
-    }
-    let deadline = options
-        .keep_survivors
-        .then(|| Instant::now() + SURVIVOR_DRAIN_TIMEOUT);
-    let stdout = collect(stdout_reader, deadline, command, "stdout");
-    let stderr = collect(stderr_reader, deadline, command, "stderr");
+    // Kill whatever the command left behind before draining the pipes, so a
+    // background grandchild holding them open cannot hang the run.
+    tree.kill();
+    let stdout = collect(stdout_reader, command, "stdout");
+    let stderr = collect(stderr_reader, command, "stderr");
     let status = status?;
 
     Ok(RunOutcome {
         exit_code: exit_code(status),
         stdout: String::from_utf8_lossy(&stdout?).into_owned(),
         stderr: String::from_utf8_lossy(&stderr?).into_owned(),
-        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        duration_ms: elapsed_ms(started),
     })
+}
+
+/// Runs the shell with its stdout and stderr in a log file and leaves the
+/// processes it started running when it exits.
+fn run_keeping_survivors(
+    mut cmd: Command,
+    command: &str,
+    options: &RunOptions,
+    sink: Sink,
+) -> Result<RunOutcome, PhaseError> {
+    let log_error = |err: io::Error| {
+        PhaseError::command_failed(format!(
+            "could not create the output log file for `{command}`: {err}"
+        ))
+        .with_hint("check that the temp folder exists and is writable")
+    };
+    let (log, writer) = OutputLog::create().map_err(log_error)?;
+    let opened = writer
+        .try_clone()
+        .and_then(|second| log.reader().map(|reader| (second, reader)));
+    let (second_writer, reader) = match opened {
+        Ok(handles) => handles,
+        Err(err) => {
+            drop(writer);
+            log.remove_if_unused(None);
+            return Err(log_error(err));
+        }
+    };
+    cmd.stdout(Stdio::from(writer))
+        .stderr(Stdio::from(second_writer));
+
+    let started = Instant::now();
+    let spawned = cmd.spawn();
+    // The command holds phase's two write handles of the log file: close them
+    // now, so only the shell and its survivors keep the file open.
+    drop(cmd);
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(err) => {
+            drop(reader);
+            log.remove_if_unused(None);
+            return Err(spawn_error(command, options, &err));
+        }
+    };
+    let shell_id = child.id();
+
+    let (stop, tail) = tail(reader, sink);
+    let status = wait(&mut child);
+    // A failed send means the tail thread already ended on a read error,
+    // which `collect` reports.
+    let _ = stop.send(());
+    let output = collect(Some(tail), command, "output log");
+    log.remove_if_unused(Some(shell_id));
+    let status = status?;
+
+    Ok(RunOutcome {
+        exit_code: exit_code(status),
+        stdout: String::from_utf8_lossy(&output?).into_owned(),
+        stderr: String::new(),
+        duration_ms: elapsed_ms(started),
+    })
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Clears the inherit flag of phase's own standard handles, so a started
+/// process never inherits them. The child's own stdio is unaffected: the
+/// runner always sets it explicitly, and `Stdio::inherit` duplicates the
+/// handle as inheritable anyway. Best effort: errors are ignored.
+#[cfg(windows)]
+fn keep_own_std_handles_private() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+
+    let handles = [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        let handle = handle as HANDLE;
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: the handle is one of this process's standard handles, as
+        // GetStdHandle returns it; SetHandleInformation only changes its flag
+        // and fails harmlessly on a handle that does not support it.
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
+}
+
+/// On Unix the child's standard descriptors replace phase's own, so nothing
+/// leaks.
+#[cfg(not(windows))]
+fn keep_own_std_handles_private() {}
+
+/// The log file a keep-survivors run writes its output to.
+struct OutputLog {
+    path: PathBuf,
+}
+
+impl OutputLog {
+    /// Creates a new, empty log file in the temp folder and returns the
+    /// append-mode handle for the shell.
+    fn create() -> io::Result<(Self, File)> {
+        let dir = std::env::temp_dir().join(LOG_DIR);
+        std::fs::create_dir_all(&dir)?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let count = LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("run-{}-{nanos}-{count}.log", std::process::id()));
+        // std opens files with read, write and delete sharing on Windows, so
+        // phase's reader and every survivor can use the file at once.
+        let writer = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok((Self { path }, writer))
+    }
+
+    /// Opens a separate handle that reads the log from its start.
+    fn reader(&self) -> io::Result<File> {
+        File::open(&self.path)
+    }
+
+    /// Deletes the log file unless a survivor still holds it. `shell_id` is
+    /// the exited shell's process id, `None` when the shell never started.
+    /// Failures are ignored: a leftover file in the temp folder is harmless.
+    fn remove_if_unused(self, shell_id: Option<u32>) {
+        remove_log_if_unused(&self.path, shell_id);
+    }
+}
+
+#[cfg(windows)]
+fn remove_log_if_unused(path: &Path, _shell_id: Option<u32>) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE};
+
+    // Opening without any sharing fails while a survivor still holds the
+    // file. When it succeeds, nobody else can open the file any more and
+    // dropping the delete-on-close handle removes it.
+    let _ = OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path);
+}
+
+#[cfg(unix)]
+fn remove_log_if_unused(path: &Path, shell_id: Option<u32>) {
+    if let Some(group) = shell_id.and_then(|id| libc::pid_t::try_from(id).ok()) {
+        // SAFETY: signal 0 sends nothing; it only asks whether the shell's
+        // process group, which survivors stay in, still has members.
+        let alive = unsafe { libc::killpg(group, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+        if alive {
+            return;
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[cfg(not(any(unix, windows)))]
+fn remove_log_if_unused(path: &Path, _shell_id: Option<u32>) {
+    let _ = std::fs::remove_file(path);
 }
 
 /// The shell command line used on this platform, for messages.
@@ -337,124 +544,65 @@ impl Sink {
     }
 }
 
-struct PumpState {
-    captured: Vec<u8>,
-    done: bool,
-    detached: bool,
-    error: Option<io::Error>,
-}
+/// A reader thread that returns everything it captured.
+type Pump = JoinHandle<io::Result<Vec<u8>>>;
 
-struct Pump {
-    handle: JoinHandle<()>,
-    shared: Arc<(Mutex<PumpState>, Condvar)>,
-}
-
-/// Reads `source` to its end on a thread, echoing each chunk to `sink`.
-fn pump<R: Read + Send + 'static>(mut source: R, sink: Sink) -> Pump {
-    let shared = Arc::new((
-        Mutex::new(PumpState {
-            captured: Vec::new(),
-            done: false,
-            detached: false,
-            error: None,
-        }),
-        Condvar::new(),
-    ));
-    let thread_shared = Arc::clone(&shared);
-    let handle = thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        let error = loop {
-            match source.read(&mut chunk) {
-                Ok(0) => break None,
-                Ok(read) => {
-                    let bytes = chunk.get(..read).unwrap_or_default();
-                    let mut state = thread_shared
-                        .0
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !state.detached {
-                        state.captured.extend_from_slice(bytes);
-                        drop(state);
-                        sink.write(bytes);
-                    }
-                }
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) => break Some(err),
+/// Reads `source` until it reports no more bytes, appending each chunk to
+/// `captured` and echoing it to `sink`.
+fn drain<R: Read>(source: &mut R, captured: &mut Vec<u8>, sink: Sink) -> io::Result<()> {
+    let mut chunk = [0u8; 8192];
+    loop {
+        match source.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => {
+                let bytes = chunk.get(..read).unwrap_or_default();
+                captured.extend_from_slice(bytes);
+                sink.write(bytes);
             }
-        };
-        let mut state = thread_shared
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.error = error;
-        state.done = true;
-        thread_shared.1.notify_all();
-    });
-    Pump { handle, shared }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
 }
 
-fn collect(
-    reader: Option<Pump>,
-    deadline: Option<Instant>,
-    command: &str,
-    stream: &str,
-) -> Result<Vec<u8>, PhaseError> {
+/// Reads the pipe `source` to its end on a thread, echoing each chunk to `sink`.
+fn pump<R: Read + Send + 'static>(mut source: R, sink: Sink) -> Pump {
+    thread::spawn(move || {
+        let mut captured = Vec::new();
+        drain(&mut source, &mut captured, sink).map(|()| captured)
+    })
+}
+
+/// Follows the growing log file `file` on a thread, echoing new bytes to
+/// `sink`, until a message (or a hang-up) arrives on the returned sender;
+/// then reads the rest once and closes the file.
+fn tail(mut file: File, sink: Sink) -> (mpsc::Sender<()>, Pump) {
+    let (stop, stopped) = mpsc::channel::<()>();
+    let handle = thread::spawn(move || {
+        let mut captured = Vec::new();
+        loop {
+            drain(&mut file, &mut captured, sink)?;
+            match stopped.recv_timeout(TAIL_INTERVAL) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        // The shell has exited: everything it wrote is in the file now.
+        drain(&mut file, &mut captured, sink)?;
+        Ok(captured)
+    });
+    (stop, handle)
+}
+
+fn collect(reader: Option<Pump>, command: &str, stream: &str) -> Result<Vec<u8>, PhaseError> {
     let Some(reader) = reader else {
         return Ok(Vec::new());
     };
-    let (lock, cvar) = &*reader.shared;
-    if let Some(deadline) = deadline {
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while !state.done {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            if remaining.is_zero() {
-                break;
-            }
-            let (guard, wait_result) = cvar
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state = guard;
-            if wait_result.timed_out() {
-                break;
-            }
-        }
-        let finished = state.done;
-        let captured = std::mem::take(&mut state.captured);
-        let error = state.error.take();
-        if !finished {
-            state.detached = true;
-        }
-        drop(state);
-        if finished {
-            if reader.handle.join().is_err() {
-                return Err(PhaseError::command_failed(format!(
-                    "reading the {stream} of `{command}` failed unexpectedly"
-                )));
-            }
-            if let Some(err) = error {
-                return Err(PhaseError::from(err));
-            }
-        }
-        // When not finished, `reader.handle` is dropped here, leaving the
-        // reader thread detached until the survivor closes the pipe.
-        Ok(captured)
-    } else {
-        if reader.handle.join().is_err() {
-            return Err(PhaseError::command_failed(format!(
-                "reading the {stream} of `{command}` failed unexpectedly"
-            )));
-        }
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(err) = state.error.take() {
-            return Err(PhaseError::from(err));
-        }
-        Ok(std::mem::take(&mut state.captured))
+    match reader.join() {
+        Ok(result) => result.map_err(PhaseError::from),
+        Err(_) => Err(PhaseError::command_failed(format!(
+            "reading the {stream} of `{command}` failed unexpectedly"
+        ))),
     }
 }
 
