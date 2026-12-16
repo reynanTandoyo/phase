@@ -323,7 +323,7 @@ fn run_test_stamps_head_on_success() {
     assert!(
         report
             .human
-            .contains("given-back retry: none\ndeferred checks: 2 run, 2 passed, 0 given back (0 scope tasks without a check)"),
+            .contains("given-back retry: none\ndeferred checks: 2 run, 2 passed, 0 given back (0 scope tasks with no pending check)"),
         "{}",
         report.human
     );
@@ -363,7 +363,7 @@ fn run_test_uses_singular_noun_for_one_deferred_check() {
     assert_eq!(wave.call_count(), 1);
     assert!(
         report.human.contains(
-            "deferred checks: 1 run, 1 passed, 0 given back (0 scope tasks without a check)"
+            "deferred checks: 1 run, 1 passed, 0 given back (0 scope tasks with no pending check)"
         ),
         "{}",
         report.human
@@ -731,7 +731,7 @@ fn run_test_reports_scope_tasks_without_a_check_and_given_back() {
     );
     assert!(
         report.human.contains(
-            "given-back retry: none\ndeferred checks: 2 run, 1 passed, 1 given back (1 scope task without a check)"
+            "given-back retry: none\ndeferred checks: 2 run, 1 passed, 1 given back (1 scope task with no pending check)"
         ),
         "{}",
         report.human
@@ -775,7 +775,7 @@ fn run_test_omits_without_check_parenthesis_when_scope_is_all() {
         report.human
     );
     assert!(
-        !report.human.contains("without a check"),
+        !report.human.contains("with no pending check"),
         "{}",
         report.human
     );

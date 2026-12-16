@@ -4659,8 +4659,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-212 · status: deferred checks as counts; the clear hint names only earlier tasks (GitHub #9, #12)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-212-claude
 - priority: P1 · difficulty: 2 · type: bug · area: cli
 - milestone: T-211
 - why: GitHub #9: the hint 'todo verify --mark-verified --before <first cycle check>' takes the first cycle task among the pending checks, not the lowest cycle task, and even the lowest would cover earlier tasks numbered between cycle tasks, so it marks cycle tasks verified without running them. GitHub #12: ~400 ids on every status call bury the rest.
@@ -4675,11 +4675,14 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: The status clear hint lists exactly the earlier tasks; the default status shows counts only.
 - verify: cargo test --test lifecycle_tests --test cli_parse_tests
+- commit: 2685854c8bed84830cecaad059f973912c4d7b11
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-212-claude): done — status --deferred: counts by default, --only clear commands for earlier tasks (max 100 ids each), clear_commands in JSON
 
 ### T-213 · run test: one result line per deferred-check step (GitHub #10)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-213-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: cli
 - milestone: T-211
 - why: GitHub #10: after the two deferred-check steps phase run test prints nothing about their result, and '(28)' reads as the number of checks although only 23 scope tasks have one.
@@ -4694,11 +4697,14 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: A run with 23 checks prints how many ran, passed and were given back, and how many scope tasks had no check.
 - verify: cargo test --test run_tests
+- commit: 11fdabb05f2dd0b4982061f461db2b57e89f643e
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-213-antigravity): done — Implemented per-step deferred-check result lines, failure log/exit details, and given_back/without_check JSON fields
 
 ### T-214 · run live-check: processes the command starts keep running after it ends (GitHub #11)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-214-antigravity
 - priority: P1 · difficulty: 3 · type: bug · area: cli
 - milestone: T-211
 - why: GitHub #11: phase run live-check kills the whole process tree when live_check_cmd ends (Job Object with KILL_ON_JOB_CLOSE on Windows, killpg on Unix, src/runner.rs), so the app it started is gone before the LIVE_TEST hand checks and leaves unclean session data behind.
@@ -4714,11 +4720,14 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: After phase run live-check passes, the app it started is still running.
 - verify: cargo test --test runner_tests --test run_tests
+- commit: e306b76a3f9e00c331918567ef88baed846285d4
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-214-antigravity): done — Added RunOptions::keep_survivors with 2s pipe drain timeout, wired run_live_check, updated docs and tests
 
 ### T-215 · LIVE_TEST: status names the command that closes each deferred live-check task (GitHub #13)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-215-claude
 - priority: P2 · difficulty: 2 · type: feature · area: cli
 - milestone: T-211
 - why: GitHub #13: closing a blocked, deferred live-check task took several tries (done refuses blocked tasks, done runs a manual verify); 'todo done --from-blocked --no-verify --force' does it in one step but nothing in phase says so.
@@ -4733,7 +4742,10 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: In LIVE_TEST the status names each deferred task and one command that closes it without running its manual verify.
 - verify: cargo test --test lifecycle_tests --test skill_tests --test next_help_tests
+- commit: aa3de60410ce228c4999c8ce2ac7b0d8927b864f
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-215-claude): done — LIVE_TEST status names the todo done command per deferred task (close_command in JSON, in next, --from-blocked only when blocked)
 
 ### T-216 · Traced runs: retry ladder, parallel by default, conflicts found from the trace
 - status: open

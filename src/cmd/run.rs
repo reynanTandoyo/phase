@@ -319,7 +319,7 @@ fn format_deferred_checks_line(
         Some(k) => {
             let noun = if k == 1 { "task" } else { "tasks" };
             format!(
-                "deferred checks: {checked} run, {passed} passed, {given_back} given back ({k} scope {noun} without a check)"
+                "deferred checks: {checked} run, {passed} passed, {given_back} given back ({k} scope {noun} with no pending check)"
             )
         }
         None => {
