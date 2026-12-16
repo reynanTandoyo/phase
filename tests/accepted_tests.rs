@@ -194,6 +194,33 @@ fn classify_clean_cmd_change_is_loosening() {
 }
 
 #[test]
+fn classify_land_check_cmd_change_is_loosening() {
+    let old = base_config();
+
+    let mut set = old.clone();
+    set.land_check_cmd = Some("cargo check --all-targets".to_string());
+    let changes = classify(&old, &set);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "land_check_cmd");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "set to `cargo check --all-targets`");
+
+    let mut replaced = set.clone();
+    replaced.land_check_cmd = Some("true".to_string());
+    let changes = classify(&set, &replaced);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "land_check_cmd");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+
+    let mut removed = set.clone();
+    removed.land_check_cmd = None;
+    let changes = classify(&set, &removed);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "land_check_cmd");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+}
+
+#[test]
 fn classify_installed_check_change_is_loosening() {
     let old = base_config();
 
