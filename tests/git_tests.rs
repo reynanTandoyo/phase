@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use phase::git::{Repo, normalize_path};
+use phase::git::{RebaseOutcome, Repo, normalize_path};
 use tempfile::TempDir;
 
 /// Runs git in `dir` with a fixed identity and returns trimmed stdout.
@@ -68,6 +68,12 @@ impl Fixture {
         let main = tmp.path().join("main");
         fs::create_dir_all(&main).unwrap();
         git(&main, &["init", "-q", "-b", "main"]);
+        // Rebases create commits, and `git()` passes its identity only to its
+        // own calls, so the fixture carries one of its own and no machine settings.
+        git(&main, &["config", "user.name", "Phase Test"]);
+        git(&main, &["config", "user.email", "phase@example.invalid"]);
+        git(&main, &["config", "commit.gpgsign", "false"]);
+        git(&main, &["config", "core.autocrlf", "false"]);
         write(&main, "README.md", "readme\n");
         write(&main, "TODO.md", "todo\n");
         write(&main, "DOSSIER/decisions/DEC-001.md", "decision\n");
@@ -609,6 +615,71 @@ fn unmerged_audit_works_when_run_from_a_linked_worktree() {
         .unwrap();
     assert_eq!(unmerged.len(), 1);
     assert_eq!(unmerged[0].branch.as_deref(), Some("feature-b"));
+}
+
+#[test]
+fn rebase_onto_replays_the_branch_on_top_of_the_moved_target() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/feature.rs", "pub fn feature() {}\n");
+    commit_all(&wt, "feature work");
+    write(&fx.main, "README.md", "readme, changed on main\n");
+    let main_head = commit_all(&fx.main, "main work");
+
+    let repo = Repo::discover(&wt).unwrap();
+    assert_eq!(repo.rebase_onto("main").unwrap(), RebaseOutcome::Rebased);
+
+    assert_eq!(git(&wt, &["rev-parse", "HEAD^"]), main_head);
+    assert_eq!(
+        fs::read_to_string(wt.join("README.md")).unwrap(),
+        "readme, changed on main\n"
+    );
+    assert!(wt.join("src/feature.rs").exists());
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature-a"));
+    assert!(repo.dirty_paths().unwrap().is_empty());
+}
+
+#[test]
+fn rebase_onto_reports_conflicts_and_leaves_the_branch_as_it_was() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/lib.rs", "pub fn from_branch() {}\n");
+    let branch_head = commit_all(&wt, "branch change");
+    write(&fx.main, "src/lib.rs", "pub fn from_main() {}\n");
+    commit_all(&fx.main, "main change");
+
+    let repo = Repo::discover(&wt).unwrap();
+    assert_eq!(
+        repo.rebase_onto("main").unwrap(),
+        RebaseOutcome::Conflict(vec!["src/lib.rs".to_string()])
+    );
+
+    // The abort puts the branch back on its own commit, not a detached rebase HEAD.
+    assert_eq!(repo.head_sha().unwrap(), branch_head);
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature-a"));
+    assert!(repo.dirty_paths().unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(wt.join("src/lib.rs")).unwrap(),
+        "pub fn from_branch() {}\n"
+    );
+}
+
+#[test]
+fn rebase_onto_a_missing_or_option_like_target_is_a_git_error() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/feature.rs", "pub fn feature() {}\n");
+    let branch_head = commit_all(&wt, "feature work");
+
+    let repo = Repo::discover(&wt).unwrap();
+    let missing = repo.rebase_onto("no-such-branch").unwrap_err();
+    assert_eq!(missing.code(), "git_error");
+    assert_eq!(repo.rebase_onto("--root").unwrap_err().code(), "git_error");
+
+    // Nothing started, so nothing moved and no rebase is left in progress.
+    assert_eq!(repo.head_sha().unwrap(), branch_head);
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature-a"));
+    assert!(repo.dirty_paths().unwrap().is_empty());
 }
 
 /// The query ASM-002 is about, as one command line for a shell to run.
