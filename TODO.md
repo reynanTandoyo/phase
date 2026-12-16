@@ -1631,18 +1631,18 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-078 · Custom gate command refusals name the exit code, the stdout rule and the last lines
-- status: done
-- owner: claude-opus-5.5
+- status: open
+- owner: —
 - priority: P1 · type: milestone · area: gates
 - milestone: T-077
 - goal: Custom gate command refusals explain themselves: exit code, stdout rule, last lines, the command as the fix (DEC-031).
 - why: GitHub issue #2: an unmerged_cmd that passed (exit 0) blocked CODE to TEST because it printed info lines; the refusal hid the exit code and the 'audit ok' verdict, and pointed at git merge. Decision: DEC-031.
 - summary: When a custom check command blocked phase advance, the message only showed its first 5 lines and suggested git merge. It now says whether the command failed or only printed output, and shows the end of the output.
 - accept: A custom gate command that exits 0 with stdout is refused with a message naming the stdout rule; a failing one names its exit code; the summary shows the last output lines; the fix is the command itself; clippy is clean.
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-087, T-088
 - note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
+- note (2026-12-16, claude-opus-5.5): reopened — closed again after the cycle: phase's CODE->TEST gate counts a done in-scope milestone as an undispatched task
 
 ### T-087 · Gate command output summary keeps the first 2 and the last 3 lines
 - status: done
@@ -1692,8 +1692,8 @@
 - note (2026-12-16, phase-T-088-claude): done — gates.rs: custom gate refusals name the exit code (non-zero) or the stdout rule (exit 0 with stdout), keep the first 2 and last 3 lines, give the command as the fix, and announce each run on stderr; three tests added in tests/gates_tests.rs; cargo fmt and clippy -D warnings clean; cargo test --test gates_tests deferred to TEST
 
 ### T-079 · phase status skips custom gate commands unless --gates is given
-- status: done
-- owner: claude-opus-5.5
+- status: open
+- owner: —
 - priority: P1 · type: milestone · area: gates
 - milestone: T-077
 - goal: phase status stays fast: custom gate commands run only at phase advance or with phase status --gates (DEC-032).
@@ -1701,10 +1701,10 @@
 - summary: phase status runs at every session start; it no longer runs slow custom check commands there. They still run at phase advance, and phase status --gates runs them on request.
 - depends: 
 - accept: phase status does not run unmerged_cmd or open_tasks_cmd and says so; phase status --gates and phase advance run them; clippy is clean.
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-089, T-090
 - note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
+- note (2026-12-16, claude-opus-5.5): reopened — closed again after the cycle: phase's CODE->TEST gate counts a done in-scope milestone as an undispatched task
 
 ### T-089 · Gates can skip the custom gate commands and leave a note instead
 - status: done
@@ -1757,18 +1757,18 @@
 - note (2026-12-16, phase-T-090-claude): done — phase status skips unmerged_cmd and open_tasks_cmd unless phase status --gates is given (DEC-032); without it the gate notes say not run. Clippy -D warnings clean; cargo test --test lifecycle_tests deferred to TEST.
 
 ### T-080 · phase run test retries given-back tasks and runs the deferred checks before the test command
-- status: done
-- owner: claude-opus-5.5
+- status: open
+- owner: —
 - priority: P1 · type: milestone · area: run
 - milestone: T-077
 - goal: phase run test retries given-back tasks, runs the deferred checks, then the test command (DEC-030).
 - why: GitHub issue #3 point 1: a 33-minute test command passed, then 25 broken deferred checks failed, and fixing them meant rerunning the whole 33-minute suite. Decision: DEC-030.
 - summary: The deferred task checks are usually quick; phase run test now runs them first, so a broken check no longer costs a full run of a slow test command. It also retries tasks a failed check gave back, so fixing a check is just: fix it, run phase run test again.
 - accept: phase run test retries given-back tasks (todo 1.5+), then runs the wave, then test_cmd; a failure in either refuses without running test_cmd, with one todo show fix for all failed tasks; clippy is clean.
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-091, T-092, T-093
 - note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
+- note (2026-12-16, claude-opus-5.5): reopened — closed again after the cycle: phase's CODE->TEST gate counts a done in-scope milestone as an undispatched task
 
 ### T-091 · todo_cli runs todo verify --retry-given-back and detects whether todo has it
 - status: done
@@ -1844,8 +1844,8 @@
 - note (2026-12-16, phase-T-093-claude): done — phase run test retries the tasks a failed check gave back (todo verify --retry-given-back) before the deferred checks; a failed retry refuses without running test_cmd; the retried IDs are in deferred_checks.retried (DEC-030)
 
 ### T-081 · phase start and phase status report pending deferred checks, older ones by ID
-- status: done
-- owner: claude-opus-5.5
+- status: open
+- owner: —
 - priority: P2 · type: milestone · area: status
 - milestone: T-077
 - goal: Pending deferred checks are visible at phase start and in phase status (DEC-030).
@@ -1853,10 +1853,10 @@
 - summary: Before TEST, phase now says how many finished tasks still wait for their deferred check, and which of them were finished before this cycle.
 - depends: 
 - accept: phase status and phase start show the number of pending deferred checks and the IDs of those finished before the cycle; nothing is shown when there are none or todo cannot answer; clippy is clean.
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-094, T-095, T-096
 - note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
+- note (2026-12-16, claude-opus-5.5): reopened — closed again after the cycle: phase's CODE->TEST gate counts a done in-scope milestone as an undispatched task
 
 ### T-094 · todo_cli lists the done tasks whose deferred check has not run yet
 - status: done
@@ -1930,8 +1930,8 @@
 - note (2026-12-16, phase-T-096-claude): done — phase start names the pending deferred checks from earlier tasks: data.deferred_checks_pending and a human line; two lifecycle tests added; cargo fmt and clippy -D warnings clean; cargo test deferred to TEST
 
 ### T-082 · Run commands that change tracked files are reported; line-ending-only changes do not stale a stamp
-- status: done
-- owner: claude-opus-5.5
+- status: open
+- owner: —
 - priority: P2 · type: milestone · area: run
 - milestone: T-077
 - goal: Stamps are not staled by line endings, and run commands that change files say so (DEC-033).
@@ -1939,10 +1939,10 @@
 - summary: When a test or build rewrites a tracked file, phase now says so right away instead of reporting success and a stale stamp later. A file that only got different line endings no longer makes a stamp stale.
 - depends: 
 - accept: phase run test/build/live-check names tracked files the command changed and suggests git restore; a line-ending-only change keeps a stamp fresh while a content change stales it; clippy is clean.
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-097, T-098
 - note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
+- note (2026-12-16, claude-opus-5.5): reopened — closed again after the cycle: phase's CODE->TEST gate counts a done in-scope milestone as an undispatched task
 
 ### T-097 · A path that differs from the stamp only in line endings does not make it stale
 - status: done
@@ -2014,18 +2014,18 @@
 - note (2026-12-16, phase-T-083-claude): done — Live-check: a command that cannot be found is refused as a config error with no stamp (exit 9009 or 127, or cmd's not-recognized message); exit 2 records Fail and leads next and the report with the command and a usage-error line. Three run_tests cases added; clippy -D warnings and cargo fmt clean; cargo test is deferred to TEST.
 
 ### T-084 · phase finish: Rust clean finds sub-folder workspaces, clean failure is a warning, line-ending-only worktrees are removed, kept ones list their changes
-- status: done
-- owner: claude-opus-5.5
+- status: open
+- owner: —
 - priority: P2 · type: milestone · area: finish
 - milestone: T-077
 - goal: phase finish cleans sub-folder workspaces, warns on a failed clean, removes line-ending-only worktrees and names what it keeps (DEC-035).
 - why: GitHub issue #3 point 5: cargo clean --profile dev failed with no root Cargo.toml, so finish exited 1 after 42 successful removals; 9 kept worktrees had to be checked one by one. Decision: DEC-035.
 - summary: phase finish now cleans a Cargo workspace that lives in a sub-folder, does not exit 1 when only the clean step failed, removes worktrees whose only changes are line endings, and says what is uncommitted in each worktree it keeps.
 - accept: A Cargo workspace in a sub-folder is cleaned with --manifest-path; a clean failure after all removals exits 0 with a warning; line-ending-only worktrees are removed while real changes keep a worktree with its paths listed; the init template shows the effective clean_cmd and the gate command contract; clippy is clean.
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): split into T-099, T-100, T-101, T-102, T-103
 - note (2026-12-16, claude-opus-5.5): done — all tasks landed in cycle cycle-20261216T132049Z
+- note (2026-12-16, claude-opus-5.5): reopened — closed again after the cycle: phase's CODE->TEST gate counts a done in-scope milestone as an undispatched task
 
 ### T-099 · The Rust clean default finds Cargo workspaces in sub-folders
 - status: done
@@ -2883,3 +2883,110 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-133-claude): done — README launch template and placeholder list gain --repo path:{repo}; CHANGELOG Unreleased notes the dispatch --repo and leave half-removed fixes; orchestrator playbook says who commits TODO.md after lands (T-128 milestone)
+
+### T-134 · [M18] Milestones in a cycle's scope
+- status: open
+- owner: —
+- type: milestone
+- goal: A milestone in scope is never treated as a task: --only <milestone> covers tasks at any depth, closing a milestone during CODE does not block the CODE to TEST gate, phase dispatch refuses a milestone, and phase land checks todo done before it moves the target.
+- why: Found while running M15 on 2026-12-16.
+- summary: Makes milestones work cleanly in phase's cycle scope and gates.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-135 · TaskInfo knows whether an entry is a milestone and lists all its parent milestones
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: scope
+- milestone: T-134
+- why: M15 run, 2026-12-16: `phase start --only T-077` would have missed every task below M15's sub-milestones, because is_in_scope only compares a task's direct parent; the cycle had to list the sub-milestones by ID. Closing those sub-milestones during CODE (to satisfy T-086's dependencies) then made the CODE to TEST gate refuse them as 'finished without a phase dispatch record' and offer `phase dispatch <milestone>`, which would start a worker for a milestone. This task is level 2 only because the new fields must land in one commit with every TaskInfo literal, or cargo check --all-targets (the land check) fails.
+- summary: phase's view of a todo entry says if it is a milestone and which milestones it sits under, at any depth.
+- files: src/todo_cli.rs, tests/todo_cli_tests.rs, tests/defer_tests.rs, tests/dispatch_tests.rs, tests/gates_tests.rs, tests/lifecycle_tests.rs, tests/next_help_tests.rs
+- read: src/gates.rs
+- steps:
+  1. In src/todo_cli.rs add `#[derive(Default)]` to TaskInfo and two fields: `is_milestone: bool` (todo's `type` is "milestone") and `ancestors: Vec<String>` (every parent milestone ID, nearest first; the direct parent equals `milestone`).
+  2. For `todo show` (TodoCli::task): read `data.type` for is_milestone and the IDs of `data.milestones` (todo lists them from the top down, so reverse them to nearest first) for ancestors.
+  3. For the list calls (open_tasks and anything else built from `todo list --json`): read the top-level `type` of each row for is_milestone. For ancestors, follow the milestone chain through the rows of the same list: ask todo for `todo list --status all --json --fields milestone` once (keep the existing fallback for a todo without --fields), build an id -> parent map, and walk it for each task (stop at a missing parent or a cycle).
+  4. Update every TaskInfo literal in the listed test files with the new fields (or `..Default::default()`), so `cargo check --all-targets` passes.
+  5. In tests/todo_cli_tests.rs, with the fake todo: a show answer with type milestone gives is_milestone true; a task two levels below a milestone gets ancestors [direct parent, grandparent] from both show and list.
+  6. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: TaskInfo has is_milestone and ancestors filled from todo show and todo list; all targets compile; clippy is clean.
+- verify: cargo test --test todo_cli_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-136 · Cycle scope matches milestones at any depth, and the CODE to TEST gate skips milestones
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug · area: scope
+- milestone: T-134
+- why: M15 run, 2026-12-16: `phase start --only T-077` would have missed every task below M15's sub-milestones, because is_in_scope only compares a task's direct parent; the cycle had to list the sub-milestones by ID. Closing those sub-milestones during CODE (to satisfy T-086's dependencies) then made the CODE to TEST gate refuse them as 'finished without a phase dispatch record' and offer `phase dispatch <milestone>`, which would start a worker for a milestone.
+- summary: --only <milestone> covers nested tasks, and a closed milestone no longer blocks phase advance.
+- depends: T-135
+- files: src/gates.rs, tests/gates_tests.rs
+- read: src/todo_cli.rs, src/cmd/status.rs
+- steps:
+  1. In gates::is_in_scope, an entry matches when it equals the task ID, the direct milestone, or any ID in task.ancestors (case-insensitive), for both scope_only and scope_exclude.
+  2. In the CODE to TEST gate loop that reports 'finished without a phase dispatch record' or a wrong finisher, skip tasks with is_milestone (milestones are never dispatched). Also skip milestones wherever the gate counts open, claimed or blocked in-scope tasks, if they are not skipped already.
+  3. In tests/gates_tests.rs: (a) with scope_only [M], a task whose ancestors are [S, M] is in scope and one under another milestone is not; (b) scope_exclude [M] leaves that task out; (c) a done in-scope milestone without a dispatch record raises no blocker, while a done in-scope task without one still does.
+  4. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: Scope entries match any ancestor milestone; done or open milestones never block the CODE to TEST gate; clippy is clean.
+- verify: cargo test --test gates_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-137 · phase dispatch refuses a milestone
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: bug · area: dispatch
+- milestone: T-134
+- why: M15 run, 2026-12-16: `phase start --only T-077` would have missed every task below M15's sub-milestones, because is_in_scope only compares a task's direct parent; the cycle had to list the sub-milestones by ID. Closing those sub-milestones during CODE (to satisfy T-086's dependencies) then made the CODE to TEST gate refuse them as 'finished without a phase dispatch record' and offer `phase dispatch <milestone>`, which would start a worker for a milestone.
+- summary: phase dispatch on a milestone ID refuses and points at its tasks instead of starting a worker.
+- depends: T-135
+- files: src/cmd/dispatch.rs, tests/dispatch_tests.rs
+- read: src/todo_cli.rs
+- steps:
+  1. In phase dispatch, after reading the task with todo show and before any worker is chosen, refuse when task.is_milestone: gate_refused "<id> is a milestone; dispatch its tasks instead" with the fix `todo list --milestone <id>`. Nothing is recorded or launched.
+  2. In tests/dispatch_tests.rs: dispatching an entry the fake todo reports with is_milestone true exits with that refusal, starts no launch and records no dispatch.
+  3. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: phase dispatch refuses milestones with a fix that lists their tasks; clippy is clean.
+- verify: cargo test --test dispatch_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-138 · phase land checks that todo done will accept the task before it moves the target branch
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug · area: land
+- milestone: T-134
+- why: M15 run, 2026-12-16: T-086's commit touched a file outside its `files` list (approved by the orchestrator). phase land fast-forwarded and pushed main, and only then todo done refused the out-of-scope file, so the worker had to finish with --force. Decision: DEC-037.
+- summary: A task todo would refuse to finish is refused by phase land before anything is merged.
+- files: src/cmd/land.rs, tests/land_tests.rs
+- read: src/todo_cli.rs
+- steps:
+  1. In phase land, after the rebase and the land check but before the fast-forward, run the same todo done command land runs later with `--dry-run` added (and the rebased task branch HEAD as the commit). When it fails, refuse the land with todo's error message, the hint "fix what todo reports (for example add the file to the task's files with todo set, if the orchestrator agrees), then run phase land again", and do not move or push the target branch.
+  2. When the dry run succeeds, continue as today; the real todo done still runs after the push.
+  3. In tests/land_tests.rs with the fake todo: a dry run that fails leaves the target branch unchanged and returns the refusal; a passing dry run lands as before.
+  4. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: phase land refuses before the fast-forward when todo done --dry-run fails; clippy is clean.
+- verify: cargo test --test land_tests
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-139 · Docs: nested milestone scope, milestones are never dispatched, land checks todo done first
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: docs · area: docs
+- milestone: T-134
+- why: Document M18 (found while running M15 on 2026-12-16).
+- summary: README, CHANGELOG and the orchestrator playbook describe how milestones work in a cycle's scope.
+- depends: T-136, T-137, T-138
+- files: README.md, CHANGELOG.md, src/assets/orchestrator.md
+- read: src/gates.rs, src/cmd/land.rs
+- steps:
+  1. README.md: where phase start --only is described, say a milestone ID covers every task below it at any depth, and that milestones are never dispatched.
+  2. CHANGELOG.md, unreleased: --only <milestone> covers nested milestones; a closed milestone no longer blocks phase advance; phase dispatch refuses milestones; phase land checks todo done before it merges.
+  3. src/assets/orchestrator.md: scope a cycle with `phase start --only <top milestone>`; close a sub-milestone with `todo done <id> --defer-verify` when its tasks have landed (another task may depend on it); never dispatch a milestone.
+  4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
+- accept: The docs describe nested scope, milestone handling and the land pre-check.
+- verify: phase help orchestrator
+- note (2026-12-16, claude-opus-5.5): added

@@ -736,8 +736,10 @@ fn pending_deferred_checks_lists_done_tasks_whose_check_has_not_run() {
         .expect("list pending deferred checks");
 
     assert_eq!(ids, vec!["T-010".to_owned(), "T-014".to_owned()]);
+    // The comma makes phase quote the value for the shell ("…" on Windows,
+    // '…' elsewhere); todo receives it without the quotes.
     assert_eq!(
-        fake.last_args(),
+        fake.last_args().replace(['"', '\''], ""),
         "list --status done --json --fields verify,verified"
     );
 }
