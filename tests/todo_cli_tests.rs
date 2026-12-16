@@ -26,6 +26,8 @@ impl Reply {
 struct FakeTodo {
     _dir: TempDir,
     script: PathBuf,
+    /// Where the script writes the arguments of each call.
+    args_log: PathBuf,
 }
 
 impl FakeTodo {
@@ -38,6 +40,7 @@ impl FakeTodo {
     /// call carries `--fields`, `plain` otherwise.
     fn by_fields(with_fields: Reply, plain: Reply) -> Self {
         let dir = TempDir::new().expect("create temp dir");
+        let args_log = dir.path().join("args.txt");
         let write = |name: &str, body: &str| {
             let path = dir.path().join(name);
             fs::write(&path, body).expect("write fixture");
@@ -52,7 +55,8 @@ impl FakeTodo {
         let script = {
             let path = dir.path().join("fake_todo.cmd");
             let content = format!(
-                "@echo off\r\necho %* | findstr /C:\"--fields\" >nul\r\nif errorlevel 1 goto plain\r\ntype \"{}\"\r\ntype \"{}\" 1>&2\r\nexit /b {}\r\n:plain\r\ntype \"{}\"\r\ntype \"{}\" 1>&2\r\nexit /b {}\r\n",
+                "@echo off\r\necho %*> \"{}\"\r\necho %* | findstr /C:\"--fields\" >nul\r\nif errorlevel 1 goto plain\r\ntype \"{}\"\r\ntype \"{}\" 1>&2\r\nexit /b {}\r\n:plain\r\ntype \"{}\"\r\ntype \"{}\" 1>&2\r\nexit /b {}\r\n",
+                args_log.display(),
                 with_out.display(),
                 with_err.display(),
                 with_fields.exit_code,
@@ -69,7 +73,8 @@ impl FakeTodo {
             use std::os::unix::fs::PermissionsExt;
             let path = dir.path().join("fake_todo.sh");
             let content = format!(
-                "#!/bin/sh\ncase \"$*\" in\n*--fields*)\ncat \"{}\"\ncat \"{}\" >&2\nexit {}\n;;\nesac\ncat \"{}\"\ncat \"{}\" >&2\nexit {}\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\ncase \"$*\" in\n*--fields*)\ncat \"{}\"\ncat \"{}\" >&2\nexit {}\n;;\nesac\ncat \"{}\"\ncat \"{}\" >&2\nexit {}\n",
+                args_log.display(),
                 with_out.display(),
                 with_err.display(),
                 with_fields.exit_code,
@@ -84,11 +89,23 @@ impl FakeTodo {
             path
         };
 
-        Self { _dir: dir, script }
+        Self {
+            _dir: dir,
+            script,
+            args_log,
+        }
     }
 
     fn cli(&self) -> TodoCli {
         TodoCli::new(&self.script)
+    }
+
+    /// The arguments of the fake's last call, as one line.
+    fn last_args(&self) -> String {
+        fs::read_to_string(&self.args_log)
+            .expect("the fake todo records its arguments")
+            .trim()
+            .to_owned()
     }
 }
 
@@ -530,4 +547,105 @@ fn verify_wave_maps_other_errors_and_bad_json_to_command_failed() {
         matches!(err, PhaseError::CommandFailed { .. }),
         "expected CommandFailed, got {err:?}"
     );
+}
+
+const DONE_OK_SAMPLE: &str =
+    r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-113","status":"done"},"warnings":[]}"#;
+
+const DONE_REFUSED_SAMPLE: &str = r#"{"schema":"todo.done.v1","ok":false,"error":{"code":"ALREADY_CLAIMED","message":"T-113 is claimed by another agent"},"warnings":[]}"#;
+
+const DONE_NOT_FOUND_SAMPLE: &str = r#"{"schema":"todo.done.v1","ok":false,"error":{"code":"NOT_FOUND","message":"task T-113 not found","task":"T-113"},"warnings":[]}"#;
+
+#[test]
+fn done_with_defer_verify_passes_commit_agent_note_and_the_flag() {
+    let fake = FakeTodo::new(DONE_OK_SAMPLE, "", 0);
+    fake.cli()
+        .done(
+            "T-113",
+            "abc1234",
+            "phase-T-113-claude",
+            "landed the task",
+            true,
+        )
+        .expect("finish with the check deferred");
+
+    let args = fake.last_args();
+    assert!(
+        args.starts_with("done T-113 --commit abc1234 --agent phase-T-113-claude --note"),
+        "{args}"
+    );
+    assert!(args.contains("landed the task"), "{args}");
+    assert!(args.contains("--json"), "{args}");
+    assert!(args.contains("--defer-verify"), "{args}");
+    assert!(!args.contains("--no-verify"), "{args}");
+    assert!(!args.contains("--force"), "{args}");
+}
+
+#[test]
+fn done_without_defer_verify_skips_the_check_with_no_verify_and_force() {
+    let fake = FakeTodo::new(DONE_OK_SAMPLE, "", 0);
+    fake.cli()
+        .done(
+            "T-113",
+            "abc1234",
+            "phase-T-113-claude",
+            "landed the task",
+            false,
+        )
+        .expect("finish with the check skipped");
+
+    let args = fake.last_args();
+    assert!(
+        args.starts_with("done T-113 --commit abc1234 --agent phase-T-113-claude --note"),
+        "{args}"
+    );
+    assert!(args.contains("landed the task"), "{args}");
+    assert!(args.contains("--json"), "{args}");
+    assert!(args.contains("--no-verify --force"), "{args}");
+    assert!(!args.contains("--defer-verify"), "{args}");
+}
+
+#[test]
+fn done_error_envelope_maps_to_command_failed() {
+    let fake = FakeTodo::new(DONE_REFUSED_SAMPLE, "", 1);
+    let err = fake
+        .cli()
+        .done(
+            "T-113",
+            "abc1234",
+            "phase-T-113-claude",
+            "landed the task",
+            true,
+        )
+        .expect_err("a refused done must fail");
+
+    assert!(
+        matches!(err, PhaseError::CommandFailed { .. }),
+        "expected CommandFailed, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("claimed by another agent"),
+        "{err}"
+    );
+}
+
+#[test]
+fn done_not_found_maps_to_gate_refused_naming_id() {
+    let fake = FakeTodo::new(DONE_NOT_FOUND_SAMPLE, "", 1);
+    let err = fake
+        .cli()
+        .done(
+            "T-113",
+            "abc1234",
+            "phase-T-113-claude",
+            "landed the task",
+            true,
+        )
+        .expect_err("a missing task must fail");
+
+    assert!(
+        matches!(err, PhaseError::GateRefused { .. }),
+        "expected GateRefused, got {err:?}"
+    );
+    assert!(err.to_string().contains("T-113"), "{err}");
 }

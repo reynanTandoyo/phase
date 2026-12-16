@@ -214,6 +214,36 @@ impl TodoCli {
             || String::from_utf8_lossy(&output.stderr).contains("--defer-verify")
     }
 
+    /// Finishes task `id` with the landed `commit` under `agent`, via
+    /// `todo done <id> --commit <commit> --agent <agent> --note <note> --json`.
+    ///
+    /// With `defer_verify` the task's check waits for TEST (`--defer-verify`,
+    /// DEC-030). Otherwise the check is skipped with `--no-verify --force`, the
+    /// form for todo builds that do not list `--defer-verify`.
+    pub fn done(
+        &self,
+        id: &str,
+        commit: &str,
+        agent: &str,
+        note: &str,
+        defer_verify: bool,
+    ) -> Result<(), PhaseError> {
+        let mut args = vec![
+            "done", id, "--commit", commit, "--agent", agent, "--note", note, "--json",
+        ];
+        if defer_verify {
+            args.push("--defer-verify");
+        } else {
+            args.extend(["--no-verify", "--force"]);
+        }
+        let output = self.run(&args)?;
+        let env: TodoEnvelope<serde::de::IgnoredAny> = parse_json_envelope(&output, Some(id))?;
+        if env.ok {
+            return Ok(());
+        }
+        unwrap_envelope(env, Some(id)).map(|_| ())
+    }
+
     /// Runs `todo list` for `base` with the milestone column (`--fields
     /// milestone`). Todo 1.4+ leaves the parent milestone out of a list row
     /// unless it is asked for, and then returns it in the row's `values`.
