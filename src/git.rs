@@ -74,6 +74,22 @@ pub enum RebaseOutcome {
     Conflict(Vec<String>),
 }
 
+/// The result of [`Repo::ff_merge`] when git itself did not fail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FfOutcome {
+    /// The target branch in the main checkout now points at the branch's commit.
+    Merged,
+    /// The branch is not a descendant of the target, so git refused to fast-forward.
+    /// Nothing changed; the branch has to be rebased first.
+    NotFastForward,
+    /// Uncommitted changes in the main checkout touch files the merge would
+    /// rewrite. Nothing changed; git's message is kept.
+    LocalChanges(String),
+    /// Another git process holds the index lock of the main checkout. Nothing
+    /// changed; git's message is kept. Running the same command again may work.
+    Busy(String),
+}
+
 impl Repo {
     /// Finds the checkout that contains `dir` (a subdirectory is fine).
     ///
@@ -256,6 +272,68 @@ impl Repo {
         // tidies up a rebase that did start and its result does not matter.
         let _ = run_raw(&self.root, &["rebase", "--abort"]);
         Err(command_error(&["rebase"], &rebase))
+    }
+
+    /// Fast-forwards `branch` into the checked-out target of the main checkout
+    /// (`git merge --ff-only <branch>`, run in this work tree). Git's refusals
+    /// are returned as [`FfOutcome`] variants; any other failure is a
+    /// `git_error` with git's message.
+    pub fn ff_merge(&self, branch: &str) -> Result<FfOutcome, PhaseError> {
+        reject_option_like(branch, "branch")?;
+        let merge = run_raw(&self.root, &["merge", "--ff-only", branch])?;
+        if merge.code == Some(0) {
+            return Ok(FfOutcome::Merged);
+        }
+        let stderr = &merge.stderr;
+        if stderr.contains("Not possible to fast-forward")
+            || stderr.contains("not possible to fast-forward")
+        {
+            Ok(FfOutcome::NotFastForward)
+        } else if stderr.contains("would be overwritten") {
+            Ok(FfOutcome::LocalChanges(stderr.clone()))
+        } else if stderr.contains("index.lock") {
+            Ok(FfOutcome::Busy(stderr.clone()))
+        } else {
+            Err(command_error(&["merge", "--ff-only"], &merge))
+        }
+    }
+
+    /// The upstream of `branch` as `(remote, remote branch)`, such as
+    /// `("origin", "main")`, from `git rev-parse <branch>@{upstream}`. `None`
+    /// when the branch has no upstream or git cannot answer.
+    pub fn upstream(&self, branch: &str) -> Option<(String, String)> {
+        reject_option_like(branch, "branch").ok()?;
+        let spec = format!("{branch}@{{upstream}}");
+        let text = run_text(
+            &self.root,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &spec],
+        )
+        .ok()?;
+        let (remote, remote_branch) = text.split_once('/')?;
+        if remote.is_empty() || remote_branch.is_empty() {
+            return None;
+        }
+        Some((remote.to_string(), remote_branch.to_string()))
+    }
+
+    /// Pushes `branch` to `remote` (`git push <remote> <branch>`, run in this
+    /// work tree). On failure the error is the last non-empty line git printed.
+    pub fn push(&self, remote: &str, branch: &str) -> Result<(), String> {
+        reject_option_like(remote, "remote").map_err(|error| error.to_string())?;
+        reject_option_like(branch, "branch").map_err(|error| error.to_string())?;
+        let out =
+            run_raw(&self.root, &["push", remote, branch]).map_err(|error| error.to_string())?;
+        if out.code == Some(0) {
+            return Ok(());
+        }
+        Err(out
+            .stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("git push failed")
+            .to_string())
     }
 }
 

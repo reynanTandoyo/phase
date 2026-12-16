@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use phase::git::{RebaseOutcome, Repo, normalize_path};
+use phase::git::{FfOutcome, RebaseOutcome, Repo, normalize_path};
 use tempfile::TempDir;
 
 /// Runs git in `dir` with a fixed identity and returns trimmed stdout.
@@ -95,6 +95,15 @@ impl Fixture {
             &["worktree", "add", "-q", "-b", branch, path_text],
         );
         path
+    }
+
+    /// Creates an empty bare repository and adds it to the main checkout as `origin`.
+    fn add_origin(&self) -> PathBuf {
+        let origin = self.tmp.path().join("origin.git");
+        let origin_text = origin.to_str().unwrap();
+        git(self.tmp.path(), &["init", "-q", "--bare", origin_text]);
+        git(&self.main, &["remote", "add", "origin", origin_text]);
+        origin
     }
 }
 
@@ -680,6 +689,120 @@ fn rebase_onto_a_missing_or_option_like_target_is_a_git_error() {
     assert_eq!(repo.head_sha().unwrap(), branch_head);
     assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature-a"));
     assert!(repo.dirty_paths().unwrap().is_empty());
+}
+
+#[test]
+fn ff_merge_moves_the_target_to_a_branch_ahead_of_it() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/feature.rs", "pub fn feature() {}\n");
+    let feature_head = commit_all(&wt, "feature work");
+
+    let repo = fx.repo();
+    assert_eq!(repo.ff_merge("feature-a").unwrap(), FfOutcome::Merged);
+
+    assert_eq!(git(&fx.main, &["rev-parse", "main"]), feature_head);
+    assert_eq!(repo.head_sha().unwrap(), feature_head);
+    assert!(fx.main.join("src/feature.rs").exists());
+    assert!(repo.dirty_paths().unwrap().is_empty());
+}
+
+#[test]
+fn ff_merge_of_a_diverged_branch_is_not_a_fast_forward() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/feature.rs", "pub fn feature() {}\n");
+    commit_all(&wt, "feature work");
+    write(&fx.main, "README.md", "readme, changed on main\n");
+    let main_head = commit_all(&fx.main, "main work");
+
+    let repo = fx.repo();
+    assert_eq!(
+        repo.ff_merge("feature-a").unwrap(),
+        FfOutcome::NotFastForward
+    );
+    assert_eq!(repo.head_sha().unwrap(), main_head);
+    assert!(!fx.main.join("src/feature.rs").exists());
+}
+
+#[test]
+fn ff_merge_over_a_local_change_to_a_branch_file_gives_local_changes() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/lib.rs", "pub fn from_branch() {}\n");
+    commit_all(&wt, "branch change");
+    write(&fx.main, "src/lib.rs", "pub fn uncommitted() {}\n");
+
+    let repo = fx.repo();
+    let main_head = repo.head_sha().unwrap();
+    match repo.ff_merge("feature-a").unwrap() {
+        FfOutcome::LocalChanges(message) => {
+            assert!(message.contains("would be overwritten"), "{message}");
+        }
+        other => panic!("expected LocalChanges, got {other:?}"),
+    }
+    assert_eq!(repo.head_sha().unwrap(), main_head);
+    assert_eq!(
+        fs::read_to_string(fx.main.join("src/lib.rs")).unwrap(),
+        "pub fn uncommitted() {}\n"
+    );
+}
+
+#[test]
+fn ff_merge_of_an_unknown_or_option_like_branch_is_a_git_error() {
+    let fx = Fixture::new();
+    fx.add_worktree("wt-a", "feature-a");
+    let repo = fx.repo();
+    assert_eq!(
+        repo.ff_merge("no-such-branch").unwrap_err().code(),
+        "git_error"
+    );
+    assert_eq!(repo.ff_merge("--all").unwrap_err().code(), "git_error");
+}
+
+#[test]
+fn upstream_is_none_without_a_remote_or_an_upstream() {
+    let fx = Fixture::new();
+    fx.add_worktree("wt-a", "feature-a");
+    let repo = fx.repo();
+    assert_eq!(repo.upstream("main"), None);
+    assert_eq!(repo.upstream("feature-a"), None);
+    assert_eq!(repo.upstream("no-such-branch"), None);
+    assert_eq!(repo.upstream("--all"), None);
+}
+
+#[test]
+fn upstream_is_origin_main_after_a_push_with_u() {
+    let fx = Fixture::new();
+    fx.add_origin();
+    git(&fx.main, &["push", "-q", "-u", "origin", "main"]);
+
+    assert_eq!(
+        fx.repo().upstream("main"),
+        Some(("origin".to_string(), "main".to_string()))
+    );
+}
+
+#[test]
+fn push_updates_the_remote_branch() {
+    let fx = Fixture::new();
+    let origin = fx.add_origin();
+    git(&fx.main, &["push", "-q", "-u", "origin", "main"]);
+
+    write(&fx.main, "src/lib.rs", "pub fn pushed() {}\n");
+    let head = commit_all(&fx.main, "pushed work");
+    fx.repo().push("origin", "main").unwrap();
+
+    assert_eq!(git(&origin, &["rev-parse", "main"]), head);
+}
+
+#[test]
+fn push_to_a_missing_remote_or_an_option_like_name_is_an_error() {
+    let fx = Fixture::new();
+    let repo = fx.repo();
+    let missing = repo.push("no-such-remote", "main").unwrap_err();
+    assert!(!missing.is_empty());
+    assert!(repo.push("--receive-pack=x", "main").is_err());
 }
 
 /// The query ASM-002 is about, as one command line for a shell to run.
