@@ -28,6 +28,7 @@ use phase::state::{
     CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind,
     RunRecord, Stamp, StampOutcome, StateStore,
 };
+use phase::steps::{StepResult, StepStatus};
 use phase::todo_cli::TaskInfo;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1293,6 +1294,127 @@ fn status_shows_landed_and_left_tasks_in_human_and_json() {
     assert_eq!(row("T-002")["left"], false);
     assert!(row("T-003")["landed"].is_null());
     assert_eq!(row("T-003")["left"], false);
+}
+
+fn step(name: &str, status: StepStatus, seconds: f64) -> StepResult {
+    StepResult {
+        name: name.to_string(),
+        status,
+        seconds,
+    }
+}
+
+fn run(sha: &str, duration_ms: u64, outcome: StampOutcome, steps: Vec<StepResult>) -> RunRecord {
+    RunRecord {
+        sha: sha.to_string(),
+        at: "2026-12-16T10:00:00Z".to_string(),
+        duration_ms,
+        exit_code: if outcome == StampOutcome::Pass { 0 } else { 1 },
+        outcome,
+        steps,
+    }
+}
+
+/// The lines under the `Runs:` header of a human report, without the header.
+/// Empty when the report has no `Runs:` block.
+fn runs_block(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(start) = lines.iter().position(|line| *line == "Runs:") else {
+        return Vec::new();
+    };
+    lines[start + 1..]
+        .iter()
+        .take_while(|line| line.starts_with("  "))
+        .map(|line| (*line).to_string())
+        .collect()
+}
+
+#[test]
+fn status_shows_the_last_run_of_each_target_with_its_steps() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let sha = fx.head();
+    let short = &sha[..8];
+    fx.edit_state(|state| {
+        state.runs.record_test(run(
+            &sha,
+            738_000,
+            StampOutcome::Fail,
+            vec![
+                step("lint", StepStatus::Ok, 0.5),
+                step("unit", StepStatus::Failed, 3.0),
+                step("docs", StepStatus::Skipped, 0.0),
+                step("slow", StepStatus::Ok, 246.0),
+            ],
+        ));
+        state
+            .runs
+            .record_build(run(&sha, 90_000, StampOutcome::Pass, Vec::new()));
+    });
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert_eq!(
+        runs_block(&report.human),
+        vec![
+            format!(
+                "  test: failed in 12.3 min at {short} (steps: 2 ok, 1 failed: unit, 1 skipped; slowest: slow 4.1 min)"
+            ),
+            format!("  build: passed in 1.5 min at {short}"),
+        ],
+        "{}",
+        report.human
+    );
+    assert_eq!(report.data["runs"]["test"]["duration_ms"], 738_000);
+    assert_eq!(report.data["runs"]["test"]["outcome"], "fail");
+    assert_eq!(report.data["runs"]["test"]["steps"][1]["name"], "unit");
+    assert_eq!(report.data["runs"]["test"]["steps"][1]["status"], "failed");
+    assert_eq!(report.data["runs"]["build"]["outcome"], "pass");
+    assert!(report.data["runs"]["build"].get("steps").is_none());
+}
+
+#[test]
+fn status_run_lines_without_steps_end_after_the_sha() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let sha = fx.head();
+    let short = &sha[..8];
+    fx.edit_state(|state| {
+        state
+            .runs
+            .record_build(run(&sha, 90_000, StampOutcome::Pass, Vec::new()));
+        state
+            .runs
+            .record_live_check(run(&sha, 4_000, StampOutcome::Fail, Vec::new()));
+    });
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert_eq!(
+        runs_block(&report.human),
+        vec![
+            format!("  build: passed in 1.5 min at {short}"),
+            format!("  live-check: failed in 4.0 s at {short}"),
+        ],
+        "{}",
+        report.human
+    );
+    assert!(!report.human.contains("(steps:"), "{}", report.human);
+    assert!(report.data["runs"]["live_check"].get("steps").is_none());
+}
+
+#[test]
+fn status_leaves_out_the_runs_block_when_nothing_ran() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert!(!report.human.contains("Runs:"), "{}", report.human);
+    assert_eq!(report.data["runs"], json!({}));
 }
 
 #[test]

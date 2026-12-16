@@ -1,7 +1,8 @@
 //! `phase status`: the orchestrator's single source of truth (DEC-015).
 //!
 //! It shows the phase, every stamp and whether it is still fresh (DEC-019),
-//! the gate blockers for the next transition with their fix commands, the
+//! the last run of each target with its duration and steps (T-169), the gate
+//! blockers for the next transition with their fix commands, the
 //! in-scope tasks with their level, dispatch record (DEC-016) and whether they
 //! landed and left (DEC-037), the deferred tasks with their reasons, the
 //! deferred verify checks still pending (DEC-038), and how the working
@@ -34,8 +35,10 @@ use crate::git::Repo;
 use crate::integrity;
 use crate::next;
 use crate::state::{
-    CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, Stamp, StampOutcome, StateStore,
+    CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord, RunRecords, Stamp,
+    StampOutcome, StateStore,
 };
+use crate::steps::{StepList, StepResult};
 use crate::todo_cli::{TaskInfo, TodoCli};
 
 /// Everything `phase status` reports.
@@ -55,6 +58,9 @@ pub struct StatusData {
     pub open_at_start: Vec<String>,
     /// The test, build and live-check stamps with their freshness.
     pub stamps: StampsStatus,
+    /// The last run of each target with its duration and steps (T-169). Empty
+    /// when nothing ran this cycle.
+    pub runs: RunRecords,
     /// The highest todo task ID when LIVE_TEST began.
     pub live_start_max_task_id: Option<u32>,
     /// The gates for the next transition.
@@ -433,6 +439,7 @@ where
         },
         open_at_start: state.open_at_start.clone(),
         stamps,
+        runs: state.runs.clone(),
         live_start_max_task_id: state.live_start_max_task_id,
         gates,
         tasks,
@@ -723,6 +730,7 @@ pub fn render_human(data: &StatusData) -> String {
     ] {
         lines.push(format!("  {label}: {}", stamp_text(stamp.as_ref())));
     }
+    lines.extend(run_lines(&data.runs));
     if let Some(max) = data.live_start_max_task_id {
         lines.push(format!("LIVE_TEST began at task T-{max:03}"));
     }
@@ -794,6 +802,88 @@ fn stamp_text(stamp: Option<&StampStatus>) -> String {
         format!("stale: {}", stamp.stale_paths.join(", "))
     };
     format!("{} at {sha} ({freshness})", stamp.outcome)
+}
+
+/// The `Runs:` block (T-169): the last run of each target that ran, in test,
+/// build, live-check order. Empty when no target has run, so the block is left out.
+fn run_lines(runs: &RunRecords) -> Vec<String> {
+    let recorded: Vec<(&str, &RunRecord)> = [
+        ("test", runs.test.as_ref()),
+        ("build", runs.build.as_ref()),
+        ("live-check", runs.live_check.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(label, run)| run.map(|run| (label, run)))
+    .collect();
+    if recorded.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec!["Runs:".to_owned()];
+    for (label, run) in recorded {
+        lines.push(format!("  {label}: {}", run_text(run)));
+    }
+    lines
+}
+
+/// One run: its outcome, duration, short SHA and, when it reported any, its steps.
+fn run_text(run: &RunRecord) -> String {
+    let outcome = match run.outcome {
+        StampOutcome::Pass => "passed",
+        StampOutcome::Fail => "failed",
+    };
+    let sha = run.sha.get(..8).unwrap_or(&run.sha);
+    let duration = duration_text(run.duration_ms as f64 / 1000.0);
+    let mut text = format!("{outcome} in {duration} at {sha}");
+    if !run.steps.is_empty() {
+        text.push_str(&format!(" (steps: {})", steps_text(&run.steps)));
+    }
+    text
+}
+
+/// The step summary of a run: the counts of passed, failed and skipped steps,
+/// the names of the failed steps and the slowest step.
+fn steps_text(steps: &[StepResult]) -> String {
+    let mut parts = vec![format!("{} ok", steps.ok_count())];
+    if steps.failed_count() > 0 {
+        parts.push(format!(
+            "{} failed: {}",
+            steps.failed_count(),
+            steps.failed_names().join(", ")
+        ));
+    }
+    if steps.skipped_count() > 0 {
+        parts.push(format!("{} skipped", steps.skipped_count()));
+    }
+    let mut text = parts.join(", ");
+    if let Some(slowest) = slowest_step(steps) {
+        text.push_str(&format!(
+            "; slowest: {} {}",
+            slowest.name,
+            duration_text(slowest.seconds)
+        ));
+    }
+    text
+}
+
+/// The step that took longest; the first one of equal duration. `None` for no steps.
+fn slowest_step(steps: &[StepResult]) -> Option<&StepResult> {
+    let mut slowest: Option<&StepResult> = None;
+    for step in steps {
+        if slowest.is_none_or(|known| step.seconds > known.seconds) {
+            slowest = Some(step);
+        }
+    }
+    slowest
+}
+
+/// A duration given in seconds: one decimal in seconds under a minute, in
+/// minutes after that (`4.1 min`).
+fn duration_text(seconds: f64) -> String {
+    if seconds < 60.0 {
+        format!("{seconds:.1} s")
+    } else {
+        format!("{:.1} min", seconds / 60.0)
+    }
 }
 
 fn gate_lines(data: &StatusData) -> Vec<String> {
