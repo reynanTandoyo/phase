@@ -20,6 +20,17 @@ pub mod engine;
 pub mod files;
 pub mod store;
 
+// Stack modules. Each stack task replaces only its own `// stack:` line with
+// its `pub mod` lines; the blank lines between them keep the edits apart, so
+// tasks landing in any order do not conflict.
+// stack: rust (T-180: rust, T-181: rust_run)
+
+// stack: python (T-182: python, T-186: python_run)
+
+// stack: js (T-183: js and jsonc, T-187: js_run)
+
+// stack: dart (T-184: dart, T-188: dart_run)
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
