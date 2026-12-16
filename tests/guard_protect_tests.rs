@@ -185,6 +185,7 @@ fn owner_only_commands_are_denied_in_every_phase() {
         ("phase set --force code", true),
         ("phase set test --force --reason skip", true),
         ("phase config accept", true),
+        ("phase baseline accept", true),
         ("phase hooks uninstall", true),
         ("phase hooks uninstall --harness claude", true),
         // Binary spelled with a path.
@@ -196,6 +197,7 @@ fn owner_only_commands_are_denied_in_every_phase() {
         ("phase --json off", true),
         ("phase --dir /some/repo off", true),
         ("phase --json --dir . config accept", true),
+        ("phase --json --dir . baseline accept", true),
         // Inside a longer command line.
         ("cd repo && phase off", true),
         ("echo y | phase repair", true),
@@ -216,6 +218,10 @@ fn owner_only_commands_are_denied_in_every_phase() {
             true,
         ),
         (
+            "orca agent send --agent a1 --text \"phase baseline accept\"",
+            true,
+        ),
+        (
             "orca terminal send --terminal t1 --text \"phase status\\nphase off\\n\"",
             true,
         ),
@@ -228,6 +234,8 @@ fn owner_only_commands_are_denied_in_every_phase() {
         ("phase set test --reason \"retry the build\"", false),
         ("phase config diff", false),
         ("phase config", false),
+        ("phase baseline", false),
+        ("phase --json baseline", false),
         ("phase hooks install", false),
         ("phase hooks status --harness claude", false),
         ("phase advance", false),
@@ -275,6 +283,7 @@ fn owner_only_reason_tells_the_agent_to_hand_it_to_the_owner() {
         ("phase set code --force", "phase set --force"),
         ("phase repair", "phase repair"),
         ("phase config accept", "phase config accept"),
+        ("phase baseline accept", "phase baseline accept"),
         ("phase hooks uninstall", "phase hooks uninstall"),
     ];
     for (command, label) in cases {
@@ -334,6 +343,7 @@ fn owner_only_commands_run_directly_or_through_a_wrapper_are_denied() {
         "phase --json repair",
         "cmd /c \"phase off\"",
         "bash -c 'phase repair'",
+        "bash -c 'phase baseline accept'",
         "pwsh -Command \"phase config accept\"",
         "orca terminal send --text \"phase off\\n\"",
         "cd x && phase hooks uninstall",

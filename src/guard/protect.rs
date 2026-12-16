@@ -7,8 +7,9 @@
 //! four things, in this order, and returns the first refusal:
 //!
 //! 1. Owner-only commands: a shell command that runs `phase off`,
-//!    `phase set ... --force`, `phase repair`, `phase config accept` or
-//!    `phase hooks uninstall` is refused where it is run, also when it runs
+//!    `phase set ... --force`, `phase repair`, `phase config accept`,
+//!    `phase baseline accept` or `phase hooks uninstall` is refused where it is
+//!    run, also when it runs
 //!    through a wrapper such as `cmd /c`, `bash -c`, `Start-Process` or
 //!    `orca terminal send`. Text inside the argument of any other program, such
 //!    as a `todo add` description or a commit message, is allowed (DEC-036).
@@ -206,6 +207,7 @@ fn owner_command(words: &[String]) -> Option<&'static str> {
         "repair" => Some("phase repair"),
         "set" if rest.iter().any(|word| word.as_str() == "--force") => Some("phase set --force"),
         "config" if next_word == Some("accept") => Some("phase config accept"),
+        "baseline" if next_word == Some("accept") => Some("phase baseline accept"),
         "hooks" if next_word == Some("uninstall") => Some("phase hooks uninstall"),
         _ => None,
     }
@@ -222,7 +224,8 @@ fn owner_refusal(owner_command: &str) -> Decision {
 }
 
 /// Denies `phase off`, `phase set --force`, `phase repair`,
-/// `phase config accept` and `phase hooks uninstall` anywhere in the text.
+/// `phase config accept`, `phase baseline accept` and `phase hooks uninstall`
+/// anywhere in the text.
 ///
 /// This judges every word of `text`, so it is used only where the text cannot
 /// be split into command starts, and for the arguments of a program that runs

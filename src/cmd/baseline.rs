@@ -1,10 +1,14 @@
-//! Implementation of `phase baseline` and `phase baseline accept` (T-172, GitHub #5).
+//! Implementation of `phase baseline` and `phase baseline accept` (T-172, T-173, GitHub #5).
 //!
 //! `phase baseline` checks out the cycle's `start_sha` in a detached temporary
 //! worktree under `<phase_dir>/baseline-worktree`, runs the accepted `test_cmd`
 //! there, parses its `PHASE-STEP` lines, removes the temporary worktree (also
 //! on error), and records the failing steps in `CycleState::baseline` as a
 //! proposed baseline (`accepted_at: None`).
+//!
+//! `phase baseline accept` is owner-only ([`owner::require_owner`]): it sets
+//! `accepted_at` on the proposed baseline only from an interactive owner
+//! terminal, so an agent cannot hide a failure by accepting it.
 
 use std::fs;
 
@@ -13,23 +17,85 @@ use serde_json::json;
 
 use crate::accepted;
 use crate::cli::{BaselineAction, BaselineArgs};
-use crate::cmd::{Ctx, Report, not_implemented};
+use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
+use crate::owner;
 use crate::runner::{self, Echo, RunOptions};
-use crate::state::{Baseline, JournalEntry, PhaseKind, StateStore};
+use crate::state::{Baseline, CycleState, JournalEntry, PhaseKind, StateStore};
 use crate::steps::{self, StepList};
 use crate::worktree_ops;
 
 /// Name of the temporary detached worktree directory inside `<phase_dir>`.
 pub const BASELINE_WORKTREE_NAME: &str = "baseline-worktree";
 
+/// Owner command that accepts a proposed baseline (printed as the fix of the refusal).
+pub const OWNER_ACCEPT_COMMAND: &str = "phase baseline accept";
+
 /// Runs `phase baseline` or `phase baseline accept`.
 pub fn run(args: &BaselineArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     match args.action {
         None => record(ctx),
-        Some(BaselineAction::Accept(_)) => Err(not_implemented("baseline accept")),
+        Some(BaselineAction::Accept(_)) => accept(ctx),
     }
+}
+
+fn accept(ctx: &Ctx) -> Result<Report, PhaseError> {
+    owner::require_owner("baseline accept", OWNER_ACCEPT_COMMAND)?;
+    let repo = Repo::discover(&ctx.dir)?;
+    let store = StateStore::from_repo(&repo);
+
+    let accepted_at = Utc::now().to_rfc3339();
+    let entry = JournalEntry::new(
+        "owner",
+        "baseline_accept",
+        json!({ "accepted_at": accepted_at }),
+    );
+    let baseline =
+        store.mutate_locked_with_journal(entry, |cycle| accept_proposed(cycle, &accepted_at))?;
+
+    let short = short_sha(&baseline.sha);
+    let human = if baseline.failed_steps.is_empty() {
+        format!(
+            "Accepted the empty baseline at {short} (0 of {} steps failed).",
+            baseline.step_count
+        )
+    } else {
+        format!(
+            "Accepted the baseline at {short}: {} of {} steps already failed before the cycle: {}.",
+            baseline.failed_steps.len(),
+            baseline.step_count,
+            baseline.failed_steps.join(", ")
+        )
+    };
+
+    let data = json!({ "baseline": baseline });
+    Ok(Report::new("baseline accept", data, human).with_next(vec!["phase status".to_owned()]))
+}
+
+/// Marks the proposed baseline of `cycle` as accepted at `accepted_at`.
+///
+/// Refuses when no baseline was recorded or when it is already accepted. An
+/// error leaves the state and the journal unchanged, because the caller runs
+/// this inside [`StateStore::mutate_locked_with_journal`].
+fn accept_proposed(cycle: &mut CycleState, accepted_at: &str) -> Result<Baseline, PhaseError> {
+    let Some(baseline) = cycle.baseline.as_mut() else {
+        return Err(
+            PhaseError::gate_refused("there is no proposed baseline to accept")
+                .with_hint("record the cycle's start commit with `phase baseline` first")
+                .with_fix("phase baseline"),
+        );
+    };
+    if let Some(when) = &baseline.accepted_at {
+        return Err(PhaseError::gate_refused(format!(
+            "the baseline at {} was already accepted at {when}",
+            short_sha(&baseline.sha)
+        ))
+        .with_hint("`phase baseline` records a new proposal, which the owner must accept again")
+        .with_fix("phase status"));
+    }
+    baseline.accepted_at = Some(accepted_at.to_owned());
+    Ok(baseline.clone())
 }
 
 fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
@@ -165,4 +231,59 @@ fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
 
 fn short_sha(sha: &str) -> &str {
     sha.get(..8).unwrap_or(sha)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cycle_with_proposed_baseline() -> CycleState {
+        CycleState {
+            baseline: Some(Baseline {
+                sha: "0123456789abcdef".to_owned(),
+                at: "2026-12-16T10:00:00Z".to_owned(),
+                failed_steps: vec!["api".to_owned()],
+                step_count: 2,
+                duration_ms: 120,
+                accepted_at: None,
+            }),
+            ..CycleState::default()
+        }
+    }
+
+    #[test]
+    fn accept_sets_accepted_at_on_the_proposed_baseline() {
+        let mut cycle = cycle_with_proposed_baseline();
+        let accepted = accept_proposed(&mut cycle, "2026-12-16T11:00:00Z").expect("accept");
+        assert_eq!(
+            accepted.accepted_at.as_deref(),
+            Some("2026-12-16T11:00:00Z")
+        );
+        assert_eq!(accepted.failed_steps, vec!["api"]);
+        assert_eq!(cycle.baseline, Some(accepted));
+    }
+
+    #[test]
+    fn accept_refuses_when_no_baseline_is_recorded() {
+        let mut cycle = CycleState::default();
+        let err = accept_proposed(&mut cycle, "2026-12-16T11:00:00Z").expect_err("no baseline");
+        assert_eq!(err.code(), "gate_refused");
+        assert_eq!(
+            err.hint(),
+            Some("record the cycle's start commit with `phase baseline` first")
+        );
+        assert_eq!(err.fixes(), ["phase baseline"]);
+        assert!(cycle.baseline.is_none());
+    }
+
+    #[test]
+    fn accept_refuses_a_baseline_that_is_already_accepted() {
+        let mut cycle = cycle_with_proposed_baseline();
+        accept_proposed(&mut cycle, "2026-12-16T11:00:00Z").expect("first accept");
+        let before = cycle.baseline.clone();
+        let err = accept_proposed(&mut cycle, "2026-12-16T12:00:00Z").expect_err("second accept");
+        assert_eq!(err.code(), "gate_refused");
+        assert!(err.to_string().contains("already accepted"), "{err}");
+        assert_eq!(cycle.baseline, before);
+    }
 }

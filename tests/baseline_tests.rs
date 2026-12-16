@@ -7,7 +7,8 @@ use std::process::Command;
 use phase::accepted;
 use phase::cli::{BaselineAcceptArgs, BaselineAction, BaselineArgs};
 use phase::cmd::Ctx;
-use phase::cmd::baseline::{BASELINE_WORKTREE_NAME, run};
+use phase::cmd::baseline::{BASELINE_WORKTREE_NAME, OWNER_ACCEPT_COMMAND, run};
+use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::state::{Baseline, JournalEntry, PhaseKind, StateStore};
 use serde_json::json;
@@ -210,13 +211,39 @@ fn baseline_refuses_in_build_phase() {
 }
 
 #[test]
-fn baseline_accept_returns_not_implemented_for_now() {
-    let (_dir, repo, start_sha) = init_repo("echo PHASE-STEP unit ok 0.1");
+fn baseline_accept_is_refused_without_a_terminal_and_keeps_the_proposal() {
+    let (_dir, repo, start_sha) = init_repo("echo PHASE-STEP api failed 1.2");
     set_cycle_state(&repo, PhaseKind::Code, Some(&start_sha));
+    run(&record_args(), &ctx_for(&repo)).expect("baseline record");
 
     let args = BaselineArgs {
         action: Some(BaselineAction::Accept(BaselineAcceptArgs {})),
     };
-    let err = run(&args, &ctx_for(&repo)).expect_err("accept is stubbed until T-173");
-    assert_eq!(err.code(), "command_failed");
+    let err = run(&args, &ctx_for(&repo)).expect_err("accept without a terminal must refuse");
+    assert!(
+        matches!(err, PhaseError::OwnerRequired { .. }),
+        "unexpected error: {err}"
+    );
+    assert_eq!(err.code(), "owner_required");
+    assert_eq!(err.hint(), Some(OWNER_ACCEPT_COMMAND));
+    assert_eq!(err.fixes(), [OWNER_ACCEPT_COMMAND]);
+
+    let store = StateStore::from_repo(&repo);
+    let baseline = store
+        .read_unlocked()
+        .expect("read state")
+        .baseline
+        .expect("proposed baseline");
+    assert_eq!(baseline.failed_steps, vec!["api"]);
+    assert!(
+        baseline.accepted_at.is_none(),
+        "a refused accept must not set accepted_at"
+    );
+    let journal = store.read_journal().expect("read journal");
+    assert!(
+        journal
+            .iter()
+            .all(|entry| entry.action != "baseline_accept"),
+        "a refused accept must not be journaled"
+    );
 }
