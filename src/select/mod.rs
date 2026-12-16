@@ -34,6 +34,7 @@ pub mod js_run;
 pub mod jsonc;
 
 pub mod dart;
+pub mod dart_run;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -303,7 +304,11 @@ pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
         js_run::JsRunner::new(config.raw.test_select.js_runner.clone()),
     ));
 
-    // registry: dart (T-188)
+    entries.push(StackEntry::new(
+        Stack::Dart,
+        dart::DartGraph::new(config.dart_integration_tests()),
+        dart_run::DartRunner::new(),
+    ));
 
     entries
 }
