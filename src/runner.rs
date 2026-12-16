@@ -9,19 +9,26 @@
 //! outcome carries both, decoded lossily so non-UTF-8 bytes never fail a run.
 //! [`Echo`] chooses whether the output is also streamed live to the terminal.
 //!
-//! Process trees are contained. On Windows the shell is placed in a Job
-//! Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: when the shell exits, or
-//! when `phase` itself dies, closing the job kills every process the command
-//! left behind. On Unix the shell leads its own process group, which is
-//! killed once the shell exits. Leftover background processes therefore
-//! cannot keep the output pipes open or outlive the run.
+//! Process trees are contained by default. On Windows the shell is placed in a
+//! Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: when the shell exits,
+//! or when `phase` itself dies, closing the job kills every process the command
+//! left behind. On Unix the shell leads its own process group, which is killed
+//! once the shell exits. Leftover background processes therefore cannot keep
+//! the output pipes open or outlive the run.
+//!
+//! When [`RunOptions::keep_survivors`] is set (used by `phase run live-check`),
+//! containment is skipped so processes started by `live_check_cmd` keep running
+//! after the shell exits; stop them yourself (or in the next `live_check_cmd`).
+//! Because a survivor may still hold stdout or stderr open, pipe readers are
+//! waited on for at most two seconds after the shell exits and then detached.
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +40,10 @@ const NOT_FOUND_EXIT: i32 = 9009;
 /// Exit code `sh` reports when a command is not found.
 #[cfg(not(windows))]
 const NOT_FOUND_EXIT: i32 = 127;
+
+/// How long to wait for stdout/stderr readers to reach EOF after the shell
+/// exits when [`RunOptions::keep_survivors`] is enabled.
+const SURVIVOR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Where the child's output goes while it runs, in addition to being captured.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -58,6 +69,12 @@ pub struct RunOptions {
     pub env: Vec<(OsString, OsString)>,
     /// Inherited environment variables removed before `env` is applied.
     pub unset: Vec<OsString>,
+    /// Keep processes the command started alive after the shell exits.
+    ///
+    /// When `false` (the default), the command's whole process tree is killed
+    /// when the shell exits. When `true`, survivors are left running and pipe
+    /// readers are waited on for at most two seconds after the shell exits.
+    pub keep_survivors: bool,
 }
 
 impl RunOptions {
@@ -91,6 +108,13 @@ impl RunOptions {
     #[must_use]
     pub fn unset(mut self, key: impl Into<OsString>) -> Self {
         self.unset.push(key.into());
+        self
+    }
+
+    /// Keeps processes the command started alive after the shell exits.
+    #[must_use]
+    pub fn keep_survivors(mut self, keep: bool) -> Self {
+        self.keep_survivors = keep;
         self
     }
 }
@@ -171,7 +195,7 @@ pub fn run_shell(command: &str, options: &RunOptions) -> Result<RunOutcome, Phas
     let mut child = cmd
         .spawn()
         .map_err(|err| spawn_error(command, options, &err))?;
-    let tree = ProcessTree::attach(&child);
+    let tree = (!options.keep_survivors).then(|| ProcessTree::attach(&child));
 
     let (out_sink, err_sink) = match options.echo {
         Echo::Silent => (Sink::None, Sink::None),
@@ -182,11 +206,16 @@ pub fn run_shell(command: &str, options: &RunOptions) -> Result<RunOutcome, Phas
     let stderr_reader = child.stderr.take().map(|pipe| pump(pipe, err_sink));
 
     let status = wait(&mut child);
-    // Kill whatever the command left behind before draining the pipes, so a
-    // background grandchild holding them open cannot hang the run.
-    tree.kill();
-    let stdout = collect(stdout_reader, command, "stdout");
-    let stderr = collect(stderr_reader, command, "stderr");
+    if let Some(tree) = tree {
+        // Kill whatever the command left behind before draining the pipes, so a
+        // background grandchild holding them open cannot hang the run.
+        tree.kill();
+    }
+    let deadline = options
+        .keep_survivors
+        .then(|| Instant::now() + SURVIVOR_DRAIN_TIMEOUT);
+    let stdout = collect(stdout_reader, deadline, command, "stdout");
+    let stderr = collect(stderr_reader, deadline, command, "stderr");
     let status = status?;
 
     Ok(RunOutcome {
@@ -308,39 +337,124 @@ impl Sink {
     }
 }
 
+struct PumpState {
+    captured: Vec<u8>,
+    done: bool,
+    detached: bool,
+    error: Option<io::Error>,
+}
+
+struct Pump {
+    handle: JoinHandle<()>,
+    shared: Arc<(Mutex<PumpState>, Condvar)>,
+}
+
 /// Reads `source` to its end on a thread, echoing each chunk to `sink`.
-fn pump<R: Read + Send + 'static>(mut source: R, sink: Sink) -> JoinHandle<io::Result<Vec<u8>>> {
-    thread::spawn(move || {
-        let mut captured = Vec::new();
+fn pump<R: Read + Send + 'static>(mut source: R, sink: Sink) -> Pump {
+    let shared = Arc::new((
+        Mutex::new(PumpState {
+            captured: Vec::new(),
+            done: false,
+            detached: false,
+            error: None,
+        }),
+        Condvar::new(),
+    ));
+    let thread_shared = Arc::clone(&shared);
+    let handle = thread::spawn(move || {
         let mut chunk = [0u8; 8192];
-        loop {
+        let error = loop {
             match source.read(&mut chunk) {
-                Ok(0) => return Ok(captured),
+                Ok(0) => break None,
                 Ok(read) => {
                     let bytes = chunk.get(..read).unwrap_or_default();
-                    sink.write(bytes);
-                    captured.extend_from_slice(bytes);
+                    let mut state = thread_shared
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !state.detached {
+                        state.captured.extend_from_slice(bytes);
+                        drop(state);
+                        sink.write(bytes);
+                    }
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) => return Err(err),
+                Err(err) => break Some(err),
             }
-        }
-    })
+        };
+        let mut state = thread_shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.error = error;
+        state.done = true;
+        thread_shared.1.notify_all();
+    });
+    Pump { handle, shared }
 }
 
 fn collect(
-    reader: Option<JoinHandle<io::Result<Vec<u8>>>>,
+    reader: Option<Pump>,
+    deadline: Option<Instant>,
     command: &str,
     stream: &str,
 ) -> Result<Vec<u8>, PhaseError> {
     let Some(reader) = reader else {
         return Ok(Vec::new());
     };
-    match reader.join() {
-        Ok(result) => result.map_err(PhaseError::from),
-        Err(_) => Err(PhaseError::command_failed(format!(
-            "reading the {stream} of `{command}` failed unexpectedly"
-        ))),
+    let (lock, cvar) = &*reader.shared;
+    if let Some(deadline) = deadline {
+        let mut state = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !state.done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, wait_result) = cvar
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = guard;
+            if wait_result.timed_out() {
+                break;
+            }
+        }
+        let finished = state.done;
+        let captured = std::mem::take(&mut state.captured);
+        let error = state.error.take();
+        if !finished {
+            state.detached = true;
+        }
+        drop(state);
+        if finished {
+            if reader.handle.join().is_err() {
+                return Err(PhaseError::command_failed(format!(
+                    "reading the {stream} of `{command}` failed unexpectedly"
+                )));
+            }
+            if let Some(err) = error {
+                return Err(PhaseError::from(err));
+            }
+        }
+        // When not finished, `reader.handle` is dropped here, leaving the
+        // reader thread detached until the survivor closes the pipe.
+        Ok(captured)
+    } else {
+        if reader.handle.join().is_err() {
+            return Err(PhaseError::command_failed(format!(
+                "reading the {stream} of `{command}` failed unexpectedly"
+            )));
+        }
+        let mut state = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(err) = state.error.take() {
+            return Err(PhaseError::from(err));
+        }
+        Ok(std::mem::take(&mut state.captured))
     }
 }
 

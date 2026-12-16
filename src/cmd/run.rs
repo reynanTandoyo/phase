@@ -1124,7 +1124,7 @@ fn run_live_check(
 
     let cmd = config.raw.live_check_cmd.trim();
     let before = repo.dirty_paths().unwrap_or_default();
-    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let outcome = runner::run_shell(cmd, &run_options(repo, ctx).keep_survivors(true))?;
     // A command that cannot be found is a misconfiguration, not a failed live
     // run: refuse before any stamp or journal entry (DEC-034).
     if outcome.command_not_found() {

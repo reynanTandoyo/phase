@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use phase::accepted;
 use phase::cli::{RunArgs, RunTarget};
@@ -1394,6 +1396,48 @@ fn run_live_check_exit_1_has_no_usage_error_line() {
     let stamp = state.live_stamp.expect("live_stamp should be recorded");
     assert_eq!(stamp.outcome, StampOutcome::Fail);
     assert_eq!(stamp.exit_code, 1);
+}
+
+#[test]
+fn run_live_check_keeps_background_processes_alive() {
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    let live_cmd = if cfg!(windows) {
+        "start \"\" /b cmd /c \"ping -n 5 127.0.0.1 >nul && echo alive> marker.txt\" && echo started"
+    } else {
+        "(sleep 4; echo alive > marker.txt) & echo started"
+    };
+    env.write_accepted_toml(&format!(
+        "test_cmd = 'exit 0'\nbuild_cmd = 'exit 0'\nlive_check_cmd = '{live_cmd}'\n"
+    ));
+    env.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.build_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+
+    let started = Instant::now();
+    let report = run_cmd(&live_check_run(), &env.ctx()).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(report.command, "run live-check");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "live-check took {elapsed:?}; pipe readers did not time out"
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    let stamp = state.live_stamp.expect("live_stamp should be recorded");
+    assert_eq!(stamp.outcome, StampOutcome::Pass);
+
+    let marker = env.repo.root().join("marker.txt");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        marker.is_file(),
+        "background process started by live_check_cmd did not survive"
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "alive");
 }
 
 // ------------------------------------------------------------ run clean (DEC-024)

@@ -1,6 +1,7 @@
 //! Tests for the shell runner of DEC-011: cmd /C on Windows, sh -c on Unix.
 
 use std::fs;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use phase::runner::{Echo, RunOptions, capture, run_shell};
@@ -190,6 +191,60 @@ fn background_children_are_killed_when_the_shell_exits() {
     assert!(
         elapsed < Duration::from_secs(15),
         "run took {elapsed:?}; the background child was not killed"
+    );
+}
+
+#[test]
+fn keep_survivors_leaves_background_children_alive_and_returns_promptly() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("marker.txt");
+    // The background child holds the inherited pipes open for ~4 seconds and
+    // writes marker.txt only if it survives past run_shell returning.
+    let command = if cfg!(windows) {
+        "start \"\" /b cmd /c \"ping -n 5 127.0.0.1 >nul && echo alive> marker.txt\" && echo started"
+    } else {
+        "(sleep 4; echo alive > marker.txt) & echo started"
+    };
+    let options = RunOptions::new().cwd(dir.path()).keep_survivors(true);
+    let started = Instant::now();
+    let outcome = run_shell(command, &options).unwrap();
+    let elapsed = started.elapsed();
+    assert!(outcome.success(), "stderr: {}", outcome.stderr);
+    assert_eq!(outcome.stdout.trim(), "started");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "run took {elapsed:?}; pipe readers did not time out"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        marker.is_file(),
+        "survivor did not write marker.txt after run_shell returned"
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "alive");
+}
+
+#[test]
+fn without_keep_survivors_background_child_is_killed_before_it_can_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("marker.txt");
+    let command = if cfg!(windows) {
+        "start \"\" /b cmd /c \"ping -n 3 127.0.0.1 >nul && echo alive> marker.txt\" && echo started"
+    } else {
+        "(sleep 2; echo alive > marker.txt) & echo started"
+    };
+    let options = RunOptions::new().cwd(dir.path());
+    let outcome = run_shell(command, &options).unwrap();
+    assert!(outcome.success(), "stderr: {}", outcome.stderr);
+    assert_eq!(outcome.stdout.trim(), "started");
+
+    thread::sleep(Duration::from_secs(3));
+    assert!(
+        !marker.exists(),
+        "background child survived without keep_survivors and wrote marker.txt"
     );
 }
 
