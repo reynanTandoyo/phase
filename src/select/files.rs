@@ -1,7 +1,8 @@
 //! The file universe of a checkout and the ignore list (T-178).
 //!
 //! The universe is every file `git ls-files -co --exclude-standard` lists,
-//! minus the deleted ones, each with its git blob id. A clean tracked file
+//! minus the deleted ones and the `__pycache__` ones (PEP 3147: compiled
+//! output, never an input), each with its git blob id. A clean tracked file
 //! takes its id from the index (`git ls-files -s`); a modified, conflicted or
 //! untracked file is hashed with `git hash-object --stdin-paths`, which
 //! applies the same clean filters (such as line-ending conversion) that `git
@@ -77,6 +78,11 @@ impl FileUniverse {
         for path in listed {
             // A nested repository shows up as `dir/`; it is not a file.
             if path.ends_with('/') || deleted.contains(&path) {
+                continue;
+            }
+            // Python never imports a `__pycache__` .pyc without its source
+            // (PEP 3147), so compiled output is not an input: the source is.
+            if is_pycache(&path) {
                 continue;
             }
             match staged.get(&path) {
@@ -299,6 +305,12 @@ fn hash_paths(root: &Path, paths: &[String]) -> Result<Vec<(String, String)>, Ph
     Ok(hashed)
 }
 
+/// True when `path` lies inside a `__pycache__` directory at any depth: a
+/// path segment equal to `__pycache__`, not a name that merely contains it.
+fn is_pycache(path: &str) -> bool {
+    path.split('/').any(|segment| segment == "__pycache__")
+}
+
 fn split_nul(raw: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(raw)
         .split('\0')
@@ -392,6 +404,7 @@ fn finish(args: &[&str], output: std::process::Output) -> Result<Vec<u8>, PhaseE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn pats(list: &[&str]) -> Vec<String> {
         list.iter().map(|p| (*p).to_string()).collect()
@@ -433,5 +446,63 @@ mod tests {
         assert!(!is_ignored("src/TODO.txt", &p));
         assert!(is_ignored("a/target/x", &pats(&["target/"])));
         assert!(!is_ignored("x", &pats(&["", "/"])));
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Phase Test",
+                "-c",
+                "user.email=phase@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn pycache_files_are_not_in_the_universe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        git_ok(root, &["init", "-q"]);
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/a.py"), "x = 1\n").unwrap();
+        git_ok(root, &["add", "-A"]);
+        git_ok(root, &["commit", "-q", "-m", "init"]);
+
+        // Python writes compiled modules next to the sources on import; they
+        // are untracked and must not become inputs, at any depth.
+        fs::create_dir_all(root.join("pkg/__pycache__")).unwrap();
+        fs::write(root.join("pkg/__pycache__/a.cpython-313.pyc"), "bytecode").unwrap();
+        fs::create_dir_all(root.join("pkg/sub/__pycache__")).unwrap();
+        fs::write(
+            root.join("pkg/sub/__pycache__/b.cpython-313.pyc"),
+            "bytecode",
+        )
+        .unwrap();
+        // A name that only contains `__pycache__` is an ordinary path.
+        fs::create_dir_all(root.join("pkg/__pycache__backup")).unwrap();
+        fs::write(root.join("pkg/__pycache__backup/keep.txt"), "kept\n").unwrap();
+
+        let uni = FileUniverse::from_git(root).unwrap();
+        let paths: BTreeSet<&str> = uni.iter().map(|(p, _)| p).collect();
+        let expected: BTreeSet<&str> = ["pkg/__pycache__backup/keep.txt", "pkg/a.py"]
+            .into_iter()
+            .collect();
+        assert_eq!(paths, expected);
+        assert!(!uni.contains("pkg/__pycache__/a.cpython-313.pyc"));
+        assert!(uni.contains("pkg/a.py"));
     }
 }
