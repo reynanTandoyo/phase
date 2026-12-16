@@ -22,8 +22,12 @@
 //! every unit runs`; there is no static-only guess.
 //!
 //! - `--dry-run` prints the selection and runs nothing.
-//! - `--explain <path>...` prints every unit whose inputs contain the path
-//!   and why. It runs nothing either.
+//! - `--explain <path>...` prints every unit that has the path among its
+//!   inputs and why: for a unit with a traced pass what it observed (`read
+//!   it`, `listed its folder`, `looked for it while it was missing`,
+//!   `compiled it`, `wrote it`) and `static import` from the graph, else the
+//!   static input. It then lists the units that always run (`untraceable:
+//!   <reason>`, `no traced pass yet`). It runs nothing either.
 //! - `--all` selects every unit.
 //!
 //! Phase rule: running tests is refused in `CODE`; `--dry-run` and
@@ -53,7 +57,7 @@ use crate::git::Repo;
 use crate::runner::{Echo, RunOptions, RunOutcome};
 use crate::select::engine::{TraceContext, select_traced};
 use crate::select::rust_run::format_step_line;
-use crate::select::store::{PassStore, STORE_DIR, TracedPassInput, timestamp_now};
+use crate::select::store::{PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now};
 use crate::select::trace::{
     self, DigestContext, Normalizer, Observation, TraceLog, TraceRoots, Tracer,
 };
@@ -399,12 +403,26 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
             "units": hits.iter().map(|hit| json!({
                 "id": hit.id,
                 "why": hit.why,
+                "how": hit.how,
                 "selected": hit.selected,
                 "reason": hit.reason,
             })).collect::<Vec<_>>(),
         }));
     }
-    let data = json!({ "explain": entries });
+    let always = always_running_units(plan);
+    if !always.is_empty() {
+        human.push("Units that always run:".to_string());
+        for (id, why) in &always {
+            human.push(format!("  {id}: {why}"));
+        }
+    }
+    let data = json!({
+        "explain": entries,
+        "always_run": always
+            .iter()
+            .map(|(id, why)| json!({ "id": id, "why": why }))
+            .collect::<Vec<_>>(),
+    });
     Report::new(COMMAND, data, human.join("\n"))
         .with_next(vec!["phase test-changed --dry-run".to_string()])
 }
@@ -412,7 +430,11 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
 /// One unit that has the explained path among its inputs.
 struct Hit {
     id: String,
-    why: &'static str,
+    /// What the unit did with the path, in words.
+    why: String,
+    /// The same as one word per fact: `read`, `compiled`, `listed`,
+    /// `listed-folder`, `absent`, `written`, `static-import`, `input`.
+    how: Vec<&'static str>,
     selected: bool,
     reason: String,
     decision: String,
@@ -425,7 +447,14 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
             let Some(choice) = plan.selection.get(&unit.id) else {
                 continue;
             };
-            if !choice.inputs.contains_key(path) {
+            let facts = match traced_pass_of(plan, &unit.id) {
+                Some(traced) => observed_facts(unit, traced, path),
+                None if choice.inputs.contains_key(path) => {
+                    vec![(input_kind(project, unit, path), "input")]
+                }
+                None => Vec::new(),
+            };
+            if facts.is_empty() {
                 continue;
             }
             let selected = choice.reason.selects();
@@ -437,7 +466,12 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
             };
             hits.push(Hit {
                 id: unit.id.clone(),
-                why: input_kind(project, unit, path),
+                why: facts
+                    .iter()
+                    .map(|(words, _)| *words)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                how: facts.iter().map(|(_, how)| *how).collect(),
                 selected,
                 reason,
                 decision,
@@ -448,7 +482,86 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
     hits
 }
 
-/// How `path` became an input of `unit`.
+/// The traced pass that decides the unit: only with a working tracer, and
+/// only when the pass can be trusted to skip a run.
+fn traced_pass_of<'a>(plan: &'a Plan, id: &str) -> Option<&'a TracedPass> {
+    if !plan.tracing.traced() {
+        return None;
+    }
+    plan.store
+        .get(id)?
+        .trace
+        .as_ref()
+        .filter(|traced| traced.untraceable.is_none())
+}
+
+/// What the unit's last traced pass did with `path` (words and one-word
+/// kind), in a fixed order: the observations, then the static import.
+fn observed_facts(
+    unit: &TestUnit,
+    traced: &TracedPass,
+    path: &str,
+) -> Vec<(&'static str, &'static str)> {
+    let static_import = matches!(&unit.deps, Deps::Files(files) if files.contains(path));
+    let rust = unit.stack == crate::select::Stack::Rust;
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut facts = Vec::new();
+    let mut seen = BTreeSet::new();
+    for observation in traced.observations.keys() {
+        let fact = match observation {
+            // The compiler read a source of a Rust test binary: its
+            // dep-info lists it, the program never opens it.
+            Observation::Read(p) if p == path && rust && static_import => {
+                ("compiled it", "compiled")
+            }
+            Observation::Read(p) if p == path => ("read it", "read"),
+            Observation::Listed(p) if p == path => ("listed it", "listed"),
+            Observation::Listed(p) if p == folder && !path.is_empty() => {
+                ("listed its folder", "listed-folder")
+            }
+            Observation::Absent(p) if p == path => ("looked for it while it was missing", "absent"),
+            Observation::Written(p) if p == path => ("wrote it", "written"),
+            _ => continue,
+        };
+        if seen.insert(fact.1) {
+            facts.push(fact);
+        }
+    }
+    if static_import {
+        facts.push(("static import", "static-import"));
+    }
+    facts
+}
+
+/// The units that run every time, with why: no tracer, a last pass that was
+/// not traced (or none), or a trace that cannot be trusted.
+fn always_running_units(plan: &Plan) -> Vec<(String, String)> {
+    let mut units = Vec::new();
+    for project in &plan.projects {
+        for unit in &project.units {
+            if plan.selection.get(&unit.id).is_none() {
+                continue;
+            }
+            let why = match &plan.tracing {
+                Tracing::Off(reason) => Some(format!("untraceable: no tracer ({reason})")),
+                Tracing::On => match plan.store.get(&unit.id).map(|record| record.trace.as_ref()) {
+                    Some(Some(traced)) => traced
+                        .untraceable
+                        .as_ref()
+                        .map(|reason| format!("untraceable: {reason}")),
+                    Some(None) | None => Some("no traced pass yet".to_string()),
+                },
+            };
+            if let Some(why) = why {
+                units.push((unit.id.clone(), why));
+            }
+        }
+    }
+    units.sort();
+    units
+}
+
+/// How `path` became an input of `unit` (a unit without a trusted traced pass).
 fn input_kind(project: &Project, unit: &TestUnit, path: &str) -> &'static str {
     match &unit.deps {
         Deps::Files(files) if files.contains(path) => "a dependency of the unit",
