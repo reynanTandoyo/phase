@@ -47,11 +47,14 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started). Scope a cycle with `phase start --only <top milestone>`: a milestone ID covers every task below it at any depth, through nested sub-milestones.
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`. Never dispatch a milestone; `phase dispatch` refuses one.
+   - Early in `CODE`, when the target branch already fails its tests, run `phase baseline`. It tests the cycle's start commit in a temporary worktree and records the steps that fail there. Then print `phase baseline accept` for the owner: until the owner accepts the proposed baseline, `phase run test` does not pass on those failures.
    - When a sub-milestone's tasks have all landed, close it with `todo done <id> --commit HEAD --defer-verify --agent <agent>` as soon as its tasks land, because another task may depend on it. A milestone does not block `phase advance`.
    - If you close a task by hand in `CODE`, use the deferred form (`todo done <id> --commit HEAD --defer-verify --agent <agent>`); never run `todo verify` in `CODE`.
    - Workers finish with `phase land` and `phase leave` (DEC-037), so you do not merge their branches. When a worker reports done, run `phase status` and dispatch the tasks that became ready right away, without waiting for the whole wave. When a worker reports a land conflict, open its worktree, run `git rebase <target>`, resolve the conflict, `git add` the files and run `git rebase --continue` (it commits each step), then run `phase land <id>` and `phase leave <id>` from the main checkout. When every in-scope task has landed, commit the `TODO.md` changes the lands left in the main checkout (see Landing and Leaving), then run `phase advance`.
 5. In `TEST`:
-   - Run `phase run test`. Before `test_cmd`, it retries the tasks a failed check gave back (`todo verify --retry-given-back --only`) and runs the deferred task checks (`todo verify --wave --only`), both limited to the cycle's tasks (the tasks open at `phase start` and those dispatched during the cycle, DEC-038). With `deferred_checks = "all"` in `phase.toml` it runs the whole wave instead. The unverified checks of tasks finished before the cycle are information only: `phase status` and `phase start` list them, and they never block TEST. A failed check refuses the run before the test command starts. If a task is given back as stuck, fix it, finish it again with `todo verify --retry-given-back --agent <agent>`, and run `phase run test` again. List the given-back tasks with `todo list --given-back`. Fix failures and re-run until green; when green, run `phase advance`.
+   - Run `phase run test`. Before `test_cmd`, it retries the tasks a failed check gave back (`todo verify --retry-given-back --only`) and runs the deferred task checks (`todo verify --wave --only`), both limited to the cycle's tasks (the tasks open at `phase start` and those added or dispatched during the cycle, DEC-038, DEC-039). With `deferred_checks = "all"` in `phase.toml` it runs the whole wave instead. The unverified checks of tasks finished before the cycle are information only: `phase status` and `phase start` list them, and they never block TEST. A failed check refuses the run before the test command starts. If a task is given back as stuck, fix it, finish it again with `todo verify --retry-given-back --agent <agent>`, and run `phase run test` again. List the given-back tasks with `todo list --given-back`. Fix failures and re-run until green; when green, run `phase advance`.
+   - Run only the tests of the changed files and of the code that uses them, never the whole suite as a routine step. `test_cmd` receives `PHASE_CHANGED_FILES` (the cycle's changed files), `PHASE_CHANGED_SINCE_LAST_RUN` and, after a failed run, `PHASE_RERUN_STEPS`; use them to pick the tests. With the default `test_scope = "changed"` the guard refuses whole-suite test commands in TEST, and `phase start` and `phase status` warn when `test_cmd` itself runs the whole suite.
+   - Read the Runs and Baseline blocks of `phase status`. Runs shows each target's last run with its outcome, duration, steps and slowest step. Baseline shows whether the start-commit failures are accepted and which steps they are. A warning about a repeated or slow rerun never changes the outcome; it is a hint to rerun less.
 6. In `BUILD`:
    - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, run `phase advance`.
 7. In `LIVE_TEST`:
@@ -64,6 +67,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 ## Dispatch and Levels
 
 - Never launch a task worker directly; `phase guard` blocks direct launches that name a task ID, and gates refuse tasks finished without a dispatch record.
+- Dispatch only what `phase status` offers; use `phase dispatch <id> --again` only after the earlier worker stopped.
 - `phase dispatch <id>` reads the task level from `todo`, picks the least-used allowed runner (alternating ties), and starts the worker under `phase-<id>-<runner>`:
   - Level 1: `claude` (`claude-haiku-5-5`, `xhigh`)
   - Level 2: `claude` (`claude-sonnet-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `low`)
@@ -102,6 +106,7 @@ These commands require an interactive owner terminal; print the exact command fo
 - `phase set <phase> --force [--reason "<why>"]` (override gates)
 - `phase repair` (repair a broken state/journal hash chain)
 - `phase config accept` (accept a loosening change in `phase.toml`; inspect with `phase config diff`)
+- `phase baseline accept` (accept the proposed baseline of failures on the start commit)
 - `phase hooks uninstall` (remove guard hooks)
 
 # Phase Worker Playbook
@@ -128,6 +133,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 
 ### TEST
 - Run tests through `phase run test` (or fix failing tests and re-run).
+- Run only the tests of the files you changed and of the code that uses them, never the whole suite as a routine step. `phase run test` gives `test_cmd` the changed files in `PHASE_CHANGED_FILES`; under the default `test_scope = "changed"` the guard refuses whole-suite test commands in TEST.
 - Production code edits are restricted according to the repository's `phase.toml` rules.
 
 ### BUILD
@@ -142,5 +148,5 @@ Follow the rules for the active phase and report back to your orchestrator.
 ## Protected Files and Commands
 
 - Never edit `phase.toml` during an active cycle, `<git-common-dir>/phase/`, or remove the `phase guard` hook from `.claude/settings.json` or `.agents/hooks.json`.
-- Never run owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase hooks uninstall`).
+- Never run owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`).
 - If blocked, run `todo stuck <id> --note "<reason>" --agent phase-<id>-<runner>` and report to the orchestrator.

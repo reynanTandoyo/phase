@@ -3461,13 +3461,16 @@
 - note (2026-12-16, claude-opus-5.5): done
 
 ### T-160 · [M22] Faster, fairer TEST runs: steps, durations, changed files, baseline
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase run test hands test_cmd the cycle's changed files and the steps to rerun, records step results and durations and warns about wasted reruns, the guard refuses whole-suite test commands in TEST, failures already present before the cycle can be accepted by the owner as a baseline, and tasks added during a cycle count as the cycle's tasks.
 - why: GitHub issues #5, #6, #7 and #8, and a bug found after M21 (T-159's check never ran). Decisions: DEC-039 (cycle tasks), DEC-040 (steps, runs, warnings), DEC-041 (changed files, test_scope), DEC-042 (baseline).
 - summary: Fixes GitHub issues #5 to #8.
+- commit: 87b3274
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): done
 
 ### T-161 · Tasks added during a cycle count as the cycle's tasks
 - status: done
