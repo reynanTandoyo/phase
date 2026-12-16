@@ -3470,8 +3470,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-161 · Tasks added during a cycle count as the cycle's tasks
-- status: done
-- owner: phase-T-161-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 2 · type: bug · area: verify
 - milestone: T-160
 - why: Bug found after M21: T-158 and T-159 were added and finished during the M21 cycle without a phase dispatch. cycle_task_ids (open at start + dispatched, DEC-038) left them out, so phase run test never ran T-159's check and phase status listed it as finished before the cycle.
@@ -3487,10 +3487,11 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A task created during the cycle and in its scope is checked by phase run test and counted as this cycle's by phase status.
 - verify: cargo test --test state_tests --test run_tests --test lifecycle_tests
+- attempts: 1
 - commit: 627f2b4ff2a09f147b908e08620dc8f4f3c16740
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-161-claude): done — start_max_task_id in CycleState; cycle_check_ids shared by phase run test and status
+- note (2026-12-16, phase): stuck — verify failed after done: status_without_start_max_task_id_keeps_the_tasks_of_the_cycle_as_before | test result: FAILED. 53 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.76s | error: test failed, to rerun pass `--test lifecycle_tests`
 
 ### T-162 · test_cmd can report its steps with PHASE-STEP lines
 - status: done
@@ -3510,14 +3511,15 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: parse_steps reads PHASE-STEP lines from both streams and ignores everything else.
 - verify: cargo test --test steps_tests
+- verified: 2026-12-16
 - commit: 3a98a7ede643a95b81e3e47a2420694516c6dff7
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-162-claude): done — Added src/steps.rs with StepStatus, StepResult and parse_steps for PHASE-STEP lines, plus the StepList helpers; tests in tests/steps_tests.rs. cargo test runs in TEST via phase run test; clippy with -D warnings is clean.
 
 ### T-163 · phase.toml gets test_scope and max_test_minutes
-- status: done
-- owner: phase-T-163-claude
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issues #7 and #8: test_scope = "changed" (default) makes the guard refuse whole-suite test commands in TEST; max_test_minutes makes phase run test warn when a run takes longer.
@@ -3533,10 +3535,11 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: test_scope and max_test_minutes parse with defaults, their changes are classified, and phase init lists them.
 - verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- attempts: 1
 - commit: fc948f30cac012967b46205d9072d4aa57b6ee08
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-163-claude): done — test_scope (changed default, all) and max_test_minutes (positive, else config error) parse, validate and classify in accepted.rs; init template documents both; cargo check, clippy and fmt pass, the T-163 tests run in the TEST wave
+- note (2026-12-16, phase): stuck — verify failed after done: rendered_file_documents_test_scope_and_max_test_minutes_and_still_parses | test result: FAILED. 16 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s | error: test failed, to rerun pass `--test init_tests`
 
 ### T-164 · A detached temporary worktree can be added and removed
 - status: done
@@ -3555,14 +3558,15 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A detached worktree can be added at a commit and removed without leftovers.
 - verify: cargo test --test worktree_ops_tests
+- verified: 2026-12-16
 - commit: 7f599e61de2f9bbdc497986074b95f90fa38b161
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-164-claude): done — Added add_detached and remove_temporary to src/worktree_ops.rs with tests in tests/worktree_ops_tests.rs; cargo fmt and clippy -D warnings pass, tests run in TEST.
 
 ### T-165 · Cycle state records the start commit and the last run of each target
-- status: done
-- owner: phase-T-165-claude
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issues #5 to #8: the changed files are measured from the cycle's start commit, and step results and durations are kept per run.
@@ -3579,14 +3583,15 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase start records start_sha, and the state can hold the last run of each target.
 - verify: cargo test --test state_tests --test lifecycle_tests
+- attempts: 1
 - commit: 80f34465d656facd9055a9bfdeb5dcb107c2f6de
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-165-claude): done — Added start_sha, RunRecord, RunRecords (record_test shifts previous_test) to CycleState; phase start records HEAD as start_sha; clippy -D warnings clean; tests in state_tests and lifecycle_tests.
+- note (2026-12-16, phase): stuck — verify failed after done: status_without_start_max_task_id_keeps_the_tasks_of_the_cycle_as_before | test result: FAILED. 53 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.61s | error: test failed, to rerun pass `--test lifecycle_tests`
 
 ### T-166 · phase run records every run with its steps and tells test_cmd what to rerun
-- status: done
-- owner: phase-T-166-antigravity
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 2 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issues #6 and #7: a failed test run is not recorded today, and the next run cannot know which steps failed.
@@ -3604,14 +3609,15 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Every run is recorded with duration and steps, and test_cmd receives the failed steps and the sha of the last run.
 - verify: cargo test --test run_tests
+- attempts: 1
 - commit: 876d324d45a6544c65abd99ec16f02e821226320
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-166-antigravity): done — Recorded RunRecord with steps on test/build/live-check runs (pass and fail), passed PHASE_CHANGED_SINCE and PHASE_RERUN_STEPS to test_cmd, added steps report output and integration tests.
+- note (2026-12-16, phase): stuck — verify failed after done: run_test_passes_rerun_steps_and_changed_since_to_second_run | test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.06s | error: test failed, to rerun pass `--test run_tests`
 
 ### T-167 · phase run test warns about wasted reruns and slow runs
-- status: done
-- owner: phase-T-167-claude
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issue #7: nothing points out that a rerun repeated steps that had already passed, or that a run got slower.
@@ -3629,14 +3635,15 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: A rerun that repeats passed steps, a slower run and a run over max_test_minutes each print a warning.
 - verify: cargo test --test run_tests
+- attempts: 1
 - commit: f2179265e418e20ca64c62d76bf8149af2140e9a
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-167-claude): done — Warnings for a rerun that repeats passed steps, a run slower than the run before, and a run over max_test_minutes; they go to data warnings, the human report and the journal and never change the outcome. Pure-function tests cover each warning and its boundaries; integration tests cover the rerun wiring, max_test_minutes and no warning after a pass; cargo check and clippy pass; cargo test not run in CODE.
+- note (2026-12-16, phase): stuck — verify failed after done: run_test_passes_rerun_steps_and_changed_since_to_second_run | test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.71s | error: test failed, to rerun pass `--test run_tests`
 
 ### T-168 · phase run test gives test_cmd the changed files
-- status: done
-- owner: phase-T-168-claude
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issue #8: test_cmd must get the exact changed files instead of computing them. Workers land on target_branch during a cycle, so a diff against target_branch is empty; the cycle's start commit is the target branch before the cycle.
@@ -3655,14 +3662,15 @@
   8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: test_cmd receives the cycle's changed files and those since the last run, inline and as files.
 - verify: cargo test --test run_tests
+- attempts: 1
 - commit: cbc152620a92859770cda92132a6a48cd535aeff
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-168-claude): done — phase run test writes the cycle's changed files and the files changed since the last run to run/ files, sets PHASE_CHANGED_FILES(_PATH) and PHASE_CHANGED_SINCE_LAST_RUN(_PATH), flags lists over 8000 characters, and reports changed_files; fmt and clippy clean, tests run in TEST via the deferred verify
+- note (2026-12-16, phase): stuck — verify failed after done: run_test_passes_rerun_steps_and_changed_since_to_second_run | test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.65s | error: test failed, to rerun pass `--test run_tests`
 
 ### T-169 · phase status shows run durations and the last test steps
-- status: done
-- owner: phase-T-169-claude
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issues #6 and #7: phase status shows how long the last test run and its steps took, and the last result per step.
@@ -3678,10 +3686,11 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase status shows the last duration of each run and the last test steps.
 - verify: cargo test --test lifecycle_tests
+- attempts: 1
 - commit: 5ff218622930b6ab813e608098cb2c24e925b72a
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-169-claude): done — phase status prints a Runs block with each target's last run (outcome, duration, short SHA, steps and slowest step) and gives the runs in JSON as data.runs; tests cover the block with and without steps and its absence; clippy -D warnings is clean. cargo test is left to phase run test in TEST.
+- note (2026-12-16, phase): stuck — verify failed after done: status_without_start_max_task_id_keeps_the_tasks_of_the_cycle_as_before | test result: FAILED. 53 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.91s | error: test failed, to rerun pass `--test lifecycle_tests`
 
 ### T-170 · Guard refuses whole-suite test commands in TEST under test_scope = changed
 - status: done
@@ -3703,14 +3712,15 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: In TEST with test_scope = changed the guard refuses whole-suite test commands and allows targeted ones.
 - verify: cargo test --test guard_whole_suite_tests --test guard_rules_tests
+- verified: 2026-12-16
 - commit: dcd94899529e7be9fe8af397daa3f0d3508ed1ac
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-170-antigravity): done — Added whole_suite_reason for rust/node/python/flutter presets, wired into test_rule under test_scope = changed, added unit/integration tests; cargo fmt and clippy pass
 
 ### T-171 · phase start and status warn when test_cmd itself runs the whole suite
-- status: done
-- owner: phase-T-171-claude
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issue #8: a test_cmd that runs the whole suite defeats targeted tests even though the guard never sees it (phase runs it).
@@ -3725,10 +3735,11 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase start and phase status warn about a whole-suite test_cmd.
 - verify: cargo test --test lifecycle_tests
+- attempts: 1
 - commit: 355a9b50d5cd0913bf17281bda5f62e056e52250
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-171-claude): done — phase start and phase status warn when test_cmd runs the whole suite under test_scope = changed, unless it names a changed-file variable (also PHASE_CHANGED_SINCE); warning only, JSON data.warnings; tests cover cargo test warned, script and changed-file test_cmd not warned, test_scope = all not warned, status warned; fmt, check and clippy clean; cargo test left to the TEST gate
+- note (2026-12-16, phase): stuck — verify failed after done: status_without_start_max_task_id_keeps_the_tasks_of_the_cycle_as_before | test result: FAILED. 53 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.81s | error: test failed, to rerun pass `--test lifecycle_tests`
 
 ### T-172 · phase baseline records the failures of the cycle's start commit
 - status: done
@@ -3752,6 +3763,7 @@
   9. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase baseline records the failing steps of the start commit as a proposed baseline and leaves no worktree behind.
 - verify: cargo test --test baseline_tests --test cli_parse_tests
+- verified: 2026-12-16
 - commit: 544dfd5a1bba9176265c9401eb07dc27b7c4233d
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -3776,14 +3788,15 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Only the owner can accept a baseline.
 - verify: cargo test --test baseline_tests --test guard_protect_tests
+- verified: 2026-12-16
 - commit: 9122e99ac38ba23351ff0149a1f87f081b11bbe1
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-173-claude): done — phase baseline accept is owner-only: require_owner gate, accepted_at set through mutate_locked_with_journal, guard refuses phase baseline accept (wrappers included) and allows phase baseline; unit and integration tests added; fmt and clippy -D warnings pass
 
 ### T-174 · phase run test passes when only accepted baseline steps fail
-- status: done
-- owner: phase-T-174-antigravity
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 2 · type: feature · area: verify
 - milestone: T-160
 - why: GitHub issue #5: a failure that is in the accepted baseline is reported as already failing before this cycle and does not block; a new failure still blocks.
@@ -3800,14 +3813,15 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Only accepted baseline failures are excused; new failures still block TEST.
 - verify: cargo test --test run_tests
+- attempts: 1
 - commit: 04a0bc45095c9b587c33cc22a530dc2a5312c131
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-174-antigravity): done — phase run test passes when only accepted baseline steps fail, stamps Pass with real exit code, reports baseline_failures in data and journal, names new failures, and rejects unaccepted baselines; fmt and clippy clean
+- note (2026-12-16, phase): stuck — verify failed after done: run_test_passes_rerun_steps_and_changed_since_to_second_run | test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.04s | error: test failed, to rerun pass `--test run_tests`
 
 ### T-175 · phase status lists the baseline
-- status: done
-- owner: phase-T-175-claude
+- status: blocked
+- owner: —
 - priority: P2 · difficulty: 1 · type: feature · area: cli
 - milestone: T-160
 - why: GitHub issue #5: phase status lists the baseline failures, so they can be filed as tasks.
@@ -3823,10 +3837,11 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase status shows the baseline and whether it is accepted.
 - verify: cargo test --test lifecycle_tests
+- attempts: 1
 - commit: 631e769bee3e7963c8735986bb74d641572fb5d8
-- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-175-claude): done — phase status shows the baseline: a Baseline line (accepted, or not accepted with the owner command), then N failing steps (ten names, then and N more); next holds phase baseline accept while proposed and one todo add per failing step; JSON data.baseline; tests cover proposed, accepted, none and the ten-name cap; fmt and clippy -D warnings clean; cargo test left to the TEST gate
+- note (2026-12-16, phase): stuck — verify failed after done: status_without_start_max_task_id_keeps_the_tasks_of_the_cycle_as_before | test result: FAILED. 53 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.66s | error: test failed, to rerun pass `--test lifecycle_tests`
 
 ### T-176 · Docs: step results, changed files, targeted tests, baseline
 - status: done
@@ -3847,6 +3862,7 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The docs describe step results, the changed-file variables, targeted tests and the baseline.
 - verify: phase help orchestrator
+- verified: 2026-12-16
 - commit: 7ae5f2db2615f1c80d89c0bbbddbe2916276352d
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
@@ -4161,6 +4177,7 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
 - accept: A task dispatched in this cycle is not dispatched again before it lands unless --again is given; phase status does not offer it.
 - verify: cargo test --test dispatch_tests --test gates_tests --test cli_parse_tests
+- verified: 2026-12-16
 - commit: 247a3ff856c043786c3721cff47279b528b78c70
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
