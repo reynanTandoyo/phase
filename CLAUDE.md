@@ -18,4 +18,4 @@ If you are the orchestrator, run `phase help orchestrator`. If you are a dispatc
 - Check the phase before you run `cargo test` or `cargo build`: in `CODE` they are blocked. `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt` are always fine.
 - Never edit `TODO.md` directly, never edit `DOSSIER/` by hand, never edit `phase.toml` while a cycle is active.
 - Commit messages start with the task ID, for example `T-029: short summary`.
-- Owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase hooks uninstall`) need an interactive terminal. Print the exact command for the owner instead of trying to run them.
+- Owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`) need an interactive terminal. Print the exact command for the owner instead of trying to run them.

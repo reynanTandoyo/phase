@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Fixes #5 to #8: TEST runs get step results, durations and the changed files, failures that were already there before the cycle can be accepted as a baseline, and whole-suite test commands are refused under the default `test_scope`.
+
+- Fixes #5: `phase baseline` records the steps that fail on the cycle's start commit, and the owner accepts them with `phase baseline accept`. Once accepted, `phase run test` passes when only those steps fail and names any new failure; `phase status` shows the baseline (T-172, T-173, T-174, T-175, DEC-042).
+- Fixes #6: `test_cmd` reports each step with `PHASE-STEP <name> <ok|failed|skipped> <seconds>` lines, and every run records its steps. `phase run test` gives `test_cmd` `PHASE_RERUN_STEPS` (the failed steps of the last run) and `PHASE_CHANGED_SINCE` (the SHA of that run), so a rerun can test only what failed and what the fix touched (T-162, T-165, T-166, DEC-040).
+- Fixes #7: every run of `phase run test`, `build` and `live-check` records its duration, and `phase status` shows the last run of each target in the Runs block. `phase run test` warns about a rerun that repeats passed steps, a run much slower than the one before, and a run over the new `max_test_minutes` key. The warnings never change the outcome (T-163, T-167, T-169, DEC-040).
+- Fixes #8: `phase run test` gives `test_cmd` the cycle's changed files and the files changed since the last run (`PHASE_CHANGED_FILES`, `PHASE_CHANGED_SINCE_LAST_RUN` and their `_PATH` and `_TRUNCATED` variables). The new `test_scope` key, `"changed"` by default, makes the guard refuse whole-suite test commands in TEST for the rust, node, python and flutter presets. `phase start` and `phase status` warn when `test_cmd` runs the whole suite (T-163, T-168, T-170, T-171, DEC-041).
+- Tasks added to `todo` during a cycle count as the cycle's tasks, so `phase run test` checks their deferred checks and `phase status` lists them (T-161, DEC-039).
+
 ## 0.4.0 (2026-12-16)
 
 Fixes #4: `phase run test` checks only the tasks of the current cycle, so a project with old unverified tasks can pass TEST (DEC-038). phase now needs todo 1.6.0 or newer.

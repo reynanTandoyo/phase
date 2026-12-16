@@ -22,6 +22,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 
 ### TEST
 - Run tests through `phase run test` (or fix failing tests and re-run).
+- Run only the tests of the files you changed and of the code that uses them, never the whole suite as a routine step. `phase run test` gives `test_cmd` the changed files in `PHASE_CHANGED_FILES`; under the default `test_scope = "changed"` the guard refuses whole-suite test commands in TEST.
 - Production code edits are restricted according to the repository's `phase.toml` rules.
 
 ### BUILD
@@ -36,5 +37,5 @@ Follow the rules for the active phase and report back to your orchestrator.
 ## Protected Files and Commands
 
 - Never edit `phase.toml` during an active cycle, `<git-common-dir>/phase/`, or remove the `phase guard` hook from `.claude/settings.json` or `.agents/hooks.json`.
-- Never run owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase hooks uninstall`).
+- Never run owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`).
 - If blocked, run `todo stuck <id> --note "<reason>" --agent phase-<id>-<runner>` and report to the orchestrator.

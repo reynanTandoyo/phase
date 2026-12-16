@@ -7,7 +7,7 @@ CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 ```
 
 - **CODE**: finish the in-scope tasks. Each worker lands its branch with `phase land` (rebase, land check, fast-forward the target, `todo done` with the deferred check) and then leaves its worktree with `phase leave`. Test runners, builds, `todo verify`, and un-deferred `todo done` are blocked.
-- **TEST**: `phase run test` first retries the tasks a failed check gave back (`todo verify --retry-given-back`, todo 1.5.0), then runs the deferred task checks of the cycle's tasks (`todo verify --wave --only`, todo 1.6.0), then the unit tests. Fix until green. A pass is stamped with the exact git `HEAD` SHA.
+- **TEST**: `phase run test` first retries the tasks a failed check gave back (`todo verify --retry-given-back`, todo 1.5.0), then runs the deferred task checks of the cycle's tasks (`todo verify --wave --only`, todo 1.6.0), then `test_cmd`, which receives the changed files and the steps to rerun (see [Test runs](#test-runs)). Fix until green. A pass is stamped with the exact git `HEAD` SHA. Failures that were already there before the cycle can be accepted by the owner as a [baseline](#baseline).
 - **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
 - **LIVE_TEST**: run the project for real without editing source code. File every bug with `todo add` and record it as a linked dossier finding with `dossier found --task <id>`; the `LIVE_TEST -> DONE` gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027).
 - **DONE**: the cycle is complete. `phase start` opens the next one.
@@ -94,13 +94,15 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | Command | What it does |
 | --- | --- |
 | `init [--force]` | Write a commented `phase.toml` with the detected presets. |
-| `status [--gates]` | Phase, stamps and their freshness, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). |
+| `status [--gates]` | Phase, stamps and their freshness, the Runs block (each target's last run with its duration and steps), the Baseline block, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). |
 | `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. A milestone ID in `--only` covers every task below it at any depth, through nested milestones. Milestones are never dispatched. |
 | `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. `phase dispatch` refuses a milestone. |
 | `model <id>` | Preview which worker `dispatch` would pick. |
 | `land <id> [--note ..]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
-| `run test\|build\|live-check` | Run the configured command; `run test` first retries the given-back tasks and runs the deferred task checks. Test and build stamp `HEAD`, live-check records pass or fail. A file the command changes is reported. |
+| `run test\|build\|live-check` | Run the configured command; `run test` first retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). Test and build stamp `HEAD`, live-check records pass or fail. A file the command changes is reported. |
+| `baseline` | Tests the cycle's start commit in a temporary worktree and records the steps that fail there as a proposed baseline (CODE or TEST). |
+| `baseline accept` | Owner only: accepts the proposed baseline (see [Baseline](#baseline)). |
 | `advance` | Move to the next phase when every gate passes. |
 | `back [--reason ..]` | Return to CODE and clear the stamps. |
 | `defer <id> --reason ..` | Move a task that `todo` shows as blocked out of the cycle. |
@@ -120,7 +122,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
 | CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify`. | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. |
-| TEST | `phase run test` (retries given-back tasks, runs `todo verify --wave`, then `test_cmd`), fixing code. | Release and app builds (`blocked_in_test`). |
+| TEST | `phase run test` (retries given-back tasks, runs `todo verify --wave`, then `test_cmd`), fixing code. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
 | DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
@@ -164,10 +166,12 @@ effort = "high"
 | --- | --- | --- |
 | `presets` | `[]` | Stack presets whose blocked patterns are merged in: `python`, `rust`, `flutter`, `node`. |
 | `target_branch` | `"main"` | The branch finished work must be merged into. |
-| `test_cmd` | unset | The command `phase run test` runs. |
+| `test_cmd` | unset | The command `phase run test` runs. It gets the changed files and the steps to rerun in environment variables, and should print `PHASE-STEP` lines (see [Test runs](#test-runs)). |
 | `build_cmd` | unset | The command `phase run build` runs. |
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. |
-| `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those dispatched during the cycle, with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so the owner accepts it (`phase config accept`). |
+| `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those added or dispatched during the cycle (DEC-039), with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so the owner accepts it (`phase config accept`). |
+| `test_scope` | `"changed"` | `"changed"` makes the guard refuse whole-suite test commands in TEST (see [Whole-suite test commands](#whole-suite-test-commands)). `"all"` allows them. Changing it to `"all"` loosens the rules, so the owner accepts it (`phase config accept`) (DEC-041). |
+| `max_test_minutes` | unset | `phase run test` warns when a run takes longer than this many minutes. It must be a positive number. The warning never changes the outcome, and changing this key needs no owner acceptance (DEC-040). |
 | `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after the rebase and before the fast-forward. Presets: `cargo check --all-targets` for Rust, `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
 | `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. It passes only when it exits 0 and prints nothing on stdout. Anything on stdout is shown as the blocker, so write progress and summaries to stderr. `phase status` runs it only with `--gates`; `phase advance` always runs it (DEC-031, DEC-032). |
 | `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. The same contract as `open_tasks_cmd`: exit 0 with nothing on stdout passes, and `phase status` runs it only with `--gates`. |
@@ -197,6 +201,19 @@ A preset blocks the test runners and builds of its stack in CODE and its release
 | `flutter` | `pubspec.yaml`, `flutter_app/pubspec.yaml` | `flutter test`, `flutter build` | `flutter build` for a release target |
 
 Every preset also blocks `dev check` and `dev build` in CODE.
+
+### Whole-suite test commands
+
+Under `test_scope = "changed"` (the default, DEC-041), the guard refuses a command in TEST that runs a whole test suite instead of targeted tests. It checks the command against the presets of the repository, and `"all"` turns the check off:
+
+| Preset | Refused in TEST | Allowed: targeted tests |
+| --- | --- | --- |
+| `rust` | `cargo test` or `cargo nextest run` with `--workspace` or `--all`, or with no target flag (`-p`, `--package`, `--test`, `--lib`, `--bin`, `--bins`, `--example`, `--bench`, `--doc`) and no test-name filter | `cargo test -p my-crate`, `cargo test --test api`, `cargo test parser_` |
+| `node` | `vitest`, `jest`, `npx vitest`, `npx jest`, `npm test`, `npm run test`, `pnpm test`, `pnpm vitest`, `yarn test` with no file or folder argument | `npx vitest run src/parser.test.ts`, `npm test -- src/parser.test.ts` |
+| `python` | `pytest`, `python -m pytest`, `uv run pytest` with no path, node ID or `-k` filter | `pytest tests/test_parser.py`, `pytest -k parser` |
+| `flutter` | `flutter test` with no path argument | `flutter test test/parser_test.dart` |
+
+The guard sees only the commands an agent runs. `phase run test` runs `test_cmd` itself, so `phase start` and `phase status` warn when `test_cmd` runs the whole suite and names none of the changed-file variables (`PHASE_CHANGED_FILES`, `PHASE_CHANGED_SINCE_LAST_RUN`, `PHASE_CHANGED_SINCE`, `PHASE_RERUN_STEPS`). The warning only informs; it never refuses.
 
 ### Agent levels
 
@@ -245,6 +262,60 @@ launch = "claude --model {model} --print \"Read and follow {brief}\""
 
 Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing `[agents]` entries. `phase config diff` shows the difference.
 
+## Test runs
+
+`phase run test` records every run: its outcome, the SHA it ran on, its duration and the steps `test_cmd` reported (DEC-040). `phase run build` and `phase run live-check` record their runs the same way. `phase status` shows the last run of each target in its Runs block, with the slowest step.
+
+### Step results
+
+A test command reports each step on stdout or stderr, one line per step:
+
+```text
+PHASE-STEP <name> <ok|failed|skipped> <seconds>
+```
+
+The marker must be the first word of the line. The name has no whitespace, and the seconds are a non-negative decimal such as `3` or `0.25`. Every other line is ignored, malformed step lines included, so a command that prints no step lines simply reports no steps. A name printed twice keeps its last result. For example:
+
+```text
+PHASE-STEP unit ok 12.4
+PHASE-STEP integration failed 3.1
+PHASE-STEP lint skipped 0
+```
+
+### Variables for test_cmd
+
+`phase run test` sets these variables for `test_cmd` (T-166, T-168). The changed-file lists come from the cycle's start commit, and paths matched by `clean_ignore` (such as `TODO.md` and `DOSSIER/`) are left out.
+
+| Variable | Value |
+| --- | --- |
+| `PHASE_CHANGED_FILES` | The files changed since the cycle's start commit, separated by spaces. Empty when the list is longer than 8000 characters. |
+| `PHASE_CHANGED_FILES_PATH` | A file under the phase state folder that lists the same files, one per line. It always lists every path. |
+| `PHASE_CHANGED_FILES_TRUNCATED` | `1` when the list was too long for `PHASE_CHANGED_FILES`. Not set otherwise. |
+| `PHASE_CHANGED_SINCE_LAST_RUN` | The files changed since the last `phase run test`, separated by spaces. With no earlier run, the same list as `PHASE_CHANGED_FILES`. |
+| `PHASE_CHANGED_SINCE_LAST_RUN_PATH` | The file that lists them, one per line. |
+| `PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED` | `1` when the list was too long for `PHASE_CHANGED_SINCE_LAST_RUN`. Not set otherwise. |
+| `PHASE_CHANGED_SINCE` | The SHA of the last `phase run test`. Set only when there is an earlier run. |
+| `PHASE_RERUN_STEPS` | The names of the failed steps of the last `phase run test`, separated by commas. Empty when there are none; always set. |
+
+### Warnings
+
+`phase run test` warns about three things. The warnings appear in the human report, in `data.warnings` and in the journal, and they never change the outcome (T-167):
+
+- A rerun after a failed run that repeats steps which passed in that run. The warning names up to ten of them and the time they took, and points to `PHASE_RERUN_STEPS` and `PHASE_CHANGED_SINCE`, which let `test_cmd` skip them.
+- A run more than 20% longer, and at least a minute longer, than the run before.
+- A run longer than `max_test_minutes`.
+
+### Baseline
+
+When the target branch already fails some tests, TEST could never pass for reasons the cycle did not cause. A baseline separates those failures from new ones (GitHub #5):
+
+1. `phase baseline` runs in CODE or TEST. It checks out the cycle's start commit in a temporary detached worktree, runs `test_cmd` there, reads its steps and records the failing ones as a proposed baseline. The temporary worktree is removed afterwards. `test_cmd` must print `PHASE-STEP` lines, because a baseline cannot name failures it does not see.
+2. The owner runs `phase baseline accept` from an interactive terminal (see [What needs the owner](#what-needs-the-owner)). An agent cannot accept a baseline: the guard refuses the command, and `phase` prints it for the owner.
+3. Once the owner accepts it, `phase run test` passes when the command exits non-zero, reports at least one failed step, and every failed step is in the baseline. It still names every new failure, and TEST stays open while there is one. A proposed baseline that is not accepted excuses nothing.
+4. `phase status` shows a Baseline block: the start commit, whether the owner accepted it, and the failing steps (ten names at most).
+
+A baseline belongs to one cycle (DEC-042). Recording again makes a new proposal, which the owner must accept again.
+
 ## What needs the owner
 
 These commands run only from an interactive terminal (a console on stdin, and the owner types a confirmation word). Agent shell tools have no console, so they are refused, and the guard also denies these commands anywhere in an agent's shell command. When an agent reaches one, `phase` prints the exact command for the owner to run.
@@ -255,6 +326,7 @@ These commands run only from an interactive terminal (a console on stdin, and th
 | `phase set <phase> --force --reason ".."` | Overrides the gates. |
 | `phase repair` | Repairs a state or journal whose hash chain no longer verifies. |
 | `phase config accept` | Accepts a `phase.toml` that loosens the rules. |
+| `phase baseline accept` | Accepts the proposed baseline of failures on the start commit, so those failures no longer block TEST. |
 | `phase hooks uninstall` | Removes the guard hooks. |
 
 Everything else, including `init`, `start --only/--exclude`, `hooks install`, `skill install`, `agents install`, `dispatch`, `run`, `advance`, `back` and `defer`, is open to agents.
