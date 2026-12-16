@@ -22,6 +22,7 @@ pub mod prereq;
 pub mod presets;
 pub mod runner;
 pub mod state;
+pub mod steps;
 pub mod todo_cli;
 pub mod worktree_ops;
 
