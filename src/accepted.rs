@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::atomic;
-use crate::config::{self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, PhaseConfig};
+use crate::config::{self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks, PhaseConfig};
 use crate::error::PhaseError;
 use crate::git::Repo;
 
@@ -236,6 +236,21 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
                 format_cache_limit(old.max_build_cache_gb),
                 format_cache_limit(new.max_build_cache_gb)
             ),
+        });
+    }
+
+    // deferred_checks (DEC-038): `all` checks the whole wave, `cycle` (the
+    // default, also when the key is removed) only the cycle's tasks. Moving
+    // from `all` to `cycle` is Loosening, moving back to `all` is Stricter.
+    if old.deferred_checks != new.deferred_checks {
+        let (kind, summary) = match new.deferred_checks {
+            DeferredChecks::Cycle => (ChangeKind::Loosening, "changed from `all` to `cycle`"),
+            DeferredChecks::All => (ChangeKind::Stricter, "changed from `cycle` to `all`"),
+        };
+        changes.push(Change {
+            key: "deferred_checks".to_string(),
+            kind,
+            summary: summary.to_string(),
         });
     }
 

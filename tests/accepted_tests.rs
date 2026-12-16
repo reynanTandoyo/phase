@@ -10,7 +10,7 @@ use phase::accepted::{
 };
 use phase::cli::{ConfigAcceptArgs, ConfigAction, ConfigArgs, ConfigDiffArgs};
 use phase::cmd::{self, Ctx};
-use phase::config::{AgentSpec, Effort, PhaseConfig, Runner, RunnerConfig};
+use phase::config::{AgentSpec, DeferredChecks, Effort, PhaseConfig, Runner, RunnerConfig};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::Repo;
 use tempfile::TempDir;
@@ -322,6 +322,58 @@ fn classify_max_build_cache_gb_lower_is_stricter() {
 fn classify_max_build_cache_gb_unchanged_reports_nothing() {
     assert!(classify_cache_gb(20.0, 20.0).is_empty());
     assert!(classify_cache_gb(0.0, 0.0).is_empty());
+}
+
+#[test]
+fn classify_deferred_checks_all_to_cycle_is_loosening() {
+    let all = PhaseConfig::from_toml(
+        &format!("deferred_checks = \"all\"\n{BASE_TOML}"),
+        "phase.toml",
+    )
+    .expect("parse config with deferred_checks = all");
+
+    // Set explicitly to cycle.
+    let mut explicit_cycle = all.clone();
+    explicit_cycle.deferred_checks = DeferredChecks::Cycle;
+    let changes = classify(&all, &explicit_cycle);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "deferred_checks");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "changed from `all` to `cycle`");
+
+    // Key removed: cycle is the default, so this is the same loosening.
+    let removed = base_config();
+    let changes = classify(&all, &removed);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "deferred_checks");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "changed from `all` to `cycle`");
+}
+
+#[test]
+fn classify_deferred_checks_cycle_to_all_is_stricter() {
+    let old = base_config();
+    let mut new = old.clone();
+    new.deferred_checks = DeferredChecks::All;
+
+    let changes = classify(&old, &new);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "deferred_checks");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+    assert_eq!(changes[0].summary, "changed from `cycle` to `all`");
+}
+
+#[test]
+fn classify_deferred_checks_unchanged_reports_nothing() {
+    let cycle = base_config();
+    assert!(classify(&cycle, &cycle.clone()).is_empty());
+
+    let all = PhaseConfig::from_toml(
+        &format!("deferred_checks = \"all\"\n{BASE_TOML}"),
+        "phase.toml",
+    )
+    .expect("parse config with deferred_checks = all");
+    assert!(classify(&all, &all.clone()).is_empty());
 }
 
 #[test]
