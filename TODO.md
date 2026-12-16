@@ -2398,8 +2398,8 @@
 - note (2026-12-16, phase-T-116-claude): done — phase land takes the land lock (land.lock, 600s timeout) and rebases the task branch onto the target; a conflict is refused with the files, the todo stuck fix and the hint, and the rebase is aborted so the worktree is unchanged; a clean rebase ends with the not-implemented error for the remaining steps. tests/land_tests.rs covers a clean rebase onto a moved main and a refused conflict. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests and todo verify were not run (CODE), so the deferred check runs in TEST.
 
 ### T-117 · phase land runs land_check_cmd after the rebase
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-117-claude
 - priority: P1 · difficulty: 1 · type: feature · area: land
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2415,7 +2415,10 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land runs the land check after rebasing and refuses without merging when it fails; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: bba0b61
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-117-claude): done — phase land runs land_check_cmd (effective_land_check_cmd) in the task worktree after the rebase; it prints Running land check, and a failing check is refused with the land check failed message, the hint and the phase land fix, leaving the target unchanged. tests/land_tests.rs sets land_check_cmd in the fixture (exit 0), and adds a failing exit 1 test that checks the target is unchanged and a passing test that proves the check runs in the task worktree. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests and todo verify were not run (CODE), so the deferred check runs in TEST.
 
 ### T-118 · phase land fast-forwards the target in the main checkout and pushes it
 - status: open
