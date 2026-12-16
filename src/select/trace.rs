@@ -84,10 +84,15 @@ impl Tracer for NoTracer {
     }
 }
 
-/// The Windows tracer. A stub until T-202 builds it: its check fails.
+#[cfg(windows)]
+pub use crate::select::trace_windows::WindowsTracer;
+
+/// The Windows tracer stub on non-Windows hosts: its check always fails.
+#[cfg(not(windows))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowsTracer;
 
+#[cfg(not(windows))]
 impl Tracer for WindowsTracer {
     fn check(&self) -> Result<(), String> {
         Err(NOT_BUILT_REASON.to_string())
@@ -109,7 +114,7 @@ impl Tracer for WindowsTracer {
 /// Both compile on every platform.
 pub fn tracer() -> Box<dyn Tracer> {
     if cfg!(windows) {
-        Box::new(WindowsTracer)
+        Box::new(WindowsTracer::default())
     } else {
         Box::new(NoTracer)
     }
@@ -1185,22 +1190,31 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(windows, has_trace_bins)))]
     fn stub_windows_tracer_is_not_built_yet() {
-        assert_eq!(WindowsTracer.check(), Err("not built yet".to_string()));
+        assert_eq!(
+            WindowsTracer::default().check(),
+            Err(NOT_BUILT_REASON.to_string())
+        );
         assert!(
-            WindowsTracer
+            WindowsTracer::default()
                 .run("echo", &RunOptions::new(), Path::new("."))
                 .is_err()
         );
     }
 
     #[test]
-    fn tracer_picks_by_platform_and_none_passes_its_check_yet() {
-        let reason = tracer().check().expect_err("no working tracer yet");
-        if cfg!(windows) {
-            assert_eq!(reason, NOT_BUILT_REASON);
+    fn tracer_picks_by_platform() {
+        let result = tracer().check();
+        if cfg!(all(windows, has_trace_bins)) {
+            assert!(
+                result.is_ok(),
+                "expected working Windows tracer: {result:?}"
+            );
+        } else if cfg!(windows) {
+            assert!(result.is_err());
         } else {
-            assert_eq!(reason, NO_TRACER_REASON);
+            assert_eq!(result, Err(NO_TRACER_REASON.to_string()));
         }
     }
 }

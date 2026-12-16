@@ -20,6 +20,8 @@ pub mod engine;
 pub mod files;
 pub mod store;
 pub mod trace;
+#[cfg(windows)]
+pub mod trace_windows;
 
 // Stack modules. Each stack task replaces only its own `// stack:` line with
 // its `pub mod` lines; the blank lines between them keep the edits apart, so
