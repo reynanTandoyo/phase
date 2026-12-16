@@ -4310,8 +4310,8 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-194 · Selection: __pycache__ files are never inputs
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-194-claude
 - priority: P1 · difficulty: 1 · type: bug · area: select
 - milestone: T-193
 - why: M23 live test: in a Python repo without __pycache__ in .gitignore, every run recompiles the edited module, the new .pyc files are unknown-kind inputs of every unit, so the next run selects all units again. Python never imports a __pycache__ .pyc without its source (PEP 3147), so the source is the real input and excluding them is exact.
@@ -4325,11 +4325,14 @@
   4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command).
 - accept: A file under any __pycache__ directory is never a test input.
 - verify: cargo test --test select_engine_tests --lib select::files
+- commit: 777c3b1d6c2a0dd28a45c4a78b10d29f9b18ab16
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-194-claude): done — Skip __pycache__ path segments in FileUniverse::from_git (PEP 3147), with a unit test on a temp git repo; cargo fmt and clippy --all-targets -D warnings pass; the test runs in TEST.
 
 ### T-195 · test-changed: a unit that failed says it failed, not new
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-195-antigravity
 - priority: P2 · difficulty: 2 · type: bug · area: select
 - milestone: T-193
 - why: M23 live test: after a JS unit failed, the next dry run listed it as '(new)', because a failed result removes the pass record and decide() then cannot tell a failed unit from a new one.
@@ -4343,11 +4346,15 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say.
 - accept: A unit whose last run failed is listed as 'failed last run'.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
+- commit: bc479f21e87474baff1a4e145840c9d867403d02
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-195-antigravity): forced claim (files held by T-194, T-196)
+- note (2026-12-16, phase-T-195-antigravity): done — Track failed units in PassStore and show Reason::Failed as 'failed last run'
 
 ### T-196 · Tests: in-process phase commands do not echo fixture output past the test capture
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-196-claude
 - priority: P2 · difficulty: 2 · type: bug · area: cli
 - milestone: T-193
 - why: M23 TEST/LIVE_TEST: tests that run phase run test, phase baseline or phase test-changed in-process echo the fixture command's output straight to the process stdout/stderr, which libtest does not capture. The outer phase run test parsed those lines and reported fake failed steps (integration, api) and fake units (rust:demo:test:a_test), which would also feed PHASE_RERUN_STEPS and a baseline.
@@ -4362,4 +4369,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say.
 - accept: A full phase run test of the phase repo reports no step names that come from test fixtures.
 - verify: cargo test --test run_tests --test baseline_tests --test test_changed_tests
+- commit: bc41a8ae13a63a31f45359d9392235b717e5a773
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-196-claude): done — Ctx.quiet added; in-process commands echo silently, tests set quiet: true, one new run test
