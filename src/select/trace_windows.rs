@@ -251,6 +251,18 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                 if !rest.is_empty() {
                     parsed.log.opened.insert(rest.to_string());
                 }
+            } else if let Some(rest) = line.strip_prefix("W ") {
+                if !rest.is_empty() {
+                    parsed.log.written.insert(rest.to_string());
+                }
+            } else if let Some(rest) = line.strip_prefix("A ") {
+                if !rest.is_empty() {
+                    parsed.log.absent.insert(rest.to_string());
+                }
+            } else if let Some(rest) = line.strip_prefix("L ") {
+                if !rest.is_empty() {
+                    parsed.log.listed.insert(rest.to_string());
+                }
             } else if let Some(rest) = line.strip_prefix("U ")
                 && !rest.is_empty()
             {

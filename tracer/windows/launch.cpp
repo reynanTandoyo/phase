@@ -32,20 +32,73 @@ bool parse_next_token(const wchar_t*& p, std::wstring& out) {
 }
 
 std::string wide_to_ansi_path(const std::wstring& wide) {
-    std::wstring effective = wide;
-    DWORD short_len = GetShortPathNameW(wide.c_str(), nullptr, 0);
-    if (short_len > 0) {
-        std::vector<wchar_t> short_buf(short_len);
-        DWORD written = GetShortPathNameW(wide.c_str(), short_buf.data(), short_len);
-        if (written > 0 && written < short_len) {
-            effective.assign(short_buf.data(), written);
+    if (wide.empty()) {
+        return std::string();
+    }
+
+    auto try_acp = [](const std::wstring& input, bool& used_default) -> std::string {
+        BOOL defaulted = FALSE;
+        int needed = WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            input.c_str(),
+            static_cast<int>(input.size()),
+            nullptr,
+            0,
+            nullptr,
+            &defaulted);
+        if (needed <= 0) {
+            used_default = true;
+            return std::string();
+        }
+        std::string out(static_cast<size_t>(needed), '\0');
+        defaulted = FALSE;
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            input.c_str(),
+            static_cast<int>(input.size()),
+            &out[0],
+            needed,
+            nullptr,
+            &defaulted);
+        used_default = (defaulted != FALSE);
+        return out;
+    };
+
+    bool used_default = false;
+    std::string direct = try_acp(wide, used_default);
+    if (!direct.empty() && !used_default) {
+        return direct;
+    }
+
+    // Shorten only the parent directory so the filename keeps its "64." / "32."
+    // suffix for Detours cross-bitness helper injection.
+    size_t slash = wide.find_last_of(L"\\/");
+    if (slash != std::wstring::npos && slash > 0) {
+        std::wstring dir = wide.substr(0, slash);
+        std::wstring file = wide.substr(slash);
+        DWORD short_len = GetShortPathNameW(dir.c_str(), nullptr, 0);
+        if (short_len > 0) {
+            std::vector<wchar_t> short_buf(short_len);
+            DWORD written = GetShortPathNameW(dir.c_str(), short_buf.data(), short_len);
+            if (written > 0 && written < short_len) {
+                std::wstring combined(short_buf.data(), written);
+                combined.append(file);
+                bool combined_default = false;
+                std::string ansi = try_acp(combined, combined_default);
+                if (!ansi.empty() && !combined_default) {
+                    return ansi;
+                }
+            }
         }
     }
+
     int needed = WideCharToMultiByte(
         CP_ACP,
         0,
-        effective.c_str(),
-        static_cast<int>(effective.size()),
+        wide.c_str(),
+        static_cast<int>(wide.size()),
         nullptr,
         0,
         nullptr,
@@ -57,8 +110,8 @@ std::string wide_to_ansi_path(const std::wstring& wide) {
     WideCharToMultiByte(
         CP_ACP,
         0,
-        effective.c_str(),
-        static_cast<int>(effective.size()),
+        wide.c_str(),
+        static_cast<int>(wide.size()),
         &out[0],
         needed,
         nullptr,

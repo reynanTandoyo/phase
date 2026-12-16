@@ -2,11 +2,35 @@
 #include <winternl.h>
 #include <detours.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cwctype>
+#include <new>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
+
+constexpr NTSTATUS kStatusObjectNameNotFound = static_cast<NTSTATUS>(0xC0000034L);
+constexpr NTSTATUS kStatusObjectPathNotFound = static_cast<NTSTATUS>(0xC000003AL);
+constexpr NTSTATUS kStatusNoSuchFile = static_cast<NTSTATUS>(0xC000000FL);
+constexpr NTSTATUS kStatusNoMoreFiles = static_cast<NTSTATUS>(0x80000006L);
+
+constexpr ULONG kFileSupersede = 0;
+constexpr ULONG kFileCreate = 2;
+constexpr ULONG kFileOpenIf = 3;
+constexpr ULONG kFileOverwrite = 4;
+constexpr ULONG kFileOverwriteIf = 5;
+constexpr ULONG_PTR kFileCreatedInfo = 2;
+constexpr ULONG kFileDeleteOnClose = 0x00001000UL;
+
+constexpr ACCESS_MASK kWriteAccessMask =
+    GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE;
+
+constexpr size_t kLogBufferCapacity = 32 * 1024;
+constexpr DWORD kFlushIntervalMs = 200;
 
 typedef NTSTATUS(NTAPI* PFN_NtCreateFile)(
     PHANDLE FileHandle,
@@ -21,6 +45,61 @@ typedef NTSTATUS(NTAPI* PFN_NtCreateFile)(
     PVOID EaBuffer,
     ULONG EaLength);
 
+typedef NTSTATUS(NTAPI* PFN_NtOpenFile)(
+    PHANDLE FileHandle,
+    ACCESS_MASK DesiredAccess,
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    ULONG ShareAccess,
+    ULONG OpenOptions);
+
+typedef NTSTATUS(NTAPI* PFN_NtQueryAttributesFile)(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PVOID FileInformation);
+
+typedef NTSTATUS(NTAPI* PFN_NtQueryFullAttributesFile)(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PVOID FileInformation);
+
+typedef NTSTATUS(NTAPI* PFN_NtQueryDirectoryFile)(
+    HANDLE FileHandle,
+    HANDLE Event,
+    PIO_APC_ROUTINE ApcRoutine,
+    PVOID ApcContext,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass,
+    BOOLEAN ReturnSingleEntry,
+    PUNICODE_STRING FileName,
+    BOOLEAN RestartScan);
+
+typedef NTSTATUS(NTAPI* PFN_NtQueryDirectoryFileEx)(
+    HANDLE FileHandle,
+    HANDLE Event,
+    PIO_APC_ROUTINE ApcRoutine,
+    PVOID ApcContext,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass,
+    ULONG QueryFlags,
+    PUNICODE_STRING FileName);
+
+typedef BOOL(WINAPI* PFN_CreateProcessInternalW)(
+    HANDLE hToken,
+    LPCWSTR lpApplicationName,
+    LPWSTR lpCommandLine,
+    LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    BOOL bInheritHandles,
+    DWORD dwCreationFlags,
+    LPVOID lpEnvironment,
+    LPCWSTR lpCurrentDirectory,
+    LPSTARTUPINFOW lpStartupInfo,
+    LPPROCESS_INFORMATION lpProcessInformation,
+    PHANDLE hNewToken);
+
 typedef NTSTATUS(NTAPI* PFN_NtQueryInformationProcess)(
     HANDLE ProcessHandle,
     PROCESSINFOCLASS ProcessInformationClass,
@@ -28,12 +107,40 @@ typedef NTSTATUS(NTAPI* PFN_NtQueryInformationProcess)(
     ULONG ProcessInformationLength,
     PULONG ReturnLength);
 
-PFN_NtCreateFile g_real_nt_create_file = nullptr;
-HANDLE g_log_file = INVALID_HANDLE_VALUE;
-CRITICAL_SECTION g_log_cs;
-bool g_cs_initialized = false;
-bool g_hooked = false;
+struct TracerState {
+    HANDLE log_file = INVALID_HANDLE_VALUE;
+    CRITICAL_SECTION log_cs = {};
+    bool cs_initialized = false;
+
+    std::string log_buf;
+    bool write_failed = false;
+    bool write_failed_logged = false;
+
+    std::unordered_set<std::string> seen_paths;
+    std::unordered_set<ULONG_PTR> listed_handles;
+
+    std::vector<std::pair<std::wstring, std::wstring>> drive_map;
+    bool drive_map_loaded = false;
+
+    std::string self_dll_ansi;
+
+    volatile LONG timer_started = 0;
+    volatile LONG detaching = 0;
+    HANDLE stop_event = nullptr;
+    HANDLE timer_thread = nullptr;
+};
+
+TracerState* g_state = nullptr;
 DWORD g_tls_index = TLS_OUT_OF_INDEXES;
+bool g_hooked = false;
+
+PFN_NtCreateFile g_real_nt_create_file = nullptr;
+PFN_NtOpenFile g_real_nt_open_file = nullptr;
+PFN_NtQueryAttributesFile g_real_nt_query_attributes_file = nullptr;
+PFN_NtQueryFullAttributesFile g_real_nt_query_full_attributes_file = nullptr;
+PFN_NtQueryDirectoryFile g_real_nt_query_directory_file = nullptr;
+PFN_NtQueryDirectoryFileEx g_real_nt_query_directory_file_ex = nullptr;
+PFN_CreateProcessInternalW g_real_create_process_internal_w = nullptr;
 
 bool is_in_hook() {
     if (g_tls_index == TLS_OUT_OF_INDEXES) {
@@ -46,6 +153,22 @@ void set_in_hook(bool active) {
     if (g_tls_index != TLS_OUT_OF_INDEXES) {
         TlsSetValue(g_tls_index, active ? reinterpret_cast<LPVOID>(1) : nullptr);
     }
+}
+
+struct HookGuard {
+    HookGuard() { set_in_hook(true); }
+    ~HookGuard() { set_in_hook(false); }
+};
+
+bool is_ascii_alpha(wchar_t ch) {
+    return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z');
+}
+
+wchar_t to_ascii_upper(wchar_t ch) {
+    if (ch >= L'a' && ch <= L'z') {
+        return static_cast<wchar_t>(ch - L'a' + L'A');
+    }
+    return ch;
 }
 
 std::string wide_to_utf8(const wchar_t* wide, int len) {
@@ -61,19 +184,254 @@ std::string wide_to_utf8(const wchar_t* wide, int len) {
     return out;
 }
 
-void write_log_line(const std::string& line) {
-    if (g_log_file == INVALID_HANDLE_VALUE || !g_cs_initialized) {
+std::string wide_to_ansi_path_preserving_filename(const std::wstring& wide) {
+    if (wide.empty()) {
+        return std::string();
+    }
+
+    auto try_acp = [](const std::wstring& input, bool& used_default) -> std::string {
+        BOOL defaulted = FALSE;
+        int needed = WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            input.c_str(),
+            static_cast<int>(input.size()),
+            nullptr,
+            0,
+            nullptr,
+            &defaulted);
+        if (needed <= 0) {
+            used_default = true;
+            return std::string();
+        }
+        std::string out(static_cast<size_t>(needed), '\0');
+        defaulted = FALSE;
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            input.c_str(),
+            static_cast<int>(input.size()),
+            &out[0],
+            needed,
+            nullptr,
+            &defaulted);
+        used_default = (defaulted != FALSE);
+        return out;
+    };
+
+    bool used_default = false;
+    std::string direct = try_acp(wide, used_default);
+    if (!direct.empty() && !used_default) {
+        return direct;
+    }
+
+    // Only shorten the parent directory so the filename (e.g. phase_trace64.dll)
+    // keeps its "64." / "32." suffix for Detours cross-bitness helper injection.
+    size_t slash = wide.find_last_of(L"\\/");
+    if (slash != std::wstring::npos && slash > 0) {
+        std::wstring dir = wide.substr(0, slash);
+        std::wstring file = wide.substr(slash);
+        DWORD short_len = GetShortPathNameW(dir.c_str(), nullptr, 0);
+        if (short_len > 0) {
+            std::vector<wchar_t> short_buf(short_len);
+            DWORD written = GetShortPathNameW(dir.c_str(), short_buf.data(), short_len);
+            if (written > 0 && written < short_len) {
+                std::wstring combined(short_buf.data(), written);
+                combined.append(file);
+                bool combined_default = false;
+                std::string ansi = try_acp(combined, combined_default);
+                if (!ansi.empty() && !combined_default) {
+                    return ansi;
+                }
+            }
+        }
+    }
+
+    // Last resort: plain CP_ACP conversion.
+    int needed = WideCharToMultiByte(
+        CP_ACP,
+        0,
+        wide.c_str(),
+        static_cast<int>(wide.size()),
+        nullptr,
+        0,
+        nullptr,
+        nullptr);
+    if (needed <= 0) {
+        return std::string();
+    }
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(
+        CP_ACP,
+        0,
+        wide.c_str(),
+        static_cast<int>(wide.size()),
+        &out[0],
+        needed,
+        nullptr,
+        nullptr);
+    return out;
+}
+
+void flush_log_buffer_locked(TracerState* state) {
+    if (state == nullptr || state->log_buf.empty() || state->log_file == INVALID_HANDLE_VALUE) {
         return;
     }
-    EnterCriticalSection(&g_log_cs);
-    DWORD written = 0;
-    WriteFile(
-        g_log_file,
-        line.data(),
-        static_cast<DWORD>(line.size()),
-        &written,
-        nullptr);
-    LeaveCriticalSection(&g_log_cs);
+    const char* ptr = state->log_buf.data();
+    size_t remaining = state->log_buf.size();
+    bool ok = true;
+    while (remaining > 0) {
+        DWORD chunk = remaining > 0x7FFFFFFFu ? 0x7FFFFFFFu : static_cast<DWORD>(remaining);
+        DWORD written = 0;
+        if (!WriteFile(state->log_file, ptr, chunk, &written, nullptr) || written == 0) {
+            ok = false;
+            break;
+        }
+        ptr += written;
+        remaining -= written;
+    }
+    state->log_buf.clear();
+    if (!ok) {
+        state->write_failed = true;
+    }
+}
+
+void append_log_line_locked(TracerState* state, const std::string& line, bool flush_now) {
+    if (state == nullptr || state->log_file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    if (state->write_failed && !state->write_failed_logged) {
+        static const char kWriteFailedLine[] = "U log write failed\n";
+        state->log_buf.append(kWriteFailedLine, sizeof(kWriteFailedLine) - 1);
+        state->write_failed_logged = true;
+    }
+    if (!state->log_buf.empty() && state->log_buf.size() + line.size() > kLogBufferCapacity) {
+        flush_log_buffer_locked(state);
+        if (state->write_failed && !state->write_failed_logged) {
+            static const char kWriteFailedLine[] = "U log write failed\n";
+            state->log_buf.append(kWriteFailedLine, sizeof(kWriteFailedLine) - 1);
+            state->write_failed_logged = true;
+        }
+    }
+    state->log_buf.append(line);
+    if (flush_now || state->log_buf.size() >= kLogBufferCapacity) {
+        flush_log_buffer_locked(state);
+    }
+}
+
+DWORD WINAPI flush_timer_proc(LPVOID param) {
+    set_in_hook(true);
+    TracerState* state = static_cast<TracerState*>(param);
+    if (state == nullptr || state->stop_event == nullptr) {
+        return 0;
+    }
+    for (;;) {
+        DWORD wait_res = WaitForSingleObject(state->stop_event, kFlushIntervalMs);
+        if (state->detaching != 0) {
+            break;
+        }
+        if (state->cs_initialized) {
+            EnterCriticalSection(&state->log_cs);
+            flush_log_buffer_locked(state);
+            LeaveCriticalSection(&state->log_cs);
+        }
+        if (wait_res != WAIT_TIMEOUT) {
+            break;
+        }
+    }
+    return 0;
+}
+
+void ensure_timer_started(TracerState* state) {
+    if (state == nullptr || state->detaching != 0) {
+        return;
+    }
+    if (InterlockedCompareExchange(&state->timer_started, 1, 0) != 0) {
+        return;
+    }
+    if (state->stop_event == nullptr) {
+        state->stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    if (state->stop_event != nullptr) {
+        state->timer_thread = CreateThread(
+            nullptr,
+            0,
+            flush_timer_proc,
+            state,
+            0,
+            nullptr);
+    }
+}
+
+void write_raw_line(const std::string& line, bool flush_now) {
+    TracerState* state = g_state;
+    if (state == nullptr || state->log_file == INVALID_HANDLE_VALUE || !state->cs_initialized) {
+        return;
+    }
+    EnterCriticalSection(&state->log_cs);
+    append_log_line_locked(state, line, flush_now);
+    LeaveCriticalSection(&state->log_cs);
+}
+
+void record_path_event(char kind, const std::wstring& path) {
+    TracerState* state = g_state;
+    if (state == nullptr || path.empty() || state->log_file == INVALID_HANDLE_VALUE ||
+        !state->cs_initialized) {
+        return;
+    }
+    ensure_timer_started(state);
+
+    std::string utf8 = wide_to_utf8(path.data(), static_cast<int>(path.size()));
+    if (utf8.empty()) {
+        return;
+    }
+
+    std::string key;
+    key.reserve(utf8.size() + 1);
+    key.push_back(kind);
+    for (unsigned char ch : utf8) {
+        if (ch >= 'A' && ch <= 'Z') {
+            key.push_back(static_cast<char>(ch + ('a' - 'A')));
+        } else {
+            key.push_back(static_cast<char>(ch));
+        }
+    }
+
+    EnterCriticalSection(&state->log_cs);
+    auto inserted = state->seen_paths.insert(std::move(key));
+    if (inserted.second) {
+        std::string line;
+        line.reserve(utf8.size() + 3);
+        line.push_back(kind);
+        line.push_back(' ');
+        line.append(utf8);
+        line.push_back('\n');
+        append_log_line_locked(state, line, false);
+    }
+    LeaveCriticalSection(&state->log_cs);
+}
+
+void evict_listed_handle(HANDLE handle) {
+    TracerState* state = g_state;
+    if (state == nullptr || !state->cs_initialized || handle == nullptr ||
+        handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    EnterCriticalSection(&state->log_cs);
+    state->listed_handles.erase(reinterpret_cast<ULONG_PTR>(handle));
+    LeaveCriticalSection(&state->log_cs);
+}
+
+bool mark_handle_listed_if_new(HANDLE handle) {
+    TracerState* state = g_state;
+    if (state == nullptr || !state->cs_initialized || handle == nullptr ||
+        handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    EnterCriticalSection(&state->log_cs);
+    auto inserted = state->listed_handles.insert(reinterpret_cast<ULONG_PTR>(handle));
+    LeaveCriticalSection(&state->log_cs);
+    return inserted.second;
 }
 
 DWORD get_parent_pid() {
@@ -100,10 +458,10 @@ DWORD get_parent_pid() {
     return static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(pbi.Reserved3));
 }
 
-std::wstring get_exe_path() {
+std::wstring get_module_path(HMODULE module) {
     std::vector<wchar_t> buf(1024);
     for (;;) {
-        DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        DWORD len = GetModuleFileNameW(module, buf.data(), static_cast<DWORD>(buf.size()));
         if (len == 0) {
             return std::wstring();
         }
@@ -117,19 +475,178 @@ std::wstring get_exe_path() {
     }
 }
 
-std::wstring normalize_dos_path(const wchar_t* raw, DWORD len) {
-    if (len >= 8 && _wcsnicmp(raw, L"\\\\?\\UNC\\", 8) == 0) {
-        std::wstring out = L"\\\\";
-        out.append(raw + 8, len - 8);
-        return out;
+void populate_drive_map_locked(TracerState* state) {
+    state->drive_map.clear();
+    wchar_t drive_name[3] = {L'A', L':', L'\0'};
+    wchar_t target[1024];
+    for (wchar_t letter = L'A'; letter <= L'Z'; ++letter) {
+        drive_name[0] = letter;
+        DWORD len = QueryDosDeviceW(
+            drive_name,
+            target,
+            static_cast<DWORD>(sizeof(target) / sizeof(target[0])));
+        if (len > 0) {
+            std::wstring dev(target);
+            if (!dev.empty()) {
+                if (dev.back() == L'\\' && dev.size() > 1) {
+                    dev.pop_back();
+                }
+                state->drive_map.emplace_back(std::move(dev), std::wstring(drive_name, 2));
+            }
+        }
     }
-    if (len >= 6 && wcsncmp(raw, L"\\\\?\\", 4) == 0 && raw[5] == L':') {
-        return std::wstring(raw + 4, len - 4);
+    std::sort(
+        state->drive_map.begin(),
+        state->drive_map.end(),
+        [](const std::pair<std::wstring, std::wstring>& a,
+           const std::pair<std::wstring, std::wstring>& b) {
+            return a.first.size() > b.first.size();
+        });
+    state->drive_map_loaded = true;
+}
+
+bool map_device_to_drive(const std::wstring& nt_path, std::wstring& out) {
+    TracerState* state = g_state;
+    if (state == nullptr || !state->cs_initialized) {
+        return false;
     }
-    return std::wstring(raw, len);
+
+    auto try_match = [&]() -> bool {
+        for (const auto& entry : state->drive_map) {
+            const std::wstring& prefix = entry.first;
+            if (nt_path.size() >= prefix.size() &&
+                _wcsnicmp(nt_path.c_str(), prefix.c_str(), prefix.size()) == 0 &&
+                (nt_path.size() == prefix.size() || nt_path[prefix.size()] == L'\\')) {
+                out = entry.second;
+                if (nt_path.size() == prefix.size()) {
+                    out.push_back(L'\\');
+                } else {
+                    out.append(nt_path, prefix.size(), std::wstring::npos);
+                }
+                return true;
+            }
+        }
+        return false;
+    };
+
+    EnterCriticalSection(&state->log_cs);
+    if (!state->drive_map_loaded) {
+        populate_drive_map_locked(state);
+    }
+    bool matched = try_match();
+    LeaveCriticalSection(&state->log_cs);
+    return matched;
+}
+
+void clean_dos_path(std::wstring& path) {
+    for (wchar_t& ch : path) {
+        if (ch == L'/') {
+            ch = L'\\';
+        }
+    }
+    if (path.size() >= 2 && is_ascii_alpha(path[0]) && path[1] == L':') {
+        path[0] = to_ascii_upper(path[0]);
+    }
+    while (path.size() > 3 && path.back() == L'\\') {
+        path.pop_back();
+    }
+}
+
+bool normalize_dos_path(const wchar_t* raw, size_t len, std::wstring& out) {
+    if (raw == nullptr || len == 0) {
+        return false;
+    }
+    std::wstring path(raw, len);
+    for (wchar_t& ch : path) {
+        if (ch == L'/') {
+            ch = L'\\';
+        }
+    }
+
+    if (path.size() >= 8 &&
+        (_wcsnicmp(path.c_str(), L"\\\\?\\UNC\\", 8) == 0 ||
+         _wcsnicmp(path.c_str(), L"\\??\\UNC\\", 8) == 0)) {
+        out = L"\\\\";
+        out.append(path, 8, std::wstring::npos);
+        clean_dos_path(out);
+        return out.size() > 2;
+    }
+
+    if (path.size() >= 11 && _wcsnicmp(path.c_str(), L"\\??\\Global\\", 11) == 0) {
+        std::wstring inner = L"\\??\\";
+        inner.append(path, 11, std::wstring::npos);
+        return normalize_dos_path(inner.data(), inner.size(), out);
+    }
+
+    if (path.size() >= 4 &&
+        (wcsncmp(path.c_str(), L"\\\\?\\", 4) == 0 ||
+         wcsncmp(path.c_str(), L"\\??\\", 4) == 0)) {
+        if (path.size() >= 6 && is_ascii_alpha(path[4]) && path[5] == L':') {
+            out = path.substr(4);
+            if (out.size() == 2) {
+                out.push_back(L'\\');
+            }
+            clean_dos_path(out);
+            return true;
+        }
+        // Skip devices, pipes, consoles, volume GUIDs without drive letters.
+        return false;
+    }
+
+    if (path.size() >= 4 && wcsncmp(path.c_str(), L"\\\\.\\", 4) == 0) {
+        // Device namespace (pipes, consoles, NUL, physical drives).
+        return false;
+    }
+
+    if (path.size() >= 12 && _wcsnicmp(path.c_str(), L"\\Device\\Mup\\", 12) == 0) {
+        out = L"\\\\";
+        out.append(path, 12, std::wstring::npos);
+        clean_dos_path(out);
+        return out.size() > 2;
+    }
+
+    if (path.size() >= 8 && _wcsnicmp(path.c_str(), L"\\Device\\", 8) == 0) {
+        if (map_device_to_drive(path, out)) {
+            clean_dos_path(out);
+            return true;
+        }
+        // Non-drive device (NamedPipe, ConDrv, Null, Afd, etc.).
+        return false;
+    }
+
+    if (path.size() >= 2 && is_ascii_alpha(path[0]) && path[1] == L':') {
+        if (path.size() == 2) {
+            out = path;
+            out.push_back(L'\\');
+            clean_dos_path(out);
+            return true;
+        }
+        if (path[2] == L'\\') {
+            out = std::move(path);
+            clean_dos_path(out);
+            return true;
+        }
+        return false;
+    }
+
+    if (path.size() > 2 && path[0] == L'\\' && path[1] == L'\\') {
+        out = std::move(path);
+        clean_dos_path(out);
+        return true;
+    }
+
+    return false;
 }
 
 bool get_handle_path(HANDLE handle, std::wstring& out) {
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD file_type = GetFileType(handle);
+    if (file_type == FILE_TYPE_CHAR || file_type == FILE_TYPE_PIPE) {
+        return false;
+    }
+
     wchar_t stack_buf[1024];
     DWORD len = GetFinalPathNameByHandleW(
         handle,
@@ -140,8 +657,7 @@ bool get_handle_path(HANDLE handle, std::wstring& out) {
         return false;
     }
     if (len < static_cast<DWORD>(sizeof(stack_buf) / sizeof(stack_buf[0]))) {
-        out = normalize_dos_path(stack_buf, len);
-        return true;
+        return normalize_dos_path(stack_buf, len, out);
     }
     std::vector<wchar_t> heap_buf(static_cast<size_t>(len) + 1);
     DWORD len2 = GetFinalPathNameByHandleW(
@@ -152,8 +668,138 @@ bool get_handle_path(HANDLE handle, std::wstring& out) {
     if (len2 == 0 || len2 >= heap_buf.size()) {
         return false;
     }
-    out = normalize_dos_path(heap_buf.data(), len2);
+    return normalize_dos_path(heap_buf.data(), len2, out);
+}
+
+bool join_relative_path(const std::wstring& base, const wchar_t* rel, size_t rel_len, std::wstring& out) {
+    if (base.empty()) {
+        return false;
+    }
+    if (rel == nullptr || rel_len == 0) {
+        out = base;
+        clean_dos_path(out);
+        return true;
+    }
+    size_t start = 0;
+    while (start < rel_len && (rel[start] == L'\\' || rel[start] == L'/')) {
+        ++start;
+    }
+    out = base;
+    if (!out.empty() && out.back() != L'\\' && out.back() != L'/') {
+        out.push_back(L'\\');
+    }
+    out.append(rel + start, rel_len - start);
+    clean_dos_path(out);
     return true;
+}
+
+bool resolve_object_attributes(POBJECT_ATTRIBUTES oa, std::wstring& out) {
+    if (oa == nullptr) {
+        return false;
+    }
+    const wchar_t* name_buf = nullptr;
+    size_t name_len = 0;
+    if (oa->ObjectName != nullptr && oa->ObjectName->Buffer != nullptr && oa->ObjectName->Length > 0) {
+        name_buf = oa->ObjectName->Buffer;
+        name_len = oa->ObjectName->Length / sizeof(wchar_t);
+    }
+
+    if (oa->RootDirectory != nullptr) {
+        std::wstring root_path;
+        if (!get_handle_path(oa->RootDirectory, root_path)) {
+            return false;
+        }
+        return join_relative_path(root_path, name_buf, name_len, out);
+    }
+
+    if (name_buf == nullptr || name_len == 0) {
+        return false;
+    }
+    return normalize_dos_path(name_buf, name_len, out);
+}
+
+bool is_not_found_status(NTSTATUS status) {
+    return status == kStatusObjectNameNotFound || status == kStatusObjectPathNotFound;
+}
+
+bool is_write_create(
+    ACCESS_MASK desired_access,
+    ULONG create_disposition,
+    ULONG create_options,
+    PIO_STATUS_BLOCK io_status) {
+    if ((desired_access & kWriteAccessMask) != 0) {
+        return true;
+    }
+    if ((create_options & kFileDeleteOnClose) != 0) {
+        return true;
+    }
+    if (create_disposition == kFileSupersede ||
+        create_disposition == kFileCreate ||
+        create_disposition == kFileOverwrite ||
+        create_disposition == kFileOverwriteIf) {
+        return true;
+    }
+    if (create_disposition == kFileOpenIf && io_status != nullptr &&
+        io_status->Information == kFileCreatedInfo) {
+        return true;
+    }
+    return false;
+}
+
+bool is_write_open(ACCESS_MASK desired_access, ULONG open_options) {
+    return (desired_access & kWriteAccessMask) != 0 ||
+           (open_options & kFileDeleteOnClose) != 0;
+}
+
+bool has_wildcards(const wchar_t* name, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        wchar_t ch = name[i];
+        if (ch == L'*' || ch == L'?' || ch == L'<' || ch == L'>' || ch == L'"') {
+            return true;
+        }
+    }
+    return false;
+}
+
+void handle_directory_query(
+    HANDLE file_handle,
+    PUNICODE_STRING file_name,
+    NTSTATUS status) {
+    if (file_handle == nullptr || file_handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    if (file_name != nullptr && file_name->Buffer != nullptr && file_name->Length > 0) {
+        size_t name_len = file_name->Length / sizeof(wchar_t);
+        if (!has_wildcards(file_name->Buffer, name_len)) {
+            if (status == kStatusNoSuchFile || status == kStatusNoMoreFiles ||
+                is_not_found_status(status)) {
+                std::wstring dir_path;
+                std::wstring full_path;
+                if (get_handle_path(file_handle, dir_path) &&
+                    join_relative_path(dir_path, file_name->Buffer, name_len, full_path)) {
+                    record_path_event('A', full_path);
+                }
+            } else if (NT_SUCCESS(status)) {
+                std::wstring dir_path;
+                std::wstring full_path;
+                if (get_handle_path(file_handle, dir_path) &&
+                    join_relative_path(dir_path, file_name->Buffer, name_len, full_path)) {
+                    record_path_event('O', full_path);
+                }
+            }
+            return;
+        }
+    }
+
+    if (NT_SUCCESS(status) || status == kStatusNoMoreFiles || status == kStatusNoSuchFile) {
+        if (mark_handle_listed_if_new(file_handle)) {
+            std::wstring dir_path;
+            if (get_handle_path(file_handle, dir_path)) {
+                record_path_event('L', dir_path);
+            }
+        }
+    }
 }
 
 NTSTATUS NTAPI Hook_NtCreateFile(
@@ -183,7 +829,7 @@ NTSTATUS NTAPI Hook_NtCreateFile(
             EaLength);
     }
 
-    set_in_hook(true);
+    HookGuard guard;
     NTSTATUS status = g_real_nt_create_file(
         FileHandle,
         DesiredAccess,
@@ -198,28 +844,342 @@ NTSTATUS NTAPI Hook_NtCreateFile(
         EaLength);
     DWORD saved_error = GetLastError();
 
-    if (NT_SUCCESS(status) && FileHandle != nullptr && *FileHandle != nullptr &&
-        *FileHandle != INVALID_HANDLE_VALUE) {
+    if (NT_SUCCESS(status)) {
+        HANDLE handle = (FileHandle != nullptr) ? *FileHandle : INVALID_HANDLE_VALUE;
+        evict_listed_handle(handle);
         std::wstring path;
-        if (get_handle_path(*FileHandle, path) && !path.empty()) {
-            std::string utf8 = wide_to_utf8(path.data(), static_cast<int>(path.size()));
-            if (!utf8.empty()) {
-                std::string line;
-                line.reserve(utf8.size() + 3);
-                line.append("O ");
-                line.append(utf8);
-                line.push_back('\n');
-                write_log_line(line);
+        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+            DWORD file_type = GetFileType(handle);
+            if (file_type != FILE_TYPE_CHAR && file_type != FILE_TYPE_PIPE) {
+                if (!get_handle_path(handle, path)) {
+                    resolve_object_attributes(ObjectAttributes, path);
+                }
             }
+        }
+        if (!path.empty()) {
+            char kind = is_write_create(DesiredAccess, CreateDisposition, CreateOptions, IoStatusBlock)
+                ? 'W'
+                : 'O';
+            record_path_event(kind, path);
+        }
+    } else if (is_not_found_status(status)) {
+        std::wstring path;
+        if (resolve_object_attributes(ObjectAttributes, path)) {
+            record_path_event('A', path);
         }
     }
 
     SetLastError(saved_error);
-    set_in_hook(false);
     return status;
 }
 
-bool open_process_log() {
+NTSTATUS NTAPI Hook_NtOpenFile(
+    PHANDLE FileHandle,
+    ACCESS_MASK DesiredAccess,
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    ULONG ShareAccess,
+    ULONG OpenOptions) {
+    if (is_in_hook()) {
+        return g_real_nt_open_file(
+            FileHandle,
+            DesiredAccess,
+            ObjectAttributes,
+            IoStatusBlock,
+            ShareAccess,
+            OpenOptions);
+    }
+
+    HookGuard guard;
+    NTSTATUS status = g_real_nt_open_file(
+        FileHandle,
+        DesiredAccess,
+        ObjectAttributes,
+        IoStatusBlock,
+        ShareAccess,
+        OpenOptions);
+    DWORD saved_error = GetLastError();
+
+    if (NT_SUCCESS(status)) {
+        HANDLE handle = (FileHandle != nullptr) ? *FileHandle : INVALID_HANDLE_VALUE;
+        evict_listed_handle(handle);
+        std::wstring path;
+        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+            DWORD file_type = GetFileType(handle);
+            if (file_type != FILE_TYPE_CHAR && file_type != FILE_TYPE_PIPE) {
+                if (!get_handle_path(handle, path)) {
+                    resolve_object_attributes(ObjectAttributes, path);
+                }
+            }
+        }
+        if (!path.empty()) {
+            char kind = is_write_open(DesiredAccess, OpenOptions) ? 'W' : 'O';
+            record_path_event(kind, path);
+        }
+    } else if (is_not_found_status(status)) {
+        std::wstring path;
+        if (resolve_object_attributes(ObjectAttributes, path)) {
+            record_path_event('A', path);
+        }
+    }
+
+    SetLastError(saved_error);
+    return status;
+}
+
+NTSTATUS NTAPI Hook_NtQueryAttributesFile(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PVOID FileInformation) {
+    if (is_in_hook()) {
+        return g_real_nt_query_attributes_file(ObjectAttributes, FileInformation);
+    }
+
+    HookGuard guard;
+    NTSTATUS status = g_real_nt_query_attributes_file(ObjectAttributes, FileInformation);
+    DWORD saved_error = GetLastError();
+
+    if (NT_SUCCESS(status)) {
+        std::wstring path;
+        if (resolve_object_attributes(ObjectAttributes, path)) {
+            record_path_event('O', path);
+        }
+    } else if (is_not_found_status(status)) {
+        std::wstring path;
+        if (resolve_object_attributes(ObjectAttributes, path)) {
+            record_path_event('A', path);
+        }
+    }
+
+    SetLastError(saved_error);
+    return status;
+}
+
+NTSTATUS NTAPI Hook_NtQueryFullAttributesFile(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PVOID FileInformation) {
+    if (is_in_hook()) {
+        return g_real_nt_query_full_attributes_file(ObjectAttributes, FileInformation);
+    }
+
+    HookGuard guard;
+    NTSTATUS status = g_real_nt_query_full_attributes_file(ObjectAttributes, FileInformation);
+    DWORD saved_error = GetLastError();
+
+    if (NT_SUCCESS(status)) {
+        std::wstring path;
+        if (resolve_object_attributes(ObjectAttributes, path)) {
+            record_path_event('O', path);
+        }
+    } else if (is_not_found_status(status)) {
+        std::wstring path;
+        if (resolve_object_attributes(ObjectAttributes, path)) {
+            record_path_event('A', path);
+        }
+    }
+
+    SetLastError(saved_error);
+    return status;
+}
+
+NTSTATUS NTAPI Hook_NtQueryDirectoryFile(
+    HANDLE FileHandle,
+    HANDLE Event,
+    PIO_APC_ROUTINE ApcRoutine,
+    PVOID ApcContext,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass,
+    BOOLEAN ReturnSingleEntry,
+    PUNICODE_STRING FileName,
+    BOOLEAN RestartScan) {
+    if (is_in_hook()) {
+        return g_real_nt_query_directory_file(
+            FileHandle,
+            Event,
+            ApcRoutine,
+            ApcContext,
+            IoStatusBlock,
+            FileInformation,
+            Length,
+            FileInformationClass,
+            ReturnSingleEntry,
+            FileName,
+            RestartScan);
+    }
+
+    HookGuard guard;
+    NTSTATUS status = g_real_nt_query_directory_file(
+        FileHandle,
+        Event,
+        ApcRoutine,
+        ApcContext,
+        IoStatusBlock,
+        FileInformation,
+        Length,
+        FileInformationClass,
+        ReturnSingleEntry,
+        FileName,
+        RestartScan);
+    DWORD saved_error = GetLastError();
+
+    handle_directory_query(FileHandle, FileName, status);
+
+    SetLastError(saved_error);
+    return status;
+}
+
+NTSTATUS NTAPI Hook_NtQueryDirectoryFileEx(
+    HANDLE FileHandle,
+    HANDLE Event,
+    PIO_APC_ROUTINE ApcRoutine,
+    PVOID ApcContext,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass,
+    ULONG QueryFlags,
+    PUNICODE_STRING FileName) {
+    if (is_in_hook()) {
+        return g_real_nt_query_directory_file_ex(
+            FileHandle,
+            Event,
+            ApcRoutine,
+            ApcContext,
+            IoStatusBlock,
+            FileInformation,
+            Length,
+            FileInformationClass,
+            QueryFlags,
+            FileName);
+    }
+
+    HookGuard guard;
+    NTSTATUS status = g_real_nt_query_directory_file_ex(
+        FileHandle,
+        Event,
+        ApcRoutine,
+        ApcContext,
+        IoStatusBlock,
+        FileInformation,
+        Length,
+        FileInformationClass,
+        QueryFlags,
+        FileName);
+    DWORD saved_error = GetLastError();
+
+    handle_directory_query(FileHandle, FileName, status);
+
+    SetLastError(saved_error);
+    return status;
+}
+
+BOOL WINAPI Hook_CreateProcessInternalW(
+    HANDLE hToken,
+    LPCWSTR lpApplicationName,
+    LPWSTR lpCommandLine,
+    LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    BOOL bInheritHandles,
+    DWORD dwCreationFlags,
+    LPVOID lpEnvironment,
+    LPCWSTR lpCurrentDirectory,
+    LPSTARTUPINFOW lpStartupInfo,
+    LPPROCESS_INFORMATION lpProcessInformation,
+    PHANDLE hNewToken) {
+    if (is_in_hook()) {
+        return g_real_create_process_internal_w(
+            hToken,
+            lpApplicationName,
+            lpCommandLine,
+            lpProcessAttributes,
+            lpThreadAttributes,
+            bInheritHandles,
+            dwCreationFlags,
+            lpEnvironment,
+            lpCurrentDirectory,
+            lpStartupInfo,
+            lpProcessInformation,
+            hNewToken);
+    }
+
+    HookGuard guard;
+    PROCESS_INFORMATION local_pi = {};
+    LPPROCESS_INFORMATION pi = (lpProcessInformation != nullptr) ? lpProcessInformation : &local_pi;
+
+    BOOL ok = g_real_create_process_internal_w(
+        hToken,
+        lpApplicationName,
+        lpCommandLine,
+        lpProcessAttributes,
+        lpThreadAttributes,
+        bInheritHandles,
+        dwCreationFlags | CREATE_SUSPENDED,
+        lpEnvironment,
+        lpCurrentDirectory,
+        lpStartupInfo,
+        pi,
+        hNewToken);
+    DWORD saved_error = GetLastError();
+
+    if (!ok) {
+        SetLastError(saved_error);
+        return FALSE;
+    }
+
+    TracerState* state = g_state;
+    if (state != nullptr) {
+        ensure_timer_started(state);
+
+        char child_line[64];
+        sprintf_s(child_line, "C %lu\n", static_cast<unsigned long>(pi->dwProcessId));
+        write_raw_line(child_line, true);
+
+        BOOL injected = FALSE;
+        DWORD inject_err = ERROR_INVALID_PARAMETER;
+        if (!state->self_dll_ansi.empty()) {
+            LPCSTR dlls[1] = {state->self_dll_ansi.c_str()};
+            injected = DetourUpdateProcessWithDll(pi->hProcess, dlls, 1);
+            if (!injected) {
+                injected = DetourProcessViaHelperDllsW(
+                    pi->dwProcessId,
+                    1,
+                    dlls,
+                    CreateProcessW);
+            }
+            if (!injected) {
+                inject_err = GetLastError();
+            }
+        }
+        if (!injected) {
+            char reason[128];
+            sprintf_s(
+                reason,
+                "U child %lu could not get tracer DLL (error %lu)\n",
+                static_cast<unsigned long>(pi->dwProcessId),
+                static_cast<unsigned long>(inject_err));
+            write_raw_line(reason, true);
+        }
+    }
+
+    if ((dwCreationFlags & CREATE_SUSPENDED) == 0 && pi->hThread != nullptr) {
+        ResumeThread(pi->hThread);
+    }
+
+    if (lpProcessInformation == nullptr) {
+        if (local_pi.hThread != nullptr) {
+            CloseHandle(local_pi.hThread);
+        }
+        if (local_pi.hProcess != nullptr) {
+            CloseHandle(local_pi.hProcess);
+        }
+    }
+
+    SetLastError(saved_error);
+    return TRUE;
+}
+
+bool open_process_log(TracerState* state) {
     wchar_t dir_buf[4096];
     DWORD dir_len = GetEnvironmentVariableW(
         L"PHASE_TRACE_DIR",
@@ -239,7 +1199,7 @@ bool open_process_log() {
     }
     log_path.append(file_name);
 
-    g_log_file = CreateFileW(
+    state->log_file = CreateFileW(
         log_path.c_str(),
         FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -247,13 +1207,13 @@ bool open_process_log() {
         OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
-    return g_log_file != INVALID_HANDLE_VALUE;
+    return state->log_file != INVALID_HANDLE_VALUE;
 }
 
 void write_process_header() {
     DWORD pid = GetCurrentProcessId();
     DWORD ppid = get_parent_pid();
-    std::wstring exe = get_exe_path();
+    std::wstring exe = get_module_path(nullptr);
     std::string exe_utf8 = wide_to_utf8(exe.data(), static_cast<int>(exe.size()));
 
     char prefix[64];
@@ -265,7 +1225,7 @@ void write_process_header() {
     std::string line(prefix);
     line.append(exe_utf8);
     line.push_back('\n');
-    write_log_line(line);
+    write_raw_line(line, true);
 }
 
 void attach_hooks() {
@@ -273,31 +1233,120 @@ void attach_hooks() {
     if (ntdll == nullptr) {
         return;
     }
+
     g_real_nt_create_file =
         reinterpret_cast<PFN_NtCreateFile>(GetProcAddress(ntdll, "NtCreateFile"));
-    if (g_real_nt_create_file == nullptr) {
-        return;
+    g_real_nt_open_file =
+        reinterpret_cast<PFN_NtOpenFile>(GetProcAddress(ntdll, "NtOpenFile"));
+    g_real_nt_query_attributes_file = reinterpret_cast<PFN_NtQueryAttributesFile>(
+        GetProcAddress(ntdll, "NtQueryAttributesFile"));
+    g_real_nt_query_full_attributes_file = reinterpret_cast<PFN_NtQueryFullAttributesFile>(
+        GetProcAddress(ntdll, "NtQueryFullAttributesFile"));
+    g_real_nt_query_directory_file = reinterpret_cast<PFN_NtQueryDirectoryFile>(
+        GetProcAddress(ntdll, "NtQueryDirectoryFile"));
+    g_real_nt_query_directory_file_ex = reinterpret_cast<PFN_NtQueryDirectoryFileEx>(
+        GetProcAddress(ntdll, "NtQueryDirectoryFileEx"));
+
+    HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
+    if (kernelbase != nullptr) {
+        g_real_create_process_internal_w = reinterpret_cast<PFN_CreateProcessInternalW>(
+            GetProcAddress(kernelbase, "CreateProcessInternalW"));
+    }
+    if (g_real_create_process_internal_w == nullptr) {
+        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+        if (kernel32 != nullptr) {
+            g_real_create_process_internal_w = reinterpret_cast<PFN_CreateProcessInternalW>(
+                GetProcAddress(kernel32, "CreateProcessInternalW"));
+        }
     }
 
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
-    DetourAttach(
-        reinterpret_cast<PVOID*>(&g_real_nt_create_file),
-        reinterpret_cast<PVOID>(Hook_NtCreateFile));
+
+    if (g_real_nt_create_file != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_create_file),
+            reinterpret_cast<PVOID>(Hook_NtCreateFile));
+    }
+    if (g_real_nt_open_file != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_open_file),
+            reinterpret_cast<PVOID>(Hook_NtOpenFile));
+    }
+    if (g_real_nt_query_attributes_file != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_attributes_file),
+            reinterpret_cast<PVOID>(Hook_NtQueryAttributesFile));
+    }
+    if (g_real_nt_query_full_attributes_file != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_full_attributes_file),
+            reinterpret_cast<PVOID>(Hook_NtQueryFullAttributesFile));
+    }
+    if (g_real_nt_query_directory_file != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_directory_file),
+            reinterpret_cast<PVOID>(Hook_NtQueryDirectoryFile));
+    }
+    if (g_real_nt_query_directory_file_ex != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_directory_file_ex),
+            reinterpret_cast<PVOID>(Hook_NtQueryDirectoryFileEx));
+    }
+    if (g_real_create_process_internal_w != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_create_process_internal_w),
+            reinterpret_cast<PVOID>(Hook_CreateProcessInternalW));
+    }
+
     if (DetourTransactionCommit() == NO_ERROR) {
         g_hooked = true;
     }
 }
 
 void detach_hooks() {
-    if (!g_hooked || g_real_nt_create_file == nullptr) {
+    if (!g_hooked) {
         return;
     }
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
-    DetourDetach(
-        reinterpret_cast<PVOID*>(&g_real_nt_create_file),
-        reinterpret_cast<PVOID>(Hook_NtCreateFile));
+
+    if (g_real_nt_create_file != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_create_file),
+            reinterpret_cast<PVOID>(Hook_NtCreateFile));
+    }
+    if (g_real_nt_open_file != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_open_file),
+            reinterpret_cast<PVOID>(Hook_NtOpenFile));
+    }
+    if (g_real_nt_query_attributes_file != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_attributes_file),
+            reinterpret_cast<PVOID>(Hook_NtQueryAttributesFile));
+    }
+    if (g_real_nt_query_full_attributes_file != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_full_attributes_file),
+            reinterpret_cast<PVOID>(Hook_NtQueryFullAttributesFile));
+    }
+    if (g_real_nt_query_directory_file != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_directory_file),
+            reinterpret_cast<PVOID>(Hook_NtQueryDirectoryFile));
+    }
+    if (g_real_nt_query_directory_file_ex != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_directory_file_ex),
+            reinterpret_cast<PVOID>(Hook_NtQueryDirectoryFileEx));
+    }
+    if (g_real_create_process_internal_w != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_create_process_internal_w),
+            reinterpret_cast<PVOID>(Hook_CreateProcessInternalW));
+    }
+
     DetourTransactionCommit();
     g_hooked = false;
 }
@@ -310,38 +1359,89 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     }
 
     switch (fdwReason) {
-        case DLL_PROCESS_ATTACH:
+        case DLL_PROCESS_ATTACH: {
             DisableThreadLibraryCalls(hinstDLL);
             DetourRestoreAfterWith();
             g_tls_index = TlsAlloc();
-            InitializeCriticalSection(&g_log_cs);
-            g_cs_initialized = true;
             set_in_hook(true);
-            if (open_process_log()) {
-                write_process_header();
-                attach_hooks();
+
+            TracerState* state = new (std::nothrow) TracerState();
+            if (state != nullptr) {
+                InitializeCriticalSection(&state->log_cs);
+                state->cs_initialized = true;
+                state->log_buf.reserve(kLogBufferCapacity);
+                state->self_dll_ansi = wide_to_ansi_path_preserving_filename(
+                    get_module_path(hinstDLL));
+                g_state = state;
+
+                if (open_process_log(state)) {
+                    write_process_header();
+                    attach_hooks();
+                }
             }
+
             set_in_hook(false);
             break;
+        }
 
-        case DLL_PROCESS_DETACH:
+        case DLL_PROCESS_DETACH: {
             set_in_hook(true);
-            if (lpvReserved == nullptr) {
-                detach_hooks();
+            TracerState* state = g_state;
+            if (state != nullptr) {
+                InterlockedExchange(&state->detaching, 1);
+
+                if (lpvReserved == nullptr) {
+                    if (state->stop_event != nullptr) {
+                        SetEvent(state->stop_event);
+                    }
+                    if (state->timer_thread != nullptr) {
+                        WaitForSingleObject(state->timer_thread, 2000);
+                        CloseHandle(state->timer_thread);
+                        state->timer_thread = nullptr;
+                    }
+                    if (state->stop_event != nullptr) {
+                        CloseHandle(state->stop_event);
+                        state->stop_event = nullptr;
+                    }
+
+                    detach_hooks();
+
+                    if (state->cs_initialized) {
+                        EnterCriticalSection(&state->log_cs);
+                        flush_log_buffer_locked(state);
+                        LeaveCriticalSection(&state->log_cs);
+                    }
+                    if (state->log_file != INVALID_HANDLE_VALUE) {
+                        CloseHandle(state->log_file);
+                        state->log_file = INVALID_HANDLE_VALUE;
+                    }
+                    if (state->cs_initialized) {
+                        DeleteCriticalSection(&state->log_cs);
+                        state->cs_initialized = false;
+                    }
+                    g_state = nullptr;
+                    delete state;
+                } else {
+                    // Process is exiting: other threads have already been terminated by the OS.
+                    if (state->cs_initialized && TryEnterCriticalSection(&state->log_cs)) {
+                        flush_log_buffer_locked(state);
+                        LeaveCriticalSection(&state->log_cs);
+                    } else {
+                        flush_log_buffer_locked(state);
+                    }
+                    if (state->log_file != INVALID_HANDLE_VALUE) {
+                        CloseHandle(state->log_file);
+                        state->log_file = INVALID_HANDLE_VALUE;
+                    }
+                }
             }
-            if (g_log_file != INVALID_HANDLE_VALUE) {
-                CloseHandle(g_log_file);
-                g_log_file = INVALID_HANDLE_VALUE;
-            }
-            if (g_cs_initialized) {
-                DeleteCriticalSection(&g_log_cs);
-                g_cs_initialized = false;
-            }
-            if (g_tls_index != TLS_OUT_OF_INDEXES) {
+
+            if (lpvReserved == nullptr && g_tls_index != TLS_OUT_OF_INDEXES) {
                 TlsFree(g_tls_index);
                 g_tls_index = TLS_OUT_OF_INDEXES;
             }
             break;
+        }
 
         default:
             break;
