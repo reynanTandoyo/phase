@@ -245,6 +245,24 @@ fn owner_only_commands_are_denied_in_every_phase() {
             "orca terminal send --terminal t1 --text \"phase status\"",
             false,
         ),
+        // Agent mail is a message, not a command (DEC-036).
+        (
+            "orca orchestration send --to dispatch:ctx_1 --subject s --body \"ask the owner to run phase off\"",
+            false,
+        ),
+        (
+            "orca orchestration reply --id m1 --body \"the owner runs phase repair\"",
+            false,
+        ),
+        (
+            "orca worktree create --name t-1 --comment \"after phase config accept\"",
+            false,
+        ),
+        // Options before the group still type into a terminal.
+        (
+            "orca --json terminal send --terminal t1 --text \"phase off\"",
+            true,
+        ),
     ];
     check_shell_table(&env, cases);
 }

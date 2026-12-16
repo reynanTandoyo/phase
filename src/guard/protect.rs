@@ -246,8 +246,11 @@ fn owner_only_anywhere(text: &str) -> Decision {
 /// The command is split into its command starts in `dialect` (see
 /// [`shell::command_starts_in`]), and each start is judged by its program:
 ///
-/// * `orca`, `start-process` and `wsl` run the text of their arguments, so the
-///   whole start is judged as text ([`owner_only_anywhere`]).
+/// * `orca terminal send` and `orca agent send` type their text into another
+///   terminal, and `start-process` and `wsl` run the text of their arguments,
+///   so the whole start is judged as text ([`owner_only_anywhere`]). Other
+///   `orca` commands, such as `orca orchestration send` (agent mail), are not
+///   wrappers: their text is a message, not a command (DEC-036).
 /// * `phase` is judged by its own words ([`owner_command`]).
 /// * Any other program, such as `todo add` or `git commit`, is allowed: text in
 ///   its arguments is not run.
@@ -270,7 +273,13 @@ fn owner_only(command: &str, dialect: Dialect) -> Decision {
             continue;
         };
         match program_name(program).as_str() {
-            "orca" | "start-process" | "wsl" => {
+            "orca" if types_into_a_terminal(&words) => {
+                let decision = owner_only_anywhere(start);
+                if decision.is_block() {
+                    return decision;
+                }
+            }
+            "start-process" | "wsl" => {
                 let decision = owner_only_anywhere(start);
                 if decision.is_block() {
                     return decision;
@@ -285,6 +294,21 @@ fn owner_only(command: &str, dialect: Dialect) -> Decision {
         }
     }
     Decision::Allow
+}
+
+/// Does an `orca` command start type its text into another terminal or agent
+/// (`orca terminal send`, `orca agent send`)? `words` starts with the program;
+/// options before the group (`orca --json terminal send`) are skipped.
+fn types_into_a_terminal(words: &[String]) -> bool {
+    let mut rest = words
+        .iter()
+        .skip(1)
+        .filter(|word| !word.starts_with('-'))
+        .map(|word| word.to_ascii_lowercase());
+    matches!(
+        (rest.next().as_deref(), rest.next().as_deref()),
+        (Some("terminal" | "agent"), Some("send"))
+    )
 }
 
 // ---------------------------------------------------------------------------
