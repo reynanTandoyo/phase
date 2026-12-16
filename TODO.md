@@ -4804,6 +4804,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: With phase's output in a pipe, phase run live-check returns in seconds and the started app keeps running and can still write output.
 - verify: cargo test --test runner_tests
+- verified: 2026-12-17
 - commit: 1bdc16f52dfcb2773427fd0fca43afb80c838109
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
@@ -4824,6 +4825,7 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: The from-this-cycle list names exactly the pending cycle checks.
 - verify: cargo test --test lifecycle_tests
+- verified: 2026-12-17
 - commit: ec76eebfd16de5c573e6ee2dc11e605e4f1f5126
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
