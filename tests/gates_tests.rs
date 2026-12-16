@@ -354,6 +354,7 @@ fn make_task(id: &str, status: &str, done_by: Option<&str>, milestone: Option<&s
         difficulty: Some(3),
         milestone: milestone.map(str::to_string),
         waiting_on: Vec::new(),
+        ..Default::default()
     }
 }
 

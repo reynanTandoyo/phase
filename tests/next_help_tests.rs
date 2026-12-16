@@ -32,6 +32,7 @@ fn task(id: &str, status: &str) -> TaskInfo {
         difficulty: Some(2),
         milestone: None,
         waiting_on: Vec::new(),
+        ..Default::default()
     }
 }
 

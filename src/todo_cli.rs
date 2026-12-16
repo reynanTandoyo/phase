@@ -20,7 +20,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Task metadata returned by `todo show --json` and `todo list --json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskInfo {
     /// Task identifier, e.g. `"T-033"`.
     pub id: String,
@@ -36,6 +36,11 @@ pub struct TaskInfo {
     pub difficulty: Option<u8>,
     /// Parent milestone ID, if any.
     pub milestone: Option<String>,
+    /// True when the entry is itself a milestone (todo's `type` is `milestone`).
+    pub is_milestone: bool,
+    /// Every parent milestone ID, nearest first. The first entry is the direct
+    /// parent, which equals [`TaskInfo::milestone`]. Empty without a parent.
+    pub ancestors: Vec<String>,
     /// The todo dependencies (`depends`) that are not finished yet, in the
     /// order todo lists them. Empty when the task waits for nothing.
     pub waiting_on: Vec<String>,
@@ -113,7 +118,8 @@ impl TodoCli {
         let env: TodoEnvelope<RawTask> = parse_json_envelope(&output, Some(id))?;
         let raw = unwrap_envelope(env, Some(id))?;
         let waiting_on = raw.unsatisfied_dependencies();
-        Ok(raw.into_task_info(waiting_on))
+        let ancestors = raw.show_ancestors();
+        Ok(raw.into_task_info(waiting_on, ancestors))
     }
 
     /// Lists all active tasks (status `open`, `claimed`, or `blocked`),
@@ -127,13 +133,32 @@ impl TodoCli {
         let env: TodoEnvelope<RawListData> = parse_json_envelope(&output, None)?;
         let data = unwrap_envelope(env, None)?;
         let listed: Vec<String> = data.tasks.iter().map(|task| task.id.clone()).collect();
+        let parents = self.parent_map()?;
         Ok(data
             .tasks
             .into_iter()
             .filter(RawTask::is_open_work_task)
             .map(|task| {
                 let waiting_on = task.listed_dependencies(&listed);
-                task.into_task_info(waiting_on)
+                let ancestors = task.list_ancestors(&parents);
+                task.into_task_info(waiting_on, ancestors)
+            })
+            .collect())
+    }
+
+    /// Maps every entry ID to its parent milestone ID, over all statuses
+    /// (`todo list --status all --json --fields milestone`). A done parent
+    /// milestone is missing from the plain list, so the walk up needs this one.
+    fn parent_map(&self) -> Result<BTreeMap<String, String>, PhaseError> {
+        let output = self.list_json(&["list", "--status", "all", "--json"])?;
+        let env: TodoEnvelope<RawListData> = parse_json_envelope(&output, None)?;
+        let data = unwrap_envelope(env, None)?;
+        Ok(data
+            .tasks
+            .into_iter()
+            .filter_map(|task| {
+                let parent = task.parent_milestone()?;
+                Some((task.id, parent))
             })
             .collect())
     }
@@ -421,6 +446,13 @@ struct RawValues {
     milestone: Option<String>,
 }
 
+/// One entry of the `milestones` array of `todo show --json`.
+#[derive(Deserialize)]
+struct RawMilestoneRef {
+    #[serde(default)]
+    id: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct RawTask {
     id: String,
@@ -438,6 +470,9 @@ struct RawTask {
     values: Option<RawValues>,
     #[serde(default, rename = "type")]
     task_type: Option<String>,
+    /// Parent milestones, as `todo show --json` returns them: top down.
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    milestones: Vec<RawMilestoneRef>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -500,8 +535,65 @@ impl RawTask {
             .collect()
     }
 
-    fn into_task_info(self, waiting_on: Vec<String>) -> TaskInfo {
+    /// The parent milestone ID: the top-level `milestone`, else the one in
+    /// `values`. Blank IDs count as no parent.
+    fn parent_milestone(&self) -> Option<String> {
+        self.milestone
+            .as_deref()
+            .or_else(|| self.values.as_ref()?.milestone.as_deref())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn is_milestone(&self) -> bool {
+        self.task_type
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("milestone"))
+    }
+
+    /// The parent milestones of a `todo show` answer, nearest first: its
+    /// `milestones` array (listed top down) reversed. An answer with only a
+    /// `milestone` gives that one.
+    fn show_ancestors(&self) -> Vec<String> {
+        let mut ancestors: Vec<String> = self
+            .milestones
+            .iter()
+            .rev()
+            .filter_map(|entry| entry.id.as_deref())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if ancestors.is_empty()
+            && let Some(parent) = self.parent_milestone()
+        {
+            ancestors.push(parent);
+        }
+        ancestors
+    }
+
+    /// The parent milestones of a `todo list` row, nearest first: the row's
+    /// own parent, then the parent of each milestone found in `parents`. The
+    /// walk stops at a missing parent or when an ID repeats.
+    fn list_ancestors(&self, parents: &BTreeMap<String, String>) -> Vec<String> {
+        let mut ancestors: Vec<String> = Vec::new();
+        let mut next = self
+            .parent_milestone()
+            .or_else(|| parents.get(&self.id).cloned());
+        while let Some(id) = next {
+            if id == self.id || ancestors.contains(&id) {
+                break;
+            }
+            next = parents.get(&id).cloned();
+            ancestors.push(id);
+        }
+        ancestors
+    }
+
+    fn into_task_info(self, waiting_on: Vec<String>, ancestors: Vec<String>) -> TaskInfo {
         let done_by = extract_done_by(&self.notes);
+        let is_milestone = self.is_milestone();
         let milestone = self
             .milestone
             .or_else(|| self.values.and_then(|values| values.milestone));
@@ -513,6 +605,8 @@ impl RawTask {
             done_by,
             difficulty: self.difficulty,
             milestone,
+            is_milestone,
+            ancestors,
             waiting_on,
         }
     }

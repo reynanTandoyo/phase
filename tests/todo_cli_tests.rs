@@ -154,6 +154,8 @@ fn task_parses_done_task_including_done_by_and_difficulty() {
             done_by: Some("phase-T-003-claude".to_owned()),
             difficulty: Some(1),
             milestone: Some("T-001".to_owned()),
+            is_milestone: false,
+            ancestors: vec!["T-001".to_owned()],
             waiting_on: Vec::new(),
         }
     );
@@ -197,6 +199,98 @@ fn open_tasks_filters_to_active_work_tasks_only() {
 
     let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, vec!["T-004", "T-005", "T-006"]);
+}
+
+const SHOW_MILESTONE_SAMPLE: &str = r#"{"schema":"todo.show.v1","ok":true,"data":{"id":"T-077","title":"[M15] Sub-milestone","section":"Tasks","status":"open","owner":null,"difficulty":null,"type":"milestone","milestone":"T-050","milestones":[{"id":"T-050","title":"[M14] Top","status":"open"}],"children":["T-080"],"notes":[]},"warnings":[]}"#;
+
+/// A task two levels below a milestone: `milestones` is listed top down.
+const SHOW_NESTED_SAMPLE: &str = r#"{"schema":"todo.show.v1","ok":true,"data":{"id":"T-090","title":"Deep task","section":"Tasks","status":"open","owner":null,"difficulty":"1","type":"feature","milestone":"T-080","milestones":[{"id":"T-050","title":"[M14] Top","status":"open"},{"id":"T-080","title":"[M15] Sub","status":"open"}],"notes":[]},"warnings":[]}"#;
+
+#[test]
+fn task_reads_milestone_type_as_is_milestone() {
+    let fake = FakeTodo::new(SHOW_MILESTONE_SAMPLE, "", 0);
+    let info = fake.cli().task("T-077").expect("parse milestone");
+
+    assert!(info.is_milestone);
+    assert_eq!(info.ancestors, vec!["T-050".to_owned()]);
+}
+
+#[test]
+fn task_is_not_a_milestone_for_a_work_task() {
+    let fake = FakeTodo::new(SHOW_CLAIMED_SAMPLE, "", 0);
+    let info = fake.cli().task("T-033").expect("parse claimed task");
+
+    assert!(!info.is_milestone);
+    // No `milestones` array: the direct parent is the only ancestor.
+    assert_eq!(info.ancestors, vec!["T-014".to_owned()]);
+}
+
+#[test]
+fn task_lists_all_parent_milestones_nearest_first() {
+    let fake = FakeTodo::new(SHOW_NESTED_SAMPLE, "", 0);
+    let info = fake.cli().task("T-090").expect("parse nested task");
+
+    assert_eq!(info.milestone.as_deref(), Some("T-080"));
+    assert_eq!(info.ancestors, vec!["T-080".to_owned(), "T-050".to_owned()]);
+}
+
+/// Open rows of `todo list --status all --json --fields milestone`: a task
+/// two levels below a milestone, and the sub-milestone that is already done.
+const LIST_NESTED_SAMPLE: &str = r#"{"schema":"todo.list.v1","ok":true,"data":{"archive":false,"count":4,"tasks":[
+  {"id":"T-050","title":"[M14] Top","status":"open","type":"milestone","values":{"milestone":null}},
+  {"id":"T-080","title":"[M15] Sub","status":"done","type":"milestone","values":{"milestone":"T-050"}},
+  {"id":"T-090","title":"Deep task","status":"open","difficulty":"1","type":"feature","values":{"milestone":"T-080"}},
+  {"id":"T-091","title":"Top-level task","status":"open","difficulty":"1","type":"feature","values":{"milestone":"T-050"}},
+  {"id":"T-092","title":"Orphan task","status":"open","difficulty":"1","type":"feature","values":{"milestone":null}}
+]},"warnings":[]}"#;
+
+#[test]
+fn open_tasks_lists_all_parent_milestones_nearest_first() {
+    let fake = FakeTodo::new(LIST_NESTED_SAMPLE, "", 0);
+    let tasks = fake.cli().open_tasks().expect("list open tasks");
+
+    let ancestors: Vec<(&str, &[String], bool)> = tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.ancestors.as_slice(), t.is_milestone))
+        .collect();
+    assert_eq!(
+        ancestors,
+        vec![
+            (
+                "T-090",
+                &["T-080".to_owned(), "T-050".to_owned()][..],
+                false
+            ),
+            ("T-091", &["T-050".to_owned()][..], false),
+            ("T-092", &[][..], false),
+        ]
+    );
+}
+
+#[test]
+fn open_tasks_ancestor_walk_stops_at_a_cycle() {
+    let body = r#"{"schema":"todo.list.v1","ok":true,"data":{"archive":false,"count":3,"tasks":[
+  {"id":"T-010","title":"A","status":"open","type":"milestone","values":{"milestone":"T-011"}},
+  {"id":"T-011","title":"B","status":"open","type":"milestone","values":{"milestone":"T-010"}},
+  {"id":"T-012","title":"Task","status":"open","type":"feature","values":{"milestone":"T-010"}}
+]},"warnings":[]}"#;
+    let fake = FakeTodo::new(body, "", 0);
+    let tasks = fake.cli().open_tasks().expect("list open tasks");
+
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(
+        tasks[0].ancestors,
+        vec!["T-010".to_owned(), "T-011".to_owned()]
+    );
+}
+
+#[test]
+fn open_tasks_asks_todo_for_every_parent_in_one_list() {
+    let fake = FakeTodo::new(LIST_NESTED_SAMPLE, "", 0);
+    fake.cli().open_tasks().expect("list open tasks");
+
+    let args = fake.last_args().replace(['"', '\''], "");
+    assert_eq!(args, "list --status all --json --fields milestone");
 }
 
 /// `todo list --json --fields milestone` (todo 1.4+): the milestone sits in `values`.
