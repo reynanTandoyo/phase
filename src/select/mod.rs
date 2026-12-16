@@ -28,7 +28,8 @@ pub mod rust_run;
 
 pub mod python;
 
-// stack: js (T-183: js and jsonc, T-187: js_run)
+pub mod js;
+pub mod jsonc;
 
 pub mod dart;
 
