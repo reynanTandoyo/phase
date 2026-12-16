@@ -3080,3 +3080,30 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, phase-T-141-claude): done — Guard allows todo done --help, todo done -h and todo verify --help in CODE; tests cover allowed help runs and still-blocked todo done and todo verify; fmt and clippy clean; verify deferred to TEST.
+
+### T-142 · [M20] Release v0.3.0
+- status: open
+- owner: —
+- type: milestone
+- goal: phase 0.3.0 is versioned and its CHANGELOG section is dated, so v0.3.0 can be tagged and released for Windows and Linux.
+- why: Requested by reyna on 2026-12-16 after M15 to M19.
+- summary: Prepare the v0.3.0 release.
+- note (2026-12-16, claude-opus-5.5): added
+
+### T-143 · Version 0.3.0 in Cargo.toml and Cargo.lock, dated CHANGELOG section
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: chore · area: release
+- milestone: T-142
+- why: v0.2.0 is released; M15 to M19 (land/leave, GitHub #2 and #3, milestone scope, guard fixes) ship as 0.3.0.
+- summary: Bumps the version to 0.3.0 and turns the Unreleased CHANGELOG section into 0.3.0.
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md
+- read: README.md
+- steps:
+  1. In Cargo.toml set the package version to 0.3.0. Run cargo check --all-targets so Cargo.lock records phase 0.3.0 (only the phase package entry may change).
+  2. In CHANGELOG.md rename the heading '## Unreleased' to '## 0.3.0 (2026-12-16)' and add one sentence under it, before the existing text, in the style of the 0.2.0 section: workers land their own branch and remove their own worktree (phase land, phase leave), GitHub issues #1, #2 and #3 are fixed, and a cycle can be scoped to a milestone at any depth. Keep every existing entry unchanged.
+  3. Run cargo fmt and cargo clippy --all-targets -- -D warnings (cargo test is blocked in CODE).
+  4. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
+- accept: Cargo.toml and Cargo.lock say 0.3.0; CHANGELOG has a dated 0.3.0 section with a summary sentence; clippy is clean.
+- verify: cargo test --test cli_parse_tests
+- note (2026-12-16, claude-opus-5.5): added
