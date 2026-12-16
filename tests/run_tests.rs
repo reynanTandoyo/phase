@@ -310,14 +310,24 @@ fn run_test_stamps_head_on_success() {
     assert!(report.next.iter().any(|n| n == "phase advance"));
     assert_eq!(
         report.data["deferred_checks"],
-        json!({ "checked": 2, "passed": ["T-001", "T-002"], "retried": [] })
+        json!({
+            "checked": 2,
+            "passed": ["T-001", "T-002"],
+            "retried": [],
+            "given_back": [],
+            "without_check": 0,
+        })
     );
     assert!(
-        report.human.contains("2 deferred task checks passed"),
+        report
+            .human
+            .contains("given-back retry: none\ndeferred checks: 2 run, 2 passed, 0 given back (0 scope tasks without a check)"),
         "{}",
         report.human
     );
-    let checks_line = report.human.find("2 deferred task checks passed");
+    let checks_line = report
+        .human
+        .find("deferred checks: 2 run, 2 passed, 0 given back");
     let tests_line = report.human.find("Tests passed (exit 0)");
     assert!(
         matches!((checks_line, tests_line), (Some(c), Some(t)) if c < t),
@@ -350,12 +360,9 @@ fn run_test_uses_singular_noun_for_one_deferred_check() {
     .unwrap();
     assert_eq!(wave.call_count(), 1);
     assert!(
-        report.human.contains("1 deferred task check passed"),
-        "{}",
-        report.human
-    );
-    assert!(
-        !report.human.contains("1 deferred task checks passed"),
+        report.human.contains(
+            "deferred checks: 1 run, 1 passed, 0 given back (0 scope tasks without a check)"
+        ),
         "{}",
         report.human
     );
@@ -435,7 +442,7 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert_eq!(
         err.to_string(),
-        "deferred task checks failed: T-002 (test foo failed), T-003 (assertion failed); TEST remains open"
+        "deferred task checks failed: T-002 (exit 1, test foo failed, log: .todo/logs/T-002.log), T-003 (exit 2, assertion failed); TEST remains open"
     );
     assert_eq!(
         err.hint(),
@@ -554,15 +561,25 @@ fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
     );
     assert_eq!(
         report.data["deferred_checks"],
-        json!({ "checked": 1, "passed": ["T-001"], "retried": ["T-004"] })
+        json!({
+            "checked": 1,
+            "passed": ["T-001"],
+            "retried": ["T-004"],
+            "given_back": [],
+            "without_check": 0,
+        })
     );
     assert!(
-        report.human.contains("Retried 1 given-back task: T-004"),
+        report
+            .human
+            .contains("given-back retry: 1 retried, 1 passed"),
         "{}",
         report.human
     );
-    let retried_at = report.human.find("Retried 1 given-back task: T-004");
-    let checks_at = report.human.find("1 deferred task check passed");
+    let retried_at = report.human.find("given-back retry: 1 retried, 1 passed");
+    let checks_at = report
+        .human
+        .find("deferred checks: 1 run, 1 passed, 0 given back");
     assert!(
         matches!((retried_at, checks_at), (Some(r), Some(c)) if r < c),
         "the retry line comes before the deferred-check line: {}",
@@ -612,7 +629,7 @@ fn run_test_refuses_when_a_given_back_task_still_fails() {
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert_eq!(
         err.to_string(),
-        "given-back tasks still fail: T-004 (still broken); TEST remains open"
+        "given-back tasks still fail: T-004 (exit 1, still broken); TEST remains open"
     );
     assert_eq!(
         err.fixes(),
@@ -643,9 +660,19 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
     assert_eq!(wave.call_count(), 1);
     assert_eq!(
         report.data["deferred_checks"],
-        json!({ "checked": 1, "passed": ["T-001"], "retried": [] })
+        json!({
+            "checked": 1,
+            "passed": ["T-001"],
+            "retried": [],
+            "given_back": [],
+            "without_check": 0,
+        })
     );
-    assert!(!report.human.contains("Retried"), "{}", report.human);
+    assert!(
+        report.human.contains("given-back retry: none"),
+        "{}",
+        report.human
+    );
 
     // Retry outcome Off: verification is disabled, so nothing is retried.
     let env = TestRepo::new();
@@ -662,6 +689,94 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
     .unwrap();
     assert_eq!(report.data["deferred_checks"], json!("off"));
     assert!(!report.human.contains("Retried"), "{}", report.human);
+}
+
+#[test]
+fn run_test_reports_scope_tasks_without_a_check_and_given_back() {
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.set_state(|s| {
+        s.phase = PhaseKind::Test;
+        s.open_at_start = vec!["T-001".to_owned(), "T-002".to_owned(), "T-003".to_owned()];
+    });
+    let wave = FakeWave::new(|_| {
+        Ok(VerifyWaveOutcome::Ran {
+            checked: 2,
+            passed: vec!["T-001".to_owned()],
+            failed: Vec::new(),
+            given_back: vec!["T-002".to_owned()],
+        })
+    })
+    .with_pending_tasks(vec![done_in("T-001", "M1"), done_in("T-002", "M1")]);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(
+        report.data["deferred_checks"],
+        json!({
+            "checked": 2,
+            "passed": ["T-001"],
+            "retried": [],
+            "given_back": ["T-002"],
+            "without_check": 1,
+        })
+    );
+    assert!(
+        report.human.contains(
+            "given-back retry: none\ndeferred checks: 2 run, 1 passed, 1 given back (1 scope task without a check)"
+        ),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn run_test_omits_without_check_parenthesis_when_scope_is_all() {
+    let env = TestRepo::new();
+    let toml = format!(
+        "test_cmd = \"{}\"\nbuild_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\ndeferred_checks = \"all\"\n",
+        marker_cmd()
+    );
+    accepted::write_accepted_bytes(&env.repo, toml.as_bytes()).unwrap();
+    env.enter_test_with_cycle_task();
+    let wave = FakeWave::passing(2, &["T-001", "T-002"]);
+
+    let report = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap();
+    assert_eq!(
+        report.data["deferred_checks"],
+        json!({
+            "checked": 2,
+            "passed": ["T-001", "T-002"],
+            "retried": [],
+            "given_back": [],
+            "without_check": null,
+        })
+    );
+    assert!(
+        report
+            .human
+            .contains("deferred checks: 2 run, 2 passed, 0 given back\n"),
+        "{}",
+        report.human
+    );
+    assert!(
+        !report.human.contains("without a check"),
+        "{}",
+        report.human
+    );
 }
 
 /// A dispatch record for `task_id`; only the task ID matters to these tests.

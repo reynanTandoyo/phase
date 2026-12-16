@@ -252,15 +252,28 @@ fn report_changed_files(
 }
 
 fn format_verify_failure(failure: &VerifyFailure) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if failure.timed_out {
+        parts.push("timed out".to_owned());
+    } else if let Some(code) = failure.exit_code {
+        parts.push(format!("exit {code}"));
+    }
     let detail = failure.last_line.trim();
     if !detail.is_empty() {
-        format!("{} ({detail})", failure.task)
-    } else if failure.timed_out {
-        format!("{} (timed out)", failure.task)
-    } else if let Some(code) = failure.exit_code {
-        format!("{} (exit {code})", failure.task)
-    } else {
+        parts.push(detail.to_owned());
+    }
+    if let Some(log) = failure
+        .log
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("log: {log}"));
+    }
+    if parts.is_empty() {
         failure.task.clone()
+    } else {
+        format!("{} ({})", failure.task, parts.join(", "))
     }
 }
 
@@ -287,8 +300,31 @@ fn deferred_checks_refusal(label: &str, failed: &[VerifyFailure]) -> PhaseError 
 /// Names the tasks a check step covers, for the progress lines of `phase run test`.
 fn scope_phrase(only: Option<&[String]>) -> String {
     match only {
-        Some(ids) => format!("the cycle's tasks ({})", ids.len()),
+        Some(ids) => {
+            let noun = if ids.len() == 1 { "task" } else { "tasks" };
+            format!("{} cycle {noun}", ids.len())
+        }
         None => "every task".to_owned(),
+    }
+}
+
+/// Formats the one-line summary printed after `todo verify --wave`.
+fn format_deferred_checks_line(
+    checked: usize,
+    passed: usize,
+    given_back: usize,
+    without_check: Option<usize>,
+) -> String {
+    match without_check {
+        Some(k) => {
+            let noun = if k == 1 { "task" } else { "tasks" };
+            format!(
+                "deferred checks: {checked} run, {passed} passed, {given_back} given back ({k} scope {noun} without a check)"
+            )
+        }
+        None => {
+            format!("deferred checks: {checked} run, {passed} passed, {given_back} given back")
+        }
     }
 }
 
@@ -306,32 +342,51 @@ where
 {
     let scope = scope_phrase(only);
 
+    let pending_in_scope = match (only, verifier.inspector()) {
+        (Some(ids), Some(todo)) => todo.pending_deferred_checks().ok().map(|pending| {
+            ids.iter()
+                .filter(|id| pending.iter().any(|p| p.eq_ignore_ascii_case(id)))
+                .count()
+        }),
+        _ => None,
+    };
+
     echo_line(
         ctx,
         &format!(
             "Retrying tasks given back by a failed check for {scope} with `todo verify --retry-given-back`..."
         ),
     );
-    let retried = match verifier.retry_given_back("phase", only)? {
-        VerifyWaveOutcome::Ran { passed, failed, .. } => {
+    let (retried, retry_line) = match verifier.retry_given_back("phase", only)? {
+        VerifyWaveOutcome::Ran {
+            checked,
+            passed,
+            failed,
+            ..
+        } => {
+            let line = if checked == 0 {
+                "given-back retry: none".to_owned()
+            } else {
+                format!(
+                    "given-back retry: {checked} retried, {} passed",
+                    passed.len()
+                )
+            };
+            echo_line(ctx, &line);
             if !failed.is_empty() {
                 return Err(deferred_checks_refusal(
                     "given-back tasks still fail",
                     &failed,
                 ));
             }
-            passed
+            (passed, line)
         }
-        VerifyWaveOutcome::Off => Vec::new(),
+        VerifyWaveOutcome::Off => {
+            let line = "given-back retry: none".to_owned();
+            echo_line(ctx, &line);
+            (Vec::new(), line)
+        }
     };
-    let retried_line = (!retried.is_empty()).then(|| {
-        let noun = if retried.len() == 1 { "task" } else { "tasks" };
-        format!(
-            "Retried {} given-back {noun}: {}",
-            retried.len(),
-            retried.join(", ")
-        )
-    });
 
     echo_line(
         ctx,
@@ -344,32 +399,42 @@ where
             checked,
             passed,
             failed,
-            ..
+            given_back,
         } => {
+            let without_check = match (only, pending_in_scope) {
+                (Some(ids), Some(pending)) => {
+                    let with_check = pending.max(checked);
+                    Some(ids.len().saturating_sub(with_check))
+                }
+                _ => None,
+            };
+            let wave_line =
+                format_deferred_checks_line(checked, passed.len(), given_back.len(), without_check);
+            echo_line(ctx, &wave_line);
             if !failed.is_empty() {
                 return Err(deferred_checks_refusal(
                     "deferred task checks failed",
                     &failed,
                 ));
             }
-            let noun = if checked == 1 { "check" } else { "checks" };
             (
                 json!({
                     "checked": checked,
                     "passed": passed,
                     "retried": retried,
+                    "given_back": given_back,
+                    "without_check": without_check,
                 }),
-                format!("{checked} deferred task {noun} passed"),
+                format!("{retry_line}\n{wave_line}"),
             )
         }
-        VerifyWaveOutcome::Off => (
-            json!("off"),
-            "deferred task checks are off in todo.toml".to_owned(),
-        ),
-    };
-    let deferred_human = match retried_line {
-        Some(line) => format!("{line}\n{deferred_human}"),
-        None => deferred_human,
+        VerifyWaveOutcome::Off => {
+            echo_line(ctx, "deferred checks: off");
+            (
+                json!("off"),
+                "deferred task checks are off in todo.toml".to_owned(),
+            )
+        }
     };
     Ok((deferred_checks, deferred_human))
 }
@@ -636,7 +701,13 @@ where
         // No task of this cycle to check: neither todo step runs, test_cmd still does.
         echo_line(ctx, "No cycle tasks to check.");
         (
-            json!({ "checked": 0, "passed": [], "retried": [] }),
+            json!({
+                "checked": 0,
+                "passed": [],
+                "retried": [],
+                "given_back": [],
+                "without_check": 0,
+            }),
             "No cycle tasks to check.".to_owned(),
         )
     } else {
