@@ -520,7 +520,7 @@ fn global_files_toolchain_commands_and_engine_selection() {
 
     // End-to-end check with the selection engine: changing pkg/a.py selects only test_a.py.
     let mut store = PassStore::empty(tmp.path().join("passes.json"));
-    let initial = select(&projects, &uni, &[], &store, true);
+    let initial = select(&projects, &uni, &[], &[], &store, true);
     for choice in &initial.selected {
         store.record_result(choice, true, "11111111", "2026-12-16T21:00:00Z");
     }
@@ -531,7 +531,7 @@ fn global_files_toolchain_commands_and_engine_selection() {
         .collect();
     modified.insert("pkg/a.py".to_string(), "blob-changed".to_string());
     let uni2 = FileUniverse::from_entries(modified.clone());
-    let sel = select(&projects, &uni2, &[], &store, false);
+    let sel = select(&projects, &uni2, &[], &[], &store, false);
     assert_eq!(sel.selected_ids(), vec!["python:tests/test_a.py"]);
     assert_eq!(sel.skipped_ids(), vec!["python:tests/test_b.py"]);
 
@@ -542,7 +542,7 @@ fn global_files_toolchain_commands_and_engine_selection() {
     );
     modified.insert("uv.lock".to_string(), "lock-v2".to_string());
     let uni3 = FileUniverse::from_entries(modified);
-    let sel_global = select(&projects, &uni3, &[], &store, false);
+    let sel_global = select(&projects, &uni3, &[], &[], &store, false);
     assert_eq!(
         sel_global.selected_ids(),
         vec!["python:tests/test_a.py", "python:tests/test_b.py"]
