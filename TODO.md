@@ -3950,9 +3950,8 @@
 - note (2026-12-16, phase-T-179-claude): done — test_select table in phase.toml: ignore, global, python_runner, js_runner, dart_integration_tests, python_roots; accessors on CompiledConfig; accepted kinds; init template example; tests added (test run deferred to TEST); cargo fmt --check and clippy -D warnings pass
 
 ### T-180 · Rust import graph for test selection
-- status: claimed
+- status: done
 - owner: phase-T-180-antigravity
-- claimed: 2026-12-16T21:12+01:00
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each Rust test target can reach, from Cargo metadata and the module tree, without building. Conservative where Rust can reach code without naming its file.
@@ -3972,12 +3971,15 @@
   9. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Each Rust test unit lists exactly the files it can reach, with every unresolvable case treated conservatively.
 - verify: cargo test --test select_rust_tests
+- commit: 1be063f8539645dca472f33bce2bd1d428bb0cdf
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-180-antigravity)
+- note (2026-12-16, phase-T-180-antigravity): done — RustGraph StackGraph in src/select/rust.rs with cargo metadata discovery, module tree and path resolution, conservative rules, bin closures, workspace path deps, and tests in tests/select_rust_tests.rs (clippy clean; tests deferred in CODE)
 
 ### T-181 · Rust runner for phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-181-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: select
 - milestone: T-177
 - why: M23: run the selected Rust units and report each one's result.
@@ -3994,12 +3996,15 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Selected Rust units run with one build and report a result each.
 - verify: cargo test --test select_rust_run_tests
+- commit: fd5ac5d68ceff1fe3dbaeb488157465f56870b93
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-181-antigravity): forced claim (files held by T-183)
+- note (2026-12-16, phase-T-181-antigravity): done — RustRunner in src/select/rust_run.rs with cargo test --no-run prebuild, per-unit execution (test/bin/doc/lib module filter), PHASE-STEP output, and integration tests in tests/select_rust_run_tests.rs (clippy clean; tests deferred in CODE)
 
 ### T-182 · Python import graph for test selection
-- status: claimed
+- status: done
 - owner: phase-T-182-antigravity
-- claimed: 2026-12-16T21:12+01:00
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each pytest test file can reach, from its imports, conftest files and dotted strings, without running Python.
@@ -4018,14 +4023,15 @@
   8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Each pytest test file lists exactly the local files it can reach, conservatively.
 - verify: cargo test --test select_python_tests
+- commit: 5c3a866d5e5ef35ae0dca0b009e81cfa61d82109
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-182-antigravity)
+- note (2026-12-16, phase-T-182-antigravity): done — PythonGraph StackGraph implementation: project/pytest discovery, static import/conftest/pytest_plugins/dotted-string parser & resolver, global_files & toolchain detection, and integration tests in tests/select_python_tests.rs (clippy clean; tests deferred in CODE)
 
 ### T-183 · JS/TS import graph for test selection
-- status: claimed
+- status: done
 - owner: phase-T-183-claude
-- claimed: 2026-12-16T21:13+01:00
-- session: 2f55f55b-d2e9-4f40-9dd0-c77210ec214f
 - priority: P2 · difficulty: 3 · type: feature · area: select
 - milestone: T-177
 - why: M23: which files each JS/TS test file can reach, from imports, requires, mocks, tsconfig paths and workspace packages, without running Node.
@@ -4043,8 +4049,11 @@
   7. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Each JS/TS test file lists exactly the files it can reach, conservatively.
 - verify: cargo test --test select_js_tests
+- commit: 079950216acf7e090c12bcc9c95091f76362eba8
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
 - note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-183-claude)
+- note (2026-12-16, phase-T-183-claude): done — JS/TS import graph: projects per package.json, lexer-based import parser, relative/tsconfig paths+extends/#imports/workspace resolution, mocks, import.meta.glob, Global for non-literal and alias-config unknowns, global files incl. setup files; tests in tests/select_js_tests.rs (not run, CODE)
 
 ### T-184 · Dart/Flutter import graph for test selection
 - status: done
@@ -4073,8 +4082,8 @@
 - note (2026-12-16, phase-T-184-antigravity): done — Dart/Flutter import graph (pubspec discovery, directive & golden parser, path deps, flutter_test_config chain, global_files, toolchain) and tests; clippy clean (tests deferred in CODE)
 
 ### T-185 · phase test-changed command
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-185-claude
 - priority: P2 · difficulty: 2 · type: feature · area: select
 - milestone: T-177
 - why: M23: the command a project puts in test_cmd. It selects with the engine, runs the selected units per stack, records the passes and prints PHASE-STEP lines for phase run test.
@@ -4093,11 +4102,15 @@
   8. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase test-changed selects, runs and records Rust units, and explains its choices.
 - verify: cargo test --test test_changed_tests --test cli_parse_tests
+- commit: e8de504d704b1aea869791d5bb2ab66a228f5a89
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-185-claude): forced claim (files held by T-183)
+- note (2026-12-16, phase-T-185-claude): done — phase test-changed: registry of stack graph/runner pairs (Rust), selection, per-project runs, pass store, skipped PHASE-STEP lines, --dry-run/--explain/--all, CODE refusal; Report.failed keeps the report and exits 1; clippy -D warnings and fmt pass; tests deferred in CODE
 
 ### T-186 · Python runner for phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-186-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: select
 - milestone: T-177
 - why: M23: run the selected pytest files and report each one's result.
@@ -4114,11 +4127,15 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Selected pytest files run in one pytest call per project with a result each.
 - verify: cargo test --test select_python_run_tests
+- commit: a137abb79059dc3b4a334e920aa77551676d2c6d
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-186-antigravity): forced claim (files held by T-183)
+- note (2026-12-16, phase-T-186-antigravity): done — PythonRunner (pytest xunit1 JUnit XML parsing, exit-5 pass handling, missing-report failure, PHASE-STEP output), registered in select::registry, and fixture + optional e2e tests in tests/select_python_run_tests.rs (clippy -D warnings and fmt clean; tests deferred in CODE)
 
 ### T-187 · JS/TS runner for phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-187-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: select
 - milestone: T-177
 - why: M23: run the selected JS/TS test files with vitest or jest and report each one's result.
@@ -4135,11 +4152,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Selected JS/TS test files run in one runner call per project with a result each.
 - verify: cargo test --test select_js_run_tests
+- commit: f49ea2dd4d8fb63258b1075dcc143185aea42775
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-187-antigravity): done — JsRunner (vitest/jest detection, lockfile package manager exec, JSON report parsing, missing-report failure, PHASE-STEP output), registered in select::registry, and fixture + optional node e2e tests in tests/select_js_run_tests.rs (clippy -D warnings and fmt clean; tests deferred in CODE)
 
 ### T-188 · Dart/Flutter runner for phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-188-claude
 - priority: P2 · difficulty: 2 · type: feature · area: select
 - milestone: T-177
 - why: M23: run the selected Dart or Flutter test files and report each one's result.
@@ -4156,11 +4176,14 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: Selected Dart test files run in one call per package with a result each.
 - verify: cargo test --test select_dart_run_tests
+- commit: 5db18b6d7ead40bb0ccbc3fa51867ad1dbfb34c3
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-188-claude): done — DartRunner (dart/flutter test --reporter json per package, JSON event stream parsing, load errors fail the file, PHASE-STEP output), registered in select::registry, fixture + optional dart e2e tests; clippy -D warnings and fmt clean (tests deferred in CODE)
 
 ### T-189 · Guard: phase test-changed follows the phase rules
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-189-claude
 - priority: P2 · difficulty: 1 · type: feature · area: guard
 - milestone: T-177
 - why: M23: phase test-changed runs tests, so the guard treats it like a test runner; --all is a whole-suite run.
@@ -4176,11 +4199,14 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase test-changed is blocked in CODE and --all is refused in TEST under test_scope = changed.
 - verify: cargo test --test guard_rules_tests --test guard_whole_suite_tests
+- commit: 67a973f02b55b4a18c973320d36e4a33a708a654
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-189-claude): done — phase test-changed follows the phase rules: CODE blocks a test-running run (dry-run, explain, help and version allowed); TEST under test_scope = changed blocks --all with or without presets; tests added in guard_rules_tests and guard_whole_suite_tests, not run here (CODE), cargo check --all-targets and clippy -D warnings pass
 
 ### T-190 · Docs: phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-190-claude
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-177
 - why: M23.
@@ -4196,7 +4222,10 @@
   5. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: The docs describe phase test-changed for all four languages.
 - verify: phase help orchestrator
+- commit: f4187365adc76f892cfa6737ba904d7f7197b813
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-190-claude): done — Docs: README Test selection section (rule, inputs, per-language graphs, conservative cases, global and unknown files, pass store, flags, [test_select], test_cmd per stack), CHANGELOG Unreleased M23 entries, orchestrator and worker playbooks use phase test-changed and --explain; cargo fmt and clippy -D warnings clean; tests not run in CODE
 
 ### T-191 · phase dispatch refuses a task whose worker has not claimed it yet
 - status: done
@@ -4224,13 +4253,13 @@
 - note (2026-12-16, phase-T-191-claude): done — dispatch refuses an open task its worker has not claimed (--again overrides); gate blocker says it waits for the worker; tests added, fmt and clippy clean
 
 ### T-192 · Engine: other languages' files and files outside the project are inputs
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-192-claude
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-177
 - why: Found while reviewing T-184 (DEC-043 requires that a needed test is never skipped): project_inputs takes only files inside the project folder and drops source files of every stack, so a Dart test that calls Rust through FFI, or a Python test that runs a Rust binary, is not rerun when the Rust code changes.
 - summary: A unit's inputs include every non-ignored file of the repository except its own stack's source files inside its own project; [test_select] separate lets the owner declare independent folders.
-- files: src/select/engine.rs, src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/select_engine_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
+- files: src/select/engine.rs, src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/select_engine_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs, tests/select_python_tests.rs
 - read: src/select/mod.rs, src/select/files.rs, DOSSIER/decisions/DEC-043-deterministic-test-selection-content-of-the-import.md
 - steps:
   1. src/select/engine.rs project_inputs: the project inputs are its global_files plus every non-ignored file of the whole universe except the source files of the project's own stack (Stack::source_extensions) that lie inside the project dir; those are resolved by the stack graph and enter only through Deps. Source files of other stacks, and files outside the project dir, are inputs. Deps::Global keeps meaning every file of the project dir (unchanged).
@@ -4241,4 +4270,8 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command; DEC-037). Never run cargo test or todo verify in CODE.
 - accept: A change to another language's file or to a file outside the project selects the project's units unless the owner declared the folders separate.
 - verify: cargo test --test select_engine_tests --test config_tests --test accepted_tests --test init_tests
+- commit: 259b04154d9a130f129226079d1b0f11a0457d58
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): forced set (owner was phase-T-192-claude)
+- note (2026-12-16, phase-T-192-claude): done — project_inputs takes other stacks' sources and files outside the project; [test_select] separate; accepted + init updated
