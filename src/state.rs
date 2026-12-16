@@ -20,6 +20,7 @@ use crate::atomic::write_atomic_str;
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::lock::FileLock;
+use crate::steps;
 
 /// Schema version written into `state.json`.
 pub const STATE_VERSION: u32 = 1;
@@ -194,6 +195,77 @@ pub struct LandRecord {
     pub left_at: Option<String>,
 }
 
+/// One run of a verification target (`test`, `build` or `live-check`) (T-165).
+///
+/// Unlike [`Stamp`], which only says whether the last run passed at a SHA, a run
+/// also keeps how long it took and the step results its command reported
+/// (T-162), so `phase status` can show them (T-169).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunRecord {
+    /// Full git HEAD SHA when the command ran.
+    pub sha: String,
+    /// RFC 3339 UTC timestamp when the run finished.
+    pub at: String,
+    /// How long the command ran, in milliseconds.
+    pub duration_ms: u64,
+    /// Process exit code.
+    pub exit_code: i32,
+    /// Whether the command passed or failed.
+    pub outcome: StampOutcome,
+    /// Step results the command reported with `PHASE-STEP` lines. Skipped when
+    /// empty so a run without steps serializes as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<steps::StepResult>,
+}
+
+/// The last run of each verification target (T-165).
+///
+/// `test` is the most recent `phase run test` and `previous_test` the one it
+/// replaced, so a rerun can be compared with the run before it.
+/// [`Self::record_test`] keeps that shift. Skipped as a whole when every field
+/// is empty, so the state hash of an older state does not change.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunRecords {
+    /// The most recent test run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<RunRecord>,
+    /// The test run before [`Self::test`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_test: Option<RunRecord>,
+    /// The most recent build run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<RunRecord>,
+    /// The most recent live-check run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_check: Option<RunRecord>,
+}
+
+impl RunRecords {
+    /// True when no target has a recorded run.
+    pub fn is_empty(&self) -> bool {
+        self.test.is_none()
+            && self.previous_test.is_none()
+            && self.build.is_none()
+            && self.live_check.is_none()
+    }
+
+    /// Records a test run: the current test run moves to `previous_test` and
+    /// `record` becomes the current one.
+    pub fn record_test(&mut self, record: RunRecord) {
+        self.previous_test = self.test.replace(record);
+    }
+
+    /// Records a build run, replacing the previous build run.
+    pub fn record_build(&mut self, record: RunRecord) {
+        self.build = Some(record);
+    }
+
+    /// Records a live-check run, replacing the previous live-check run.
+    pub fn record_live_check(&mut self, record: RunRecord) {
+        self.live_check = Some(record);
+    }
+}
+
 /// Final outcome recorded when a cycle reaches `DONE` (DEC-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -214,7 +286,8 @@ impl fmt::Display for CycleOutcome {
 }
 
 /// Persistent state of the current delivery cycle stored in `<git-common-dir>/phase/state.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `Eq` is not derived: `RunRecord` holds `f64` step durations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CycleState {
     /// Schema version (currently [`STATE_VERSION`]).
     pub version: u32,
@@ -246,6 +319,11 @@ pub struct CycleState {
     /// hash of an older state does not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_max_task_id: Option<u32>,
+    /// HEAD when `phase start` ran (T-165). The changed files of the cycle are
+    /// measured from this commit. Skipped when unset so the state hash of a state
+    /// written before this field existed does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sha: Option<String>,
     /// Tasks deferred out of this cycle while blocked.
     #[serde(default)]
     pub deferred: Vec<Deferral>,
@@ -266,6 +344,10 @@ pub struct CycleState {
     /// Most recent `phase run live-check` stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_stamp: Option<Stamp>,
+    /// The last run of each verification target, with its duration and steps
+    /// (T-165). Skipped when no target has run so older state hashes the same.
+    #[serde(default, skip_serializing_if = "RunRecords::is_empty")]
+    pub runs: RunRecords,
     /// Highest numeric `todo` task ID observed when `LIVE_TEST` began (DEC-018).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_start_max_task_id: Option<u32>,
@@ -288,12 +370,14 @@ impl Default for CycleState {
             scope_exclude: Vec::new(),
             open_at_start: Vec::new(),
             start_max_task_id: None,
+            start_sha: None,
             deferred: Vec::new(),
             dispatches: Vec::new(),
             lands: Vec::new(),
             test_stamp: None,
             build_stamp: None,
             live_stamp: None,
+            runs: RunRecords::default(),
             live_start_max_task_id: None,
             outcome: None,
             journal_head: None,

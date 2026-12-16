@@ -25,8 +25,8 @@ use phase::git::Repo;
 use phase::integrity;
 use phase::output;
 use phase::state::{
-    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind, Stamp,
-    StampOutcome, StateStore,
+    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind,
+    RunRecord, Stamp, StampOutcome, StateStore,
 };
 use phase::todo_cli::TaskInfo;
 use serde_json::{Value, json};
@@ -536,6 +536,50 @@ fn start_refuses_a_loosening_config_change_until_the_owner_accepts_it() {
 // ---------------------------------------------------------------------------
 // advance: gates, open_at_start dispatch check, LIVE_TEST and DONE records
 // ---------------------------------------------------------------------------
+
+#[test]
+fn start_records_the_head_as_start_sha_and_starts_with_no_runs() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    let head = fx.head();
+
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.start_sha.as_deref(), Some(head.as_str()));
+    assert!(state.runs.is_empty());
+    integrity::verify(&fx.store()).unwrap();
+}
+
+#[test]
+fn a_fresh_cycle_records_its_own_start_sha_and_drops_the_old_runs() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &["T-001"], &[]).unwrap();
+    let first_head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Done;
+        state.outcome = Some(CycleOutcome::Clean);
+        state.runs.record_test(RunRecord {
+            sha: first_head.clone(),
+            at: "2026-12-16T09:00:00Z".to_string(),
+            duration_ms: 1_500,
+            exit_code: 0,
+            outcome: StampOutcome::Pass,
+            steps: Vec::new(),
+        });
+    });
+    fx.write("src/lib.rs", "pub fn a() -> u8 {\n    1\n}\n");
+    let second_head = fx.commit("second change");
+
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    let state = fx.state();
+    assert_ne!(first_head, second_head);
+    assert_eq!(state.start_sha.as_deref(), Some(second_head.as_str()));
+    assert!(state.runs.is_empty());
+    integrity::verify(&fx.store()).unwrap();
+}
 
 #[test]
 fn advance_from_code_to_test_when_every_task_was_dispatched() {

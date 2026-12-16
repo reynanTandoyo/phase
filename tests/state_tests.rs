@@ -7,11 +7,13 @@ use std::process::Command;
 
 use phase::error::PhaseError;
 use phase::git::Repo;
+use phase::integrity;
 use phase::state::{
     CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind,
-    STATE_VERSION, Stamp, StampOutcome, StateStore,
+    RunRecord, RunRecords, STATE_VERSION, Stamp, StampOutcome, StateStore,
 };
-use serde_json::json;
+use phase::steps::{StepResult, StepStatus};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -114,6 +116,11 @@ fn round_trip_full_cycle_state() {
             exit_code: 1,
             outcome: StampOutcome::Fail,
         }),
+        start_sha: Some("b".repeat(40)),
+        runs: RunRecords {
+            test: Some(run_record(&"a".repeat(40), StampOutcome::Pass, 2_000)),
+            ..RunRecords::default()
+        },
         live_start_max_task_id: Some(37),
         outcome: Some(CycleOutcome::BugsFiled),
         journal_head: Some("deadbeef".to_string()),
@@ -456,4 +463,154 @@ fn start_max_task_id_is_not_serialized_when_none() {
     };
     let json = serde_json::to_string(&with).expect("serialize");
     assert!(json.contains("\"start_max_task_id\":5"), "{json}");
+}
+
+fn run_record(sha: &str, outcome: StampOutcome, duration_ms: u64) -> RunRecord {
+    RunRecord {
+        sha: sha.to_string(),
+        at: "2026-12-16T09:00:00Z".to_string(),
+        duration_ms,
+        exit_code: if outcome == StampOutcome::Pass { 0 } else { 1 },
+        outcome,
+        steps: Vec::new(),
+    }
+}
+
+#[test]
+fn run_records_and_start_sha_round_trip_through_the_store() {
+    let tmp = TempDir::new().expect("temp dir");
+    let store = StateStore::open(tmp.path());
+    let sha = "e".repeat(40);
+
+    let mut latest_test = run_record(&sha, StampOutcome::Fail, 4_250);
+    latest_test.steps = vec![
+        StepResult {
+            name: "fmt".to_string(),
+            status: StepStatus::Ok,
+            seconds: 0.25,
+        },
+        StepResult {
+            name: "unit".to_string(),
+            status: StepStatus::Failed,
+            seconds: 3.5,
+        },
+    ];
+    let mut runs = RunRecords::default();
+    runs.record_test(run_record(&"d".repeat(40), StampOutcome::Pass, 1_000));
+    runs.record_test(latest_test.clone());
+    runs.record_build(run_record(&sha, StampOutcome::Pass, 9_000));
+    runs.record_live_check(run_record(&sha, StampOutcome::Pass, 500));
+
+    let expected = CycleState {
+        phase: PhaseKind::Test,
+        cycle_id: Some("cyc-runs-1".to_string()),
+        start_sha: Some("f".repeat(40)),
+        runs,
+        ..CycleState::default()
+    };
+    store
+        .mutate_locked_with_journal(JournalEntry::new("test", "record", json!({})), |state| {
+            *state = expected.clone();
+            Ok(())
+        })
+        .expect("write state with run records");
+
+    let loaded = store.read_unlocked().expect("read_unlocked");
+    assert_eq!(loaded.start_sha, expected.start_sha);
+    assert_eq!(loaded.runs, expected.runs);
+    assert_eq!(loaded.runs.test, Some(latest_test));
+    assert_eq!(
+        loaded
+            .runs
+            .previous_test
+            .as_ref()
+            .map(|run| run.duration_ms),
+        Some(1_000)
+    );
+
+    let raw = fs::read_to_string(store.state_path()).expect("read state.json");
+    assert!(raw.contains("\"start_sha\""), "{raw}");
+    assert!(raw.contains("\"previous_test\""), "{raw}");
+    assert!(raw.contains("\"duration_ms\": 4250"), "{raw}");
+    assert!(raw.contains("\"seconds\": 3.5"), "{raw}");
+}
+
+#[test]
+fn run_record_omits_steps_when_it_reported_none() {
+    let value = serde_json::to_value(run_record(&"a".repeat(40), StampOutcome::Pass, 10))
+        .expect("serialize run record");
+    assert!(value.get("steps").is_none(), "{value}");
+    assert_eq!(value.get("duration_ms"), Some(&json!(10)));
+}
+
+#[test]
+fn start_sha_and_runs_are_not_serialized_when_unset() {
+    let value = serde_json::to_value(CycleState::default()).expect("serialize default state");
+    assert!(value.get("start_sha").is_none(), "{value}");
+    assert!(value.get("runs").is_none(), "{value}");
+}
+
+#[test]
+fn state_written_before_run_records_loads_and_serializes_the_same() {
+    // A state as the previous version wrote it: no start_sha and no runs key.
+    let older_json = r#"{"version":1,"phase":"CODE","cycle_id":"cyc-old","started_at":"2026-12-15T00:00:00Z","scope_only":[],"scope_exclude":[],"deferred":[],"dispatches":[]}"#;
+    let older: CycleState = serde_json::from_str(older_json).expect("older state still loads");
+
+    assert_eq!(older.start_sha, None);
+    assert!(older.runs.is_empty());
+    assert_eq!(older.cycle_id.as_deref(), Some("cyc-old"));
+
+    // The state hash is computed from this serialized form, so an older state
+    // that serializes to the same JSON hashes the same as before.
+    let original: Value = serde_json::from_str(older_json).expect("parse older JSON");
+    let written = serde_json::to_value(&older).expect("serialize older state");
+    assert_eq!(written, original);
+    assert_eq!(
+        integrity::hash_state(&older).expect("hash older state"),
+        integrity::hash_state(&serde_json::from_value::<CycleState>(original).expect("reload"))
+            .expect("hash reloaded state")
+    );
+}
+
+#[test]
+fn record_test_moves_the_current_run_to_previous_test() {
+    let mut runs = RunRecords::default();
+    assert!(runs.is_empty());
+
+    let first = run_record(&"1".repeat(40), StampOutcome::Fail, 100);
+    runs.record_test(first.clone());
+    assert_eq!(runs.test.as_ref(), Some(&first));
+    assert!(runs.previous_test.is_none());
+    assert!(!runs.is_empty());
+
+    let second = run_record(&"2".repeat(40), StampOutcome::Pass, 200);
+    runs.record_test(second.clone());
+    assert_eq!(runs.test.as_ref(), Some(&second));
+    assert_eq!(runs.previous_test.as_ref(), Some(&first));
+
+    let third = run_record(&"3".repeat(40), StampOutcome::Pass, 300);
+    runs.record_test(third.clone());
+    assert_eq!(runs.test.as_ref(), Some(&third));
+    assert_eq!(runs.previous_test.as_ref(), Some(&second));
+    assert!(runs.build.is_none());
+    assert!(runs.live_check.is_none());
+}
+
+#[test]
+fn record_build_and_live_check_replace_the_previous_run() {
+    let mut runs = RunRecords::default();
+    runs.record_build(run_record(&"4".repeat(40), StampOutcome::Fail, 10));
+    let build = run_record(&"5".repeat(40), StampOutcome::Pass, 20);
+    runs.record_build(build.clone());
+    assert_eq!(runs.build.as_ref(), Some(&build));
+
+    runs.record_live_check(run_record(&"6".repeat(40), StampOutcome::Pass, 30));
+    runs.record_live_check(run_record(&"7".repeat(40), StampOutcome::Fail, 40));
+    assert_eq!(
+        runs.live_check.as_ref().map(|run| run.duration_ms),
+        Some(40)
+    );
+
+    assert!(runs.test.is_none());
+    assert!(runs.previous_test.is_none());
 }

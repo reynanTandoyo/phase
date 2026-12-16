@@ -216,6 +216,8 @@ where
     // cannot tell, the field stays `None` and the cycle's tasks are as before.
     let start_max_task_id = todo.max_task_id().ok();
 
+    // The cycle's changed files are measured from this commit (T-165).
+    let start_sha = repo.head_sha()?;
     let now = Utc::now();
     let data = StartData {
         phase: PhaseKind::Code,
@@ -244,6 +246,7 @@ where
             scope_exclude: exclude,
             open_at_start,
             start_max_task_id,
+            start_sha: Some(start_sha),
             ..CycleState::default()
         };
         Ok(())
