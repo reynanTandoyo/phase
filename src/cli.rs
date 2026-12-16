@@ -287,6 +287,11 @@ pub struct DispatchArgs {
     /// Use this runner instead of the least-used one, if the task's level allows it.
     #[arg(long, value_enum)]
     pub runner: Option<Runner>,
+
+    /// Dispatch again although the earlier worker of this task has not landed
+    /// it: use only after that worker stopped or gave the task back.
+    #[arg(long)]
+    pub again: bool,
 }
 
 /// Arguments of `phase model`.

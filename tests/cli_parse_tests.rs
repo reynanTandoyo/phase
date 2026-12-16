@@ -264,6 +264,18 @@ fn dispatch_runner_is_optional_and_checked() -> TestResult {
 }
 
 #[test]
+fn dispatch_again_is_a_flag_that_is_off_by_default() -> TestResult {
+    assert!(matches!(command(&["dispatch", "T-001"])?, Command::Dispatch(a) if !a.again));
+    assert!(
+        matches!(command(&["dispatch", "T-001", "--again"])?, Command::Dispatch(a) if a.again && a.id == "T-001")
+    );
+    assert!(
+        matches!(command(&["dispatch", "T-001", "--again", "--runner", "claude"])?, Command::Dispatch(a) if a.again && a.runner == Some(Runner::Claude))
+    );
+    Ok(())
+}
+
+#[test]
 fn model_takes_a_task_id() -> TestResult {
     assert!(matches!(command(&["model", "T-042"])?, Command::Model(a) if a.id == "T-042"));
     Ok(())

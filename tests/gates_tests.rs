@@ -18,7 +18,8 @@ use phase::gates::{
 use phase::git::{Repo, UnmergedWorktree};
 use phase::hookcheck::ANTIGRAVITY_USER_HOOKS_ENV;
 use phase::state::{
-    CycleState, Deferral, DispatchRecord, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
+    CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind, Stamp, StampOutcome,
+    StateStore,
 };
 use phase::todo_cli::TaskInfo;
 use serde_json::json;
@@ -1233,6 +1234,68 @@ fn an_open_task_waiting_on_dependencies_points_at_the_first_dependency_not_dispa
         fixes.contains(&"todo done T-040 --commit HEAD --defer-verify --agent <agent>".to_string()),
         "{fixes:?}"
     );
+}
+
+#[test]
+fn an_open_task_its_dispatched_worker_has_not_claimed_points_at_that_worker() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        dispatches: vec![make_dispatch("T-050", "phase-T-050-claude")],
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_task(make_task("T-050", "open", None, None));
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
+
+    let message = err.to_string();
+    assert!(
+        message.contains(
+            "in-scope task T-050 (Task T-050) is still open; it waits for its dispatched worker phase-T-050-claude"
+        ),
+        "{message}"
+    );
+    let fixes = err.fixes();
+    assert!(fixes.contains(&"todo show T-050".to_string()), "{fixes:?}");
+    assert!(
+        !fixes.contains(&"phase dispatch T-050".to_string()),
+        "{fixes:?}"
+    );
+}
+
+#[test]
+fn an_open_task_whose_dispatched_worker_landed_it_still_points_at_dispatch() {
+    let git = FakeGit::new();
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        dispatches: vec![make_dispatch("T-051", "phase-T-051-claude")],
+        lands: vec![LandRecord {
+            task_id: "T-051".to_string(),
+            sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            at: "2026-12-15T00:00:00Z".to_string(),
+            left_at: None,
+        }],
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default().with_task(make_task("T-051", "open", None, None));
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
+
+    let message = err.to_string();
+    assert!(
+        !message.contains("waits for its dispatched worker"),
+        "{message}"
+    );
+    let fixes = err.fixes();
+    assert!(
+        fixes.contains(&"phase dispatch T-051".to_string()),
+        "{fixes:?}"
+    );
+    assert!(!fixes.contains(&"todo show T-051".to_string()), "{fixes:?}");
 }
 
 #[test]

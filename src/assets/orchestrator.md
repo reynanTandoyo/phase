@@ -27,6 +27,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 ## Dispatch and Levels
 
 - Never launch a task worker directly; `phase guard` blocks direct launches that name a task ID, and gates refuse tasks finished without a dispatch record.
+- Dispatch only what `phase status` offers; use `phase dispatch <id> --again` only after the earlier worker stopped.
 - `phase dispatch <id>` reads the task level from `todo`, picks the least-used allowed runner (alternating ties), and starts the worker under `phase-<id>-<runner>`:
   - Level 1: `claude` (`claude-haiku-5-5`, `xhigh`)
   - Level 2: `claude` (`claude-sonnet-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `low`)

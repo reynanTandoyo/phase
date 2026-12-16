@@ -338,9 +338,22 @@ fn dispatch(
     id: &str,
     runner: Option<CliRunner>,
 ) -> Result<Report, PhaseError> {
+    dispatch_with(fx, todo, orca, id, runner, false)
+}
+
+/// `phase dispatch <id>` with or without `--again`.
+fn dispatch_with(
+    fx: &Fixture,
+    todo: &FakeTodo,
+    orca: &FakeOrca,
+    id: &str,
+    runner: Option<CliRunner>,
+    again: bool,
+) -> Result<Report, PhaseError> {
     let args = DispatchArgs {
         id: id.to_string(),
         runner,
+        again,
     };
     run_in(
         &Dispatch::Dispatch(&args),
@@ -550,6 +563,7 @@ fn dispatch_from_a_linked_worktree_starts_the_worker_in_the_main_checkout() {
     let args = DispatchArgs {
         id: "T-001".to_string(),
         runner: None,
+        again: false,
     };
     run_in(
         &Dispatch::Dispatch(&args),
@@ -834,6 +848,7 @@ fn without_orca_dispatch_refuses_with_an_install_hint() {
     let args = DispatchArgs {
         id: "T-001".to_string(),
         runner: None,
+        again: false,
     };
     let options = RunOptions::new().env("PATH", empty.path().as_os_str());
 
@@ -864,6 +879,7 @@ fn custom_launch_template_dispatches_without_orca_on_path() {
     let args = DispatchArgs {
         id: "T-001".to_string(),
         runner: None,
+        again: false,
     };
     let options = RunOptions::new().env("PATH", empty.path().as_os_str());
 
@@ -892,6 +908,7 @@ fn mixed_launchers_without_orca_dispatch_to_the_custom_runner() {
     let args = DispatchArgs {
         id: "T-003".to_string(),
         runner: Some(CliRunner::Claude),
+        again: false,
     };
     let options = RunOptions::new().env("PATH", empty.path().as_os_str());
 
@@ -941,6 +958,7 @@ fn all_default_launchers_without_orca_keep_the_prereq_missing_refusal() {
     let args = DispatchArgs {
         id: "T-003".to_string(),
         runner: None,
+        again: false,
     };
     let options = RunOptions::new().env("PATH", empty.path().as_os_str());
 
@@ -975,6 +993,7 @@ fn custom_installed_check_exit_one_falls_back_without_orca() {
     let args = DispatchArgs {
         id: "T-003".to_string(),
         runner: None,
+        again: false,
     };
     let options = RunOptions::new().env("PATH", empty.path().as_os_str());
 
@@ -1019,6 +1038,7 @@ fn custom_installed_check_failure_for_all_candidates_refuses_without_orca_hint()
     let args = DispatchArgs {
         id: "T-001".to_string(),
         runner: None,
+        again: false,
     };
     let options = RunOptions::new().env("PATH", empty.path().as_os_str());
 
@@ -1226,6 +1246,78 @@ fn dispatch_is_allowed_in_test_and_refused_in_build() {
     let error = refusal(dispatch(&fx, &todo, &orca, "T-002", None));
     assert_refused(&error, "only in CODE and TEST");
     assert_eq!(orca.launches().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// A dispatched worker that has not claimed its task yet (T-191)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_second_dispatch_of_a_task_its_worker_has_not_claimed_is_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[
+        task("T-001", "open", Some(1)),
+        task("T-002", "open", Some(1)),
+    ]);
+    fx.start(&todo, &[]);
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let error = refusal(dispatch(&fx, &todo, &orca, "T-001", None));
+
+    assert_refused(&error, "T-001 was dispatched at ");
+    assert!(
+        error
+            .to_string()
+            .contains("as phase-T-001-claude and has not claimed it yet"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("run phase dispatch T-001 --again if it stopped"),
+        "{error}"
+    );
+    assert_eq!(error.fixes(), ["todo show T-001".to_string()]);
+    assert_eq!(orca.launches().len(), 1, "{:?}", orca.calls());
+    assert_eq!(fx.state().dispatches.len(), 1);
+
+    // Another open task is not affected by the first worker.
+    dispatch(&fx, &todo, &orca, "T-002", None).unwrap();
+    assert_eq!(orca.launches().len(), 2, "{:?}", orca.calls());
+}
+
+#[test]
+fn again_dispatches_a_task_whose_worker_stopped_before_claiming_it() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let report = dispatch_with(&fx, &todo, &orca, "T-001", None, true).unwrap();
+
+    assert_eq!(orca.launches().len(), 2, "{:?}", orca.calls());
+    let state = fx.state();
+    assert_eq!(state.dispatches.len(), 2);
+    assert_eq!(state.dispatches[1].task_id, "T-001");
+    assert_eq!(state.dispatches[1].agent_name, "phase-T-001-claude");
+    assert_eq!(report.data["record"]["task_id"], "T-001");
+}
+
+#[test]
+fn a_task_whose_dispatched_worker_landed_it_is_not_refused() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+    landed(&fx, "T-001");
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    assert_eq!(orca.launches().len(), 2, "{:?}", orca.calls());
+    assert_eq!(fx.state().dispatches.len(), 2);
 }
 
 // ---------------------------------------------------------------------------

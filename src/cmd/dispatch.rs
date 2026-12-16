@@ -386,7 +386,7 @@ where
     let task = todo.task(args.id.trim())?;
     check_task_id(&task.id)?;
     check_not_milestone(&task)?;
-    check_dispatchable(&task, &state)?;
+    check_dispatchable(&task, &state, args.again)?;
     let candidates = ordered_candidates(&task, &config, &state, args.runner.map(config_runner))?;
     let cleaned_up = clean_up_landed(&store, repo, &state, options);
     let level = task.difficulty.unwrap_or_default();
@@ -1113,7 +1113,7 @@ fn check_not_milestone(task: &TaskInfo) -> Result<(), PhaseError> {
 }
 
 /// The task must be in this cycle's scope, not deferred, and open.
-fn check_dispatchable(task: &TaskInfo, state: &CycleState) -> Result<(), PhaseError> {
+fn check_dispatchable(task: &TaskInfo, state: &CycleState, again: bool) -> Result<(), PhaseError> {
     let id = &task.id;
     if !gates::is_in_scope(task, state) {
         return Err(
@@ -1131,7 +1131,7 @@ fn check_dispatchable(task: &TaskInfo, state: &CycleState) -> Result<(), PhaseEr
     }
     match task.status.as_str() {
         "open" => match task.waiting_on.first() {
-            None => Ok(()),
+            None => check_not_awaiting_worker(id, state, again),
             Some(first) => Err(PhaseError::gate_refused(format!(
                 "{id} waits for {}, which {} not done yet",
                 task.waiting_on.join(", "),
@@ -1157,6 +1157,24 @@ fn check_dispatchable(task: &TaskInfo, state: &CycleState) -> Result<(), PhaseEr
         ))
         .with_fix(format!("todo show {id}"))),
     }
+}
+
+/// An open task that its dispatched worker has not claimed yet is refused
+/// (T-191): that worker has it, and a second dispatch would start another worker
+/// under the same todo agent name. `--again` skips this for a worker that
+/// stopped or gave the task back.
+fn check_not_awaiting_worker(id: &str, state: &CycleState, again: bool) -> Result<(), PhaseError> {
+    if again {
+        return Ok(());
+    }
+    let Some(record) = gates::awaiting_dispatched_worker(id, state) else {
+        return Ok(());
+    };
+    Err(PhaseError::gate_refused(format!(
+        "{id} was dispatched at {} as {} and has not claimed it yet; wait for that worker, or run phase dispatch {id} --again if it stopped",
+        record.at, record.agent_name
+    ))
+    .with_fix(format!("todo show {id}")))
 }
 
 /// The task ID names the work order file, so it must be a plain name.

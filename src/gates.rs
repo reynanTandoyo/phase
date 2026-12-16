@@ -27,7 +27,7 @@ use crate::git::{Repo, UnmergedWorktree, is_clean_ignored, normalize_path};
 use crate::hookcheck::{self, Harness};
 use crate::integrity;
 use crate::runner::{RunOptions, run_shell};
-use crate::state::{CycleState, PhaseKind, Stamp, StampOutcome, StateStore};
+use crate::state::{CycleState, DispatchRecord, PhaseKind, Stamp, StampOutcome, StateStore};
 use crate::todo_cli::{TaskInfo, TodoCli};
 
 /// One unmet condition blocking a phase transition, paired with its fix command.
@@ -562,17 +562,27 @@ where
                 "in-scope task {} ({}) is still {}",
                 task.id, task.title, task.status
             );
-            let fix = match (task.status.as_str(), task.waiting_on.first()) {
-                ("blocked", _) => format!("phase defer {} --reason \"<why>\"", task.id),
-                ("claimed", _) => format!(
+            let awaiting = awaiting_dispatched_worker(&task.id, state);
+            let fix = match (task.status.as_str(), task.waiting_on.first(), awaiting) {
+                ("blocked", _, _) => format!("phase defer {} --reason \"<why>\"", task.id),
+                ("claimed", _, _) => format!(
                     "todo done {} --commit HEAD --defer-verify --agent <agent>",
                     task.id
                 ),
                 // A task that waits for an unfinished dependency cannot be
                 // claimed yet, so dispatching it would start an idle worker.
-                ("open", Some(first)) => {
+                ("open", Some(first), _) => {
                     message.push_str(&format!("; it waits for {}", task.waiting_on.join(", ")));
                     format!("todo show {first}")
+                }
+                // Dispatched but not claimed yet: its worker is on the way, so
+                // dispatching it again would start a second worker (T-191).
+                ("open", None, Some(record)) => {
+                    message.push_str(&format!(
+                        "; it waits for its dispatched worker {} (phase dispatch {} --again if it stopped)",
+                        record.agent_name, task.id
+                    ));
+                    format!("todo show {}", task.id)
                 }
                 _ => format!("phase dispatch {}", task.id),
             };
@@ -980,6 +990,23 @@ pub fn is_deferred(task_id: &str, state: &CycleState) -> bool {
         .deferred
         .iter()
         .any(|deferral| deferral.task_id.eq_ignore_ascii_case(task_id))
+}
+
+/// The last dispatch of `task_id` in this cycle, when no land record exists for
+/// it yet: its worker was started but has not landed the task (T-191). `None`
+/// when the task was never dispatched or its dispatched worker landed it.
+pub fn awaiting_dispatched_worker<'a>(
+    task_id: &str,
+    state: &'a CycleState,
+) -> Option<&'a DispatchRecord> {
+    if state.land_for(task_id).is_some() {
+        return None;
+    }
+    state
+        .dispatches
+        .iter()
+        .rev()
+        .find(|record| record.task_id.eq_ignore_ascii_case(task_id))
 }
 
 fn short_sha(sha: &str) -> &str {
