@@ -317,17 +317,11 @@ impl TodoCli {
     /// Runs `todo list` for `base` with the milestone column (`--fields
     /// milestone`). Todo 1.4+ leaves the parent milestone out of a list row
     /// unless it is asked for, and then returns it in the row's `values`.
-    ///
-    /// A todo too old to know `--fields` (1.3) rejects that flag; the call is
-    /// retried once without it, so its rows carry no milestone, as before.
+    /// todo 1.6.0 is required (DEC-038), so there is no retry without
+    /// `--fields` for an older todo.
     fn list_json(&self, base: &[&str]) -> Result<Output, PhaseError> {
         const MILESTONE_FIELDS: &[&str] = &["--fields", "milestone"];
-        let with_fields = [base, MILESTONE_FIELDS].concat();
-        let output = self.run(&with_fields)?;
-        if output.status.success() || !rejects_fields_flag(&output) {
-            return Ok(output);
-        }
-        self.run(base)
+        self.run(&[base, MILESTONE_FIELDS].concat())
     }
 
     fn run(&self, args: &[&str]) -> Result<Output, PhaseError> {
@@ -638,26 +632,6 @@ impl RawTask {
             waiting_on,
         }
     }
-}
-
-/// True when a failed `todo list` says that its argument parser does not know
-/// `--fields`, as opposed to failing for any other reason.
-fn rejects_fields_flag(output: &Output) -> bool {
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout)
-    )
-    .to_ascii_lowercase();
-    text.contains("--fields")
-        && [
-            "unexpected argument",
-            "unknown argument",
-            "unrecognized",
-            "wasn't expected",
-        ]
-        .into_iter()
-        .any(|marker| text.contains(marker))
 }
 
 /// Parses the envelope of a `todo verify` call (`--wave` or

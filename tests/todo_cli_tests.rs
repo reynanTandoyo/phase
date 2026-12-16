@@ -351,19 +351,22 @@ fn open_tasks_asks_todo_for_the_milestone_column() {
 }
 
 #[test]
-fn open_tasks_retries_without_fields_when_todo_is_too_old() {
+fn open_tasks_does_not_retry_without_fields() {
+    // todo 1.6.0 is required (DEC-038): a todo that rejects --fields is an
+    // error, not a reason to run the list again without it.
     let fake = FakeTodo::by_fields(
         Reply::new("", FIELDS_REJECTED_STDERR, 2),
         Reply::new(LIST_OPEN_SAMPLE, "", 0),
     );
-    let tasks = fake
+    let err = fake
         .cli()
         .open_tasks()
-        .expect("fall back to the call without --fields");
+        .expect_err("a rejected --fields must not be retried");
 
-    let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, vec!["T-004", "T-005", "T-006"]);
-    assert_eq!(tasks[0].milestone.as_deref(), Some("T-001"));
+    assert!(
+        matches!(err, PhaseError::CommandFailed { .. }),
+        "expected CommandFailed, got {err:?}"
+    );
 }
 
 #[test]
@@ -379,19 +382,6 @@ fn open_tasks_does_not_retry_for_other_failures() {
         matches!(err, PhaseError::CommandFailed { .. }),
         "expected CommandFailed, got {err:?}"
     );
-}
-
-#[test]
-fn max_task_id_retries_without_fields_when_todo_is_too_old() {
-    let fake = FakeTodo::by_fields(
-        Reply::new("", FIELDS_REJECTED_STDERR, 2),
-        Reply::new(LIST_ALL_SAMPLE, "", 0),
-    );
-    let max_id = fake
-        .cli()
-        .max_task_id()
-        .expect("fall back to the call without --fields");
-    assert_eq!(max_id, 42);
 }
 
 #[test]
