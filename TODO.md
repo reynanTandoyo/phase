@@ -4383,7 +4383,7 @@
 - status: open
 - owner: —
 - priority: P1 · type: milestone
-- goal: phase test-changed selects a unit by what its last passing run actually observed: every file its whole process tree opened (child processes too), every folder it listed, every missing path it looked up, its compile-time inputs, its environment and its toolchain. A test that runs other programs (ruff, pyright, python -m) or reads files by computed paths can no longer be skipped. Without a working tracer every unit runs; there is no static-only guess.
+- goal: On Windows, phase test-changed selects a unit by what its last passing run actually observed: every file its whole process tree opened (child processes too), every folder it listed, every missing path it looked up, its compile-time inputs, its environment and its toolchain. A test that runs other programs (ruff, pyright, python -m) or reads files by computed paths can no longer be skipped. Without a working tracer (other systems for now, or tracer = off) every unit runs; there is no static-only guess.
 - why: phase test-changed missed tests/test_ruff_baseline.py in MusicDownloader (FND-026): the import graph cannot see files a test reaches without importing them. The owner chose option 2 on 2026-12-16: record the files each test opens. MSBuild FileTracker misses folder listings and missing-file lookups (FND-027), so Windows gets its own tracer.
 - summary: Select tests by the files they really opened last time (process tree tracing), not by guessing from imports.
 - note (2026-12-16, claude-opus-5.5): added
@@ -4442,7 +4442,7 @@
 - files: src/select/trace.rs, src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/config_tests.rs, tests/init_tests.rs
 - read: src/runner.rs, src/select/mod.rs
 - steps:
-  1. src/select/trace.rs: trait Tracer { fn check(&self) -> Result<(), String>; fn run(&self, command: &str, options: &RunOptions, log_dir: &Path) -> Result<(RunOutcome, TraceLog), PhaseError>; } and fn tracer() -> Box<dyn Tracer> choosing the Linux tracer on Linux, the Windows tracer on Windows, else a NoTracer whose check fails with 'no tracer for this OS'. Until T-201 and T-202 land, the Linux and Windows tracers are stubs whose check fails with 'not built yet'.
+  1. src/select/trace.rs: trait Tracer { fn check(&self) -> Result<(), String>; fn run(&self, command: &str, options: &RunOptions, log_dir: &Path) -> Result<(RunOutcome, TraceLog), PhaseError>; } and fn tracer() -> Box<dyn Tracer> choosing the Windows tracer on Windows, else a NoTracer whose check fails with 'no tracer on this system yet (phase traces on Windows)'. Until T-202 lands the Windows tracer is a stub whose check fails with 'not built yet'. Every platform must still compile (cargo check on Linux stays green for the musl release).
   2. src/config.rs: [test_select] tracer = "auto" (default) or "off" and jobs = <n> (default 1, at least 1); validate both; keep them in the accepted copy (src/accepted.rs) like the other [test_select] keys; list them commented in the phase init template (src/cmd/init.rs) above the table headers.
   3. Tests for parsing, defaults, validation and the init template.
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
@@ -4451,7 +4451,7 @@
 - note (2026-12-16, claude-opus-5.5): added
 
 ### T-201 · Linux tracer: our own ptrace + seccomp tracer, no strace
-- status: open
+- status: dropped
 - owner: —
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
@@ -4471,6 +4471,7 @@
 - accept: On Linux phase traces the whole process tree with its own tracer, with nothing to install.
 - verify: cargo test --test select_trace_linux_tests
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, claude-opus-5.5): dropped — Owner, 2026-12-16: phase targets Windows only for now (one Windows laptop). On Linux phase test-changed has no tracer and runs every unit (T-200 fallback); reopen this task to add a Linux tracer later.
 
 ### T-202 · Windows tracer: Detours build, embedded DLL and launcher
 - status: open
@@ -4617,7 +4618,7 @@
 - milestone: T-197
 - why: M25: proves the guarantee on the cases the import graph missed (FND-026).
 - summary: End-to-end tests that change a file a test reaches without importing it, and check the test is selected again.
-- depends: T-201,T-203,T-204,T-205,T-216
+- depends: T-203,T-204,T-205,T-216
 - files: tests/select_completeness_tests.rs
 - read: src/cmd/test_changed.rs, tests/test_changed_tests.rs
 - steps:
@@ -4634,13 +4635,13 @@
 - owner: —
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-197
-- why: M25: users need to know that selection is by observed files, that Linux needs strace, and which inputs are out of scope.
+- why: M25: users need to know that selection is by observed files, that the tracer is Windows-only for now, and which inputs are out of scope.
 - summary: README and CHANGELOG describe traced selection, its prerequisites and what it does not cover.
 - depends: T-207,T-208,T-209,T-216
 - files: README.md, CHANGELOG.md, src/assets/orchestrator.md
 - read: src/select/trace.rs, src/cmd/test_changed.rs
 - steps:
-  1. README.md, phase test-changed section: a unit reruns when anything its last passing run observed changed (files its process tree opened, folders it listed, missing paths it looked up, compiled sources for Rust, environment, toolchain); Linux needs strace; Windows uses the built-in tracer (Microsoft Detours, MIT); without a tracer every unit runs; [test_select] tracer and jobs; --audit and --explain; not covered: network, clock, randomness and processes outside the test's process tree (for example a database server), which make a test flaky rather than changed.
+  1. README.md, phase test-changed section: a unit reruns when anything its last passing run observed changed (files its process tree opened, folders it listed, missing paths it looked up, compiled sources for Rust, environment, toolchain); Windows uses the built-in tracer (Microsoft Detours, MIT); on other systems there is no tracer yet and every unit runs; [test_select] tracer and jobs; --audit and --explain; not covered: network, clock, randomness and processes outside the test's process tree (for example a database server), which make a test flaky rather than changed.
   2. CHANGELOG.md Unreleased: one entry.
   3. src/assets/orchestrator.md: one line that test_cmd may be 'phase test-changed' and that --audit checks it on a project.
   4. Commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
