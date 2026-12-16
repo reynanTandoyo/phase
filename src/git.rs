@@ -63,6 +63,17 @@ pub struct UnmergedWorktree {
     pub head: String,
 }
 
+/// The result of [`Repo::rebase_onto`] when git itself did not fail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseOutcome {
+    /// The checked-out branch now sits on top of the target branch.
+    Rebased,
+    /// The rebase stopped on these conflicting paths, relative to the work tree
+    /// root and sorted. The rebase was aborted again, so the branch and the
+    /// work tree are back where they were before it started.
+    Conflict(Vec<String>),
+}
+
 impl Repo {
     /// Finds the checkout that contains `dir` (a subdirectory is fine).
     ///
@@ -212,6 +223,39 @@ impl Repo {
             }
         }
         Ok(unmerged)
+    }
+
+    /// Rebases the branch checked out in this work tree onto `target`
+    /// (`git rebase <target>`). When the rebase stops on conflicts, the
+    /// conflicting paths are returned and the rebase is aborted, so the branch
+    /// and the work tree are left as they were. Any other failure, such as a
+    /// dirty work tree or an unknown target, is a `git_error` with git's message.
+    pub fn rebase_onto(&self, target: &str) -> Result<RebaseOutcome, PhaseError> {
+        reject_option_like(target, "target branch")?;
+        let rebase = run_raw(&self.root, &["rebase", target])?;
+        if rebase.code == Some(0) {
+            return Ok(RebaseOutcome::Rebased);
+        }
+        // The unmerged paths exist only while the rebase is in progress, so
+        // they are read before the abort clears them.
+        let conflicted = run_bytes(
+            &self.root,
+            &["diff", "--name-only", "--diff-filter=U", "-z"],
+        );
+        if let Ok(raw) = &conflicted {
+            let files = split_nul_paths(raw);
+            if !files.is_empty() {
+                let aborted = run_raw(&self.root, &["rebase", "--abort"])?;
+                if aborted.code != Some(0) {
+                    return Err(command_error(&["rebase", "--abort"], &aborted));
+                }
+                return Ok(RebaseOutcome::Conflict(files));
+            }
+        }
+        // Not a conflict: the rebase may never have started, so the abort only
+        // tidies up a rebase that did start and its result does not matter.
+        let _ = run_raw(&self.root, &["rebase", "--abort"]);
+        Err(command_error(&["rebase"], &rebase))
     }
 }
 
