@@ -8,8 +8,8 @@ use std::process::Command;
 use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::state::{
-    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, PhaseKind, STATE_VERSION,
-    Stamp, StampOutcome, StateStore,
+    CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind,
+    STATE_VERSION, Stamp, StampOutcome, StateStore,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -91,6 +91,7 @@ fn round_trip_full_cycle_state() {
             worktree_path: None,
             branch: None,
         }],
+        lands: Vec::new(),
         test_stamp: Some(Stamp {
             sha: "a".repeat(40),
             at: "2026-12-15T00:20:00Z".to_string(),
@@ -263,4 +264,150 @@ fn shared_visibility_between_main_repo_and_linked_worktree() {
     assert_eq!(journal_in_main.len(), 2);
     assert_eq!(journal_in_main[1].agent, "worker-wt");
     assert_eq!(journal_in_main[1].action, "advance");
+}
+
+#[test]
+fn state_without_lands_round_trips_and_omits_lands_key() {
+    let tmp = TempDir::new().expect("temp dir");
+    let store = StateStore::open(tmp.path());
+
+    store
+        .mutate_locked_with_journal(JournalEntry::new("test", "start", json!({})), |state| {
+            state.phase = PhaseKind::Code;
+            state.cycle_id = Some("cyc-no-lands".to_string());
+            Ok(())
+        })
+        .expect("write state without lands");
+
+    let raw = fs::read_to_string(store.state_path()).expect("read state.json");
+    assert!(
+        !raw.contains("\"lands\""),
+        "a state without land records must not serialize the lands key"
+    );
+
+    let loaded = store.read_unlocked().expect("read_unlocked");
+    assert!(loaded.lands.is_empty());
+    assert!(loaded.land_for("T-112").is_none());
+
+    let state = CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    };
+    let text = serde_json::to_string(&state).expect("serialize state");
+    assert!(!text.contains("\"lands\""));
+    let back: CycleState = serde_json::from_str(&text).expect("deserialize state");
+    assert_eq!(back, state);
+
+    let value = serde_json::to_value(CycleState::default()).expect("serialize default state");
+    assert!(value.get("lands").is_none());
+}
+
+#[test]
+fn land_record_without_left_at_omits_the_key() {
+    let record = LandRecord {
+        task_id: "T-112".to_string(),
+        sha: "c".repeat(40),
+        at: "2026-12-16T10:00:00Z".to_string(),
+        left_at: None,
+    };
+    let value = serde_json::to_value(&record).expect("serialize land record");
+    assert!(value.get("left_at").is_none());
+    assert_eq!(value.get("task_id"), Some(&json!("T-112")));
+
+    let back: LandRecord = serde_json::from_value(value).expect("deserialize land record");
+    assert_eq!(back, record);
+}
+
+#[test]
+fn land_for_returns_last_record_for_task_ignoring_case() {
+    let first_sha = "a".repeat(40);
+    let second_sha = "b".repeat(40);
+    let mut state = CycleState::default();
+    state.lands.push(LandRecord {
+        task_id: "T-112".to_string(),
+        sha: first_sha.clone(),
+        at: "2026-12-16T10:00:00Z".to_string(),
+        left_at: None,
+    });
+    state.lands.push(LandRecord {
+        task_id: "T-113".to_string(),
+        sha: "d".repeat(40),
+        at: "2026-12-16T10:30:00Z".to_string(),
+        left_at: None,
+    });
+    state.lands.push(LandRecord {
+        task_id: "T-112".to_string(),
+        sha: second_sha.clone(),
+        at: "2026-12-16T11:00:00Z".to_string(),
+        left_at: None,
+    });
+
+    let found = state.land_for("T-112").expect("T-112 has landed");
+    assert_eq!(found.sha, second_sha);
+    assert_eq!(found.at, "2026-12-16T11:00:00Z");
+
+    let lower = state.land_for("t-112").expect("lookup ignores case");
+    assert_eq!(lower.sha, second_sha);
+
+    assert!(state.land_for("T-999").is_none());
+
+    let record = state
+        .land_for_mut("T-112")
+        .expect("mutable lookup finds the last record");
+    record.left_at = Some("2026-12-16T12:00:00Z".to_string());
+
+    assert_eq!(
+        state
+            .land_for("T-112")
+            .and_then(|land| land.left_at.as_deref()),
+        Some("2026-12-16T12:00:00Z")
+    );
+    assert_eq!(state.lands[0].sha, first_sha);
+    assert!(state.lands[0].left_at.is_none());
+    assert!(state.land_for_mut("T-999").is_none());
+}
+
+#[test]
+fn land_record_left_at_round_trips_through_store() {
+    let tmp = TempDir::new().expect("temp dir");
+    let store = StateStore::open(tmp.path());
+    let sha = "c".repeat(40);
+
+    store
+        .mutate_locked_with_journal(
+            JournalEntry::new("phase-T-112-claude", "land", json!({"task_id": "T-112"})),
+            |state| {
+                state.lands.push(LandRecord {
+                    task_id: "T-112".to_string(),
+                    sha: sha.clone(),
+                    at: "2026-12-16T10:00:00Z".to_string(),
+                    left_at: None,
+                });
+                Ok(())
+            },
+        )
+        .expect("record land");
+
+    store
+        .mutate_locked_with_journal(
+            JournalEntry::new("phase-T-112-claude", "leave", json!({"task_id": "T-112"})),
+            |state| {
+                let record = state
+                    .land_for_mut("T-112")
+                    .expect("T-112 landed before it left");
+                record.left_at = Some("2026-12-16T12:00:00Z".to_string());
+                Ok(())
+            },
+        )
+        .expect("record leave");
+
+    let raw = fs::read_to_string(store.state_path()).expect("read state.json");
+    assert!(raw.contains("\"left_at\": \"2026-12-16T12:00:00Z\""));
+
+    let loaded = store.read_unlocked().expect("read_unlocked");
+    assert_eq!(loaded.lands.len(), 1);
+    let land = loaded.land_for("T-112").expect("T-112 is recorded");
+    assert_eq!(land.sha, sha);
+    assert_eq!(land.at, "2026-12-16T10:00:00Z");
+    assert_eq!(land.left_at.as_deref(), Some("2026-12-16T12:00:00Z"));
 }
