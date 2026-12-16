@@ -22,7 +22,10 @@ use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
 use crate::runner::{self, Echo, RunOptions};
-use crate::state::{CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
+use crate::state::{
+    CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
+};
+use crate::steps::{self, StepList};
 use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
 
 /// Runs the task checks that `phase run test` makes before `test_cmd` runs:
@@ -413,12 +416,59 @@ where
         run_deferred_checks(ctx, verifier, scope.as_deref())?
     };
 
+    let mut options = run_options(repo, ctx);
+    let rerun_steps = state
+        .runs
+        .test
+        .as_ref()
+        .map(|last| last.steps.failed_names().join(","))
+        .unwrap_or_default();
+    if let Some(last) = &state.runs.test {
+        options = options.env("PHASE_CHANGED_SINCE", &last.sha);
+    }
+    options = options.env("PHASE_RERUN_STEPS", rerun_steps);
+
     let before = repo.dirty_paths().unwrap_or_default();
-    let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let outcome = runner::run_shell(cmd, &options)?;
     let after = repo.dirty_paths().unwrap_or_default();
     let changed = changed_by_command(&before, &after, config.clean_ignore());
+    let steps = steps::parse_steps(&outcome.stdout, &outcome.stderr);
+
+    let sha = repo.head_sha()?;
+    let at = Utc::now().to_rfc3339();
+    let stamp_outcome = if outcome.success() {
+        StampOutcome::Pass
+    } else {
+        StampOutcome::Fail
+    };
+    let record = RunRecord {
+        sha: sha.clone(),
+        at: at.clone(),
+        duration_ms: outcome.duration_ms,
+        exit_code: outcome.exit_code,
+        outcome: stamp_outcome,
+        steps: steps.clone(),
+    };
 
     if !outcome.success() {
+        let entry = JournalEntry::new(
+            "orchestrator",
+            "run_test",
+            json!({
+                "sha": sha,
+                "command": cmd,
+                "exit_code": outcome.exit_code,
+                "outcome": StampOutcome::Fail,
+                "duration_ms": outcome.duration_ms,
+                "deferred_checks": deferred_checks,
+                "steps": steps,
+            }),
+        );
+        store.mutate_locked_with_journal(entry, |cycle| {
+            cycle.runs.record_test(record);
+            Ok(())
+        })?;
+
         return Err(PhaseError::command_failed(format!(
             "test command failed with exit code {}; TEST remains open",
             outcome.exit_code
@@ -427,10 +477,9 @@ where
         .with_fix("phase run test"));
     }
 
-    let sha = repo.head_sha()?;
     let stamp = Stamp {
         sha: sha.clone(),
-        at: Utc::now().to_rfc3339(),
+        at,
         command: cmd.to_owned(),
         exit_code: outcome.exit_code,
         outcome: StampOutcome::Pass,
@@ -446,11 +495,13 @@ where
             "outcome": StampOutcome::Pass,
             "duration_ms": outcome.duration_ms,
             "deferred_checks": deferred_checks,
+            "steps": steps,
         }),
     );
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.test_stamp = Some(stamp.clone());
+        cycle.runs.record_test(record);
         Ok(())
     })?;
 
@@ -459,6 +510,14 @@ where
         outcome.duration_ms,
         short_sha(&stamp.sha)
     );
+    if !steps.is_empty() {
+        human.push_str(&format!(
+            "\nSteps: {} ok, {} failed, {} skipped",
+            steps.ok_count(),
+            steps.failed_count(),
+            steps.skipped_count(),
+        ));
+    }
     let mut data = json!({
         "target": "test",
         "command": cmd,
@@ -467,6 +526,7 @@ where
         "duration_ms": outcome.duration_ms,
         "stamp": stamp,
         "deferred_checks": deferred_checks,
+        "steps": steps,
     });
     let mut next = vec!["phase advance".to_string()];
     report_changed_files(&changed, &mut data, &mut human, &mut next);
@@ -510,13 +570,25 @@ fn run_build(
     let after = repo.dirty_paths().unwrap_or_default();
     let changed = changed_by_command(&before, &after, config.clean_ignore());
 
+    let sha = repo.head_sha()?;
+    let at = Utc::now().to_rfc3339();
+
     if !outcome.success() {
+        let record = RunRecord {
+            sha: sha.clone(),
+            at,
+            duration_ms: outcome.duration_ms,
+            exit_code: outcome.exit_code,
+            outcome: StampOutcome::Fail,
+            steps: Vec::new(),
+        };
         let entry = JournalEntry::new(
             "orchestrator",
             "build_bounce",
             json!({
                 "from": PhaseKind::Build,
                 "to": PhaseKind::Code,
+                "sha": sha,
                 "command": cmd,
                 "exit_code": outcome.exit_code,
                 "duration_ms": outcome.duration_ms,
@@ -524,6 +596,7 @@ fn run_build(
         );
 
         store.mutate_locked_with_journal(entry, |cycle| {
+            cycle.runs.record_build(record);
             cycle.phase = PhaseKind::Code;
             cycle.test_stamp = None;
             cycle.build_stamp = None;
@@ -539,13 +612,20 @@ fn run_build(
         .with_fix("phase status"));
     }
 
-    let sha = repo.head_sha()?;
     let stamp = Stamp {
         sha: sha.clone(),
-        at: Utc::now().to_rfc3339(),
+        at: at.clone(),
         command: cmd.to_owned(),
         exit_code: outcome.exit_code,
         outcome: StampOutcome::Pass,
+    };
+    let record = RunRecord {
+        sha: sha.clone(),
+        at,
+        duration_ms: outcome.duration_ms,
+        exit_code: outcome.exit_code,
+        outcome: StampOutcome::Pass,
+        steps: Vec::new(),
     };
 
     let entry = JournalEntry::new(
@@ -562,6 +642,7 @@ fn run_build(
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.build_stamp = Some(stamp.clone());
+        cycle.runs.record_build(record);
         Ok(())
     })?;
 
@@ -632,12 +713,21 @@ fn run_live_check(
     };
 
     let sha = repo.head_sha()?;
+    let at = Utc::now().to_rfc3339();
     let stamp = Stamp {
         sha: sha.clone(),
-        at: Utc::now().to_rfc3339(),
+        at: at.clone(),
         command: cmd.to_owned(),
         exit_code: outcome.exit_code,
         outcome: stamp_outcome,
+    };
+    let record = RunRecord {
+        sha: sha.clone(),
+        at,
+        duration_ms: outcome.duration_ms,
+        exit_code: outcome.exit_code,
+        outcome: stamp_outcome,
+        steps: Vec::new(),
     };
 
     let entry = JournalEntry::new(
@@ -654,6 +744,7 @@ fn run_live_check(
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.live_stamp = Some(stamp.clone());
+        cycle.runs.record_live_check(record);
         Ok(())
     })?;
 
