@@ -24,6 +24,7 @@ pub mod store;
 // its `pub mod` lines; the blank lines between them keep the edits apart, so
 // tasks landing in any order do not conflict.
 pub mod rust;
+pub mod rust_run;
 
 pub mod python;
 

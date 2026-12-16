@@ -1,0 +1,231 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use phase::runner::Echo;
+use phase::select::rust_run::{RustRunner, filter_lib_tests, format_step_line};
+use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, UnitResult};
+use phase::steps::{StepStatus, parse_steps};
+use tempfile::TempDir;
+
+fn write_file(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn demo_project(units: Vec<TestUnit>) -> Project {
+    Project {
+        dir: String::new(),
+        stack: Stack::Rust,
+        units,
+        global_files: BTreeSet::new(),
+        toolchain: String::new(),
+    }
+}
+
+fn make_unit(id: &str, kind: &str, package: &str, target: &str) -> TestUnit {
+    TestUnit {
+        id: id.to_string(),
+        stack: Stack::Rust,
+        project_dir: String::new(),
+        run: RunSpec {
+            kind: kind.to_string(),
+            package: package.to_string(),
+            target: target.to_string(),
+            args: Vec::new(),
+        },
+        deps: Deps::Files(BTreeSet::new()),
+    }
+}
+
+#[test]
+fn passing_and_failing_integration_tests() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    write_file(
+        root,
+        "Cargo.toml",
+        r#"[package]
+name = "demo"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    write_file(
+        root,
+        "src/lib.rs",
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+    );
+    write_file(
+        root,
+        "tests/pass_test.rs",
+        "#[test]\nfn it_passes() {\n    assert_eq!(demo::add(2, 3), 5);\n}\n",
+    );
+    write_file(
+        root,
+        "tests/fail_test.rs",
+        "#[test]\nfn it_fails() {\n    assert_eq!(demo::add(2, 3), 999);\n}\n",
+    );
+
+    let pass_unit = make_unit("rust:demo:test:pass_test", "test", "demo", "pass_test");
+    let fail_unit = make_unit("rust:demo:test:fail_test", "test", "demo", "fail_test");
+    let project = demo_project(vec![pass_unit.clone(), fail_unit.clone()]);
+
+    let results = RustRunner
+        .run(root, &project, &[&pass_unit, &fail_unit], Echo::Silent)
+        .unwrap();
+
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].id, "rust:demo:test:pass_test");
+    assert!(results[0].passed);
+    assert!(results[0].seconds >= 0.0);
+
+    assert_eq!(results[1].id, "rust:demo:test:fail_test");
+    assert!(!results[1].passed);
+    assert!(results[1].seconds >= 0.0);
+}
+
+#[test]
+fn lib_module_filter_runs_only_selected_module() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    write_file(
+        root,
+        "Cargo.toml",
+        r#"[package]
+name = "demo"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    write_file(
+        root,
+        "src/lib.rs",
+        r#"
+pub mod alpha {
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn alpha_ok() {
+            assert_eq!(1 + 1, 2);
+        }
+    }
+}
+
+pub mod beta {
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn beta_fails() {
+            panic!("beta should not run when only alpha::tests is selected");
+        }
+    }
+}
+"#,
+    );
+
+    let alpha_unit = make_unit("rust:demo:lib:alpha::tests", "lib", "demo", "alpha::tests");
+    let beta_unit = make_unit("rust:demo:lib:beta::tests", "lib", "demo", "beta::tests");
+    let project = demo_project(vec![alpha_unit.clone(), beta_unit.clone()]);
+
+    // Running only alpha::tests must pass even though beta::tests panics.
+    let alpha_results = RustRunner
+        .run(root, &project, &[&alpha_unit], Echo::Silent)
+        .unwrap();
+    assert_eq!(alpha_results.len(), 1);
+    assert_eq!(alpha_results[0].id, "rust:demo:lib:alpha::tests");
+    assert!(alpha_results[0].passed);
+
+    // Running beta::tests must fail.
+    let beta_results = RustRunner
+        .run(root, &project, &[&beta_unit], Echo::Silent)
+        .unwrap();
+    assert_eq!(beta_results.len(), 1);
+    assert_eq!(beta_results[0].id, "rust:demo:lib:beta::tests");
+    assert!(!beta_results[0].passed);
+}
+
+#[test]
+fn build_failure_fails_every_selected_unit() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    write_file(
+        root,
+        "Cargo.toml",
+        r#"[package]
+name = "broken"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    write_file(
+        root,
+        "src/lib.rs",
+        "pub fn broken() -> i32 { \"not an int\" }\n",
+    );
+    write_file(root, "tests/one.rs", "#[test]\nfn one() {}\n");
+    write_file(root, "tests/two.rs", "#[test]\nfn two() {}\n");
+
+    let one = make_unit("rust:broken:test:one", "test", "broken", "one");
+    let two = make_unit("rust:broken:test:two", "test", "broken", "two");
+    let project = demo_project(vec![one.clone(), two.clone()]);
+
+    let results = RustRunner
+        .run(root, &project, &[&one, &two], Echo::Silent)
+        .unwrap();
+
+    assert_eq!(results.len(), 2);
+    assert!(!results[0].passed);
+    assert!(!results[1].passed);
+}
+
+#[test]
+fn format_step_line_roundtrips_with_steps_parser() {
+    let ok = UnitResult {
+        id: "rust:demo:test:pass_test".to_string(),
+        passed: true,
+        seconds: 0.425,
+    };
+    let failed = UnitResult {
+        id: "rust:demo:lib:alpha::tests".to_string(),
+        passed: false,
+        seconds: 1.5,
+    };
+
+    let stdout = format!("{}\n{}\n", format_step_line(&ok), format_step_line(&failed));
+    let steps = parse_steps(&stdout, "");
+
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].name, "rust:demo:test:pass_test");
+    assert_eq!(steps[0].status, StepStatus::Ok);
+    assert!((steps[0].seconds - 0.425).abs() < 1e-6);
+
+    assert_eq!(steps[1].name, "rust:demo:lib:alpha::tests");
+    assert_eq!(steps[1].status, StepStatus::Failed);
+    assert!((steps[1].seconds - 1.5).abs() < 1e-6);
+}
+
+#[test]
+fn filter_lib_tests_matches_exact_module_and_root() {
+    let listing = "\
+top_level: test
+alpha::tests::one: test
+alpha::tests::sub::two: test
+alpha::tests_extra::other: test
+beta::tests::three: test
+alpha::tests::bench_one: benchmark
+";
+
+    assert_eq!(
+        filter_lib_tests(listing, "alpha::tests"),
+        vec!["alpha::tests::one", "alpha::tests::sub::two"]
+    );
+    assert_eq!(filter_lib_tests(listing, ""), vec!["top_level"]);
+    assert!(filter_lib_tests(listing, "gamma::tests").is_empty());
+}
