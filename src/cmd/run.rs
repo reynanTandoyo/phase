@@ -25,7 +25,7 @@ use crate::runner::{self, Echo, RunOptions};
 use crate::state::{
     CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
-use crate::steps::{self, StepList};
+use crate::steps::{self, StepList, StepResult, StepStatus};
 use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
 
 /// Runs the task checks that `phase run test` makes before `test_cmd` runs:
@@ -369,6 +369,106 @@ where
     Ok((deferred_checks, deferred_human))
 }
 
+/// Most step names a rerun warning lists before it says `and N more` (T-167).
+const MAX_WARNED_STEP_NAMES: usize = 10;
+
+/// Milliseconds in a minute, for the duration warnings (T-167).
+const MS_PER_MINUTE: u64 = 60_000;
+
+/// The warnings about one `phase run test` that repeats work or runs slowly
+/// (T-167): a rerun that repeats steps which passed in the failed run before it,
+/// a run much slower than the run before, and a run longer than
+/// `max_test_minutes`. `previous` is the test run before this one, `steps` the
+/// step results of this run and `duration_ms` how long its command ran. The
+/// warnings only inform: they never change the outcome.
+pub fn run_warnings(
+    previous: Option<&RunRecord>,
+    steps: &[StepResult],
+    duration_ms: u64,
+    max_test_minutes: Option<f64>,
+) -> Vec<String> {
+    [
+        rerun_warning(previous, steps),
+        slower_warning(previous, duration_ms),
+        max_minutes_warning(duration_ms, max_test_minutes),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Formats seconds as minutes with two decimals, such as `1.50`.
+fn minutes(seconds: f64) -> String {
+    format!("{:.2}", seconds / 60.0)
+}
+
+/// A rerun after a failed run warns about the steps that repeat a pass: every
+/// step reported `ok` or `failed` now that was `ok` in that run. Skipped steps
+/// do not count. The warning names at most [`MAX_WARNED_STEP_NAMES`] steps.
+fn rerun_warning(previous: Option<&RunRecord>, steps: &[StepResult]) -> Option<String> {
+    let previous = previous.filter(|run| run.outcome == StampOutcome::Fail)?;
+    let passed_before: HashSet<&str> = previous
+        .steps
+        .iter()
+        .filter(|step| step.status == StepStatus::Ok)
+        .map(|step| step.name.as_str())
+        .collect();
+    let repeated: Vec<&StepResult> = steps
+        .iter()
+        .filter(|step| {
+            step.status != StepStatus::Skipped && passed_before.contains(step.name.as_str())
+        })
+        .collect();
+    if repeated.is_empty() {
+        return None;
+    }
+
+    let seconds: f64 = repeated.iter().map(|step| step.seconds).sum();
+    let names: Vec<&str> = repeated
+        .iter()
+        .take(MAX_WARNED_STEP_NAMES)
+        .map(|step| step.name.as_str())
+        .collect();
+    let mut list = names.join(", ");
+    let more = repeated.len().saturating_sub(MAX_WARNED_STEP_NAMES);
+    if more > 0 {
+        list = format!("{list} and {more} more");
+    }
+    let noun = if repeated.len() == 1 { "step" } else { "steps" };
+    Some(format!(
+        "warning: this rerun repeated {} {noun} that passed before ({} min): {list}. test_cmd can skip them with PHASE_RERUN_STEPS and PHASE_CHANGED_SINCE.",
+        repeated.len(),
+        minutes(seconds)
+    ))
+}
+
+/// A run that took more than 20% and at least one minute longer than the run
+/// before warns with both times (T-167).
+fn slower_warning(previous: Option<&RunRecord>, duration_ms: u64) -> Option<String> {
+    let before = previous?.duration_ms;
+    let at_least_a_minute_longer = duration_ms >= before.saturating_add(MS_PER_MINUTE);
+    // More than 20% longer, in integers: duration > 6/5 of before.
+    let more_than_a_fifth_longer = u128::from(duration_ms) * 5 > u128::from(before) * 6;
+    (at_least_a_minute_longer && more_than_a_fifth_longer).then(|| {
+        format!(
+            "warning: this run took {} min, the run before took {} min",
+            minutes(duration_ms as f64 / 1000.0),
+            minutes(before as f64 / 1000.0)
+        )
+    })
+}
+
+/// A run longer than `max_test_minutes` warns with its time and the limit (T-167).
+fn max_minutes_warning(duration_ms: u64, max_test_minutes: Option<f64>) -> Option<String> {
+    let max = max_test_minutes?;
+    (duration_ms as f64 > max * MS_PER_MINUTE as f64).then(|| {
+        format!(
+            "warning: this run took {} min, more than max_test_minutes ({max})",
+            minutes(duration_ms as f64 / 1000.0)
+        )
+    })
+}
+
 fn run_test<W>(
     repo: &Repo,
     config: &CompiledConfig,
@@ -449,6 +549,12 @@ where
         outcome: stamp_outcome,
         steps: steps.clone(),
     };
+    let warnings = run_warnings(
+        state.runs.test.as_ref(),
+        &steps,
+        outcome.duration_ms,
+        config.max_test_minutes(),
+    );
 
     if !outcome.success() {
         let entry = JournalEntry::new(
@@ -462,6 +568,7 @@ where
                 "duration_ms": outcome.duration_ms,
                 "deferred_checks": deferred_checks,
                 "steps": steps,
+                "warnings": warnings,
             }),
         );
         store.mutate_locked_with_journal(entry, |cycle| {
@@ -469,6 +576,10 @@ where
             Ok(())
         })?;
 
+        // A failed run returns an error and no report, so its warnings go to the terminal.
+        for warning in &warnings {
+            echo_line(ctx, warning);
+        }
         return Err(PhaseError::command_failed(format!(
             "test command failed with exit code {}; TEST remains open",
             outcome.exit_code
@@ -496,6 +607,7 @@ where
             "duration_ms": outcome.duration_ms,
             "deferred_checks": deferred_checks,
             "steps": steps,
+            "warnings": warnings,
         }),
     );
 
@@ -518,6 +630,10 @@ where
             steps.skipped_count(),
         ));
     }
+    for warning in &warnings {
+        human.push('\n');
+        human.push_str(warning);
+    }
     let mut data = json!({
         "target": "test",
         "command": cmd,
@@ -527,6 +643,7 @@ where
         "stamp": stamp,
         "deferred_checks": deferred_checks,
         "steps": steps,
+        "warnings": warnings,
     });
     let mut next = vec!["phase advance".to_string()];
     report_changed_files(&changed, &mut data, &mut human, &mut next);
