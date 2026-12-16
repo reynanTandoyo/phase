@@ -190,6 +190,20 @@ pub const fn next_phase(current: PhaseKind) -> Option<PhaseKind> {
     }
 }
 
+/// Whether a gate check runs the configured custom gate commands
+/// (`unmerged_cmd` and `open_tasks_cmd`).
+///
+/// `Skip` is for `phase status`, which must stay fast (DEC-032): it does not
+/// run the commands and leaves a note naming each one instead. `phase advance`
+/// and every other gate use `Run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomCommands {
+    /// Run each configured custom command and turn its result into a blocker.
+    Run,
+    /// Do not run them; add a note per configured command instead.
+    Skip,
+}
+
 /// Validates whether the active cycle can advance from `state.phase` to the
 /// next phase.
 ///
@@ -245,12 +259,34 @@ where
 
 /// Evaluates all gate conditions for advancing out of `state.phase` and returns
 /// both blocking conditions and non-blocking notes in a [`GateReport`].
+///
+/// The configured custom gate commands always run here. See
+/// [`check_advance_report_with`] for the variant that can skip them.
 pub fn check_advance_report<G, T, D>(
     state: &CycleState,
     config: &CompiledConfig,
     git: &G,
     todo: &T,
     dossier: &D,
+) -> Result<GateReport, PhaseError>
+where
+    G: GitInspector + ?Sized,
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
+    check_advance_report_with(state, config, git, todo, dossier, CustomCommands::Run)
+}
+
+/// Like [`check_advance_report`], but `custom` decides whether the configured
+/// custom gate commands (`unmerged_cmd`, `open_tasks_cmd`) run or are only
+/// noted (DEC-032). [`CustomCommands::Skip`] is for `phase status`.
+pub fn check_advance_report_with<G, T, D>(
+    state: &CycleState,
+    config: &CompiledConfig,
+    git: &G,
+    todo: &T,
+    dossier: &D,
+    custom: CustomCommands,
 ) -> Result<GateReport, PhaseError>
 where
     G: GitInspector + ?Sized,
@@ -278,7 +314,7 @@ where
             ));
         }
         PhaseKind::Code => {
-            check_code_to_test(state, config, git, todo, &mut report)?;
+            check_code_to_test(state, config, git, todo, custom, &mut report)?;
         }
         PhaseKind::Test => {
             check_stamp_gate(
@@ -403,11 +439,16 @@ fn config_uses_antigravity(config: &CompiledConfig) -> bool {
 }
 
 /// Validates all `CODE -> TEST` boundary conditions (DEC-015, DEC-016, DEC-019, DEC-026).
+///
+/// With [`CustomCommands::Skip`] the configured custom commands are not run
+/// (DEC-032); each one is noted instead, and the built-in check it replaces is
+/// not run either.
 fn check_code_to_test<G, T>(
     state: &CycleState,
     config: &CompiledConfig,
     git: &G,
     todo: &T,
+    custom: CustomCommands,
     report: &mut GateReport,
 ) -> Result<(), PhaseError>
 where
@@ -452,7 +493,11 @@ where
 
     // 3. No unmerged worktrees (via custom unmerged_cmd or built-in git check, DEC-026).
     if let Some(cmd) = config.raw.unmerged_cmd.as_deref() {
-        check_custom_command("unmerged_cmd", cmd, git.root(), blockers);
+        if custom == CustomCommands::Skip {
+            report.notes.push(skipped_custom_note("unmerged_cmd"));
+        } else {
+            check_custom_command("unmerged_cmd", cmd, git.root(), blockers);
+        }
     } else {
         let dispatched_paths: Vec<PathBuf> = state
             .dispatches
@@ -492,7 +537,11 @@ where
 
     // 4. No in-scope task open, claimed, or blocked except deferred ones.
     if let Some(cmd) = config.raw.open_tasks_cmd.as_deref() {
-        check_custom_command("open_tasks_cmd", cmd, git.root(), blockers);
+        if custom == CustomCommands::Skip {
+            report.notes.push(skipped_custom_note("open_tasks_cmd"));
+        } else {
+            check_custom_command("open_tasks_cmd", cmd, git.root(), blockers);
+        }
     } else {
         for task in todo.open_tasks()? {
             if !is_in_scope(&task, state) || is_deferred(&task.id, state) {
@@ -828,6 +877,12 @@ fn check_stamp_freshness<G>(
             ));
         }
     }
+}
+
+/// The note that stands in for a custom gate command `phase status` does not
+/// run (DEC-032). It names the command that runs it.
+fn skipped_custom_note(name: &str) -> String {
+    format!("{name}: not run (it runs at `phase advance`; `phase status --gates` runs it now)")
 }
 
 /// Runs a configured check command (`unmerged_cmd` or `open_tasks_cmd`) and

@@ -12,8 +12,8 @@ use std::sync::{Mutex, MutexGuard};
 use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::gates::{
-    DossierInspector, GitInspector, TodoInspector, check_advance, check_advance_report, next_phase,
-    validate_advance,
+    CustomCommands, DossierInspector, GitInspector, TodoInspector, check_advance,
+    check_advance_report, check_advance_report_with, next_phase, validate_advance,
 };
 use phase::git::{Repo, UnmergedWorktree};
 use phase::hookcheck::ANTIGRAVITY_USER_HOOKS_ENV;
@@ -979,6 +979,68 @@ fn code_to_test_honors_custom_unmerged_cmd_and_open_tasks_cmd() {
     );
     assert!(blockers.iter().any(|b| b.reason.contains("unmerged_cmd")));
     assert!(blockers.iter().any(|b| b.reason.contains("open_tasks_cmd")));
+}
+
+#[test]
+fn code_to_test_skip_leaves_unmerged_cmd_unrun_and_run_executes_it() {
+    let mut git = FakeGit::new();
+    // The built-in check would fail if consulted: Skip must not consult it either.
+    git.unmerged = vec![UnmergedWorktree {
+        path: PathBuf::from("/wt/ignored"),
+        branch: Some("ignored".to_string()),
+        head: "deadbeef12345678".to_string(),
+    }];
+    let state = git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    });
+    let todo = FakeTodo::default();
+    // The command creates marker.txt in the repository root, so a run shows on disk.
+    let marker_cmd = if cfg!(windows) {
+        "type nul > marker.txt"
+    } else {
+        "touch marker.txt"
+    };
+    let cfg = CompiledConfig::compile(PhaseConfig {
+        live_check_cmd: "echo ok".to_string(),
+        unmerged_cmd: Some(marker_cmd.to_string()),
+        ..PhaseConfig::default()
+    })
+    .unwrap();
+    let marker = git.root().join("marker.txt");
+
+    let report = check_advance_report_with(
+        &state,
+        &cfg,
+        &git,
+        &todo,
+        &FakeDossier::default(),
+        CustomCommands::Skip,
+    )
+    .unwrap();
+    assert!(!marker.exists(), "Skip must not run unmerged_cmd");
+    assert!(
+        report
+            .blockers
+            .iter()
+            .all(|b| !b.reason.contains("unmerged_cmd")),
+        "Skip must not raise an unmerged_cmd blocker: {:?}",
+        report.blockers
+    );
+    assert_eq!(
+        report.notes.len(),
+        1,
+        "expected one note: {:?}",
+        report.notes
+    );
+    assert!(
+        report.notes[0].starts_with("unmerged_cmd: not run"),
+        "expected the skipped-command note: {}",
+        report.notes[0]
+    );
+
+    check_advance(&state, &cfg, &git, &todo, &FakeDossier::default()).unwrap();
+    assert!(marker.exists(), "Run must execute unmerged_cmd");
 }
 
 #[test]
