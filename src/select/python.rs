@@ -1118,7 +1118,12 @@ fn parse_from_stmt(tokens: &[Token], mut i: usize, parsed: &mut ParsedFile) -> u
         i += 1;
     }
 
-    let (module, next) = read_dotted_ident(tokens, i);
+    // `from . import x`: the keyword is not a module name.
+    let (module, next) = if matches!(tokens.get(i), Some(Token::Ident(w)) if w == "import") {
+        (String::new(), i)
+    } else {
+        read_dotted_ident(tokens, i)
+    };
     i = next;
 
     if !matches!(tokens.get(i), Some(Token::Ident(w)) if w == "import") {
