@@ -30,7 +30,17 @@ use std::path::PathBuf;
 
 fn main() {
     let dir = PathBuf::from(env::var_os("PHASE_FAKE_DIR").unwrap_or_default());
-    let args: Vec<String> = env::args().skip(1).filter(|arg| arg != "--json").collect();
+    // `--json` and `--fields <list>` (todo 1.4+, asked for by phase) do not
+    // change which fixture answers.
+    let mut args: Vec<String> = Vec::new();
+    let mut raw = env::args().skip(1);
+    while let Some(arg) = raw.next() {
+        if arg == "--fields" {
+            raw.next();
+        } else if arg != "--json" {
+            args.push(arg);
+        }
+    }
     match fs::read_to_string(dir.join(format!("{}.json", args.join("_")))) {
         Ok(text) => print!("{text}"),
         Err(_) => {

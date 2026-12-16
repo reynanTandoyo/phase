@@ -57,6 +57,9 @@ impl TestRepo {
         git(&root, &["init", "-b", "main"]);
         git(&root, &["config", "user.name", "Test User"]);
         git(&root, &["config", "user.email", "test@example.com"]);
+        // A global core.autocrlf=true would check files out with CRLF and
+        // break the byte-for-byte content assertions.
+        git(&root, &["config", "core.autocrlf", "false"]);
         fs::write(root.join("app.txt"), "initial\n").unwrap();
         git(&root, &["add", "app.txt"]);
         git(&root, &["commit", "-m", "initial commit"]);
