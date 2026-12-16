@@ -2445,8 +2445,8 @@
 - note (2026-12-16, phase-T-118-claude): done — phase land now runs the rebase and land check, then ff_merge into the main checkout: NotFastForward repeats rebase, check and ff up to 3 rounds, Busy retries 5 times 2s apart, LocalChanges is refused with git status; a main checkout not on the target is refused; after Merged it pushes when the upstream is the target and a push failure becomes push_warning; the report is land with task, branch, target, sha, pushed, push_warning. tests/land_tests.rs covers a landed branch with origin, main moved after the rebase, the 3-round give-up, local changes refused, a push failure warning, and the wrong-branch refusal; the existing tests now expect success. cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests was not run (CODE), so the deferred check runs in TEST via todo verify --wave. Busy retry is not covered by a test.
 
 ### T-119 · phase land records the landed commit and runs todo done for the worker
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-119-claude
 - priority: P1 · difficulty: 1 · type: feature · area: land
 - milestone: T-105
 - why: With 20 to 30 workers the orchestrator should not merge, push and clean up every worktree itself; workers land and leave on their own, with Orca when present and phase's own git code otherwise. Decision: DEC-037.
@@ -2463,7 +2463,10 @@
   6. Commit only the listed files with a message starting with the task ID, then finish exactly as the worker rules of your work order say (phase land and phase leave once they exist, else todo done with the deferred check, DEC-030/DEC-037). Never run `cargo test` or `todo verify` in CODE.
 - accept: phase land records a land record and a land journal entry, runs todo done with the landed commit and agent name, and points at phase leave; clippy is clean.
 - verify: cargo test --test land_tests
+- commit: 0b9dc20
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-16, phase-T-119-claude): done — phase land now records the landed commit in state.json (LandRecord) and a land journal entry under the worker's agent name, then runs todo done from the worktree with the commit and the deferred check; a failing todo done keeps the land and returns the todo done command to run by hand. The report names the push result and says to run phase leave next. run_land_with_todo takes the TodoCli, so the tests use a fake todo script instead of PATH. Two new tests (record and journal and todo done args; refused todo done) and the report assertions are updated; cargo fmt and cargo clippy --all-targets -- -D warnings pass; cargo test --test land_tests was not run (CODE), so the deferred check runs in TEST.
 
 ### T-120 · phase leave removes the worktree and branch through Orca when Orca manages it
 - status: open
