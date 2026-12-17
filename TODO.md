@@ -5168,8 +5168,8 @@
 - note (2026-12-17, claude-opus-5.5): added
 
 ### T-232 · test-changed: a crate inside a workspace that is not its member is skipped, not an error
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-232-claude
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-231
 - why: GitHub #14: in Zephium, vendor/async-imap is patched in from the root Cargo.toml but is neither a member nor excluded; cargo metadata on its own manifest fails, so phase test-changed stopped with an error and could not be used as test_cmd.
@@ -5187,11 +5187,14 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: discover skips a non-member crate inside a known workspace whose cargo metadata call fails, and still fails on a broken crate outside every workspace.
 - verify: cargo test --test select_rust_tests
+- commit: 8186dd841b25c3f8434bc7ea16a97799e8898201
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-232-claude): done — discover skips a manifest that cargo metadata rejects inside an already seen workspace; other failures keep an error with a hint; two tests added (run in TEST)
 
 ### T-233 · Locks name their holder: pid, command, folder and how long it has been held
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-233-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: cli
 - milestone: T-231
 - why: GitHub #15: two lands waited on the land lock and timed out without saying who held it; finding the holder took manual process inspection.
@@ -5208,11 +5211,14 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A waiting or timed-out land names the holder's pid, command, folder and how long it has held the lock, and says when that process no longer runs.
 - verify: cargo test --test lock_atomic_tests
+- commit: 393ac4ef63d090c2234fa823938409ab905a71e1
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-233-antigravity): done — Locks write holder metadata and report holder on contention
 
 ### T-234 · allowed_in_code: exact commands that may run in CODE although blocked (DEC-048)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-234-claude
 - priority: P1 · difficulty: 2 · type: feature · area: guard
 - milestone: T-231
 - why: GitHub #16: a generated file (Zephium's TypeScript bindings) is written by a test target; CODE blocks every test run, so the task that changes its source had to be deferred and forced done.
@@ -5233,4 +5239,7 @@
   10. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A command equal to an allowed_in_code entry runs in CODE; anything else that matches blocked_in_code stays blocked; adding an entry needs phase config accept.
 - verify: cargo test --test guard_rules_tests --test accepted_tests --test config_tests
+- commit: b049e9d998e7dc51c831cd00b850bdb7e08a1bf8
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-234-claude): done — allowed_in_code added: config, guard exact match, accepted diff, init, README, tests (not run in CODE)

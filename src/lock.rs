@@ -57,7 +57,10 @@ impl LockHolder {
             format!("phase {}", self.command)
         };
         if !is_process_running(self.pid) {
-            return format!("last holder pid {} ({cmd}) is no longer running", self.pid);
+            return format!(
+                "an unknown process (the last recorded holder, pid {} ({cmd}), is no longer running)",
+                self.pid
+            );
         }
         let mut line = format!("pid {} ({cmd})", self.pid);
         if !self.cwd.as_os_str().is_empty() {
