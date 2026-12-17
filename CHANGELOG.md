@@ -1,8 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-17)
 
 - M25: `phase test-changed` runs a unit only when something its last passing run observed has changed. On Windows each unit runs in its own process tree under phase's tracer (Microsoft Detours, MIT): the files it and its child processes opened, the folders they listed, the paths they looked for while missing, the Rust sources it was compiled from, its environment and its toolchain. Other systems and `[test_select] tracer = "off"` run every unit. `[test_select] jobs` sets how many units run at once, and `phase test-changed --audit` runs every unit traced and reports any failure the selection would have skipped (T-197, DEC-044, DEC-045).
+
+M28: traced selection on a real project. A full traced run of MusicDownloader (367 units in Rust, Python and Flutter), then an unchanged rerun skips 362 units, and a change to a source file that a test reaches only through `ruff` selects that test.
+
+- Console host processes (`conhost.exe`) of console children no longer make a trace untraceable (T-223).
+- A killed process (flutter_tester, for example) keeps its trace, because every access is logged before the call returns; a failed log write deletes that process's log, which makes the trace untraceable (T-224).
+- Traced commands are parsed by cmd once, as untraced ones are, so quoted pipes and redirections work (T-224).
+- pytest runs with `-p no:cacheprovider`, so Python units no longer reselect each other through `.pytest_cache` (T-225).
+- Git-ignored and outside files are compared by content when their size or time differs, so files rewritten with the same content do not count as changed (T-226).
+- Dart and Flutter units of one package run one at a time, because parallel `flutter test` runs corrupt the package's `build/` folder (T-227).
+- Files a unit writes are its outputs, not its inputs (T-228).
+- Children started with their own environment block are traced too (T-229), and an untraceable reason for an unresolved path names the path (T-230).
+- Python 3.12+ `os.stat` and `os.path.exists` (NtQueryInformationByName) and rename or hard-link targets are traced (T-220).
 
 ## 0.5.0 (2026-12-17)
 

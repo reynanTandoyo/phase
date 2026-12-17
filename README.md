@@ -347,12 +347,14 @@ With a working tracer, a unit's inputs are what its last passing run observed:
 1. **Files it opened**: every file its process tree read, executed or opened for any access: the test's own files, the programs it started and the data they read. A fixture, a data file or a file of unknown kind is an input of the unit that reads it, and of no other.
 2. **Folders it listed**: each folder whose entries were listed. Its digest is the sorted entry names, without `__pycache__` and without git-ignored entries.
 3. **Paths it looked for while missing**: a path that was looked up and did not exist. The unit reruns when the path appears.
-4. **Files it wrote**: digested after the run, so what the run left behind is compared too.
+4. **Files it wrote**: outputs, not inputs. Logs, locks and caches that a test (or any test) rewrites on every run do not make it rerun; the written paths are kept for clash detection. The unit's own test file and, for Rust, its executable and compile inputs stay inputs even when the run writes them.
 5. **Compile-time inputs of Rust**: for a Rust test binary, the sources listed in the compiler's dep-info, with the executable and the manifests. A compiled binary reads no source file itself, so these are added to its observations.
 6. **Static dependencies**: the files its language graph resolves for it (see [Per-language graphs](#per-language-graphs)).
 7. **Environment and toolchain**: see [The rule](#the-rule).
 
-Python's `.pyc` reads count as reads of their source files, and other `__pycache__` paths are dropped. Paths under the system temp folder and the git folder are dropped. A path that cannot be placed, or a child process the tracer could not follow, makes the trace untraceable, and the unit then always runs.
+Python's `.pyc` reads count as reads of their source files, and other `__pycache__` paths are dropped. Paths under the system temp folder and the git folder are dropped. A git-ignored or outside file is compared by size and modification time first and by a SHA-256 of its content when those differ, so a file rewritten with the same content does not count as changed (files above 64 MiB are compared by size and time only). A path that cannot be placed (named in the reason, such as `unresolved path: NtCreateFile \??\PhysicalDrive0`), or a child process the tracer could not follow, makes the trace untraceable, and the unit then always runs. Console host processes (`conhost.exe`) that Windows adds for console children are not followed and need not be. A process that is killed keeps what it logged, because every access is logged before the call returns to the program.
+
+pytest runs with `-p no:cacheprovider`, so per-file runs do not read each other's `.pytest_cache`. Dart and Flutter units of one package run one at a time, because parallel `flutter test` processes share the package's `build/` folder; units of other stacks and other packages still run in parallel.
 
 A unit that fails under the tracer is retried alone under the tracer, then alone without it. One that fails only under the tracer is recorded as `fails only under the tracer`, always runs and gets a warning. Two units whose traces clash (one wrote a path that the other opened, listed or looked up) are marked to run one at a time.
 
