@@ -5091,8 +5091,8 @@
 - note (2026-12-17, phase-T-227-antigravity): done — Per-project Dart lane in run_pool and concurrency test added; fmt and clippy clean
 
 ### T-228 · Traced selection: files a unit writes are its outputs, not its inputs
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-228-claude
 - priority: P1 · difficulty: 2 · type: feature · area: select
 - milestone: T-222
 - why: M28 live check: after a full traced run of MusicDownloader every Dart unit and five Python units were 'changed' only by files the units themselves write on every run: dart-flutter-telemetry.log, PowerShell's StartupProfileData-NonInteractive, Flutter's bin/cache/lockfile, ~/.cargo/.global-cache, .venv/.lock, cargo's build locks and the app's own log.
@@ -5106,11 +5106,14 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Files a test writes during its run do not make it rerun; files it only reads still do.
 - verify: cargo test --test select_trace_tests --test test_changed_tests
+- commit: 741ef14daec21ff71755b022ecf8dbbc812bbd0b
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-228-claude): done — A path a unit wrote is recorded as an output (digest 'output', matches anything); own test file/executable stay reads
 
 ### T-229 · Tracer: children started with their own environment block are traced too
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-229-antigravity
 - priority: P1 · difficulty: 3 · type: bug · area: select
 - milestone: T-222
 - why: M28 live check: a child started with a custom environment (Python subprocess env={...}, Rust Command::env_clear, Dart includeParentEnvironment: false) gets the DLL but no PHASE_TRACE_DIR, so it writes no log; MusicDownloader's albums_ffi_test always ran ('child N was not traced').
@@ -5123,11 +5126,14 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A child started with an environment block without PHASE_TRACE_DIR is traced.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 05fa9a126802b8fbf9ca5e2f40ee93395188f5f9
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-229-antigravity): done — Passed tracer log dir and DLL paths via Detours payload with env fallback and added custom-env child test
 
 ### T-230 · Tracer: 'unresolved path' names the path it could not resolve
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-230-claude
 - priority: P2 · difficulty: 1 · type: feature · area: select
 - milestone: T-222
 - why: M28 live check: MusicDownloader's tests/test_config.py and albums_ffi_test were 'always runs: unresolved path' once and not on a traced rerun; the U line gives no path, so the cause cannot be found.
@@ -5141,4 +5147,7 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: An untraceable reason for an unresolved path names the API and the path.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 2387c88a69913e1deb88195627747fd30d84a820
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-230-claude): done — Unresolved-path lines now name the API and the raw path (first five distinct names per process); the parser test pins the reason text. Verify check deferred to TEST.
