@@ -1579,16 +1579,27 @@ fn a_clean_audit_passes_and_counts_the_selected_and_skipped_units() {
 }
 
 #[test]
-fn an_audit_failure_of_a_selected_unit_is_not_missed() {
+fn an_audit_failure_of_a_selected_unit_fails_the_audit_but_is_not_missed() {
     let project = PyProject::new(&[], None);
     let failing = project.tracer(&["tests/test_b.py"], Duration::ZERO);
 
-    // Nothing has passed yet, so every unit is selected: no unit is missed.
+    // Nothing has passed yet, so every unit is selected: no unit is missed,
+    // but the failing selected unit still fails the audit.
     let report = project.run(&audit(), &failing.factory()).expect("audit");
-    assert!(report.failed.is_none(), "{}", report.human);
+    let failure = report
+        .failed
+        .as_deref()
+        .expect("a failing selected unit fails the audit");
+    assert_eq!(
+        failure,
+        "1 selected test unit(s) failed: python:tests/test_b.py"
+    );
     assert!(!report.human.contains("MISSED"), "{}", report.human);
     assert!(
-        report.human.contains("failed python:tests/test_b.py"),
+        report
+            .human
+            .lines()
+            .any(|line| line == format!("failed {PY_B}  (it was selected)")),
         "{}",
         report.human
     );
@@ -1599,6 +1610,12 @@ fn an_audit_failure_of_a_selected_unit_is_not_missed() {
         "{}",
         report.human
     );
+    assert_eq!(report.data["audit"], true);
+    assert_eq!(report.data["missed"], json!([]));
+    assert_eq!(report.data["failed_selected"], json!([PY_B]));
+    assert_eq!(report.data["ok"], false);
+    assert!(results_passed(&report, PY_A));
+    assert!(!results_passed(&report, PY_B));
 }
 
 #[test]

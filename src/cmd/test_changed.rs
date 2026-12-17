@@ -38,9 +38,11 @@
 //! - `--all` selects every unit.
 //! - `--audit` (T-208) computes the selection, then runs every unit traced and
 //!   records the results as a normal run. Each unit that failed although the
-//!   selection would have skipped it is printed as `MISSED <unit>` and the
-//!   exit code is 1; otherwise it prints `audit: no failing unit was outside
-//!   the selection (<n> selected, <m> skipped)`.
+//!   selection would have skipped it is printed as `MISSED <unit>`; each
+//!   failing selected unit is printed as `failed <unit>  (it was selected)`.
+//!   Any failing unit makes the exit code 1. With no missed unit the audit
+//!   also prints `audit: no failing unit was outside the selection (<n>
+//!   selected, <m> skipped)`.
 //!
 
 //! Phase rule: running tests is refused in `CODE`; `--dry-run` and
@@ -690,8 +692,9 @@ fn execute(
 
 /// `--audit`: the selection is computed first, then every unit runs, traced,
 /// and every result is recorded as in a normal run. A unit that fails although
-/// the selection would have skipped it is reported as `MISSED <unit>` and
-/// fails the audit.
+/// the selection would have skipped it is reported as `MISSED <unit>`; a
+/// failing selected unit is reported as `failed <unit>  (it was selected)`.
+/// Any failing unit fails the audit.
 fn run_audit(
     repo: &Repo,
     ctx: &Ctx,
@@ -728,11 +731,12 @@ fn audit_report(
         .map(|result| result.id.as_str())
         .collect();
     missed.sort_unstable();
-    let failed_selected: Vec<&str> = results
+    let mut failed_selected: Vec<&str> = results
         .iter()
         .filter(|result| !result.passed && !skipped.contains(result.id.as_str()))
         .map(|result| result.id.as_str())
         .collect();
+    failed_selected.sort_unstable();
     let passed = results.iter().filter(|result| result.passed).count();
 
     let mut lines = Vec::new();
@@ -770,12 +774,11 @@ fn audit_report(
         "passed": passed,
         "failed": results.len() - passed,
         "missed": missed,
-        "ok": missed.is_empty(),
+        "failed_selected": failed_selected,
+        "ok": missed.is_empty() && failed_selected.is_empty(),
     });
     let report = Report::new(COMMAND, data, lines.join("\n"));
-    if missed.is_empty() {
-        report.with_next(vec!["phase status".to_string()])
-    } else {
+    if !missed.is_empty() {
         report
             .with_next(vec![
                 "phase test-changed --explain <path of the failing unit's input>".to_string(),
@@ -785,6 +788,16 @@ fn audit_report(
                 missed.len(),
                 missed.join(", ")
             ))
+    } else if !failed_selected.is_empty() {
+        report
+            .with_next(vec!["phase test-changed".to_string()])
+            .with_failure(format!(
+                "{} selected test unit(s) failed: {}",
+                failed_selected.len(),
+                failed_selected.join(", ")
+            ))
+    } else {
+        report.with_next(vec!["phase status".to_string()])
     }
 }
 
