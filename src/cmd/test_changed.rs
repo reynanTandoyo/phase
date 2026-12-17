@@ -1497,7 +1497,10 @@ fn record_traced_result(
     sha: &str,
     at: &str,
 ) {
-    if !passed || plan.user_global.is_empty() {
+    // Without owner entries traced_inputs equals static_deps, which the store
+    // records itself; with an ignore entry alone the recorded inputs must
+    // still leave the ignored paths out, or the unit would never be skipped.
+    if !passed || (plan.user_global.is_empty() && plan.user_ignore.is_empty()) {
         store.record_traced_result(input, passed, sha, at);
         return;
     }

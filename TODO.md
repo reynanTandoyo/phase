@@ -5253,8 +5253,8 @@
 - note (2026-12-17, phase): done — verify passed again after give-back
 
 ### T-235 · Guard: blocked_in_code and blocked_in_test patterns ignore case on Windows
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-235-claude
 - priority: P1 · difficulty: 2 · type: bug · area: guard
 - milestone: T-237
 - why: Found in the M29 TEST run: the preset patterns are case-sensitive, so CARGO TEST or Cargo Build pass the CODE guard although cmd and PowerShell run cargo for them.
@@ -5272,11 +5272,14 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: On Windows a test or build command in any capitals is blocked in CODE; allowed_in_code still matches exactly.
 - verify: cargo test --test guard_rules_tests
+- commit: 906080acd0f7dfd043288010dffd9ead9596e2db
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-235-claude): done — block patterns ignore case on Windows (DEC-052); tests added, verify runs in TEST
 
 ### T-236 · test-changed: excluded crates without their own workspace are not test projects (DEC-051)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-236-antigravity
 - priority: P1 · difficulty: 3 · type: bug · area: select
 - milestone: T-237
 - why: M29 live check on Zephium: vendor/adblock, vendor/wry, vendor/tauri and the other excluded vendored crates add about 150 Rust units to the selection, although cargo test at the workspace root never runs them and their tests may need what the vendored copy lacks.
@@ -5292,7 +5295,10 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A crate in a workspace's exclude list without its own [workspace] yields no units; an excluded folder with its own [workspace] stays a project.
 - verify: cargo test --test select_rust_tests
+- commit: bceab95a0942b6f2ce59ef968a31d60559a6777c
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-236-antigravity): done — Skipped excluded crates without a [workspace] table in RustGraph::discover while keeping sub-folder workspaces (DEC-051); added fixture tests in tests/select_rust_tests.rs.
 
 ### T-237 · [M30] M29 follow-ups: vendored crates, case-blind guard, test_select keys under tracing
 - status: open
@@ -5304,8 +5310,8 @@
 - note (2026-12-17, claude-opus-5.5): added
 
 ### T-238 · Traced selection honours [test_select] global and ignore; ignored folders yield no projects (DEC-053)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-238-claude
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-237
 - why: With the tracer on, [test_select] global, ignore and separate had no effect, so the owner's settings were silently dropped (open question since M25).
@@ -5325,4 +5331,7 @@
   9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: With the tracer on, a change to a [test_select] global file selects every unit of its project, a path in [test_select] ignore never selects a unit, a folder in ignore yields no project, and a traced unit still reruns when a Markdown file it read changes.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
+- commit: 3ec58bf484dafbfb838a17ffabe6c195bbf45dca
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-238-claude): done — traced selection applies user ignore/global; ignored folders yield no projects; tests added, not run in CODE
