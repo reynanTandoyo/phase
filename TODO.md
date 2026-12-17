@@ -5159,13 +5159,16 @@
 - note (2026-12-17, phase-T-230-claude): done — Unresolved-path lines now name the API and the raw path (first five distinct names per process); the parser test pins the reason text. Verify check deferred to TEST.
 
 ### T-231 · [M29] GitHub #14-#16: vendored crates, land lock holder, generators in CODE
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: In Zephium, phase test-changed --dry-run lists its units instead of failing on vendor/async-imap; a land that waits for or gives up on the land lock names the process that holds it; a command listed in allowed_in_code runs in CODE while every other test command stays blocked.
 - why: GitHub issues #14, #15 and #16, filed from the Zephium project.
 - summary: Fix three problems found while using phase on another project: a vendored Rust crate stopped test selection, a waiting land did not say who held the lock, and generators that run as tests could not run while coding.
+- commit: f8842c1
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): done — A vendored crate that is not a workspace member no longer stops test selection, a waiting land names the lock holder, and exact allowed_in_code commands run in CODE.
 
 ### T-232 · test-changed: a crate inside a workspace that is not its member is skipped, not an error
 - status: done
@@ -5219,8 +5222,8 @@
 - note (2026-12-17, phase-T-233-antigravity): done — Locks write holder metadata and report holder on contention
 
 ### T-234 · allowed_in_code: exact commands that may run in CODE although blocked (DEC-048)
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: feature · area: guard
 - milestone: T-231
 - why: GitHub #16: a generated file (Zephium's TypeScript bindings) is written by a test target; CODE blocks every test run, so the task that changes its source had to be deferred and forced done.
@@ -5242,10 +5245,12 @@
 - accept: A command equal to an allowed_in_code entry runs in CODE; anything else that matches blocked_in_code stays blocked; adding an entry needs phase config accept.
 - verify: cargo test --test guard_rules_tests --test accepted_tests --test config_tests
 - attempts: 1
+- verified: 2026-12-17
 - commit: b049e9d998e7dc51c831cd00b850bdb7e08a1bf8
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-234-claude): done — allowed_in_code added: config, guard exact match, accepted diff, init, README, tests (not run in CODE)
 - note (2026-12-17, phase): stuck — verify failed after done: code_still_blocks_what_is_not_exactly_an_allowed_in_code_command | test result: FAILED. 65 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s | error: test failed, to rerun pass `--test guard_rules_tests`
+- note (2026-12-17, phase): done — verify passed again after give-back
 
 ### T-235 · Guard: blocked_in_code and blocked_in_test patterns ignore case on Windows
 - status: open
@@ -5253,4 +5258,12 @@
 - priority: P3 · difficulty: 2 · type: bug · area: guard
 - why: Found in the M29 TEST run: the preset patterns are case-sensitive, so CARGO TEST or Cargo Build pass the CODE guard although cmd and PowerShell run cargo for them.
 - summary: On Windows, a test or build command typed in different capitals slips past the coding-phase block; the block should ignore case there.
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-236 · test-changed: crates in a workspace's exclude list are selected as projects of their own
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: bug · area: select
+- why: M29 live check on Zephium: vendor/adblock, vendor/wry, vendor/tauri and the other excluded vendored crates add about 150 Rust units to the selection, although cargo test at the workspace root never runs them and their tests may need what the vendored copy lacks.
+- summary: Vendored Rust crates that a workspace excludes are tested as if they were the project's own; decide whether they are skipped by default or through a setting.
 - note (2026-12-17, claude-opus-5.5): added
