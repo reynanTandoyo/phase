@@ -106,8 +106,7 @@ fn traced_command_line_reports_open_list_absent_child_and_write() {
     let tracer = WindowsTracer::in_dir(phase_dir.path());
     tracer.check().expect("tracer binaries should extract");
 
-    let cmd =
-        "type a.txt & dir /b d & if exist missing.txt echo x & cmd /c type b.txt & echo x> out.txt";
+    let cmd = "type a.txt & dir /b d & (if exist missing.txt echo x) & cmd /c type b.txt & echo x> out.txt";
     let (outcome, trace_log) = tracer
         .run(cmd, &RunOptions::new().cwd(work.path()), log_dir.path())
         .expect("traced run should succeed");
@@ -205,6 +204,75 @@ fn traced_python_subprocess_reports_child_read() {
         contains_path_ending_with(&trace_log.opened, "c.txt"),
         "expected c.txt in opened, got: {:?}",
         trace_log.opened
+    );
+}
+
+#[test]
+fn traced_python_stat_and_exists_by_name_are_observed() {
+    // Python 3.12+ stats through GetFileInformationByName
+    // (NtQueryInformationByName), which opens no handle.
+    let Some(python) = find_working_python() else {
+        return;
+    };
+
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+    fs::write(work.path().join("stat_me.txt"), "x").unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let cmd = format!(
+        "{python} -c \"import os; os.stat('stat_me.txt'); os.path.exists('not_here.txt')\""
+    );
+    let (outcome, trace_log) = tracer
+        .run(&cmd, &RunOptions::new().cwd(work.path()), log_dir.path())
+        .expect("traced python run should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    assert_eq!(trace_log.untraceable, None);
+    assert!(
+        contains_path_ending_with(&trace_log.opened, "stat_me.txt"),
+        "expected stat_me.txt in opened, got: {:?}",
+        trace_log.opened
+    );
+    assert!(
+        contains_path_ending_with(&trace_log.absent, "not_here.txt"),
+        "expected not_here.txt in absent, got: {:?}",
+        trace_log.absent
+    );
+}
+
+#[test]
+fn traced_rename_reports_source_and_destination_written() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+    fs::write(work.path().join("before.txt"), "x").unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (outcome, trace_log) = tracer
+        .run(
+            "ren before.txt after.txt",
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced rename should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    assert!(work.path().join("after.txt").is_file());
+    assert!(
+        contains_path_ending_with(&trace_log.written, "after.txt"),
+        "expected after.txt in written, got: {:?}",
+        trace_log.written
+    );
+    assert!(
+        contains_path_ending_with(&trace_log.written, "before.txt"),
+        "expected before.txt in written, got: {:?}",
+        trace_log.written
     );
 }
 

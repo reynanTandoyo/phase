@@ -58,6 +58,22 @@ typedef NTSTATUS(NTAPI* PFN_NtQueryFullAttributesFile)(
     POBJECT_ATTRIBUTES ObjectAttributes,
     PVOID FileInformation);
 
+// Newer Windows (GetFileInformationByName, used by os.stat in Python 3.12+):
+// queries a file by name without opening a handle.
+typedef NTSTATUS(NTAPI* PFN_NtQueryInformationByName)(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass);
+
+typedef NTSTATUS(NTAPI* PFN_NtSetInformationFile)(
+    HANDLE FileHandle,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass);
+
 typedef NTSTATUS(NTAPI* PFN_NtQueryDirectoryFile)(
     HANDLE FileHandle,
     HANDLE Event,
@@ -132,6 +148,8 @@ PFN_NtCreateFile g_real_nt_create_file = nullptr;
 PFN_NtOpenFile g_real_nt_open_file = nullptr;
 PFN_NtQueryAttributesFile g_real_nt_query_attributes_file = nullptr;
 PFN_NtQueryFullAttributesFile g_real_nt_query_full_attributes_file = nullptr;
+PFN_NtQueryInformationByName g_real_nt_query_information_by_name = nullptr;
+PFN_NtSetInformationFile g_real_nt_set_information_file = nullptr;
 PFN_NtQueryDirectoryFile g_real_nt_query_directory_file = nullptr;
 PFN_NtQueryDirectoryFileEx g_real_nt_query_directory_file_ex = nullptr;
 PFN_CreateProcessInternalW g_real_create_process_internal_w = nullptr;
@@ -1076,6 +1094,146 @@ NTSTATUS NTAPI Hook_NtQueryFullAttributesFile(
     return status;
 }
 
+NTSTATUS NTAPI Hook_NtQueryInformationByName(
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass) {
+    if (is_in_hook()) {
+        return g_real_nt_query_information_by_name(
+            ObjectAttributes, IoStatusBlock, FileInformation, Length, FileInformationClass);
+    }
+
+    HookGuard guard;
+    NTSTATUS status = g_real_nt_query_information_by_name(
+        ObjectAttributes, IoStatusBlock, FileInformation, Length, FileInformationClass);
+    DWORD saved_error = GetLastError();
+
+    if (NT_SUCCESS(status)) {
+        std::wstring path;
+        ResolveResult res = resolve_object_attributes_classified(ObjectAttributes, path);
+        if (res == ResolveResult::Resolved && !path.empty()) {
+            record_path_event('O', path);
+        } else if (res == ResolveResult::Unresolved) {
+            record_unresolved_path();
+        }
+    } else if (is_not_found_status(status)) {
+        std::wstring path;
+        if (resolve_object_attributes(ObjectAttributes, path)) {
+            record_path_event('A', path);
+        }
+    }
+
+    SetLastError(saved_error);
+    return status;
+}
+
+// FILE_RENAME_INFORMATION and FILE_LINK_INFORMATION share this layout (the
+// first member is a BOOLEAN or, for the Ex classes, ULONG flags; both take
+// pointer alignment before RootDirectory).
+struct PhaseRenameInformation {
+    union {
+        BOOLEAN ReplaceIfExists;
+        ULONG Flags;
+    };
+    HANDLE RootDirectory;
+    ULONG FileNameLength;
+    WCHAR FileName[1];
+};
+
+constexpr ULONG kFileRenameInformation = 10;
+constexpr ULONG kFileLinkInformation = 11;
+constexpr ULONG kFileRenameInformationEx = 65;
+constexpr ULONG kFileLinkInformationEx = 72;
+
+// The destination of a rename or hard link: a full path, a path relative to
+// RootDirectory, or a bare name in the source file's folder.
+bool rename_destination(HANDLE source, const PhaseRenameInformation* info, ULONG length, std::wstring& out) {
+    if (info == nullptr || length < offsetof(PhaseRenameInformation, FileName)) {
+        return false;
+    }
+    size_t name_len = info->FileNameLength / sizeof(wchar_t);
+    if (offsetof(PhaseRenameInformation, FileName) + info->FileNameLength > length || name_len == 0) {
+        return false;
+    }
+    const wchar_t* name = info->FileName;
+    if (info->RootDirectory != nullptr) {
+        std::wstring root;
+        if (!get_handle_path(info->RootDirectory, root)) {
+            return false;
+        }
+        return join_relative_path(root, name, name_len, out);
+    }
+    bool has_separator = false;
+    for (size_t i = 0; i < name_len; ++i) {
+        if (name[i] == L'\\' || name[i] == L'/') {
+            has_separator = true;
+            break;
+        }
+    }
+    if (has_separator) {
+        return normalize_dos_path(name, name_len, out);
+    }
+    std::wstring source_path;
+    if (!get_handle_path(source, source_path)) {
+        return false;
+    }
+    size_t slash = source_path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return false;
+    }
+    return join_relative_path(source_path.substr(0, slash), name, name_len, out);
+}
+
+NTSTATUS NTAPI Hook_NtSetInformationFile(
+    HANDLE FileHandle,
+    PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass) {
+    bool is_rename = FileInformationClass == kFileRenameInformation ||
+                     FileInformationClass == kFileRenameInformationEx ||
+                     FileInformationClass == kFileLinkInformation ||
+                     FileInformationClass == kFileLinkInformationEx;
+    if (is_in_hook() || !is_rename) {
+        return g_real_nt_set_information_file(
+            FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass);
+    }
+
+    HookGuard guard;
+    // Resolve the source before the call: after a rename the handle names the
+    // destination.
+    std::wstring source_path;
+    bool have_source = get_handle_path(FileHandle, source_path);
+    std::wstring destination;
+    bool have_destination = rename_destination(
+        FileHandle,
+        static_cast<const PhaseRenameInformation*>(FileInformation),
+        Length,
+        destination);
+
+    NTSTATUS status = g_real_nt_set_information_file(
+        FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass);
+    DWORD saved_error = GetLastError();
+
+    if (NT_SUCCESS(status)) {
+        if (have_destination && !destination.empty()) {
+            record_path_event('W', destination);
+        } else {
+            record_unresolved_path();
+        }
+        bool is_link = FileInformationClass == kFileLinkInformation ||
+                       FileInformationClass == kFileLinkInformationEx;
+        if (!is_link && have_source && !source_path.empty()) {
+            record_path_event('W', source_path);
+        }
+    }
+
+    SetLastError(saved_error);
+    return status;
+}
+
 NTSTATUS NTAPI Hook_NtQueryDirectoryFile(
     HANDLE FileHandle,
     HANDLE Event,
@@ -1379,6 +1537,11 @@ void attach_hooks() {
         GetProcAddress(ntdll, "NtQueryAttributesFile"));
     g_real_nt_query_full_attributes_file = reinterpret_cast<PFN_NtQueryFullAttributesFile>(
         GetProcAddress(ntdll, "NtQueryFullAttributesFile"));
+    // Not exported on older Windows; hooked when present.
+    g_real_nt_query_information_by_name = reinterpret_cast<PFN_NtQueryInformationByName>(
+        GetProcAddress(ntdll, "NtQueryInformationByName"));
+    g_real_nt_set_information_file = reinterpret_cast<PFN_NtSetInformationFile>(
+        GetProcAddress(ntdll, "NtSetInformationFile"));
     g_real_nt_query_directory_file = reinterpret_cast<PFN_NtQueryDirectoryFile>(
         GetProcAddress(ntdll, "NtQueryDirectoryFile"));
     g_real_nt_query_directory_file_ex = reinterpret_cast<PFN_NtQueryDirectoryFileEx>(
@@ -1419,6 +1582,16 @@ void attach_hooks() {
         DetourAttach(
             reinterpret_cast<PVOID*>(&g_real_nt_query_full_attributes_file),
             reinterpret_cast<PVOID>(Hook_NtQueryFullAttributesFile));
+    }
+    if (g_real_nt_query_information_by_name != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_information_by_name),
+            reinterpret_cast<PVOID>(Hook_NtQueryInformationByName));
+    }
+    if (g_real_nt_set_information_file != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_nt_set_information_file),
+            reinterpret_cast<PVOID>(Hook_NtSetInformationFile));
     }
     if (g_real_nt_query_directory_file != nullptr) {
         DetourAttach(
@@ -1467,6 +1640,16 @@ void detach_hooks() {
         DetourDetach(
             reinterpret_cast<PVOID*>(&g_real_nt_query_full_attributes_file),
             reinterpret_cast<PVOID>(Hook_NtQueryFullAttributesFile));
+    }
+    if (g_real_nt_query_information_by_name != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_query_information_by_name),
+            reinterpret_cast<PVOID>(Hook_NtQueryInformationByName));
+    }
+    if (g_real_nt_set_information_file != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_nt_set_information_file),
+            reinterpret_cast<PVOID>(Hook_NtSetInformationFile));
     }
     if (g_real_nt_query_directory_file != nullptr) {
         DetourDetach(
