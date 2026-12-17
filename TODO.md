@@ -4380,17 +4380,20 @@
 - note (2026-12-16, phase-T-196-claude): done — Ctx.quiet added; in-process commands echo silently, tests set quiet: true, one new run test
 
 ### T-197 · [M25] Traced test selection: a test reruns when anything it observed changed
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: On Windows, phase test-changed selects a unit by what its last passing run actually observed: every file its whole process tree opened (child processes too), every folder it listed, every missing path it looked up, its compile-time inputs, its environment and its toolchain. A test that runs other programs (ruff, pyright, python -m) or reads files by computed paths can no longer be skipped. Without a working tracer (other systems for now, or tracer = off) every unit runs; there is no static-only guess.
 - why: phase test-changed missed tests/test_ruff_baseline.py in MusicDownloader (FND-026): the import graph cannot see files a test reaches without importing them. The owner chose option 2 on 2026-12-16: record the files each test opens. MSBuild FileTracker misses folder listings and missing-file lookups (FND-027), so Windows gets its own tracer.
 - summary: Select tests by the files they really opened last time (process tree tracing), not by guessing from imports.
+- commit: 3b4e062
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): done
 
 ### T-198 · Trace model: what a unit observed, and the digest of each observation
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-198-claude
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
 - why: M25 base: every tracer (Linux, Windows) produces a TraceLog; the engine compares the digests this task defines.
@@ -4407,11 +4410,14 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: A TraceLog normalizes into repo-relative observations and every observation has a defined digest.
 - verify: cargo test --test select_trace_tests
+- commit: 48b021be00a4b232dd024a0d3d349a90430797ab
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-198-claude): done — src/select/trace.rs: TraceLog + merge, Normalizer/normalize (repo-relative, abs:, temp/git dropped, Windows casing, \\?\ stripped, PEP 3147 pyc -> source), Observation kinds, digest/digest_all (blob, len:mtime, listing sha256 without ignored/__pycache__, absent), env_digest; 27 tests in tests/select_trace_tests.rs
 
 ### T-199 · Pass store v2 and selection over traced observations
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-199-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
 - why: M25: the selection rule changes from 'import graph inputs' to 'what the last passing run observed', so tests reaching files without importing them are never skipped.
@@ -4429,11 +4435,14 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: Selection compares the observations of the last passing run; untraceable units always run.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
+- commit: 34371cc750b03b041b36737a317ec891b4bb847b
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-199-antigravity): done — Pass store v2 (STORE_VERSION=2, TracedPass, TracedPassInput, v1 loads empty), traced selection in engine.rs (select_traced, TraceContext, static_deps, trace_contains_unit, Reason::Untraceable and Reason::EnvChanged), and tests in select_engine_tests.rs and test_changed_tests.rs; cargo fmt and clippy clean.
 
 ### T-200 · Tracer interface, tracer config and the no-tracer fallback
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-200-claude
 - priority: P1 · difficulty: 2 · type: feature · area: select
 - milestone: T-197
 - why: M25: selection may skip a unit only when its run was traced; without a tracer it must not fall back to a static guess.
@@ -4448,7 +4457,10 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: phase has one tracer interface and the tracer and jobs settings.
 - verify: cargo test --test config_tests --test init_tests --test select_trace_tests
+- commit: 84169d3ccbae016a96c633240443345f9d25a3ec
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-200-claude): done — Tracer trait, NoTracer and stub WindowsTracer, [test_select] tracer/jobs with validation, accepted-copy diff and init template
 
 ### T-201 · Linux tracer: our own ptrace + seccomp tracer, no strace
 - status: dropped
@@ -4474,14 +4486,14 @@
 - note (2026-12-16, claude-opus-5.5): dropped — Owner, 2026-12-16: phase targets Windows only for now (one Windows laptop). On Linux phase test-changed has no tracer and runs every unit (T-200 fallback); reopen this task to add a Linux tracer later.
 
 ### T-202 · Windows tracer: Detours build, embedded DLL and launcher
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-202-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
 - why: M25: Windows needs its own tracer because MSBuild FileTracker misses folder listings and missing-file lookups (FND-027). Detours is the hooking library BuildXL uses; it is MIT licensed.
 - summary: phase builds and embeds a small Windows tracing DLL (Microsoft Detours, MIT) and a launcher that starts a command with it.
 - depends: T-200
-- files: Cargo.toml, Cargo.lock, build.rs, tracer/windows/detours, tracer/windows/hook.cpp, tracer/windows/launch.cpp, src/select/trace_windows.rs, src/select/trace.rs, src/select/mod.rs, tests/select_trace_windows_tests.rs
+- files: Cargo.toml,Cargo.lock,build.rs,tracer/windows/detours/,tracer/windows/hook.cpp,tracer/windows/launch.cpp,src/select/trace_windows.rs,src/select/trace.rs,src/select/mod.rs,tests/select_trace_windows_tests.rs
 - read: src/runner.rs, src/select/trace.rs
 - steps:
   1. Vendor Microsoft Detours v4.0.1 (https://github.com/microsoft/Detours, tag v4.0.1) into tracer/windows/detours/: src/*.cpp, src/*.h and LICENSE.md unchanged, plus a README line naming the source and tag.
@@ -4493,11 +4505,15 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: On Windows phase starts a command with its own tracing DLL and reads back the files it opened.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 2bc6450db381a8b2901f337d868f50d89ac7c8ad
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): forced set (owner was phase-T-202-antigravity)
+- note (2026-12-17, phase-T-202-antigravity): done — Vendored Detours v4.0.1, added MSVC build.rs for x64/x86 hook DLLs and launcher, implemented WindowsTracer and Windows integration tests
 
 ### T-203 · Windows tracer: every file access, listing and lookup, in every child process
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-203-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
 - why: M25: a complete selection needs what FileTracker misses (FND-027): folder listings and lookups of missing files, in the whole process tree (the ruff case, FND-026).
@@ -4514,11 +4530,14 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: On Windows a traced run reports files opened, written, listed and looked up by the whole process tree, and marks children it could not follow.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 2f5bfe67bfa94ffc4cff8820f1d7928410d961de
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-203-antigravity): done — Implemented full Windows tracer hooks, NT path resolution, buffered deduped logging, W/A/L log parsing, and integration tests
 
 ### T-204 · test-changed runs each unit traced, one process tree per unit; Python and JS/TS
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-204-claude
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
 - why: M25: a trace can only be attributed to one unit when that unit runs alone in its process tree.
@@ -4534,11 +4553,15 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: Every selected Python and JS/TS unit runs alone under the tracer and its observations are recorded.
 - verify: cargo test --test test_changed_tests --test select_python_run_tests --test select_js_run_tests
+- commit: 7d46702d7fdedcd557c15dfbf8ce4127e67c901e
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-204-claude): forced claim (files held by T-202)
+- note (2026-12-17, phase-T-204-claude): done — StackRunner::unit_command/unit_result; Python and JS/TS run one test file per traced run; test-changed traces each unit (jobs at a time), records traced passes, no-tracer warning runs every unit; Rust/Dart run untraced and always run until T-205/T-206. Verify deferred to TEST.
 
 ### T-205 · Rust units run traced per test binary, with the compiler's dep-info as inputs
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-205-claude
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
 - why: M25: a compiled test binary reads no source files when it runs; rustc's dep-info names exactly the files (include_str! too) compiled into it.
@@ -4554,11 +4577,18 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: Each Rust test binary runs under the tracer and its compiled sources are inputs.
 - verify: cargo test --test select_rust_run_tests
+- attempts: 1
+- commit: fac6e78ce087ca131129a34aaca10db02254eeb7
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): Orchestrator, from T-198: trace.rs digests a git-ignored repo file outside the universe by len/mtime, so build outputs under target/ that a test binary opens would change after every build. Exclude target/ (the cargo target dir) outputs from the observations, or the unit always reruns; the dep-info sources are its inputs instead.
+- note (2026-12-17, phase-T-205-claude): stuck — land conflict: src/cmd/test_changed.rs (commit 9d18faa on reynanTandoyo/t-205; main changed test_changed.rs since 7d46702)
+- note (2026-12-17, phase-T-205-claude): unblocked
+- note (2026-12-17, phase-T-205-claude): done — Rust units run their test executables traced; rustc dep-info of the executable and its local crates, Cargo.toml files and Cargo.lock are inputs (orchestrator resolved the use-line conflict with T-207)
 
 ### T-206 · Dart/Flutter units run traced, one test file per run
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-206-antigravity
 - priority: P1 · difficulty: 2 · type: feature · area: select
 - milestone: T-197
 - why: M25: per-unit traces for the Dart/Flutter stack, like Python and JS/TS.
@@ -4572,11 +4602,14 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: Each Dart/Flutter test file runs alone under the tracer.
 - verify: cargo test --test select_dart_run_tests
+- commit: cc861bf288f2c0a676374ba4c3bff3e409d3a7de
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-206-antigravity): done — DartRunner::unit_command runs dart/flutter test --reporter json per test file from package dir; unit_result folds single-file JSON events; tests added, clippy clean. Verify deferred to TEST.
 
 ### T-207 · test-changed --explain names what each unit observed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-207-claude
 - priority: P2 · difficulty: 2 · type: feature · area: select
 - milestone: T-197
 - why: M25: the owner must be able to see why a test is or is not selected.
@@ -4590,11 +4623,15 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: The explain option shows the observation that ties a path to each unit.
 - verify: cargo test --test test_changed_tests
+- commit: 08107e77773856039e3206085f34d310ec9f3542
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-207-claude): forced claim (files held by T-205)
+- note (2026-12-17, phase-T-207-claude): done — explain names read/listed folder/looked-for-while-missing/compiled/wrote/static import per unit and lists always-run units; tests added, verify deferred to TEST
 
 ### T-208 · test-changed --audit: run everything and report any failure the selection would have skipped
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-208-claude
 - priority: P1 · difficulty: 2 · type: feature · area: select
 - milestone: T-197
 - why: M25: the owner wants proof on their own projects, not only on test fixtures.
@@ -4609,16 +4646,19 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: The audit option reports every failing unit the selection would have skipped.
 - verify: cargo test --test test_changed_tests --test cli_parse_tests
+- commit: 5fa77e66a147953303916da8bf8929f788ce4706
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-208-claude): done — test-changed --audit: selection first, then every unit runs traced and is recorded; failing skipped units print MISSED <unit> and exit 1, else the audit: no failing unit... line; CLI conflicts with --dry-run/--explain/--all; fake-tracer and parse tests added
 
 ### T-209 · Completeness tests: every way a test can reach a file is caught
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-209-claude
 - priority: P1 · difficulty: 2 · type: test · area: select
 - milestone: T-197
 - why: M25: proves the guarantee on the cases the import graph missed (FND-026).
 - summary: End-to-end tests that change a file a test reaches without importing it, and check the test is selected again.
-- depends: T-203,T-204,T-205,T-216
+- depends: T-203,T-204,T-205,T-216,T-220
 - files: tests/select_completeness_tests.rs
 - read: src/cmd/test_changed.rs, tests/test_changed_tests.rs
 - steps:
@@ -4628,16 +4668,19 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: Each way of reaching a file without importing it reselects the test; an unobserved change selects nothing.
 - verify: cargo test --test select_completeness_tests
+- commit: 15b392197f7e90eb0bf5100d115654077963c0f9
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-209-claude): done — Completeness tests: child process, listing, missing-path lookup, computed import, computed path, env var, unobserved file and Rust include_str, run with the real binary and tracer; verify deferred to TEST
 
 ### T-210 · Docs: traced test selection
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-210-claude
 - priority: P2 · difficulty: 1 · type: docs · area: docs
 - milestone: T-197
 - why: M25: users need to know that selection is by observed files, that the tracer is Windows-only for now, and which inputs are out of scope.
 - summary: README and CHANGELOG describe traced selection, its prerequisites and what it does not cover.
-- depends: T-207,T-208,T-209,T-216
+- depends: T-207,T-208,T-209,T-216,T-221
 - files: README.md, CHANGELOG.md, src/assets/orchestrator.md
 - read: src/select/trace.rs, src/cmd/test_changed.rs
 - steps:
@@ -4647,7 +4690,10 @@
   4. Commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: The docs describe traced selection, its prerequisites and its limits.
 - verify: cargo test --test skill_tests
+- commit: 3b4e06295290813d8e0638f9c61faa61c0ddd754
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-210-claude): done — Docs: README test-changed section describes traced selection (Windows tracer, Detours MIT, other systems run every unit, tracer and jobs keys, --audit, not-covered list); CHANGELOG Unreleased entry; orchestrator playbook line for test-changed and --audit. Docs only.
 
 ### T-211 · [M26] GitHub #9-#13: status and run test say what they mean, live-check keeps the app running
 - status: done
@@ -4758,8 +4804,8 @@
 - note (2026-12-16, phase-T-215-claude): done — LIVE_TEST status names the todo done command per deferred task (close_command in JSON, in next, --from-blocked only when blocked)
 
 ### T-216 · Traced runs: retry ladder, parallel by default, conflicts found from the trace
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-216-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-197
 - why: M25 option B, fixing its downsides: per-unit processes make a full run slower unless units run in parallel, but parallel tests can clash and a tracer bug could break a test. The trace shows which units write what, so clashes are found from data, not guessed.
@@ -4776,7 +4822,14 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
 - accept: Units run in parallel; clashes and tracer-only failures are detected and handled without failing or skipping a test.
 - verify: cargo test --test test_changed_tests --test config_tests
+- attempts: 1
+- commit: 4d2ecbaa9c5435c5568b5c5aed6bde68de0fa6bf
+- by: Reynan Henry Tandoyo
 - note (2026-12-16, claude-opus-5.5): added
+- note (2026-12-17, phase-T-216-antigravity): forced claim (files held by T-208)
+- note (2026-12-17, phase-T-216-antigravity): stuck — land conflict: src/cmd/test_changed.rs, tests/test_changed_tests.rs
+- note (2026-12-17, phase-T-216-antigravity): unblocked
+- note (2026-12-17, phase-T-216-antigravity): done — Jobs default to the CPU count; clashes found from the traces mark units serial; failed parallel units retry alone traced, then untraced (orchestrator merged with T-208's audit refactor)
 
 ### T-217 · [M27] M26 live-test follow-ups: live-check survivors never block or break, status lists only pending cycle checks
 - status: done
@@ -4832,3 +4885,50 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-219-claude): done — status --deferred lists only the cycle tasks whose check is pending (the count matches the list); test added in tests/lifecycle_tests.rs; cargo fmt and clippy -D warnings clean; tests run in TEST
+
+### T-220 · Windows tracer: no silent gaps (killed processes, untracked children, unresolved paths, symlinks, exe images)
+- status: done
+- owner: phase-T-220-antigravity
+- priority: P1 · difficulty: 3 · type: feature · area: select
+- milestone: T-197
+- why: M25: the T-203 tracer can miss observations without marking the trace untraceable: buffered lines of a killed process are lost, a child not started through CreateProcessInternalW is never seen, a successful open with an unresolved path is dropped, a retargeted symlink is not seen, and process images are not recorded. The owner requires selection to be complete (100%).
+- summary: Close the ways a traced run could miss a file without noticing, so an incomplete trace always makes the unit run.
+- depends: T-203
+- files: tracer/windows/hook.cpp,tracer/windows/launch.cpp,src/select/trace_windows.rs,tests/select_trace_windows_tests.rs
+- read: src/select/trace.rs
+- steps:
+  1. hook.cpp end marker: at DLL_PROCESS_DETACH, after the final flush, write 'E <pid>' as the last line. Write every observation line straight through with WriteFile as soon as it is logged (keep the per-process dedup set; drop the 200 ms buffer and the timer thread), so a killed process loses no line it already logged.
+  2. trace_windows.rs: every process with a P line must also have an E line, else the TraceLog is untraceable ('process <pid> ended without reporting'; for example TerminateProcess or an abort). This keeps a unit whose process tree was cut short always running.
+  3. launch.cpp: create a Job object with an IO completion port (JobObjectAssociateCompletionPortInformation), start the command suspended with the DLL, assign it to the job, then resume. Collect every JOB_OBJECT_MSG_NEW_PROCESS pid and write 'J <pid>' to launch.log after the root exits and the port has no more messages (also wait for JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO or a short drain, so a process still running after the root exited is reported too). If the job cannot be created or assigned, write 'U job object unavailable (error N)'. Do not set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (live-check survivors must stay alive) and allow breakaway only when it is already allowed.
+  4. hook.cpp: a Detours helper process (DetourIsHelperProcess) writes 'H <pid>' to its own log so the parser can tell it apart. trace_windows.rs: every J pid must have a P line or an H line, else untraceable ('process <pid> was started outside the traced path'). This catches children created by direct NtCreateUserProcess calls or any API the CreateProcessInternalW hook does not see.
+  5. hook.cpp: a successful NtCreateFile/NtOpenFile/NtQuery*AttributesFile on a disk file (GetFileType FILE_TYPE_DISK, or unknown) whose path cannot be resolved to a drive or UNC path writes 'U unresolved path' (once per process) instead of dropping it silently. Volume GUID paths: map \\?\Volume{...}\ to its drive with GetVolumePathNamesForVolumeNameW before giving up.
+  6. hook.cpp: record the requested path (from ObjectAttributes, resolved against RootDirectory) as well as the final path from GetFinalPathNameByHandleW when they differ, so a symlink or junction that is retargeted (pnpm node_modules, subst drives) changes an observation.
+  7. trace_windows.rs: add each process's exe path from its P line as an 'O' observation (the kernel opens the image, not a hooked NtOpenFile), so a changed ruff.exe or python.exe selects the unit.
+  8. tests/select_trace_windows_tests.rs: a traced command whose child is killed with taskkill /f (or a process that calls TerminateProcess on itself through powershell -c "[Diagnostics.Process]::GetCurrentProcess().Kill()") is untraceable; a normal run has an E line per P line and J lines equal to the P pids; the exe path of cmd.exe is an observation; a file opened through a junction (mklink /J) reports both the junction path and the target path.
+  9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: On Windows a traced run is marked untraceable whenever a process in its tree was killed, started outside the hooked path, or opened a disk file whose path could not be resolved; symlinked paths and process images are observations.
+- verify: cargo test --test select_trace_windows_tests
+- commit: 2a96b5e40ae2d8ba4bbf1eaff6c61d03196eefa0
+- by: Reynan Henry Tandoyo
+- note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-220-antigravity): done — Added unbuffered writes and E/H/J markers, Job+IOCP child tracking, Volume GUID & unresolved path handling, requested+final symlink/junction recording, exe image observations, and tests
+
+### T-221 · test-changed --audit exits 1 when any unit fails, not only a missed one
+- status: done
+- owner: phase-T-221-claude
+- priority: P1 · difficulty: 1 · type: bug · area: select
+- milestone: T-197
+- why: M25: audit_report fails only when a skipped unit failed; a failing selected unit gives exit 0 and ok true, so 'phase test-changed --audit' as test_cmd would pass the TEST gate with failing tests.
+- summary: An audit run with any failing test must fail; MISSED still names the ones the selection would have skipped.
+- depends: T-216
+- files: src/cmd/test_changed.rs,tests/test_changed_tests.rs
+- steps:
+  1. src/cmd/test_changed.rs audit_report: the report fails (with_failure) when any unit failed. The failure message names the missed units first ('<n> test unit(s) failed that the selection would have skipped: ...') and otherwise says '<n> selected test unit(s) failed: ...'. JSON: 'ok' is true only when no unit failed; keep 'missed' as it is and add 'failed_selected' (the ids). The 'audit: no failing unit was outside the selection' line stays when nothing was missed.
+  2. tests/test_changed_tests.rs: with the fake tracer, an audit where only a selected unit fails exits 1, prints 'failed <id>  (it was selected)' and no MISSED line, and has ok false with missed empty in --json.
+  3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish exactly as the worker rules of your work order say (phase land, report, then phase leave as your last command). Never run cargo test in CODE.
+- accept: phase test-changed --audit exits 1 whenever a test unit fails.
+- verify: cargo test --test test_changed_tests audit
+- commit: 2ea4dab199b92ef99c6c2b388417d37b35d7fca6
+- by: Reynan Henry Tandoyo
+- note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-221-claude): done — audit exits 1 when any unit fails: missed units named first, else failing selected units; JSON gains failed_selected, ok only when nothing failed; test updated to the new contract
