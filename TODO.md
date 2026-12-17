@@ -5187,6 +5187,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: discover skips a non-member crate inside a known workspace whose cargo metadata call fails, and still fails on a broken crate outside every workspace.
 - verify: cargo test --test select_rust_tests
+- verified: 2026-12-17
 - commit: 8186dd841b25c3f8434bc7ea16a97799e8898201
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
@@ -5211,14 +5212,15 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A waiting or timed-out land names the holder's pid, command, folder and how long it has held the lock, and says when that process no longer runs.
 - verify: cargo test --test lock_atomic_tests
+- verified: 2026-12-17
 - commit: 393ac4ef63d090c2234fa823938409ab905a71e1
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-233-antigravity): done — Locks write holder metadata and report holder on contention
 
 ### T-234 · allowed_in_code: exact commands that may run in CODE although blocked (DEC-048)
-- status: done
-- owner: phase-T-234-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 2 · type: feature · area: guard
 - milestone: T-231
 - why: GitHub #16: a generated file (Zephium's TypeScript bindings) is written by a test target; CODE blocks every test run, so the task that changes its source had to be deferred and forced done.
@@ -5239,7 +5241,16 @@
   10. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A command equal to an allowed_in_code entry runs in CODE; anything else that matches blocked_in_code stays blocked; adding an entry needs phase config accept.
 - verify: cargo test --test guard_rules_tests --test accepted_tests --test config_tests
+- attempts: 1
 - commit: b049e9d998e7dc51c831cd00b850bdb7e08a1bf8
-- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-234-claude): done — allowed_in_code added: config, guard exact match, accepted diff, init, README, tests (not run in CODE)
+- note (2026-12-17, phase): stuck — verify failed after done: code_still_blocks_what_is_not_exactly_an_allowed_in_code_command | test result: FAILED. 65 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s | error: test failed, to rerun pass `--test guard_rules_tests`
+
+### T-235 · Guard: blocked_in_code and blocked_in_test patterns ignore case on Windows
+- status: open
+- owner: —
+- priority: P3 · difficulty: 2 · type: bug · area: guard
+- why: Found in the M29 TEST run: the preset patterns are case-sensitive, so CARGO TEST or Cargo Build pass the CODE guard although cmd and PowerShell run cargo for them.
+- summary: On Windows, a test or build command typed in different capitals slips past the coding-phase block; the block should ignore case there.
+- note (2026-12-17, claude-opus-5.5): added

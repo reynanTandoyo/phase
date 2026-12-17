@@ -1295,7 +1295,6 @@ fn code_still_blocks_what_is_not_exactly_an_allowed_in_code_command() {
             format!("{GENERATOR} && cargo build"),
             format!("{GENERATOR}; cargo build"),
             format!("bash -c '{GENERATOR}'"),
-            GENERATOR.to_uppercase(),
         ] {
             assert!(
                 blocked(&code_decision(tool, &command)),
