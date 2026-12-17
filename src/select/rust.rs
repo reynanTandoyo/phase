@@ -27,7 +27,8 @@ use serde::Deserialize;
 
 use crate::error::PhaseError;
 use crate::select::{
-    Deps, FileUniverse, Project, RunSpec, Stack, StackGraph, TestUnit, id_path, normalize_dir,
+    Deps, FileUniverse, Project, RunSpec, Stack, StackGraph, TestUnit, id_path, in_dir,
+    normalize_dir,
 };
 
 /// Windows process creation flag that stops a console window from opening.
@@ -68,7 +69,22 @@ impl StackGraph for RustGraph {
                 continue;
             }
             let manifest_abs = root.join(&manifest_rel);
-            let metadata = cargo_metadata(root, &manifest_abs)?;
+            let metadata = match cargo_metadata(root, &manifest_abs) {
+                Ok(metadata) => metadata,
+                Err(MetadataError::Failed(err)) => {
+                    // A crate inside a workspace that does not list it (for example a
+                    // `vendor/` crate that the root `Cargo.toml` only patches in) is not
+                    // a member: `cargo test` at the workspace root never runs its tests.
+                    let dir = normalize_dir(&parent_dir(&manifest_rel));
+                    if seen_workspaces.iter().any(|ws| dir_in_workspace(&dir, ws)) {
+                        continue;
+                    }
+                    return Err(err.with_hint(
+                        "add the crate to the workspace's members or exclude, or fix its Cargo.toml",
+                    ));
+                }
+                Err(MetadataError::Fatal(err)) => return Err(err),
+            };
             let ws_dir = relativize(root, Path::new(&metadata.workspace_root))
                 .map(|p| normalize_dir(&p))
                 .unwrap_or_else(|| parent_dir(&manifest_rel));
@@ -153,7 +169,25 @@ fn new_command(program: &str, cwd: &Path) -> Command {
     cmd
 }
 
-fn cargo_metadata(root: &Path, manifest_path: &Path) -> Result<CargoMetadata, PhaseError> {
+/// Why `cargo metadata` gave no result.
+enum MetadataError {
+    /// `cargo` ran and exited with an error (broken manifest, not a workspace member, ...).
+    Failed(PhaseError),
+    /// `cargo` could not run, or its output was unusable.
+    Fatal(PhaseError),
+}
+
+/// True when the repository-relative `dir` lies inside the workspace folder `ws_dir`
+/// (both normalized; empty is the repository root). Windows paths compare without case.
+fn dir_in_workspace(dir: &str, ws_dir: &str) -> bool {
+    if cfg!(windows) {
+        in_dir(&dir.to_ascii_lowercase(), &ws_dir.to_ascii_lowercase())
+    } else {
+        in_dir(dir, ws_dir)
+    }
+}
+
+fn cargo_metadata(root: &Path, manifest_path: &Path) -> Result<CargoMetadata, MetadataError> {
     let manifest_str = manifest_path.to_string_lossy();
     let offline_args = [
         "metadata",
@@ -167,7 +201,7 @@ fn cargo_metadata(root: &Path, manifest_path: &Path) -> Result<CargoMetadata, Ph
     let first = new_command("cargo", root)
         .args(offline_args)
         .output()
-        .map_err(|err| tool_spawn_error("cargo", err))?;
+        .map_err(|err| MetadataError::Fatal(tool_spawn_error("cargo", err)))?;
 
     let output = if first.status.success() {
         first
@@ -183,19 +217,21 @@ fn cargo_metadata(root: &Path, manifest_path: &Path) -> Result<CargoMetadata, Ph
         new_command("cargo", root)
             .args(online_args)
             .output()
-            .map_err(|err| tool_spawn_error("cargo", err))?
+            .map_err(|err| MetadataError::Fatal(tool_spawn_error("cargo", err)))?
     };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(PhaseError::command_failed(format!(
+        return Err(MetadataError::Failed(PhaseError::command_failed(format!(
             "`cargo metadata` failed for {}: {stderr}",
             manifest_path.display()
-        )));
+        ))));
     }
 
     serde_json::from_slice(&output.stdout).map_err(|err| {
-        PhaseError::command_failed(format!("failed to parse `cargo metadata` JSON: {err}"))
+        MetadataError::Fatal(PhaseError::command_failed(format!(
+            "failed to parse `cargo metadata` JSON: {err}"
+        )))
     })
 }
 

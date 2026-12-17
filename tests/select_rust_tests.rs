@@ -600,3 +600,89 @@ core_lib = { path = "../core_lib" }
     assert!(deps.contains("crates/core_lib/build.rs"));
     assert!(!deps.contains("crates/core_lib/src/unused.rs"));
 }
+
+fn package_manifest(name: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
+}
+
+#[test]
+fn crate_in_workspace_that_is_not_a_member_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let universe = write_crate(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n\n\
+                 [patch.crates-io]\nv = { path = \"vendor/v\" }\n",
+            ),
+            ("crates/a/Cargo.toml", &package_manifest("a")),
+            (
+                "crates/a/src/lib.rs",
+                "pub fn f() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+            ),
+            ("vendor/v/Cargo.toml", &package_manifest("v")),
+            ("vendor/v/src/lib.rs", "#[test]\nfn vendored() {}\n"),
+        ],
+    );
+
+    // The fixture is real: cargo refuses the vendored manifest on its own.
+    let output = std::process::Command::new("cargo")
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--offline",
+        ])
+        .arg("--manifest-path")
+        .arg(root.join("vendor/v/Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "cargo metadata should fail for vendor/v"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("believes it's in a workspace when it's not"),
+        "unexpected cargo error: {stderr}"
+    );
+
+    let projects = RustGraph.discover(&universe, root).unwrap();
+    assert_eq!(projects.len(), 1, "expected 1 project, got {projects:?}");
+    let project = &projects[0];
+    assert_eq!(project.dir, "");
+    assert!(
+        project.units.iter().any(|u| u.id == "rust:a:lib:tests"),
+        "units: {:?}",
+        project.units.iter().map(|u| &u.id).collect::<Vec<_>>()
+    );
+    assert!(
+        project.units.iter().all(|u| u.run.package != "v"),
+        "vendor/v must have no unit: {:?}",
+        project.units.iter().map(|u| &u.id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn broken_standalone_manifest_is_still_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let universe = write_crate(
+        tmp.path(),
+        &[
+            ("Cargo.toml", "[package\nname = \"broken\"\n"),
+            ("src/lib.rs", "pub fn f() {}\n"),
+        ],
+    );
+    let err = RustGraph.discover(&universe, tmp.path()).unwrap_err();
+    assert!(
+        err.to_string().contains("cargo metadata"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        err.hint(),
+        Some("add the crate to the workspace's members or exclude, or fix its Cargo.toml")
+    );
+}
