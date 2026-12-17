@@ -2,13 +2,16 @@
 # DIG-006 · M25: traced test selection on Windows
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-17T02:51:22+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-197
 - tasks: T-197, T-198, T-199, T-200, T-201, T-202, T-203, T-204, T-205, T-206, T-207, T-208, T-209, T-210, T-216, T-220, T-221
+- approved: 2026-12-17T07:56:29+01:00 by reyna
+- valid-from: 2026-12-17T07:56:29+01:00
 - history: 2026-12-17T02:51:22+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T07:56:29+01:00 reyna via reyna - claude: approved
 
 ## Summary
 

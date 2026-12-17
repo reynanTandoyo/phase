@@ -5255,15 +5255,74 @@
 ### T-235 · Guard: blocked_in_code and blocked_in_test patterns ignore case on Windows
 - status: open
 - owner: —
-- priority: P3 · difficulty: 2 · type: bug · area: guard
+- priority: P1 · difficulty: 2 · type: bug · area: guard
+- milestone: T-237
 - why: Found in the M29 TEST run: the preset patterns are case-sensitive, so CARGO TEST or Cargo Build pass the CODE guard although cmd and PowerShell run cargo for them.
 - summary: On Windows, a test or build command typed in different capitals slips past the coding-phase block; the block should ignore case there.
+- final: Presets, custom patterns and tests must change together or presets and phase.toml patterns would disagree.
+- files: src/presets.rs,src/config.rs,src/guard/rules.rs,tests/guard_rules_tests.rs
+- read: src/accepted.rs
+- steps:
+  1. Read DEC-052 (dossier show DEC-052) and DEC-048.
+  2. src/presets.rs compile(): build each pattern with regex::RegexBuilder::new(pattern).case_insensitive(cfg!(windows)).build() instead of Regex::new.
+  3. src/config.rs merge_patterns(): the same for the custom blocked_in_code and blocked_in_test patterns, so presets and phase.toml patterns behave alike. Keep the error messages as they are.
+  4. Do not change allowed_in_code: it stays an exact, case-sensitive match, so a case variant of an allowed command is now blocked.
+  5. Update the doc comments that describe the patterns (src/guard/rules.rs module comment, the PhaseConfig field comments of blocked_in_code and blocked_in_test) with one sentence: on Windows the patterns ignore case. README.md is documented by T-238; do not edit it.
+  6. tests/guard_rules_tests.rs: on Windows (#[cfg(windows)]), CARGO TEST, Cargo Test and CARGO BUILD --RELEASE are blocked in CODE for the Bash and the PowerShell tool, and a custom pattern r"\bmake\s+check\b" blocks MAKE CHECK. Add a #[cfg(windows)] test that GENERATOR.to_uppercase() is blocked in CODE although GENERATOR is in allowed_in_code.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: On Windows a test or build command in any capitals is blocked in CODE; allowed_in_code still matches exactly.
+- verify: cargo test --test guard_rules_tests
 - note (2026-12-17, claude-opus-5.5): added
 
-### T-236 · test-changed: crates in a workspace's exclude list are selected as projects of their own
+### T-236 · test-changed: excluded crates without their own workspace are not test projects (DEC-051)
 - status: open
 - owner: —
-- priority: P2 · difficulty: 3 · type: bug · area: select
+- priority: P1 · difficulty: 3 · type: bug · area: select
+- milestone: T-237
 - why: M29 live check on Zephium: vendor/adblock, vendor/wry, vendor/tauri and the other excluded vendored crates add about 150 Rust units to the selection, although cargo test at the workspace root never runs them and their tests may need what the vendored copy lacks.
 - summary: Vendored Rust crates that a workspace excludes are tested as if they were the project's own; decide whether they are skipped by default or through a setting.
+- final: Discovery change with a real cargo fixture; the steps name every case, but the fixture must reproduce cargo's behaviour.
+- files: src/select/rust.rs,tests/select_rust_tests.rs
+- read: src/select/mod.rs
+- steps:
+  1. Read DEC-051 (dossier show DEC-051) and the T-232 change in src/select/rust.rs (git show 8186dd8).
+  2. src/select/rust.rs RustGraph::discover: after the workspace root's cargo metadata, read the exclude list of each processed workspace from its Cargo.toml ([workspace] exclude, parsed with the toml crate already in Cargo.toml). A later manifest whose folder equals or lies below an excluded entry (paths normalized like the rest of discover, Windows case-insensitive) is skipped without calling cargo metadata, unless that manifest has a [workspace] table of its own; such a sub-folder workspace stays a project as today, and crates inside it that are its members are covered by its own metadata call.
+  3. Keep T-232's rule: a non-member crate inside a known workspace whose cargo metadata call fails is skipped; other failures stay errors.
+  4. tests/select_rust_tests.rs: a fixture workspace with members = ["crates/*"], exclude = ["vendor/v", "tools"]: vendor/v is a plain package with a lib test, tools is a folder with its own [workspace] and a member crate with a test. discover returns the root workspace and the tools workspace, and no unit whose package is v.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: A crate in a workspace's exclude list without its own [workspace] yields no units; an excluded folder with its own [workspace] stays a project.
+- verify: cargo test --test select_rust_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-237 · [M30] M29 follow-ups: vendored crates, case-blind guard, test_select keys under tracing
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: In Zephium, phase test-changed --dry-run selects no unit from an excluded vendored crate; on Windows CARGO TEST is blocked in CODE like cargo test; with the tracer on, a change to a [test_select] global file selects every unit of its project and a folder in [test_select] ignore yields no project and never selects a unit.
+- why: Follow-ups FND-045 and FND-046 from the M29 run, and the open question about the [test_select] keys; decided in DEC-051, DEC-052 and DEC-053.
+- summary: Finish what the last milestone uncovered: skip vendored Rust copies, make the coding-phase block ignore capitals on Windows, and make the test selection settings work again with the tracer on.
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-238 · Traced selection honours [test_select] global and ignore; ignored folders yield no projects (DEC-053)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: select
+- milestone: T-237
+- why: With the tracer on, [test_select] global, ignore and separate had no effect, so the owner's settings were silently dropped (open question since M25).
+- summary: The settings that force or skip tests work again with the tracer on: a global file change runs the whole project, an ignored folder is never tested and never triggers tests.
+- final: One selection change across the engine and its caller with the docs; splitting would leave select_traced with half its parameters.
+- files: src/select/engine.rs,src/cmd/test_changed.rs,README.md,tests/select_engine_tests.rs,tests/test_changed_tests.rs
+- read: src/select/files.rs,src/select/trace.rs,src/config.rs
+- steps:
+  1. Read DEC-053 (dossier show DEC-053) and DEC-044.
+  2. Only the owner's own [test_select] ignore and global entries (config.test_select_ignore(), config.test_select_global()) take part in traced selection. The built-in default ignore list (*.md and the clean_ignore entries) does not: a traced unit that reads a Markdown file must still run when that file changes.
+  3. src/select/engine.rs select_traced and select_with_digests: take two new parameters, user_ignore: &[String] and user_global: &[String]. For a unit with a trace: (a) its inputs are static_deps(unit, universe) plus every universe file matching user_global (by files::is_ignored(path, user_global)), so a change to such a file selects it with the usual changed-files reason; (b) in decide, an observation whose path matches user_ignore is left out of the comparison, and static inputs matching user_ignore are left out of the inputs. The untraced path (select, select_with_digests without a trace) keeps its behaviour.
+  4. src/cmd/test_changed.rs Plan::build: pass config.test_select_ignore() and config.test_select_global() to select_traced. Right after discovery, drop every project whose dir is not empty and matches config.test_select_ignore() (files::is_ignored(&project.dir, ...)), together with its owners entry, in traced and untraced mode, so no unit of an ignored folder is discovered.
+  5. Update every existing caller of select_traced (tests/select_engine_tests.rs and others found with grep) for the new parameters, passing empty slices where the test does not care.
+  6. README.md: in the [test_select] part, say that ignore and global also apply with the tracer on (global selects every unit of the project when a matching file changes; ignore drops the folder's projects and never selects a unit for a matching path), that separate only shapes the inputs without the tracer, and that the built-in *.md ignore does not apply to traced units. Also add "on Windows matched without regard to case" to the config table rows of blocked_in_code and blocked_in_test (DEC-052; T-235 changes the code).
+  7. tests/select_engine_tests.rs: with a stored trace that read src/a.rs, (1) changing a file that matches user_global = ["config/*.toml"] selects the unit; (2) changing a read file that matches user_ignore = ["fixtures/"] keeps it skipped; (3) changing a read README.md with empty user lists selects it (the default *.md ignore does not apply).
+  8. tests/test_changed_tests.rs (or the engine tests if Plan is not reachable): a project under vendor/ is not discovered when ignore = ["vendor/"].
+  9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: With the tracer on, a change to a [test_select] global file selects every unit of its project, a path in [test_select] ignore never selects a unit, a folder in ignore yields no project, and a traced unit still reruns when a Markdown file it read changes.
+- verify: cargo test --test select_engine_tests --test test_changed_tests
 - note (2026-12-17, claude-opus-5.5): added

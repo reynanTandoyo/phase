@@ -2,13 +2,16 @@
 # DIG-008 · Digest of T-231: [M29] GitHub #14-#16: vendored crates, land lock holder, generators in CODE
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-17T07:45:50+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-231
 - tasks: T-231, T-232, T-233, T-234
+- approved: 2026-12-17T07:56:29+01:00 by reyna
+- valid-from: 2026-12-17T07:56:29+01:00
 - history: 2026-12-17T07:45:50+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T07:56:29+01:00 reyna via reyna - claude: approved
 
 ## Summary
 

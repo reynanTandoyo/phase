@@ -2,13 +2,16 @@
 # DIG-007 · M28: traced selection works on MusicDownloader
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-17T04:44:01+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-222
 - tasks: T-222, T-223, T-224, T-225, T-226, T-227, T-228, T-229, T-230
+- approved: 2026-12-17T07:56:29+01:00 by reyna
+- valid-from: 2026-12-17T07:56:29+01:00
 - history: 2026-12-17T04:44:01+01:00 reyna via reyna - claude: created
+- history: 2026-12-17T07:56:29+01:00 reyna via reyna - claude: approved
 
 ## Summary
 
