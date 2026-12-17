@@ -174,15 +174,24 @@ impl Tracer for WindowsTracer {
             .dll32
             .as_ref()
             .map_or_else(|| "-".to_string(), |path| path.display().to_string());
+        // The command goes to the launcher in a file: on the launcher's own
+        // command line it would be parsed by the cmd that starts the launcher
+        // and again by the cmd the launcher starts, which breaks quoted pipes
+        // and redirections. The file sits next to the log folder, not in it.
+        let command_file = log_dir.with_extension("cmd.txt");
+        fs::write(&command_file, command.as_bytes())?;
         let wrapped = format!(
-            "\"{}\" \"{}\" \"{}\" \"{}\" cmd.exe /d /s /c \"{command}\"",
+            "\"{}\" \"{}\" \"{}\" \"{}\" --command-file \"{}\"",
             bins.launcher.display(),
             bins.dll64.display(),
             dll32_arg,
             log_dir.display(),
+            command_file.display(),
         );
 
-        let outcome = runner::run_shell(&wrapped, options)?;
+        let outcome = runner::run_shell(&wrapped, options);
+        let _ = fs::remove_file(&command_file);
+        let outcome = outcome?;
         let parsed = parse_log_dir(log_dir)?;
         Ok((outcome, parsed.log))
     }

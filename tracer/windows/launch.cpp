@@ -293,6 +293,51 @@ void drain_job_pids(HANDLE iocp, const std::wstring& log_dir, JobTracker& tracke
     }
 }
 
+// Reads a whole UTF-8 file (an optional BOM is skipped) into `out`.
+bool read_utf8_file(const std::wstring& path, std::wstring& out) {
+    HANDLE file = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    std::string bytes;
+    char buf[4096];
+    DWORD read = 0;
+    bool ok = true;
+    for (;;) {
+        if (!ReadFile(file, buf, sizeof(buf), &read, nullptr)) {
+            ok = false;
+            break;
+        }
+        if (read == 0) {
+            break;
+        }
+        bytes.append(buf, read);
+    }
+    CloseHandle(file);
+    if (!ok) {
+        return false;
+    }
+    size_t start = 0;
+    if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
+        static_cast<unsigned char>(bytes[1]) == 0xBB && static_cast<unsigned char>(bytes[2]) == 0xBF) {
+        start = 3;
+    }
+    if (bytes.size() == start) {
+        out.clear();
+        return true;
+    }
+    int len = static_cast<int>(bytes.size() - start);
+    int needed = MultiByteToWideChar(CP_UTF8, 0, bytes.data() + start, len, nullptr, 0);
+    if (needed <= 0) {
+        return false;
+    }
+    out.assign(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, bytes.data() + start, len, &out[0], needed);
+    return true;
+}
+
 }  // namespace
 
 int wmain() {
@@ -320,6 +365,26 @@ int wmain() {
         return 2;
     }
     std::wstring command_line(p);
+
+    // '--command-file <path>': the command is read from a UTF-8 file and run
+    // as 'cmd.exe /d /s /c "<command>"', so cmd parses it exactly once, as an
+    // untraced run does. Passing it on this command line instead would put it
+    // through the cmd that starts the launcher as well, which reads its
+    // quotes, pipes and redirections a second time.
+    {
+        const wchar_t* q = p;
+        std::wstring flag;
+        std::wstring command_file;
+        if (parse_next_token(q, flag) && flag == L"--command-file" &&
+            parse_next_token(q, command_file)) {
+            std::wstring command;
+            if (!read_utf8_file(command_file, command)) {
+                fprintf(stderr, "phase_trace_launch: cannot read the command file\n");
+                return 2;
+            }
+            command_line = L"cmd.exe /d /s /c \"" + command + L"\"";
+        }
+    }
 
     CreateDirectoryW(log_dir.c_str(), nullptr);
     SetEnvironmentVariableW(L"PHASE_TRACE_DIR", log_dir.c_str());

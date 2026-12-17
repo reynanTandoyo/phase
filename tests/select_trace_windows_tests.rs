@@ -661,6 +661,42 @@ fn traced_normal_run_has_e_per_p_j_equals_p_and_cmd_exe_observation() {
 }
 
 #[test]
+fn traced_command_with_quoted_pipe_and_redirect_runs_like_untraced() {
+    // cmd must parse the command once: a pipe and a redirection inside quotes
+    // belong to the inner command, not to the cmd that starts the launcher.
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (outcome, trace_log) = tracer
+        .run(
+            "cmd /d /c \"echo piped| findstr piped > inner.txt\"",
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced run should complete");
+
+    assert!(
+        outcome.success(),
+        "exit {}: stdout={} stderr={}",
+        outcome.exit_code,
+        outcome.stdout,
+        outcome.stderr
+    );
+    let inner = fs::read_to_string(work.path().join("inner.txt")).unwrap();
+    assert!(inner.contains("piped"), "{inner}");
+    assert_eq!(trace_log.untraceable, None);
+    assert!(
+        contains_path_ending_with(&trace_log.written, "inner.txt"),
+        "expected inner.txt in written, got: {:?}",
+        trace_log.written
+    );
+}
+
+#[test]
 fn traced_child_killed_after_read_keeps_read_and_trace_is_valid() {
     let work = TempDir::new().unwrap();
     let phase_dir = TempDir::new().unwrap();
