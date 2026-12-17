@@ -1057,7 +1057,7 @@ fn tracer_off_runs_every_unit_even_with_a_working_tracer() {
 }
 
 #[test]
-fn units_of_a_stack_that_cannot_run_alone_always_run_under_the_tracer() {
+fn doc_tests_cannot_run_alone_and_always_run_under_the_tracer() {
     let project = Project::new();
     let tracer = FakeTracer::new(FakeState {
         root: project.repo.root().to_path_buf(),
@@ -1074,26 +1074,35 @@ fn units_of_a_stack_that_cannot_run_alone_always_run_under_the_tracer() {
         "always runs: its last pass was not traced"
     );
 
-    // Rust units cannot run one unit alone yet: they run untraced through
-    // the stack's runner and are recorded as always running.
+    // Rust test executables run alone under the tracer (T-205). Doc tests
+    // cannot run one unit alone: they run untraced through the stack's
+    // runner and are recorded as always running.
     let run = project.run_traced(&args(), &tracer).expect("traced run");
     assert!(run.failed.is_none(), "{}", run.human);
     for id in all_units() {
         assert!(results_passed(&run, id), "{id}");
     }
-    assert!(tracer.calls().is_empty(), "{:?}", tracer.calls());
+    let calls = tracer.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(
+        calls.iter().all(|call| !call.command.contains("--doc")),
+        "{calls:?}"
+    );
     let store = PassStore::load(&project.repo.phase_dir()).expect("load store");
     let untraceable = store
-        .get(A_TEST)
+        .get(DOC)
         .and_then(|record| record.trace.as_ref())
         .and_then(|trace| trace.untraceable.clone())
         .expect("an untraceable traced pass");
-    assert!(untraceable.contains("rust"), "{untraceable}");
 
     let again = project.run_traced(&dry_run(), &tracer).expect("dry run");
-    assert!(ids(&again, "skipped").is_empty(), "{}", again.data);
+    assert!(
+        !ids(&again, "skipped").contains(&DOC.to_string()),
+        "{}",
+        again.data
+    );
     assert_eq!(
-        reason_of(&again, "selected", A_TEST),
+        reason_of(&again, "selected", DOC),
         format!("always runs: {untraceable}")
     );
 }
@@ -1517,8 +1526,10 @@ fn audit_reports_a_failing_unit_the_selection_would_have_skipped() {
     assert!(plain.failed.is_none(), "{}", plain.human);
     assert!(failing.calls().is_empty());
 
+    // test_b fails untraced too, so the retry ladder keeps it failed.
+    let untraced = FakeUntraced::new(&["tests/test_b.py"]);
     let report = project
-        .run(&audit(), &failing.factory())
+        .run_with(&audit(), &failing.factory(), &untraced.runner())
         .expect("report of a failed audit");
     let failure = report
         .failed
@@ -1585,7 +1596,10 @@ fn an_audit_failure_of_a_selected_unit_fails_the_audit_but_is_not_missed() {
 
     // Nothing has passed yet, so every unit is selected: no unit is missed,
     // but the failing selected unit still fails the audit.
-    let report = project.run(&audit(), &failing.factory()).expect("audit");
+    let untraced = FakeUntraced::new(&["tests/test_b.py"]);
+    let report = project
+        .run_with(&audit(), &failing.factory(), &untraced.runner())
+        .expect("audit");
     let failure = report
         .failed
         .as_deref()

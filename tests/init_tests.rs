@@ -417,5 +417,5 @@ fn rendered_file_documents_tracer_and_jobs_commented() {
     let config = PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
         .expect("the rendered file should parse");
     assert_eq!(config.test_select.tracer, TracerMode::Auto);
-    assert_eq!(config.test_select.jobs, 1);
+    assert_eq!(config.test_select.jobs, phase::config::default_test_jobs());
 }

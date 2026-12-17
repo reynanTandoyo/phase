@@ -1581,6 +1581,10 @@ fn trace_without_units_own_file_or_executable_is_recorded_untraceable() {
     let exe_disk = root.join(exe_path);
     fs::create_dir_all(exe_disk.parent().unwrap()).unwrap();
     fs::write(&exe_disk, "bin").unwrap();
+    // The executable is an untracked repository file now: digest it against a
+    // universe that contains it, as selection will.
+    let uni = FileUniverse::from_git(root).unwrap();
+    let ctx = DigestContext::new(root, &uni);
     let exe_obs = digest_all([Observation::Read(exe_path.to_string())].iter(), &ctx).unwrap();
     rust_store.record_traced_result(
         TracedPassInput {

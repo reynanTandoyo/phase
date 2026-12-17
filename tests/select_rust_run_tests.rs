@@ -320,10 +320,9 @@ fn traced_build_finds_executables_and_dep_info() {
     for unit in [&test_unit, &alpha] {
         let binary = build.binary(unit).expect("test executable");
         assert!(binary.executable.is_file(), "{:?}", binary.executable);
-        assert_eq!(
-            binary.executable.parent().unwrap().file_name().unwrap(),
-            "deps"
-        );
+        // `target/debug/deps/` in the classic layout, the unit's `out/`
+        // folder under the build dir in the newer one: the dep-info sits
+        // next to the executable in both.
         let dep_info = binary.dep_info.as_ref().expect("dep-info file");
         assert!(dep_info.is_file(), "{dep_info:?}");
         assert_eq!(dep_info, &binary.executable.with_extension("d"));

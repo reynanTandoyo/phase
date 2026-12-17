@@ -69,7 +69,7 @@ live_check_cmd = ""
 # python_roots = ["src"]  # extra Python import roots, as repository-relative folders
 # separate = ["mobile/"]  # folders kept apart: files on one side are not inputs of projects on the other
 # tracer = "auto"  # "auto" traces each run where the system has a tracer (Windows); "off" runs every unit
-# jobs = 1  # units run at the same time, at least 1
+# jobs = 1  # units run at the same time, at least 1; default: the number of logical CPUs
 
 # Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
 # the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.

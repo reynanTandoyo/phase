@@ -41,6 +41,22 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// Runs `program args` in `dir` and fails the test when it fails: phase
+/// refuses every command until `todo` and `dossier` are initialized (DEC-012).
+fn init_tool(dir: &Path, program: &str, args: &[&str]) {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|err| panic!("{program} must be installed to run phase: {err}"));
+    assert!(
+        output.status.success(),
+        "{program} {args:?} failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn write(root: &Path, rel: &str, content: &str) {
     let path = root.join(rel);
     if let Some(parent) = path.parent() {
@@ -94,6 +110,8 @@ impl Repo {
         git(root, &["init", "-b", "main"]);
         git(root, &["config", "user.email", "test@example.com"]);
         git(root, &["config", "user.name", "Test User"]);
+        init_tool(root, "todo", &["init"]);
+        init_tool(root, "dossier", &["init", "--code", "CMP"]);
         write(
             root,
             ".gitignore",
