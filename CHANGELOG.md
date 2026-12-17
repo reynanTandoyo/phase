@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- M25: `phase test-changed` runs a unit only when something its last passing run observed has changed. On Windows each unit runs in its own process tree under phase's tracer (Microsoft Detours, MIT): the files it and its child processes opened, the folders they listed, the paths they looked for while missing, the Rust sources it was compiled from, its environment and its toolchain. Other systems and `[test_select] tracer = "off"` run every unit. `[test_select] jobs` sets how many units run at once, and `phase test-changed --audit` runs every unit traced and reports any failure the selection would have skipped (T-197, DEC-044, DEC-045).
+
 ## 0.5.0 (2026-12-17)
 
 M23: `phase test-changed` runs exactly the tests whose inputs changed since they last passed, for Rust, Python, JS/TS and Dart/Flutter. The choice is a deterministic function of git blob ids and each language's import graph, with no LLM and no coverage data (DEC-043).

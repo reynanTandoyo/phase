@@ -101,7 +101,7 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `land <id> [--note ..]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
 | `run test\|build\|live-check` | Run the configured command; `run test` first retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
-| `test-changed [--all] [--dry-run] [--explain <path>...]` | Runs the test units whose inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase. |
+| `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
 | `baseline` | Tests the cycle's start commit in a temporary worktree and records the steps that fail there as a proposed baseline (CODE or TEST). |
 | `baseline accept` | Owner only: accepts the proposed baseline (see [Baseline](#baseline)). |
 | `advance` | Move to the next phase when every gate passes. |
@@ -181,7 +181,7 @@ effort = "high"
 | `block_edits_in_live_test` | `true` | Whether the guard blocks source edits in LIVE_TEST. |
 | `live_edit_allowlist` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that may be edited in LIVE_TEST. A trailing `/` names a directory. |
 | `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. A generated file that a build or test command rewrites can go here, so its change does not stale the stamp; adding an entry loosens the rules, so the owner accepts it (`phase config accept`). |
-| `[test_select]` | unset | Test selection for `phase test-changed`: `ignore`, `global`, `separate`, `python_roots`, `python_runner`, `js_runner` and `dart_integration_tests` (see [Test selection](#test-selection)). |
+| `[test_select]` | unset | Test selection for `phase test-changed`: `ignore`, `global`, `separate`, `python_roots`, `python_runner`, `js_runner`, `dart_integration_tests`, `tracer` and `jobs` (see [Test selection](#test-selection)). |
 | `[agents] enforce` | `true` | Whether an advance refuses a finished task that has no matching dispatch record. |
 | `[[agents.levels.N]]` | none | The allowed workers of todo difficulty level `N` (1 to 4). |
 | `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |
@@ -322,79 +322,95 @@ A baseline belongs to one cycle (DEC-042). Recording again makes a new proposal,
 
 ## Test selection
 
-`phase test-changed` runs exactly the tests whose inputs changed since they last passed. The choice is a deterministic function of the git content of the checkout and of each language's import graph: no LLM and no coverage data (DEC-043). It supports Rust, Python, JS/TS and Dart/Flutter, and one repository may mix them.
+`phase test-changed` runs a test unit only when something its last passing run observed has changed. On Windows each unit runs in its own process tree under phase's built-in tracer (Microsoft Detours, MIT, vendored; DEC-045). The tracer records every file the tree opened, every folder it listed, every path it looked up while it was missing, the sources a Rust test binary was compiled from, the environment and the toolchain. A test that runs other programs (ruff, pyright, `python -m`) or reads files by computed paths is covered too, because the tracer follows child processes. The choice is a deterministic function of those observations, the git blob ids of the checkout and each language's import graph: no LLM and no coverage data (DEC-043, DEC-044). It supports Rust, Python, JS/TS and Dart/Flutter, and one repository may mix them.
 
-Known limit: the import graph cannot see files a test reaches without importing them, for example a test that runs ruff over `src/` or reads a file by a path it builds at run time. Such a test can be skipped when one of those files changes. Traced selection, which records what each test really opened, replaces the import graph in a later release (DEC-044). Until then, keep the full test suite as the TEST gate and use `phase test-changed` for fast local feedback.
+The tracer is Windows only for now. On other systems, and with `[test_select] tracer = "off"`, every unit runs, and the run prints `warning: no tracer (<reason>): every unit runs`. There is no static-only guess.
+
+Not covered: the tracer sees the file accesses of the test's own process tree. It does not see the network, the clock, randomness, or processes outside that tree, such as a database server the test connects to. A test that depends on those is flaky rather than changed: it can pass or fail on the same inputs, and no selection can tell that apart.
 
 ### The rule
 
-A test unit is one independently runnable group of tests: a Rust integration test target, binary, doc test or unit-test module, or one Python, JS/TS or Dart test file. A unit runs when one of these holds:
+A test unit is one independently runnable group of tests: a Rust test target, binary, doc test or unit-test module, or one Python, JS/TS or Dart test file. A unit runs when one of these holds:
 
-- it has no pass record, because it never passed or failed the last time it ran (`new`);
+- it has no pass record, because it never passed or failed the last time it ran (`new`, `failed last run`);
+- its last pass was not traced, or its trace could not be trusted (`always runs: <reason>`); it runs, and the rules below apply from its next traced pass;
 - the toolchain line of its project changed, such as the output of `rustc -V`, `python --version`, `node --version` or the Dart or Flutter version (`toolchain changed`);
-- the content of one of its inputs changed: the sorted list of input paths and git blob ids differs from the list recorded when it last passed (`changed: <paths>`).
+- the environment changed (`environment changed`): every variable of the run except phase's own `PHASE_*` run variables;
+- something it observed changed (`changed: <paths>`): a file it opened or wrote, a folder it listed, a path it looked for while missing, or a static dependency of its graph.
 
-Otherwise the unit is skipped (`unchanged since it passed at <sha>`). Inputs are compared by blob id, never by history, so a rebase, a revert or a fresh clone gives the same answer. A skipped unit still prints `PHASE-STEP <id> skipped 0`, so `phase run test` sees every unit.
+Otherwise the unit is skipped (`unchanged since it passed at <sha>`). Repository files are compared by git blob id, so a rebase or a revert that leaves the content as it was gives the same answer. A skipped unit still prints `PHASE-STEP <id> skipped 0`, so `phase run test` sees every unit.
 
 ### What counts as an input
 
-A unit's inputs are, in this order:
+With a working tracer, a unit's inputs are what its last passing run observed:
 
-1. **Its dependencies**: the files its language's import graph reaches from the test file or target (see the table below).
-2. **The project's global files**: the manifests, lock files and config files of its project. Rust: `Cargo.toml` and `Cargo.lock`. Python: `pyproject.toml`, `setup.cfg`, `setup.py`, `pytest.ini`, `tox.ini`, the lock files and the requirements files. JS/TS: `package.json`, the lock files, the `tsconfig` and bundler configs and the setup files they name. Dart: `pubspec.yaml` and `pubspec.lock` (also those of path dependencies), `analysis_options.yaml` and the `l10n` files.
-3. **Every other non-ignored file of the checkout**: fixtures, data, assets, files of unknown kind, source files of other stacks and files outside the project. A test can read them at run time and no import names them, so they are inputs of every unit. The one exception is a source file of the unit's own stack inside its project directory: the graph resolves those exactly, so they enter only through rule 1.
+1. **Files it opened**: every file its process tree read, executed or opened for any access: the test's own files, the programs it started and the data they read. A fixture, a data file or a file of unknown kind is an input of the unit that reads it, and of no other.
+2. **Folders it listed**: each folder whose entries were listed. Its digest is the sorted entry names, without `__pycache__` and without git-ignored entries.
+3. **Paths it looked for while missing**: a path that was looked up and did not exist. The unit reruns when the path appears.
+4. **Files it wrote**: digested after the run, so what the run left behind is compared too.
+5. **Compile-time inputs of Rust**: for a Rust test binary, the sources listed in the compiler's dep-info, with the executable and the manifests. A compiled binary reads no source file itself, so these are added to its observations.
+6. **Static dependencies**: the files its language graph resolves for it (see [Per-language graphs](#per-language-graphs)).
+7. **Environment and toolchain**: see [The rule](#the-rule).
 
-A change to a file of unknown kind therefore selects every unit of the repository, unless a `[test_select] separate` folder keeps it apart. That is deliberate: any test might read the file.
+Python's `.pyc` reads count as reads of their source files, and other `__pycache__` paths are dropped. Paths under the system temp folder and the git folder are dropped. A path that cannot be placed, or a child process the tracer could not follow, makes the trace untraceable, and the unit then always runs.
 
-Files are ignored and never trigger tests when they match `*.md`, one of the `clean_ignore` paths (`TODO.md`, `TODO-archive.md`, `DOSSIER/`) or `[test_select] ignore`. A file that the graph names explicitly, such as the README an `include_str!` reads, stays an input even when it matches the ignore list, because skipping it could skip a needed test.
+A unit that fails under the tracer is retried alone under the tracer, then alone without it. One that fails only under the tracer is recorded as `fails only under the tracer`, always runs and gets a warning. Two units whose traces clash (one wrote a path that the other opened, listed or looked up) are marked to run one at a time.
+
+The `*.md` files and the `clean_ignore` paths (`TODO.md`, `TODO-archive.md`, `DOSSIER/`) are not excluded from observation: a unit that reads one reruns when it changes, like any other file.
 
 ### Per-language graphs
 
-| Stack | Test units | Followed by the graph | Falls back to every file of the project when |
+The graph names the files each unit imports statically. They are the static dependencies of input 6 above, and `--explain` reports them as `static import`. The last column says when the graph gives up: it then names no files for that unit, and what the trace observed decides alone.
+
+| Stack | Test units | Followed by the graph | Gives up (names no files) when |
 | --- | --- | --- | --- |
 | Rust | Integration test targets, binaries with tests, doc tests and library unit-test modules, found with `cargo metadata` (nothing is built) | The module tree of each target, `mod` and path references, and literal `include!`, `include_str!` and `include_bytes!` paths | An `include*!` argument is not a literal, `#[ctor]`, `inventory::` or `linkme` is used, or a file cannot be parsed |
 | Python | Each pytest test file | Static imports, the `conftest.py` chain, `pytest_plugins` and dotted module names in string literals | An `import_module` or `__import__` argument is not a literal, `pytest_plugins` is dynamic, or a local package's submodule cannot be found |
 | JS/TS | Each `*.test.*` and `*.spec.*` file and every JS/TS file under `__tests__/` | `import`, `export ... from`, `require`, `import()`, `vi.mock` and `jest.mock`, `import.meta.glob`, `new URL(..., import.meta.url)` and `/// <reference path>`, resolved through `tsconfig` paths and `baseUrl`, `package.json` `imports` and workspace packages | A module argument is not a literal, `require` is used as a value, or a bundler or test config defines aliases that a bare import could hit |
 | Dart/Flutter | Each `*_test.dart` file under `test/`, and `integration_test/` when `dart_integration_tests = true` | `import`, `export`, `part` and `part of` (including conditional imports and `deferred as`), the `flutter_test_config.dart` chain and `matchesGoldenFile` literals | Nothing: Dart URIs are literal strings, so every one is followed |
 
-Where the graph cannot name a file, the unit's dependencies widen to every non-ignored file under its project directory. A Rust construct that reaches code without naming its file, such as an inherent `impl` of a foreign type, a trait `impl` where neither the trait nor the type is local, `#[macro_export]` or `macro_rules!`, instead makes that file a dependency of every unit of the crate.
+A Rust construct that reaches code without naming its file, such as an inherent `impl` of a foreign type, a trait `impl` where neither the trait nor the type is local, `#[macro_export]` or `macro_rules!`, needs no widening under the tracer: the compiler reads that file, and its dep-info lists it as an input (input 5).
 
-### Global and unknown files
+### Ignore, global and separate
 
-`[test_select] global` takes glob-like patterns, written like `ignore`. A matching file is an input of every unit of every project, even if it matches the ignore list. Use it for a generated file or a shared config that no graph reads. Files of unknown kind need no entry: rule 3 already covers them.
+`[test_select] ignore`, `global` and `separate` do not change which units run, with or without a tracer. A file a test observed is an input of that test whatever those lists say, and a unit without a traced pass always runs. Without a tracer every unit runs.
 
 ### The pass store
 
-Each unit that passes is recorded in `<git-common-dir>/phase/test-select/passes.json` with its digest, inputs, toolchain line, commit and time. The file sits in the shared phase folder, so every worktree of the repository profits from a pass. A unit that fails loses its record and stays selected until it passes. A missing or corrupt file counts as empty, which selects every unit. `--dry-run` and `--explain` never write it.
+Each unit that passes is recorded in `<git-common-dir>/phase/test-select/passes.json` with its digest, inputs, observations (digested), environment digest, toolchain line, commit and time. The file sits in the shared phase folder, so every worktree of the repository profits from a pass. A unit that fails loses its record and stays selected until it passes. A missing or corrupt file counts as empty, which selects every unit. `--dry-run` and `--explain` never write it.
 
 ### Commands
 
 ```sh
 phase test-changed                                   # run the selected units and record the passes
 phase test-changed --dry-run                         # print the selection; run nothing
-phase test-changed --explain src/parser.rs a.json    # why each unit has these paths as inputs; run nothing
+phase test-changed --explain src/parser.rs a.json    # what each unit observed of these paths; run nothing
 phase test-changed --all                             # select every unit, changed or not
+phase test-changed --audit                           # run every unit traced; report failures the selection would have skipped
 ```
 
 - A run prints `PHASE-STEP <unit> ok|failed <seconds>` for each selected unit and `PHASE-STEP <unit> skipped 0` for each skipped one. It exits with 1 when any unit failed.
-- `--dry-run` and `--explain` are allowed in every phase. A run that executes tests is refused in CODE.
-- `--explain <path>...` prints, for each path, every unit that has it as an input, whether the unit is selected or skipped and why, and how the file reaches the unit: a dependency of the unit, a global file of the project, a file the unit may read at run time, or a file in the project of a unit that depends on the whole project. A path outside the checkout or on the ignore list is reported as such.
+- `--dry-run` and `--explain` are allowed in every phase. A run that executes tests, `--audit` included, is refused in CODE.
+- `--explain <path>...` prints, for each path, every unit that has it as an input, whether the unit is selected or skipped and why, and what the unit's last traced pass observed of it: `read it`, `listed its folder`, `looked for it while it was missing`, `compiled it` (Rust), `wrote it` or `static import`. Units without a traced pass take the path as a plain input. It then lists the units that always run and why (`no traced pass yet`, `untraceable: <reason>`). A path outside the checkout or on the ignore list is reported as such.
+- `--audit` computes the selection, then runs every unit traced and records the results like a normal run. A unit that failed although the selection would have skipped it is printed as `MISSED <unit>`. A selected unit that failed is printed as `failed <unit>  (it was selected)`. Either makes the exit code 1. With no missed unit it prints `audit: no failing unit was outside the selection (<n> selected, <m> skipped)`. It runs every unit, so use it to check a project's selection, not for routine runs. `--audit` conflicts with `--dry-run`, `--explain` and `--all`.
 - `--all` selects every unit. Under the default `test_scope = "changed"`, the guard refuses `phase test-changed --all` when an agent runs it in TEST, whatever the presets are (see [Whole-suite test commands](#whole-suite-test-commands)).
 
 ### `[test_select]`
 
 ```toml
 [test_select]
-ignore = ["docs/**/*.txt"]        # never trigger tests, on top of *.md and the clean_ignore paths
-global = ["codegen/schema.json"]  # a change triggers every test of every project
-separate = ["mobile/"]            # keep this folder apart: a project inside it takes no outside file, and the reverse
+ignore = ["docs/**/*.txt"]        # see "Ignore, global and separate": does not change which units run
+global = ["codegen/schema.json"]  # see "Ignore, global and separate": does not change which units run
+separate = ["mobile/"]            # see "Ignore, global and separate": does not change which units run
 python_roots = ["src"]            # extra Python import roots
 python_runner = "uv run pytest"   # command that runs the Python tests (default: uv run pytest with a uv.lock, else python -m pytest)
 js_runner = "npx vitest"          # base command of the JS/TS runner (default: detected from the project)
 dart_integration_tests = true     # also select integration_test/**/*_test.dart
+tracer = "auto"                   # "auto" traces every run where the system has a tracer; "off" runs every unit untraced
+jobs = 8                          # units that run at the same time (default: the number of CPUs; 1 runs them one at a time)
 ```
 
-`separate` entries must be repository-relative folders such as `"mobile/"`. An empty entry, or an absolute path or the root itself, is a configuration error.
+`separate` entries must be repository-relative folders such as `"mobile/"`. An empty entry, or an absolute path or the root itself, is a configuration error. `jobs` must be at least 1.
 
 ### test_cmd per stack
 
@@ -403,9 +419,9 @@ Set `test_cmd = "phase test-changed"` and the preset of your stack. Each stack r
 | Stack | Preset | What `phase test-changed` starts for the selected units |
 | --- | --- | --- |
 | Rust | `rust` | `cargo test --no-run` once for the selected targets, then each selected unit on its own |
-| Python | `python` | pytest once per project, with the selected test files |
-| JS/TS | `node` | Vitest or Jest once per project, with the selected test files |
-| Dart/Flutter | `flutter` | `flutter test` (or `dart test` for a package without Flutter) once per package, with the selected test files |
+| Python | `python` | pytest with the selected test files: on Windows one traced process tree per file, elsewhere once per project |
+| JS/TS | `node` | Vitest or Jest with the selected test files: on Windows one traced process tree per file, elsewhere once per project |
+| Dart/Flutter | `flutter` | `flutter test` (or `dart test` for a package without Flutter) with the selected test files: on Windows one traced process tree per file, elsewhere once per package |
 
 ```toml
 # Rust
