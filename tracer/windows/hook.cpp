@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <new>
 #include <string>
@@ -120,6 +121,122 @@ typedef NTSTATUS(NTAPI* PFN_NtQueryInformationProcess)(
     ULONG ProcessInformationLength,
     PULONG ReturnLength);
 
+// {9A3E5F12-7C4B-4D8E-B2A1-6F0C8E3D5A91}
+constexpr GUID kPhaseTracePayloadGuid = {
+    0x9a3e5f12,
+    0x7c4b,
+    0x4d8e,
+    {0xb2, 0xa1, 0x6f, 0x0c, 0x8e, 0x3d, 0x5a, 0x91},
+};
+
+constexpr DWORD kPhaseTracePayloadVersion = 1;
+
+struct PhaseTracePayloadHeader {
+    DWORD version;
+    DWORD log_dir_chars;
+    DWORD dll64_chars;
+    DWORD dll32_chars;
+};
+
+struct TraceSettings {
+    std::wstring log_dir;
+    std::wstring dll64;
+    std::wstring dll32;
+};
+
+std::vector<BYTE> encode_trace_payload(
+    const std::wstring& log_dir,
+    const std::wstring& dll64,
+    const std::wstring& dll32) {
+    PhaseTracePayloadHeader hdr = {};
+    hdr.version = kPhaseTracePayloadVersion;
+    hdr.log_dir_chars = static_cast<DWORD>(log_dir.size());
+    hdr.dll64_chars = static_cast<DWORD>(dll64.size());
+    hdr.dll32_chars = static_cast<DWORD>(dll32.size());
+
+    size_t total_bytes = sizeof(hdr) +
+        (log_dir.size() + dll64.size() + dll32.size()) * sizeof(wchar_t);
+    std::vector<BYTE> buf(total_bytes);
+    BYTE* dst = buf.data();
+    std::memcpy(dst, &hdr, sizeof(hdr));
+    dst += sizeof(hdr);
+    if (!log_dir.empty()) {
+        size_t n = log_dir.size() * sizeof(wchar_t);
+        std::memcpy(dst, log_dir.data(), n);
+        dst += n;
+    }
+    if (!dll64.empty()) {
+        size_t n = dll64.size() * sizeof(wchar_t);
+        std::memcpy(dst, dll64.data(), n);
+        dst += n;
+    }
+    if (!dll32.empty()) {
+        size_t n = dll32.size() * sizeof(wchar_t);
+        std::memcpy(dst, dll32.data(), n);
+    }
+    return buf;
+}
+
+bool decode_trace_payload(const void* data, DWORD size, TraceSettings& out) {
+    if (data == nullptr || size < sizeof(PhaseTracePayloadHeader)) {
+        return false;
+    }
+    PhaseTracePayloadHeader hdr = {};
+    std::memcpy(&hdr, data, sizeof(hdr));
+    if (hdr.version != kPhaseTracePayloadVersion) {
+        return false;
+    }
+    size_t remaining = static_cast<size_t>(size) - sizeof(hdr);
+    if (remaining % sizeof(wchar_t) != 0) {
+        return false;
+    }
+    size_t max_chars = remaining / sizeof(wchar_t);
+    size_t log_chars = hdr.log_dir_chars;
+    size_t dll64_chars = hdr.dll64_chars;
+    size_t dll32_chars = hdr.dll32_chars;
+    if (log_chars > max_chars || dll64_chars > max_chars - log_chars ||
+        dll32_chars != max_chars - log_chars - dll64_chars) {
+        return false;
+    }
+    const auto* chars =
+        reinterpret_cast<const wchar_t*>(static_cast<const BYTE*>(data) + sizeof(hdr));
+    out.log_dir.assign(chars, log_chars);
+    chars += log_chars;
+    out.dll64.assign(chars, dll64_chars);
+    chars += dll64_chars;
+    out.dll32.assign(chars, dll32_chars);
+    return !out.log_dir.empty();
+}
+
+std::wstring read_env_var(const wchar_t* name) {
+    wchar_t buf[4096];
+    DWORD len = GetEnvironmentVariableW(
+        name, buf, static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
+    if (len == 0 || len >= static_cast<DWORD>(sizeof(buf) / sizeof(buf[0]))) {
+        return std::wstring();
+    }
+    return std::wstring(buf, len);
+}
+
+bool load_trace_settings(TraceSettings& out) {
+    DWORD cb_data = 0;
+    PVOID pv_data = DetourFindPayloadEx(kPhaseTracePayloadGuid, &cb_data);
+    if (pv_data != nullptr && decode_trace_payload(pv_data, cb_data, out)) {
+        return true;
+    }
+
+    out.log_dir = read_env_var(L"PHASE_TRACE_DIR");
+    if (out.log_dir.empty()) {
+        return false;
+    }
+    out.dll64 = read_env_var(L"PHASE_TRACE_DLL64");
+    out.dll32 = read_env_var(L"PHASE_TRACE_DLL32");
+    if (out.dll32 == L"-") {
+        out.dll32.clear();
+    }
+    return true;
+}
+
 struct TracerState {
     HANDLE log_file = INVALID_HANDLE_VALUE;
     CRITICAL_SECTION log_cs = {};
@@ -134,6 +251,11 @@ struct TracerState {
 
     std::vector<std::pair<std::wstring, std::wstring>> drive_map;
     bool drive_map_loaded = false;
+
+    std::wstring log_dir;
+    std::wstring dll64;
+    std::wstring dll32;
+    std::vector<BYTE> payload_bytes;
 
     std::string self_dll_ansi;
 
@@ -1346,6 +1468,41 @@ NTSTATUS NTAPI Hook_NtQueryDirectoryFileEx(
     return status;
 }
 
+BOOL WINAPI create_helper_process_w(
+    LPCWSTR lpApplicationName,
+    LPWSTR lpCommandLine,
+    LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    BOOL bInheritHandles,
+    DWORD dwCreationFlags,
+    LPVOID lpEnvironment,
+    LPCWSTR lpCurrentDirectory,
+    LPSTARTUPINFOW lpStartupInfo,
+    LPPROCESS_INFORMATION lpProcessInformation) {
+    BOOL ok = CreateProcessW(
+        lpApplicationName,
+        lpCommandLine,
+        lpProcessAttributes,
+        lpThreadAttributes,
+        bInheritHandles,
+        dwCreationFlags,
+        lpEnvironment,
+        lpCurrentDirectory,
+        lpStartupInfo,
+        lpProcessInformation);
+    if (ok && lpProcessInformation != nullptr && lpProcessInformation->hProcess != nullptr) {
+        TracerState* state = g_state;
+        if (state != nullptr && !state->payload_bytes.empty()) {
+            DetourCopyPayloadToProcess(
+                lpProcessInformation->hProcess,
+                kPhaseTracePayloadGuid,
+                state->payload_bytes.data(),
+                static_cast<DWORD>(state->payload_bytes.size()));
+        }
+    }
+    return ok;
+}
+
 BOOL WINAPI Hook_CreateProcessInternalW(
     HANDLE hToken,
     LPCWSTR lpApplicationName,
@@ -1415,7 +1572,7 @@ BOOL WINAPI Hook_CreateProcessInternalW(
                     pi->dwProcessId,
                     1,
                     dlls,
-                    CreateProcessW);
+                    create_helper_process_w);
             }
             if (!injected) {
                 inject_err = GetLastError();
@@ -1429,6 +1586,28 @@ BOOL WINAPI Hook_CreateProcessInternalW(
                 static_cast<unsigned long>(pi->dwProcessId),
                 static_cast<unsigned long>(inject_err));
             write_raw_line(reason);
+        } else {
+            BOOL copied = FALSE;
+            DWORD payload_err = ERROR_INVALID_PARAMETER;
+            if (!state->payload_bytes.empty()) {
+                copied = DetourCopyPayloadToProcess(
+                    pi->hProcess,
+                    kPhaseTracePayloadGuid,
+                    state->payload_bytes.data(),
+                    static_cast<DWORD>(state->payload_bytes.size()));
+                if (!copied) {
+                    payload_err = GetLastError();
+                }
+            }
+            if (!copied) {
+                char reason[128];
+                sprintf_s(
+                    reason,
+                    "U child %lu could not get the tracer settings (error %lu)\n",
+                    static_cast<unsigned long>(pi->dwProcessId),
+                    static_cast<unsigned long>(payload_err));
+                write_raw_line(reason);
+            }
         }
     }
 
@@ -1449,13 +1628,8 @@ BOOL WINAPI Hook_CreateProcessInternalW(
     return TRUE;
 }
 
-HANDLE open_pid_log_handle() {
-    wchar_t dir_buf[4096];
-    DWORD dir_len = GetEnvironmentVariableW(
-        L"PHASE_TRACE_DIR",
-        dir_buf,
-        static_cast<DWORD>(sizeof(dir_buf) / sizeof(dir_buf[0])));
-    if (dir_len == 0 || dir_len >= static_cast<DWORD>(sizeof(dir_buf) / sizeof(dir_buf[0]))) {
+HANDLE open_pid_log_handle(const std::wstring& log_dir) {
+    if (log_dir.empty()) {
         return INVALID_HANDLE_VALUE;
     }
 
@@ -1463,7 +1637,7 @@ HANDLE open_pid_log_handle() {
     wchar_t file_name[64];
     swprintf_s(file_name, L"%lu.log", static_cast<unsigned long>(pid));
 
-    std::wstring log_path(dir_buf, dir_len);
+    std::wstring log_path = log_dir;
     if (!log_path.empty() && log_path.back() != L'\\' && log_path.back() != L'/') {
         log_path.push_back(L'\\');
     }
@@ -1482,12 +1656,16 @@ HANDLE open_pid_log_handle() {
 }
 
 bool open_process_log(TracerState* state) {
-    state->log_file = open_pid_log_handle();
+    state->log_file = open_pid_log_handle(state->log_dir);
     return state->log_file != INVALID_HANDLE_VALUE;
 }
 
 void write_helper_marker() {
-    HANDLE file = open_pid_log_handle();
+    TraceSettings settings;
+    if (!load_trace_settings(settings)) {
+        return;
+    }
+    HANDLE file = open_pid_log_handle(settings.log_dir);
     if (file == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -1715,13 +1893,28 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
             if (state != nullptr) {
                 InitializeCriticalSection(&state->log_cs);
                 state->cs_initialized = true;
-                state->self_dll_ansi = wide_to_ansi_path_preserving_filename(
-                    get_module_path(hinstDLL));
                 g_state = state;
 
-                if (open_process_log(state)) {
-                    write_process_header();
-                    attach_hooks();
+                TraceSettings settings;
+                if (load_trace_settings(settings)) {
+                    state->log_dir = settings.log_dir;
+                    state->dll64 = settings.dll64;
+                    state->dll32 = settings.dll32;
+                    state->payload_bytes =
+                        encode_trace_payload(state->log_dir, state->dll64, state->dll32);
+#ifdef _WIN64
+                    const std::wstring& configured_dll = state->dll64;
+#else
+                    const std::wstring& configured_dll = state->dll32;
+#endif
+                    std::wstring self_dll =
+                        !configured_dll.empty() ? configured_dll : get_module_path(hinstDLL);
+                    state->self_dll_ansi = wide_to_ansi_path_preserving_filename(self_dll);
+
+                    if (open_process_log(state)) {
+                        write_process_header();
+                        attach_hooks();
+                    }
                 }
             }
 

@@ -805,3 +805,63 @@ fn traced_junction_reports_both_junction_and_target_paths() {
         trace_log.opened
     );
 }
+
+#[test]
+fn traced_child_with_custom_environment_is_traced() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+
+    fs::write(work.path().join("c.txt"), "gamma from custom env\r\n").unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let cmd = format!(
+        "{python} -c \"import subprocess, os; subprocess.run(['cmd','/c','type c.txt'], env={{'SystemRoot': os.environ['SystemRoot']}})\""
+    );
+    let (outcome, trace_log) = tracer
+        .run(&cmd, &RunOptions::new().cwd(work.path()), log_dir.path())
+        .expect("traced python run should succeed");
+
+    assert!(
+        outcome.success(),
+        "expected exit 0, got {}: stderr={}",
+        outcome.exit_code,
+        outcome.stderr
+    );
+    assert!(
+        outcome.stdout.contains("gamma from custom env"),
+        "unexpected stdout: {:?}",
+        outcome.stdout
+    );
+    assert_eq!(
+        trace_log.untraceable, None,
+        "trace should be complete, got untraceable: {:?}",
+        trace_log.untraceable
+    );
+    assert!(
+        contains_path_ending_with(&trace_log.opened, "c.txt"),
+        "expected c.txt in opened, got: {:?}",
+        trace_log.opened
+    );
+
+    let parsed = parse_log_dir(log_dir.path()).expect("should parse trace logs");
+    let traced_pids: BTreeSet<u32> = parsed.processes.iter().map(|p| p.pid).collect();
+    let has_child_cmd_p = parsed.processes.iter().any(|proc_info| {
+        traced_pids.contains(&proc_info.parent_pid)
+            && Path::new(&proc_info.exe)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe"))
+    });
+    assert!(
+        has_child_cmd_p,
+        "expected a P line for the child cmd.exe, got processes: {:?}",
+        parsed.processes
+    );
+}

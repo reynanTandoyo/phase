@@ -2,11 +2,62 @@
 #include <detours.h>
 
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace {
+
+// {9A3E5F12-7C4B-4D8E-B2A1-6F0C8E3D5A91}
+constexpr GUID kPhaseTracePayloadGuid = {
+    0x9a3e5f12,
+    0x7c4b,
+    0x4d8e,
+    {0xb2, 0xa1, 0x6f, 0x0c, 0x8e, 0x3d, 0x5a, 0x91},
+};
+
+constexpr DWORD kPhaseTracePayloadVersion = 1;
+
+struct PhaseTracePayloadHeader {
+    DWORD version;
+    DWORD log_dir_chars;
+    DWORD dll64_chars;
+    DWORD dll32_chars;
+};
+
+std::vector<BYTE> encode_trace_payload(
+    const std::wstring& log_dir,
+    const std::wstring& dll64,
+    const std::wstring& dll32) {
+    PhaseTracePayloadHeader hdr = {};
+    hdr.version = kPhaseTracePayloadVersion;
+    hdr.log_dir_chars = static_cast<DWORD>(log_dir.size());
+    hdr.dll64_chars = static_cast<DWORD>(dll64.size());
+    hdr.dll32_chars = static_cast<DWORD>(dll32.size());
+
+    size_t total_bytes = sizeof(hdr) +
+        (log_dir.size() + dll64.size() + dll32.size()) * sizeof(wchar_t);
+    std::vector<BYTE> buf(total_bytes);
+    BYTE* dst = buf.data();
+    std::memcpy(dst, &hdr, sizeof(hdr));
+    dst += sizeof(hdr);
+    if (!log_dir.empty()) {
+        size_t n = log_dir.size() * sizeof(wchar_t);
+        std::memcpy(dst, log_dir.data(), n);
+        dst += n;
+    }
+    if (!dll64.empty()) {
+        size_t n = dll64.size() * sizeof(wchar_t);
+        std::memcpy(dst, dll64.data(), n);
+        dst += n;
+    }
+    if (!dll32.empty()) {
+        size_t n = dll32.size() * sizeof(wchar_t);
+        std::memcpy(dst, dll32.data(), n);
+    }
+    return buf;
+}
 
 bool parse_next_token(const wchar_t*& p, std::wstring& out) {
     while (*p == L' ' || *p == L'\t') {
@@ -473,6 +524,23 @@ int wmain() {
         char buf[64];
         sprintf_s(buf, "C %lu\n", static_cast<unsigned long>(pi.dwProcessId));
         append_launch_log(log_dir, buf);
+
+        std::wstring payload_dll32 = (dll32 == L"-") ? std::wstring() : dll32;
+        std::vector<BYTE> payload = encode_trace_payload(log_dir, dll64, payload_dll32);
+        if (!DetourCopyPayloadToProcess(
+                pi.hProcess,
+                kPhaseTracePayloadGuid,
+                payload.data(),
+                static_cast<DWORD>(payload.size()))) {
+            DWORD payload_err = GetLastError();
+            char reason[128];
+            sprintf_s(
+                reason,
+                "U child %lu could not get the tracer settings (error %lu)\n",
+                static_cast<unsigned long>(pi.dwProcessId),
+                static_cast<unsigned long>(payload_err));
+            append_launch_log(log_dir, reason);
+        }
 
         ResumeThread(pi.hThread);
         JobTracker tracker;
