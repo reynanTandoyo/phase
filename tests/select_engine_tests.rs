@@ -7,12 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use phase::select::engine::{
     MISSING_SELF_REASON, Reason, TraceContext, changed_paths, select_traced,
 };
 use phase::select::store::{PassRecord, PassStore, STORE_VERSION, TracedPassInput};
-use phase::select::trace::{ABS_PREFIX, DigestContext, Observation, digest_all, env_digest};
+use phase::select::trace::{
+    ABS_PREFIX, DigestContext, MAX_CONTENT_HASH_BYTES, Observation, digest_all, env_digest,
+};
 use phase::select::{
     Deps, FileUniverse, Project, RunSpec, Stack, TestUnit, default_ignore, digest, id_path,
     is_ignored, is_source_file, select, unit_inputs,
@@ -1132,32 +1135,34 @@ fn record_traced_py_pass(
 }
 
 #[test]
-fn v1_store_loads_as_empty_and_selects_everything() {
-    assert_eq!(STORE_VERSION, 2);
+fn old_version_stores_load_as_empty_and_select_everything() {
+    assert_eq!(STORE_VERSION, 3);
     let tmp = tempfile::tempdir().unwrap();
     let path = PassStore::path_in(tmp.path());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let v1 = format!(
-        r#"{{"version": 1, "units": {{"rust:demo:test:a_tests": {{"digest": "d", "toolchain": "rustc 1.89.0 (29483883e 2025-08-04)", "inputs": {{}}, "at": "{AT}", "sha": "{SHA_A}"}}}}, "failed": ["rust:demo:test:b_tests"]}}"#
-    );
-    fs::write(&path, v1).unwrap();
+    for old_version in [1_u32, 2_u32] {
+        let legacy = format!(
+            r#"{{"version": {old_version}, "units": {{"rust:demo:test:a_tests": {{"digest": "d", "toolchain": "rustc 1.89.0 (29483883e 2025-08-04)", "inputs": {{}}, "at": "{AT}", "sha": "{SHA_A}"}}}}, "failed": ["rust:demo:test:b_tests"]}}"#
+        );
+        fs::write(&path, legacy).unwrap();
 
-    let store = PassStore::load(tmp.path()).unwrap();
-    assert!(store.is_empty());
-    assert!(store.records().is_empty());
-    assert!(store.failed().is_empty());
+        let store = PassStore::load(tmp.path()).unwrap();
+        assert!(store.is_empty(), "version {old_version}");
+        assert!(store.records().is_empty(), "version {old_version}");
+        assert!(store.failed().is_empty(), "version {old_version}");
 
-    let selection = select(
-        &base_projects(),
-        &universe(&base_universe()),
-        &ignore(),
-        &[],
-        &store,
-        false,
-    );
-    assert_eq!(selection.selected.len(), 3);
-    assert!(selection.skipped.is_empty());
-    assert!(selection.selected.iter().all(|c| c.reason == Reason::New));
+        let selection = select(
+            &base_projects(),
+            &universe(&base_universe()),
+            &ignore(),
+            &[],
+            &store,
+            false,
+        );
+        assert_eq!(selection.selected.len(), 3);
+        assert!(selection.skipped.is_empty());
+        assert!(selection.selected.iter().all(|c| c.reason == Reason::New));
+    }
 }
 
 #[test]
@@ -1188,7 +1193,7 @@ fn traced_pass_store_round_trips_through_its_file() {
 
     let text = fs::read_to_string(store.path()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(json["version"], 2);
+    assert_eq!(json["version"], STORE_VERSION);
 }
 
 #[test]
@@ -1631,6 +1636,242 @@ fn trace_without_units_own_file_or_executable_is_recorded_untraceable() {
         sel_changed.selected[0].reason,
         Reason::Changed {
             paths: vec!["src/used.py".to_string()],
+            more: 0
+        }
+    );
+}
+
+fn bump_mtime(path: &Path, secs: u64) {
+    let mtime = fs::metadata(path).unwrap().modified().unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime + Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[test]
+fn traced_git_ignored_file_rewritten_with_same_content_skips_and_different_content_selects() {
+    let (repo_dir, _outside_dir, _outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    fs::write(root.join(".gitignore"), "build/\n").unwrap();
+    git(root, &["add", ".gitignore"]);
+    git(root, &["commit", "-q", "-m", "ignore build"]);
+
+    let asset = root.join("build/unit_test_assets.bin");
+    fs::create_dir_all(asset.parent().unwrap()).unwrap();
+    fs::write(&asset, "asset-v1").unwrap();
+
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+    let uni = FileUniverse::from_git(root).unwrap();
+    assert!(uni.blob("build/unit_test_assets.bin").is_none());
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let obs_list = [
+        Observation::Read("tests/test_a.py".to_string()),
+        Observation::Read("build/unit_test_assets.bin".to_string()),
+    ];
+    let ctx = DigestContext::new(root, &uni);
+    let observations = digest_all(obs_list.iter(), &ctx).unwrap();
+    store.record_traced_result(
+        TracedPassInput {
+            unit: &unit,
+            toolchain: &projects[0].toolchain,
+            universe: &uni,
+            observations,
+            env: env.clone(),
+            untraceable: None,
+            executable: None,
+        },
+        true,
+        SHA_A,
+        AT,
+    );
+
+    // Rewritten with identical content and a new mtime: unit stays skipped.
+    fs::write(&asset, "asset-v1").unwrap();
+    bump_mtime(&asset, 2);
+    let sel_same = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert!(sel_same.selected.is_empty(), "{:?}", sel_same.selected);
+    assert_eq!(sel_same.skipped_ids(), vec!["python:tests/test_a.py"]);
+
+    // Rewritten with different content of the same length: unit is selected.
+    fs::write(&asset, "asset-v2").unwrap();
+    bump_mtime(&asset, 4);
+    let sel_diff = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel_diff.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel_diff.selected[0].reason,
+        Reason::Changed {
+            paths: vec!["build/unit_test_assets.bin".to_string()],
+            more: 0
+        }
+    );
+}
+
+#[test]
+fn traced_outside_file_rewritten_with_same_content_skips_and_different_content_selects() {
+    let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let (uni, abs_outside) =
+        record_traced_py_pass(root, &outside_file, &projects[0], &unit, &env, &mut store);
+
+    // Rewritten with the same content ("v1\n") and a new mtime: skipped.
+    fs::write(&outside_file, "v1\n").unwrap();
+    bump_mtime(&outside_file, 2);
+    let sel_same = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert!(sel_same.selected.is_empty(), "{:?}", sel_same.selected);
+    assert_eq!(sel_same.skipped_ids(), vec!["python:tests/test_a.py"]);
+
+    // Rewritten with different content of the same length ("v2\n"): selected.
+    fs::write(&outside_file, "v2\n").unwrap();
+    bump_mtime(&outside_file, 4);
+    let sel_diff = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel_diff.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel_diff.selected[0].reason,
+        Reason::Changed {
+            paths: vec![abs_outside],
+            more: 0
+        }
+    );
+}
+
+#[test]
+fn traced_file_above_size_limit_with_new_mtime_selects_unit() {
+    let (repo_dir, _outside_dir, _outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    fs::write(root.join(".gitignore"), "build/\n").unwrap();
+    git(root, &["add", ".gitignore"]);
+    git(root, &["commit", "-q", "-m", "ignore build"]);
+
+    let huge = root.join("build/huge.bin");
+    fs::create_dir_all(huge.parent().unwrap()).unwrap();
+    fs::File::create(&huge)
+        .unwrap()
+        .set_len(MAX_CONTENT_HASH_BYTES + 1)
+        .unwrap();
+
+    let unit = py_unit(
+        "python:tests/test_a.py",
+        "",
+        "tests/test_a.py",
+        Deps::Global,
+    );
+    let projects = vec![py_project("", vec![unit.clone()], &[])];
+    let env = env_digest([("MODE", "test")]);
+    let uni = FileUniverse::from_git(root).unwrap();
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    let obs_list = [
+        Observation::Read("tests/test_a.py".to_string()),
+        Observation::Read("build/huge.bin".to_string()),
+    ];
+    let ctx = DigestContext::new(root, &uni);
+    let observations = digest_all(obs_list.iter(), &ctx).unwrap();
+    assert!(!observations[&Observation::Read("build/huge.bin".to_string())].contains(":sha256:"));
+    store.record_traced_result(
+        TracedPassInput {
+            unit: &unit,
+            toolchain: &projects[0].toolchain,
+            universe: &uni,
+            observations,
+            env: env.clone(),
+            untraceable: None,
+            executable: None,
+        },
+        true,
+        SHA_A,
+        AT,
+    );
+
+    // Same mtime: skipped without hashing.
+    let sel_same = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert!(sel_same.selected.is_empty(), "{:?}", sel_same.selected);
+
+    // New mtime on a file above the size limit: selected.
+    bump_mtime(&huge, 2);
+    let sel_new_mtime = select_traced(
+        &projects,
+        &uni,
+        &ignore(),
+        &[],
+        &store,
+        false,
+        TraceContext::new(root, &env),
+    )
+    .unwrap();
+    assert_eq!(sel_new_mtime.selected_ids(), vec!["python:tests/test_a.py"]);
+    assert_eq!(
+        sel_new_mtime.selected[0].reason,
+        Reason::Changed {
+            paths: vec!["build/huge.bin".to_string()],
             more: 0
         }
     );

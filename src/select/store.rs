@@ -32,8 +32,9 @@ use crate::select::trace::Observation;
 pub const STORE_DIR: &str = "test-select";
 /// File name of the store.
 pub const STORE_FILE: &str = "passes.json";
-/// Format version written into the file (v2: traced observations, M25).
-pub const STORE_VERSION: u32 = 2;
+/// Format version written into the file (v3: content hashes on non-tracked
+/// file digests, M28).
+pub const STORE_VERSION: u32 = 3;
 
 /// The traced observations and environment of one passing run (M25, T-199).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

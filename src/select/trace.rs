@@ -14,17 +14,20 @@
 //!   a `__pycache__` `.pyc` read becomes a read of its source (PEP 3147) and
 //!   every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
-//!   git blob id for a repository file, length and modification time for any
-//!   other file, a hash of the entry names for a listed folder, and
-//!   [`ABSENT`] for a path that does not exist. Written paths are digested
-//!   after the run, every other observation before it
-//!   ([`Observation::after_run`]); the caller decides when to call.
+//!   git blob id for a repository file, length, modification time and (up to
+//!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file, a
+//!   hash of the entry names for a listed folder, and [`ABSENT`] for a path
+//!   that does not exist. Written paths are digested after the run, every
+//!   other observation before it ([`Observation::after_run`]); the caller
+//!   decides when to call. [`digest_matches`] compares a recorded non-listing
+//!   digest against what is on disk now, hashing lazily at most once per path.
 //! - [`env_digest`] hashes the environment a unit ran with.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write as _};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -132,6 +135,11 @@ pub const DIR: &str = "dir";
 
 /// The digest of a path whose metadata cannot be read (other than missing).
 pub const UNREADABLE: &str = "unreadable";
+
+/// Maximum file size (64 MiB) for which a content SHA-256 hash is computed for
+/// non-tracked files (git-ignored repository files and files outside the
+/// repository). Files above this limit keep `len:<bytes>:mtime:<ns>` only.
+pub const MAX_CONTENT_HASH_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Environment variables with this prefix (any case) are phase's own run
 /// variables, such as `PHASE_CHANGED_FILES`; [`env_digest`] leaves them out.
@@ -749,19 +757,40 @@ fn has_drive(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// Where digests are computed: the work tree root and its file universe.
-#[derive(Debug, Clone, Copy)]
+/// Where digests are computed: the work tree root, its file universe and a
+/// per-selection cache of content hashes for non-tracked files.
+#[derive(Debug, Clone)]
 pub struct DigestContext<'a> {
     /// The work tree root that repository paths are relative to.
     pub root: &'a Path,
     /// The file universe at the time of digesting.
     pub universe: &'a FileUniverse,
+    /// Cached SHA-256 content hashes for non-tracked files, keyed by OS path.
+    /// Computed lazily and at most once per path per context.
+    content_hashes: RefCell<HashMap<PathBuf, Result<String, io::ErrorKind>>>,
 }
 
 impl<'a> DigestContext<'a> {
     /// A context for the work tree at `root` with `universe`.
     pub fn new(root: &'a Path, universe: &'a FileUniverse) -> Self {
-        Self { root, universe }
+        Self {
+            root,
+            universe,
+            content_hashes: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// The SHA-256 hex digest of the file at `path`, computed lazily and
+    /// cached for the lifetime of this context.
+    fn file_sha256(&self, path: &Path) -> Result<String, io::ErrorKind> {
+        if let Some(cached) = self.content_hashes.borrow().get(path) {
+            return cached.clone();
+        }
+        let result = sha256_file(path);
+        self.content_hashes
+            .borrow_mut()
+            .insert(path.to_path_buf(), result.clone());
+        result
     }
 }
 
@@ -775,10 +804,14 @@ pub fn digest(observation: &Observation, ctx: &DigestContext<'_>) -> Result<Stri
 
 /// The digest of every observation:
 ///
-/// - a file inside the repository: its git blob id from the universe; a
-///   repository path the universe does not list (a git-ignored file such as
-///   a package in `.venv`) is digested like a file outside the repository;
-/// - a file outside the repository: `len:<bytes>:mtime:<ns since 1970>`;
+/// - a tracked file inside the repository: its git blob id from the universe;
+///   a repository path the universe does not list (a git-ignored file such as
+///   a package in `.venv` or build output) is digested like a file outside the
+///   repository;
+/// - a non-tracked file (git-ignored repository file or file outside the
+///   repository): `len:<bytes>:mtime:<ns since 1970>:sha256:<hex>` for files
+///   up to [`MAX_CONTENT_HASH_BYTES`], or `len:<bytes>:mtime:<ns since 1970>`
+///   for larger files;
 /// - a path that does not exist: [`ABSENT`]; a folder: [`DIR`];
 /// - a listed folder: SHA-256 over its sorted entry names, without
 ///   `__pycache__` and, inside the repository, without the entries git
@@ -804,7 +837,7 @@ where
                 if let Some(abs) = dir.strip_prefix(ABS_PREFIX) {
                     let digest = match read_names(Path::new(abs)) {
                         Ok(Some(names)) => names_digest(names.into_iter().map(|(name, _)| name)),
-                        Ok(None) => stat_digest(Path::new(abs)),
+                        Ok(None) => stat_digest(Path::new(abs), ctx),
                         Err(_) => UNREADABLE.to_string(),
                     };
                     digests.insert(observation.clone(), digest);
@@ -831,7 +864,7 @@ where
                             });
                         }
                         Ok(None) => {
-                            digests.insert(observation.clone(), stat_digest(&on_disk));
+                            digests.insert(observation.clone(), stat_digest(&on_disk, ctx));
                         }
                         Err(_) => {
                             digests.insert(observation.clone(), UNREADABLE.to_string());
@@ -884,7 +917,7 @@ struct RepoListing {
 /// The digest of a path that was opened, written or looked up.
 fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
     if let Some(abs) = path.strip_prefix(ABS_PREFIX) {
-        return stat_digest(Path::new(abs));
+        return stat_digest(Path::new(abs), ctx);
     }
     if let Some(blob) = ctx.universe.blob(path) {
         return blob.to_string();
@@ -892,24 +925,133 @@ fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
     if path.is_empty() {
         return DIR.to_string();
     }
-    stat_digest(&ctx.root.join(path))
+    stat_digest(&ctx.root.join(path), ctx)
 }
 
-/// [`ABSENT`], [`DIR`], `len:<bytes>:mtime:<ns>` or [`UNREADABLE`].
-fn stat_digest(path: &Path) -> String {
+/// Compares a recorded non-listing observation digest against the current
+/// state of `path` (repository-relative or behind [`ABS_PREFIX`]).
+///
+/// - Tracked repository files compare by git blob id from `ctx.universe`.
+/// - Non-tracked files (git-ignored repository files and files outside the
+///   repository) compare by length and modification time first: equal length
+///   and mtime means unchanged without reading. Otherwise, equal length and
+///   equal content SHA-256 (for files up to [`MAX_CONTENT_HASH_BYTES`], hashed
+///   lazily and cached in `ctx`) means unchanged. Anything else is changed.
+/// - Folders ([`DIR`]), missing paths ([`ABSENT`]) and unreadable paths
+///   ([`UNREADABLE`]) compare by exact digest equality.
+pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bool {
+    if let Some(abs) = path.strip_prefix(ABS_PREFIX) {
+        return stat_digest_matches(recorded, Path::new(abs), ctx);
+    }
+    if let Some(blob) = ctx.universe.blob(path) {
+        return recorded == blob;
+    }
+    if path.is_empty() {
+        return recorded == DIR;
+    }
+    stat_digest_matches(recorded, &ctx.root.join(path), ctx)
+}
+
+/// [`ABSENT`], [`DIR`], `len:<bytes>:mtime:<ns>[:sha256:<hex>]` or [`UNREADABLE`].
+fn stat_digest(path: &Path, ctx: &DigestContext<'_>) -> String {
     match fs::metadata(path) {
         Ok(meta) if meta.is_dir() => DIR.to_string(),
-        Ok(meta) => format!("len:{}:mtime:{}", meta.len(), mtime_ns(&meta)),
+        Ok(meta) => {
+            let len = meta.len();
+            let mtime = mtime_ns(&meta);
+            if len <= MAX_CONTENT_HASH_BYTES {
+                match ctx.file_sha256(path) {
+                    Ok(hash) => format!("len:{len}:mtime:{mtime}:sha256:{hash}"),
+                    Err(kind) if is_missing_kind(kind) => ABSENT.to_string(),
+                    Err(_) => UNREADABLE.to_string(),
+                }
+            } else {
+                format!("len:{len}:mtime:{mtime}")
+            }
+        }
         Err(error) if is_missing(&error) => ABSENT.to_string(),
         Err(_) => UNREADABLE.to_string(),
     }
 }
 
+/// Compares `recorded` against the file, folder or missing path at `path`.
+fn stat_digest_matches(recorded: &str, path: &Path, ctx: &DigestContext<'_>) -> bool {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => recorded == DIR,
+        Ok(meta) => {
+            let Some(rec) = parse_stat_digest(recorded) else {
+                return false;
+            };
+            let len = meta.len();
+            if len != rec.len {
+                return false;
+            }
+            let mtime = mtime_ns(&meta);
+            if rec.mtime != "unknown" && mtime == rec.mtime {
+                return true;
+            }
+            let Some(expected_hash) = rec.sha256 else {
+                return false;
+            };
+            if len > MAX_CONTENT_HASH_BYTES {
+                return false;
+            }
+            ctx.file_sha256(path)
+                .is_ok_and(|actual| actual == expected_hash)
+        }
+        Err(error) if is_missing(&error) => recorded == ABSENT,
+        Err(_) => recorded == UNREADABLE,
+    }
+}
+
+/// Parsed fields of `len:<bytes>:mtime:<ns>[:sha256:<hex>]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StatDigest<'a> {
+    len: u64,
+    mtime: &'a str,
+    sha256: Option<&'a str>,
+}
+
+fn parse_stat_digest(digest: &str) -> Option<StatDigest<'_>> {
+    let rest = digest.strip_prefix("len:")?;
+    let (len_str, rest) = rest.split_once(":mtime:")?;
+    let len = len_str.parse::<u64>().ok()?;
+    let (mtime, sha256) = match rest.split_once(":sha256:") {
+        Some((mtime, hash)) => {
+            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            (mtime, Some(hash))
+        }
+        None => (rest, None),
+    };
+    if mtime.is_empty() || mtime.contains(':') {
+        return None;
+    }
+    Some(StatDigest { len, mtime, sha256 })
+}
+
+/// Streams `path` through SHA-256 and returns the lower-case hex digest.
+fn sha256_file(path: &Path) -> Result<String, io::ErrorKind> {
+    let mut file = fs::File::open(path).map_err(|error| error.kind())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let count = file.read(&mut buf).map_err(|error| error.kind())?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buf[..count]);
+    }
+    Ok(hex(hasher.finalize().as_slice()))
+}
+
 fn is_missing(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
+    is_missing_kind(error.kind())
+}
+
+fn is_missing_kind(kind: io::ErrorKind) -> bool {
+    matches!(kind, io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
 /// Nanoseconds since 1970 of the modification time (negative before it).
@@ -1216,5 +1358,88 @@ mod tests {
         } else {
             assert_eq!(result, Err(NO_TRACER_REASON.to_string()));
         }
+    }
+
+    #[test]
+    fn parse_stat_digest_accepts_valid_and_rejects_malformed() {
+        let sha = "a".repeat(64);
+        assert_eq!(
+            parse_stat_digest(&format!("len:12:mtime:345:sha256:{sha}")),
+            Some(StatDigest {
+                len: 12,
+                mtime: "345",
+                sha256: Some(sha.as_str()),
+            })
+        );
+        assert_eq!(
+            parse_stat_digest("len:67108865:mtime:-99"),
+            Some(StatDigest {
+                len: 67_108_865,
+                mtime: "-99",
+                sha256: None,
+            })
+        );
+        assert_eq!(
+            parse_stat_digest(&format!("len:0:mtime:unknown:sha256:{sha}")),
+            Some(StatDigest {
+                len: 0,
+                mtime: "unknown",
+                sha256: Some(sha.as_str()),
+            })
+        );
+        assert_eq!(parse_stat_digest(ABSENT), None);
+        assert_eq!(parse_stat_digest(DIR), None);
+        assert_eq!(parse_stat_digest(UNREADABLE), None);
+        assert_eq!(parse_stat_digest("len:12:mtime:345:sha256:short"), None);
+        assert_eq!(parse_stat_digest("len:12:mtime::sha256:"), None);
+        assert_eq!(parse_stat_digest("len:12:mtime:345:extra"), None);
+        assert_eq!(parse_stat_digest("len:notanumber:mtime:345"), None);
+    }
+
+    #[test]
+    fn digest_matches_hashes_lazily_and_caches_per_context() {
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("ignored.bin");
+        fs::write(&file, "abcd").unwrap();
+        let uni = FileUniverse::from_entries(Vec::<(&str, &str)>::new());
+
+        let record_ctx = DigestContext::new(tmp.path(), &uni);
+        let recorded = digest(&Observation::Read("ignored.bin".to_string()), &record_ctx).unwrap();
+        assert!(recorded.contains(":sha256:"), "{recorded}");
+
+        // Equal len and mtime: matches without hashing.
+        let sel_ctx = DigestContext::new(tmp.path(), &uni);
+        assert!(digest_matches(&recorded, "ignored.bin", &sel_ctx));
+        assert!(sel_ctx.content_hashes.borrow().is_empty());
+
+        // New mtime, same content: hashes lazily once and caches it.
+        let mtime = fs::metadata(&file).unwrap().modified().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(mtime + Duration::from_secs(2))
+            .unwrap();
+        assert!(digest_matches(&recorded, "ignored.bin", &sel_ctx));
+        assert_eq!(sel_ctx.content_hashes.borrow().len(), 1);
+
+        // Changing the file on disk while reusing the same context still hits
+        // the cached hash (proving each path is hashed at most once per context).
+        fs::write(&file, "wxyz").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(mtime + Duration::from_secs(4))
+            .unwrap();
+        assert!(digest_matches(&recorded, "ignored.bin", &sel_ctx));
+        assert_eq!(sel_ctx.content_hashes.borrow().len(), 1);
+
+        // A fresh selection context sees the changed content.
+        let fresh_ctx = DigestContext::new(tmp.path(), &uni);
+        assert!(!digest_matches(&recorded, "ignored.bin", &fresh_ctx));
+        assert_eq!(fresh_ctx.content_hashes.borrow().len(), 1);
     }
 }

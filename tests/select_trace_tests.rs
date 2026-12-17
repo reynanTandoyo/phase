@@ -6,11 +6,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use phase::select::FileUniverse;
 use phase::select::trace::{
-    ABSENT, DIR, DigestContext, Observation, Observed, TraceLog, TraceRoots, digest, digest_all,
-    env_digest, is_run_variable, normalize,
+    ABSENT, DIR, DigestContext, MAX_CONTENT_HASH_BYTES, Observation, Observed, TraceLog,
+    TraceRoots, digest, digest_all, digest_matches, env_digest, is_run_variable, normalize,
 };
 
 fn set(paths: &[&str]) -> BTreeSet<String> {
@@ -473,20 +474,26 @@ fn a_repo_file_digests_to_its_blob_id_and_a_missing_one_to_absent() {
 }
 
 #[test]
-fn a_git_ignored_repo_file_digests_by_length_and_mtime() {
+fn a_git_ignored_repo_file_digests_by_length_mtime_and_sha256() {
     let tmp = repo();
     let root = tmp.path();
     fs::create_dir_all(root.join("build")).unwrap();
     fs::write(root.join("build/out.bin"), "1234").unwrap();
     let first = digest_of(root, &read("build/out.bin"));
     assert!(first.starts_with("len:4:mtime:"), "{first}");
+    let (_, hash1) = first.split_once(":sha256:").expect("sha256 suffix");
+    assert_eq!(hash1.len(), 64, "{first}");
+
     fs::write(root.join("build/out.bin"), "123456").unwrap();
     let second = digest_of(root, &read("build/out.bin"));
     assert!(second.starts_with("len:6:mtime:"), "{second}");
+    let (_, hash2) = second.split_once(":sha256:").expect("sha256 suffix");
+    assert_eq!(hash2.len(), 64, "{second}");
+    assert_ne!(hash1, hash2);
 }
 
 #[test]
-fn an_outside_file_digests_by_length_and_mtime_or_absent() {
+fn an_outside_file_digests_by_length_mtime_and_sha256_or_absent() {
     let outside = tempfile::tempdir().unwrap();
     let file = outside.path().join("tool.cfg");
     fs::write(&file, "abc").unwrap();
@@ -500,7 +507,12 @@ fn an_outside_file_digests_by_length_and_mtime_or_absent() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    assert_eq!(digest_of(root, &obs), format!("len:3:mtime:{ns}"));
+    // SHA-256("abc")
+    let expected_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(
+        digest_of(root, &obs),
+        format!("len:3:mtime:{ns}:sha256:{expected_sha}")
+    );
 
     let missing = read(&format!(
         "abs:{}",
@@ -509,6 +521,99 @@ fn an_outside_file_digests_by_length_and_mtime_or_absent() {
     assert_eq!(digest_of(root, &missing), ABSENT);
     let folder = read(&format!("abs:{}", outside.path().display()));
     assert_eq!(digest_of(root, &folder), DIR);
+}
+
+fn bump_mtime(path: &Path, secs: u64) {
+    let mtime = fs::metadata(path).unwrap().modified().unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime + Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[test]
+fn digest_matches_compares_ignored_and_outside_files_by_content_when_mtime_changes() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("build")).unwrap();
+    let ignored = root.join("build/unit_test_assets.bin");
+    fs::write(&ignored, "same").unwrap();
+
+    let outside = tempfile::tempdir().unwrap();
+    let ext = outside.path().join("external.cfg");
+    fs::write(&ext, "same").unwrap();
+    let abs_ext = format!("abs:{}", ext.display());
+
+    let recorded_ignored = digest_of(root, &read("build/unit_test_assets.bin"));
+    let recorded_ext = digest_of(root, &read(&abs_ext));
+    let universe = FileUniverse::from_git(root).unwrap();
+
+    // Rewritten with the same content and a newer mtime: still matches.
+    fs::write(&ignored, "same").unwrap();
+    bump_mtime(&ignored, 2);
+    fs::write(&ext, "same").unwrap();
+    bump_mtime(&ext, 2);
+    let ctx = DigestContext::new(root, &universe);
+    assert!(digest_matches(
+        &recorded_ignored,
+        "build/unit_test_assets.bin",
+        &ctx
+    ));
+    assert!(digest_matches(&recorded_ext, &abs_ext, &ctx));
+
+    // Rewritten with different content of the same length: changed.
+    fs::write(&ignored, "diff").unwrap();
+    bump_mtime(&ignored, 4);
+    fs::write(&ext, "diff").unwrap();
+    bump_mtime(&ext, 4);
+    let ctx = DigestContext::new(root, &universe);
+    assert!(!digest_matches(
+        &recorded_ignored,
+        "build/unit_test_assets.bin",
+        &ctx
+    ));
+    assert!(!digest_matches(&recorded_ext, &abs_ext, &ctx));
+
+    // Rewritten with different length: changed.
+    fs::write(&ignored, "longer").unwrap();
+    fs::write(&ext, "longer").unwrap();
+    let ctx = DigestContext::new(root, &universe);
+    assert!(!digest_matches(
+        &recorded_ignored,
+        "build/unit_test_assets.bin",
+        &ctx
+    ));
+    assert!(!digest_matches(&recorded_ext, &abs_ext, &ctx));
+}
+
+#[test]
+fn a_file_above_the_size_limit_keeps_len_and_mtime_only() {
+    let tmp = repo();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("build")).unwrap();
+    let huge = root.join("build/huge.bin");
+    fs::File::create(&huge)
+        .unwrap()
+        .set_len(MAX_CONTENT_HASH_BYTES + 1)
+        .unwrap();
+
+    let recorded = digest_of(root, &read("build/huge.bin"));
+    assert!(
+        recorded.starts_with(&format!("len:{}:mtime:", MAX_CONTENT_HASH_BYTES + 1)),
+        "{recorded}"
+    );
+    assert!(!recorded.contains(":sha256:"), "{recorded}");
+
+    let universe = FileUniverse::from_git(root).unwrap();
+    let ctx = DigestContext::new(root, &universe);
+    assert!(digest_matches(&recorded, "build/huge.bin", &ctx));
+
+    // A new mtime on a file above the size limit counts as changed.
+    bump_mtime(&huge, 2);
+    let ctx = DigestContext::new(root, &universe);
+    assert!(!digest_matches(&recorded, "build/huge.bin", &ctx));
 }
 
 #[test]

@@ -399,7 +399,7 @@ pub fn select(
     store: &PassStore,
     all: bool,
 ) -> Selection {
-    let current_digests = BTreeMap::new();
+    let listed_digests = BTreeMap::new();
     select_with_digests(
         projects,
         universe,
@@ -408,7 +408,8 @@ pub fn select(
         store,
         all,
         None,
-        &current_digests,
+        None,
+        &listed_digests,
     )
 }
 
@@ -418,9 +419,11 @@ pub fn select(
 /// For units with a traced pass record, only the toolchain line, the
 /// environment digest, the resolved static dependencies (`Deps::Files`) and
 /// the recorded observations matter (`Deps::Global` and `project_inputs` no
-/// longer apply). Every recorded observation is re-digested in one batched
-/// call to [`trace::digest_all`]. Units without a traced record keep the
-/// static selection rules of [`select`].
+/// longer apply). Listed folder observations are re-digested in one batched
+/// call to [`trace::digest_all`]; file observations are compared lazily through
+/// [`trace::digest_matches`] with one shared [`DigestContext`] for the whole
+/// selection. Units without a traced record keep the static selection rules of
+/// [`select`].
 pub fn select_traced(
     projects: &[Project],
     universe: &FileUniverse,
@@ -430,10 +433,11 @@ pub fn select_traced(
     all: bool,
     trace_ctx: TraceContext<'_>,
 ) -> Result<Selection, PhaseError> {
-    let current_digests = if all {
+    let digest_ctx = DigestContext::new(trace_ctx.root, universe);
+    let listed_digests = if all {
         BTreeMap::new()
     } else {
-        let mut needed: BTreeSet<&Observation> = BTreeSet::new();
+        let mut needed_listed: BTreeSet<&Observation> = BTreeSet::new();
         for project in projects {
             let toolchain = project.toolchain.trim();
             for unit in &project.units {
@@ -449,14 +453,18 @@ pub fn select_traced(
                 {
                     continue;
                 }
-                needed.extend(traced.observations.keys());
+                needed_listed.extend(
+                    traced
+                        .observations
+                        .keys()
+                        .filter(|obs| matches!(obs, Observation::Listed(_))),
+                );
             }
         }
-        if needed.is_empty() {
+        if needed_listed.is_empty() {
             BTreeMap::new()
         } else {
-            let digest_ctx = DigestContext::new(trace_ctx.root, universe);
-            trace::digest_all(needed, &digest_ctx)?
+            trace::digest_all(needed_listed, &digest_ctx)?
         }
     };
     Ok(select_with_digests(
@@ -467,7 +475,8 @@ pub fn select_traced(
         store,
         all,
         Some(trace_ctx),
-        &current_digests,
+        Some(&digest_ctx),
+        &listed_digests,
     ))
 }
 
@@ -480,7 +489,8 @@ fn select_with_digests(
     store: &PassStore,
     all: bool,
     trace_ctx: Option<TraceContext<'_>>,
-    current_digests: &BTreeMap<Observation, String>,
+    digest_ctx: Option<&DigestContext<'_>>,
+    listed_digests: &BTreeMap<Observation, String>,
 ) -> Selection {
     let mut selection = Selection::default();
     for project in projects {
@@ -506,7 +516,8 @@ fn select_with_digests(
                 &unit_digest,
                 all,
                 trace_ctx,
-                current_digests,
+                digest_ctx,
+                listed_digests,
             );
             let choice = Choice {
                 id: unit.id.clone(),
@@ -539,7 +550,8 @@ fn decide(
     digest: &str,
     all: bool,
     trace_ctx: Option<TraceContext<'_>>,
-    current_digests: &BTreeMap<Observation, String>,
+    digest_ctx: Option<&DigestContext<'_>>,
+    listed_digests: &BTreeMap<Observation, String>,
 ) -> Reason {
     if all {
         return Reason::All;
@@ -558,7 +570,7 @@ fn decide(
         if record.toolchain.trim() != toolchain {
             return Reason::ToolchainChanged;
         }
-        let Some(trace_ctx) = trace_ctx else {
+        let (Some(trace_ctx), Some(digest_ctx)) = (trace_ctx, digest_ctx) else {
             return Reason::Untraceable("no trace context available".to_string());
         };
         if traced.env != trace_ctx.env_digest {
@@ -569,8 +581,15 @@ fn decide(
             changed.extend(changed_paths(&record.inputs, inputs));
         }
         for (obs, recorded) in &traced.observations {
-            let current = current_digests.get(obs).map(String::as_str);
-            if current != Some(recorded.as_str()) {
+            let unchanged = match obs {
+                Observation::Listed(_) => {
+                    listed_digests.get(obs).map(String::as_str) == Some(recorded.as_str())
+                }
+                Observation::Read(path)
+                | Observation::Absent(path)
+                | Observation::Written(path) => trace::digest_matches(recorded, path, digest_ctx),
+            };
+            if !unchanged {
                 let path = obs.path();
                 changed.insert(if path.is_empty() {
                     ".".to_string()
