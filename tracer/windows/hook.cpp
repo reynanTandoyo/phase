@@ -244,7 +244,9 @@ struct TracerState {
 
     bool write_failed = false;
     bool write_failed_logged = false;
-    bool unresolved_path_logged = false;
+
+    // Lower-cased raw names already logged as unresolved (see record_unresolved_path).
+    std::unordered_set<std::string> unresolved_names;
 
     std::unordered_set<std::string> seen_paths;
     std::unordered_set<ULONG_PTR> listed_handles;
@@ -467,16 +469,47 @@ void write_raw_line(const std::string& line) {
     LeaveCriticalSection(&state->log_cs);
 }
 
-void record_unresolved_path() {
+// A process logs at most this many distinct unresolved names, so one that opens
+// many such paths cannot flood its log.
+constexpr size_t kMaxUnresolvedNamesPerProcess = 5;
+
+// Logs `U unresolved path: <api> <raw name>` (the name as UTF-8) for a file
+// the hook could not resolve to a drive or UNC path. The parser keeps the text
+// after `U ` as the untraceable reason, so --explain and --dry-run show it.
+void record_unresolved_path(const char* api, const std::wstring& raw_name) {
     TracerState* state = g_state;
     if (state == nullptr || state->log_file == INVALID_HANDLE_VALUE || !state->cs_initialized) {
         return;
     }
+    std::string name = wide_to_utf8(raw_name.data(), static_cast<int>(raw_name.size()));
+    if (name.empty()) {
+        name = "(name unknown)";
+    }
+    // A control character would end the log line early, so it becomes '?'.
+    for (char& ch : name) {
+        if (static_cast<unsigned char>(ch) < 0x20) {
+            ch = '?';
+        }
+    }
+    std::string key;
+    key.reserve(name.size());
+    for (unsigned char ch : name) {
+        if (ch >= 'A' && ch <= 'Z') {
+            key.push_back(static_cast<char>(ch + ('a' - 'A')));
+        } else {
+            key.push_back(static_cast<char>(ch));
+        }
+    }
+
     EnterCriticalSection(&state->log_cs);
-    if (!state->unresolved_path_logged) {
-        state->unresolved_path_logged = true;
-        static const char kUnresolvedLine[] = "U unresolved path\n";
-        write_log_line_locked(state, kUnresolvedLine, sizeof(kUnresolvedLine) - 1);
+    if (state->unresolved_names.size() < kMaxUnresolvedNamesPerProcess &&
+        state->unresolved_names.insert(std::move(key)).second) {
+        std::string line = "U unresolved path: ";
+        line += api;
+        line += ' ';
+        line += name;
+        line += '\n';
+        write_log_line_locked(state, line.data(), line.size());
     }
     LeaveCriticalSection(&state->log_cs);
 }
@@ -856,7 +889,8 @@ bool normalize_dos_path(const wchar_t* raw, size_t len, std::wstring& out) {
     return normalize_dos_path_classified(raw, len, out) == ResolveResult::Resolved;
 }
 
-bool get_handle_path_with_flags(HANDLE handle, DWORD flags, std::wstring& out) {
+// The path GetFinalPathNameByHandleW reports, before it is normalized.
+bool get_final_path_raw(HANDLE handle, DWORD flags, std::wstring& raw) {
     wchar_t stack_buf[1024];
     DWORD len = GetFinalPathNameByHandleW(
         handle,
@@ -867,7 +901,8 @@ bool get_handle_path_with_flags(HANDLE handle, DWORD flags, std::wstring& out) {
         return false;
     }
     if (len < static_cast<DWORD>(sizeof(stack_buf) / sizeof(stack_buf[0]))) {
-        return normalize_dos_path(stack_buf, len, out);
+        raw.assign(stack_buf, len);
+        return true;
     }
     std::vector<wchar_t> heap_buf(static_cast<size_t>(len) + 1);
     DWORD len2 = GetFinalPathNameByHandleW(
@@ -878,7 +913,16 @@ bool get_handle_path_with_flags(HANDLE handle, DWORD flags, std::wstring& out) {
     if (len2 == 0 || len2 >= heap_buf.size()) {
         return false;
     }
-    return normalize_dos_path(heap_buf.data(), len2, out);
+    raw.assign(heap_buf.data(), len2);
+    return true;
+}
+
+bool get_handle_path_with_flags(HANDLE handle, DWORD flags, std::wstring& out) {
+    std::wstring raw;
+    if (!get_final_path_raw(handle, flags, raw)) {
+        return false;
+    }
+    return normalize_dos_path(raw.data(), raw.size(), out);
 }
 
 bool get_handle_path(HANDLE handle, std::wstring& out) {
@@ -894,6 +938,18 @@ bool get_handle_path(HANDLE handle, std::wstring& out) {
         return true;
     }
     return get_handle_path_with_flags(handle, FILE_NAME_NORMALIZED | VOLUME_NAME_GUID, out);
+}
+
+// The raw path of an open handle, for the log when it does not normalize (for
+// example a \\?\GLOBALROOT\ path). Returns false when the handle has no path.
+bool get_handle_raw_path(HANDLE handle, std::wstring& raw) {
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    if (get_final_path_raw(handle, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, raw)) {
+        return true;
+    }
+    return get_final_path_raw(handle, FILE_NAME_NORMALIZED | VOLUME_NAME_GUID, raw);
 }
 
 bool join_relative_path(const std::wstring& base, const wchar_t* rel, size_t rel_len, std::wstring& out) {
@@ -953,7 +1009,38 @@ bool resolve_object_attributes(POBJECT_ATTRIBUTES oa, std::wstring& out) {
     return resolve_object_attributes_classified(oa, out) == ResolveResult::Resolved;
 }
 
-void record_open_paths(HANDLE handle, POBJECT_ATTRIBUTES oa, char kind) {
+// A name as the call gave it, joined to the raw path of its RootDirectory when
+// it is relative to one. Only for the log: the result is not normalized.
+std::wstring raw_name_under_root(HANDLE root, const wchar_t* name, size_t name_len) {
+    std::wstring raw_name;
+    if (name != nullptr && name_len > 0) {
+        raw_name.assign(name, name_len);
+    }
+    std::wstring root_raw;
+    if (root == nullptr || !get_handle_raw_path(root, root_raw)) {
+        return raw_name;
+    }
+    std::wstring joined;
+    if (join_relative_path(root_raw, raw_name.data(), raw_name.size(), joined)) {
+        return joined;
+    }
+    return raw_name;
+}
+
+std::wstring object_attributes_raw_name(POBJECT_ATTRIBUTES oa) {
+    if (oa == nullptr) {
+        return std::wstring();
+    }
+    const wchar_t* name = nullptr;
+    size_t name_len = 0;
+    if (oa->ObjectName != nullptr && oa->ObjectName->Buffer != nullptr && oa->ObjectName->Length > 0) {
+        name = oa->ObjectName->Buffer;
+        name_len = oa->ObjectName->Length / sizeof(wchar_t);
+    }
+    return raw_name_under_root(oa->RootDirectory, name, name_len);
+}
+
+void record_open_paths(HANDLE handle, POBJECT_ATTRIBUTES oa, char kind, const char* api) {
     if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -983,7 +1070,13 @@ void record_open_paths(HANDLE handle, POBJECT_ATTRIBUTES oa, char kind) {
         if (file_type == FILE_TYPE_DISK ||
             (file_type == FILE_TYPE_UNKNOWN && ft_err != NO_ERROR &&
              req_res != ResolveResult::NonDiskDevice)) {
-            record_unresolved_path();
+            // The handle's own path is the file that was opened; the requested
+            // name is the fallback when the handle reports no path.
+            std::wstring raw_name;
+            if (!get_handle_raw_path(handle, raw_name)) {
+                raw_name = object_attributes_raw_name(oa);
+            }
+            record_unresolved_path(api, raw_name);
         }
     }
 }
@@ -1120,7 +1213,7 @@ NTSTATUS NTAPI Hook_NtCreateFile(
         char kind = is_write_create(DesiredAccess, CreateDisposition, CreateOptions, IoStatusBlock)
             ? 'W'
             : 'O';
-        record_open_paths(handle, ObjectAttributes, kind);
+        record_open_paths(handle, ObjectAttributes, kind, "NtCreateFile");
     } else if (is_not_found_status(status)) {
         std::wstring path;
         if (resolve_object_attributes(ObjectAttributes, path)) {
@@ -1163,7 +1256,7 @@ NTSTATUS NTAPI Hook_NtOpenFile(
         HANDLE handle = (FileHandle != nullptr) ? *FileHandle : INVALID_HANDLE_VALUE;
         evict_listed_handle(handle);
         char kind = is_write_open(DesiredAccess, OpenOptions) ? 'W' : 'O';
-        record_open_paths(handle, ObjectAttributes, kind);
+        record_open_paths(handle, ObjectAttributes, kind, "NtOpenFile");
     } else if (is_not_found_status(status)) {
         std::wstring path;
         if (resolve_object_attributes(ObjectAttributes, path)) {
@@ -1192,7 +1285,9 @@ NTSTATUS NTAPI Hook_NtQueryAttributesFile(
         if (res == ResolveResult::Resolved && !path.empty()) {
             record_path_event('O', path);
         } else if (res == ResolveResult::Unresolved) {
-            record_unresolved_path();
+            record_unresolved_path(
+                "NtQueryAttributesFile",
+                object_attributes_raw_name(ObjectAttributes));
         }
     } else if (is_not_found_status(status)) {
         std::wstring path;
@@ -1222,7 +1317,9 @@ NTSTATUS NTAPI Hook_NtQueryFullAttributesFile(
         if (res == ResolveResult::Resolved && !path.empty()) {
             record_path_event('O', path);
         } else if (res == ResolveResult::Unresolved) {
-            record_unresolved_path();
+            record_unresolved_path(
+                "NtQueryFullAttributesFile",
+                object_attributes_raw_name(ObjectAttributes));
         }
     } else if (is_not_found_status(status)) {
         std::wstring path;
@@ -1257,7 +1354,9 @@ NTSTATUS NTAPI Hook_NtQueryInformationByName(
         if (res == ResolveResult::Resolved && !path.empty()) {
             record_path_event('O', path);
         } else if (res == ResolveResult::Unresolved) {
-            record_unresolved_path();
+            record_unresolved_path(
+                "NtQueryInformationByName",
+                object_attributes_raw_name(ObjectAttributes));
         }
     } else if (is_not_found_status(status)) {
         std::wstring path;
@@ -1327,6 +1426,18 @@ bool rename_destination(HANDLE source, const PhaseRenameInformation* info, ULONG
     return join_relative_path(source_path.substr(0, slash), name, name_len, out);
 }
 
+// The rename or link target as the call gave it, for the log.
+std::wstring rename_target_raw_name(const PhaseRenameInformation* info, ULONG length) {
+    if (info == nullptr || length < offsetof(PhaseRenameInformation, FileName)) {
+        return std::wstring();
+    }
+    size_t name_len = info->FileNameLength / sizeof(wchar_t);
+    if (offsetof(PhaseRenameInformation, FileName) + info->FileNameLength > length || name_len == 0) {
+        return std::wstring();
+    }
+    return raw_name_under_root(info->RootDirectory, info->FileName, name_len);
+}
+
 NTSTATUS NTAPI Hook_NtSetInformationFile(
     HANDLE FileHandle,
     PIO_STATUS_BLOCK IoStatusBlock,
@@ -1347,6 +1458,12 @@ NTSTATUS NTAPI Hook_NtSetInformationFile(
     // destination.
     std::wstring source_path;
     bool have_source = get_handle_path(FileHandle, source_path);
+    // The source's raw path names the file in the log when the target does not
+    // resolve and the source does not normalize either.
+    std::wstring source_raw;
+    if (!have_source) {
+        get_handle_raw_path(FileHandle, source_raw);
+    }
     std::wstring destination;
     bool have_destination = rename_destination(
         FileHandle,
@@ -1362,7 +1479,12 @@ NTSTATUS NTAPI Hook_NtSetInformationFile(
         if (have_destination && !destination.empty()) {
             record_path_event('W', destination);
         } else {
-            record_unresolved_path();
+            std::wstring raw_name = rename_target_raw_name(
+                static_cast<const PhaseRenameInformation*>(FileInformation), Length);
+            if (raw_name.empty()) {
+                raw_name = have_source ? source_path : source_raw;
+            }
+            record_unresolved_path("NtSetInformationFile", raw_name);
         }
         bool is_link = FileInformationClass == kFileLinkInformation ||
                        FileInformationClass == kFileLinkInformationEx;

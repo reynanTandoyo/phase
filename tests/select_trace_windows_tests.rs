@@ -474,6 +474,31 @@ fn parse_log_dir_marks_untracked_job_pid_untraceable() {
     );
 }
 
+#[test]
+fn parse_log_dir_names_the_unresolved_path_in_the_untraceable_reason() {
+    // The hook writes `U unresolved path: <API> <raw name>` (T-230); the reason
+    // keeps the whole text after `U `.
+    let log_dir = TempDir::new().unwrap();
+    fs::write(
+        log_dir.path().join("100.log"),
+        concat!(
+            "P 100 1 C:\\Windows\\System32\\cmd.exe\n",
+            r"U unresolved path: NtCreateFile \\?\GLOBALROOT\x",
+            "\n",
+            "E 100\n",
+        ),
+    )
+    .unwrap();
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(
+        parsed.log.untraceable.as_deref(),
+        Some(r"unresolved path: NtCreateFile \\?\GLOBALROOT\x"),
+        "unexpected untraceable: {:?}",
+        parsed.log.untraceable
+    );
+}
+
 fn system_conhost() -> String {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     format!("{}\\System32\\conhost.exe", root.trim_end_matches('\\'))

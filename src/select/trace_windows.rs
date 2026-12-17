@@ -306,6 +306,8 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             } else if let Some(rest) = line.strip_prefix("U ")
                 && !rest.is_empty()
             {
+                // The text after `U ` is the reason --explain and --dry-run print,
+                // so the hook puts the API and the raw name in it (T-230).
                 parsed.log.mark_untraceable(rest);
             }
         }
