@@ -686,3 +686,101 @@ fn broken_standalone_manifest_is_still_an_error() {
         Some("add the crate to the workspace's members or exclude, or fix its Cargo.toml")
     );
 }
+
+#[test]
+fn excluded_crate_without_workspace_is_skipped_while_excluded_workspace_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let universe = write_crate(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"vendor/v\", \"tools\"]\nresolver = \"2\"\n",
+            ),
+            ("crates/a/Cargo.toml", &package_manifest("a")),
+            (
+                "crates/a/src/lib.rs",
+                "pub fn f() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+            ),
+            ("vendor/v/Cargo.toml", &package_manifest("v")),
+            ("vendor/v/src/lib.rs", "#[test]\nfn vendored() {}\n"),
+            (
+                "tools/Cargo.toml",
+                "[workspace]\nmembers = [\"helper\"]\nresolver = \"2\"\n",
+            ),
+            ("tools/helper/Cargo.toml", &package_manifest("helper")),
+            (
+                "tools/helper/src/lib.rs",
+                "pub fn help() -> i32 { 2 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn h() {}\n}\n",
+            ),
+        ],
+    );
+
+    let projects = RustGraph.discover(&universe, root).unwrap();
+    let dirs: Vec<&str> = projects.iter().map(|p| p.dir.as_str()).collect();
+    assert_eq!(dirs, vec!["", "tools"], "unexpected projects: {projects:?}");
+
+    let root_project = &projects[0];
+    assert!(
+        root_project
+            .units
+            .iter()
+            .any(|u| u.id == "rust:a:lib:tests"),
+        "root units: {:?}",
+        root_project.units.iter().map(|u| &u.id).collect::<Vec<_>>()
+    );
+
+    let tools_project = &projects[1];
+    assert!(
+        tools_project
+            .units
+            .iter()
+            .any(|u| u.id == "rust:helper:lib:tests"),
+        "tools units: {:?}",
+        tools_project
+            .units
+            .iter()
+            .map(|u| &u.id)
+            .collect::<Vec<_>>()
+    );
+
+    assert!(
+        projects
+            .iter()
+            .flat_map(|p| &p.units)
+            .all(|u| u.run.package != "v"),
+        "excluded vendor/v must have no unit: {projects:?}"
+    );
+}
+
+#[test]
+fn crate_below_excluded_dir_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let universe = write_crate(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"vendor\"]\nresolver = \"2\"\n",
+            ),
+            ("crates/a/Cargo.toml", &package_manifest("a")),
+            (
+                "crates/a/src/lib.rs",
+                "pub fn f() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+            ),
+            ("vendor/v/Cargo.toml", &package_manifest("v")),
+            ("vendor/v/src/lib.rs", "#[test]\nfn vendored() {}\n"),
+        ],
+    );
+
+    let projects = RustGraph.discover(&universe, root).unwrap();
+    assert_eq!(projects.len(), 1, "expected 1 project, got {projects:?}");
+    assert_eq!(projects[0].dir, "");
+    assert!(
+        projects[0].units.iter().all(|u| u.run.package != "v"),
+        "crate below excluded dir must have no unit: {:?}",
+        projects[0].units.iter().map(|u| &u.id).collect::<Vec<_>>()
+    );
+}

@@ -62,6 +62,7 @@ impl StackGraph for RustGraph {
         let toolchain = rustc_version(root)?;
         let mut seen_manifests: BTreeSet<String> = BTreeSet::new();
         let mut seen_workspaces: BTreeSet<String> = BTreeSet::new();
+        let mut excluded_dirs: Vec<String> = Vec::new();
         let mut projects = Vec::new();
 
         for manifest_rel in manifests {
@@ -69,14 +70,27 @@ impl StackGraph for RustGraph {
                 continue;
             }
             let manifest_abs = root.join(&manifest_rel);
+            let manifest_dir = normalize_dir(&parent_dir(&manifest_rel));
+            if excluded_dirs
+                .iter()
+                .any(|excl| dir_under(&manifest_dir, excl))
+                && !manifest_has_workspace(&manifest_abs)
+            {
+                // Excluded crates without their own `[workspace]` table are not test
+                // projects: `cargo test` at the workspace root never runs them (DEC-051).
+                seen_manifests.insert(manifest_rel);
+                continue;
+            }
             let metadata = match cargo_metadata(root, &manifest_abs) {
                 Ok(metadata) => metadata,
                 Err(MetadataError::Failed(err)) => {
                     // A crate inside a workspace that does not list it (for example a
                     // `vendor/` crate that the root `Cargo.toml` only patches in) is not
                     // a member: `cargo test` at the workspace root never runs its tests.
-                    let dir = normalize_dir(&parent_dir(&manifest_rel));
-                    if seen_workspaces.iter().any(|ws| dir_in_workspace(&dir, ws)) {
+                    if seen_workspaces
+                        .iter()
+                        .any(|ws| dir_under(&manifest_dir, ws))
+                    {
                         continue;
                     }
                     return Err(err.with_hint(
@@ -107,6 +121,11 @@ impl StackGraph for RustGraph {
             if !seen_workspaces.insert(ws_dir.clone()) {
                 continue;
             }
+
+            excluded_dirs.extend(read_workspace_excludes(
+                Path::new(&metadata.workspace_root),
+                &ws_dir,
+            ));
 
             let project = analyze_workspace(root, &ws_dir, &metadata, universe, &toolchain)?;
             projects.push(project);
@@ -177,14 +196,62 @@ enum MetadataError {
     Fatal(PhaseError),
 }
 
-/// True when the repository-relative `dir` lies inside the workspace folder `ws_dir`
+/// True when the repository-relative `dir` equals or lies below `base`
 /// (both normalized; empty is the repository root). Windows paths compare without case.
-fn dir_in_workspace(dir: &str, ws_dir: &str) -> bool {
+fn dir_under(dir: &str, base: &str) -> bool {
     if cfg!(windows) {
-        in_dir(&dir.to_ascii_lowercase(), &ws_dir.to_ascii_lowercase())
+        in_dir(&dir.to_ascii_lowercase(), &base.to_ascii_lowercase())
     } else {
-        in_dir(dir, ws_dir)
+        in_dir(dir, base)
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CargoManifest {
+    workspace: Option<CargoWorkspaceSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CargoWorkspaceSection {
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+/// Reads `[workspace] exclude` from `ws_root/Cargo.toml` and returns normalized
+/// repository-relative directories (DEC-051).
+fn read_workspace_excludes(ws_root: &Path, ws_dir: &str) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(ws_root.join("Cargo.toml")) else {
+        return Vec::new();
+    };
+    let Ok(manifest) = toml::from_str::<CargoManifest>(&text) else {
+        return Vec::new();
+    };
+    let Some(workspace) = manifest.workspace else {
+        return Vec::new();
+    };
+    workspace
+        .exclude
+        .into_iter()
+        .filter_map(|entry| {
+            let rel = normalize_dir(&normalize_rel_path(&join_rel(ws_dir, &entry)));
+            if rel.is_empty() || dir_under(ws_dir, &rel) {
+                None
+            } else {
+                Some(rel)
+            }
+        })
+        .collect()
+}
+
+/// True when `manifest_path` parses as TOML and contains a `[workspace]` table.
+fn manifest_has_workspace(manifest_path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(manifest_path) else {
+        return false;
+    };
+    let Ok(table) = toml::from_str::<toml::Table>(&text) else {
+        return false;
+    };
+    table.get("workspace").is_some_and(toml::Value::is_table)
 }
 
 fn cargo_metadata(root: &Path, manifest_path: &Path) -> Result<CargoMetadata, MetadataError> {
