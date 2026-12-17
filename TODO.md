@@ -5157,3 +5157,80 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-230-claude): done — Unresolved-path lines now name the API and the raw path (first five distinct names per process); the parser test pins the reason text. Verify check deferred to TEST.
+
+### T-231 · [M29] GitHub #14-#16: vendored crates, land lock holder, generators in CODE
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: In Zephium, phase test-changed --dry-run lists its units instead of failing on vendor/async-imap; a land that waits for or gives up on the land lock names the process that holds it; a command listed in allowed_in_code runs in CODE while every other test command stays blocked.
+- why: GitHub issues #14, #15 and #16, filed from the Zephium project.
+- summary: Fix three problems found while using phase on another project: a vendored Rust crate stopped test selection, a waiting land did not say who held the lock, and generators that run as tests could not run while coding.
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-232 · test-changed: a crate inside a workspace that is not its member is skipped, not an error
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: select
+- milestone: T-231
+- why: GitHub #14: in Zephium, vendor/async-imap is patched in from the root Cargo.toml but is neither a member nor excluded; cargo metadata on its own manifest fails, so phase test-changed stopped with an error and could not be used as test_cmd.
+- summary: A vendored Rust crate that is part of the folder but not of the workspace no longer stops test selection; it is skipped, because the workspace's own test run never runs it either.
+- final: One function and its tests; the steps name every case, but the worker must build a fixture that reproduces cargo's real failure.
+- files: src/select/rust.rs,tests/select_rust_tests.rs
+- read: src/select/mod.rs,tests/select_rust_run_tests.rs
+- steps:
+  1. src/select/rust.rs RustGraph::discover: keep the shallowest-first order. When cargo_metadata fails for a manifest, check whether the manifest's folder lies inside a workspace already processed (a dir in seen_workspaces; "" is the repository root and contains every path) and the manifest is not in seen_manifests. If so, skip that manifest without an error: it is not a member of that workspace (for example a crate in vendor/ that the root Cargo.toml only patches in), so cargo test at the workspace root never runs its tests.
+  2. Any other cargo metadata failure stays an error as today; give it the hint "add the crate to the workspace's members or exclude, or fix its Cargo.toml".
+  3. A manifest listed in the workspace's exclude that is a project of its own (its own [workspace], or a standalone crate for which cargo metadata succeeds) keeps working as today: it is only skipped when cargo metadata fails.
+  4. Make sure the paths compared are normalized the same way (relativize/normalize_dir, forward slashes, Windows case).
+  5. tests/select_rust_tests.rs: a fixture workspace with members = ["crates/*"], crates/a, and vendor/v whose Cargo.toml is a package that is neither a member nor excluded, patched in from the root with [patch.crates-io] v = { path = "vendor/v" } (or another layout in which cargo metadata --manifest-path vendor/v/Cargo.toml fails with "believes it's in a workspace when it's not"; assert that failure first so the fixture is real). discover returns the root workspace with crates/a's units and no unit for vendor/v, and no error.
+  6. A second test: a standalone crate outside any workspace whose Cargo.toml is broken still makes discover return an error.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: discover skips a non-member crate inside a known workspace whose cargo metadata call fails, and still fails on a broken crate outside every workspace.
+- verify: cargo test --test select_rust_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-233 · Locks name their holder: pid, command, folder and how long it has been held
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: cli
+- milestone: T-231
+- why: GitHub #15: two lands waited on the land lock and timed out without saying who held it; finding the holder took manual process inspection.
+- summary: When a land has to wait for another phase command, it says which process holds the lock, what it is doing and for how long.
+- final: Holder file, its description and the land wait message belong together; splitting would leave a half-written lock API.
+- files: src/lock.rs,src/cmd/land.rs,tests/lock_atomic_tests.rs
+- read: src/atomic.rs,src/error.rs,src/state.rs
+- steps:
+  1. src/lock.rs: after FileLock acquires the OS lock, write a holder file next to it (<lock path>.holder, for example land.lock.holder) through src/atomic.rs, as JSON: pid (std::process::id()), command (the phase arguments, std::env::args() skipping the program, joined with spaces), cwd (std::env::current_dir()), acquired_at (chrono UTC, RFC 3339). Drop removes the holder file only when it still names this process's pid; errors while writing or removing it are ignored (the OS lock stays the source of truth).
+  2. src/lock.rs: a pub fn holder(path) -> Option<LockHolder> that reads and parses the holder file; LockHolder has a describe(now) method that returns one line such as "pid 1234 (phase land T-12) in C:\repo, held for 2m 10s". When the pid is no longer running (Windows: OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION plus GetExitCodeProcess == STILL_ACTIVE, via windows-sys features already in Cargo.toml; on other targets assume running), the line says "last holder pid 1234 (...) is no longer running" instead.
+  3. src/lock.rs: the LockBusy error of acquire_with_timeout names the holder line when there is one: "lock '<path>' is busy (timed out after <n>ms); held by <describe>".
+  4. src/cmd/land.rs: before the 600-second wait, call FileLock::try_acquire for land.lock; when it is busy, print one line to stderr "waiting for the land lock, held by <describe>" (or "held by another phase process" when there is no holder file), then call acquire_with_timeout as today. The land lock already lives in the repository's git common dir, so it is per repository; do not change where it lives.
+  5. tests/lock_atomic_tests.rs: a held lock writes a holder file with this pid and command; dropping it removes the file; a second acquire_with_timeout with a short timeout from another thread (or a child process) fails with a message that contains "held by pid"; a holder file naming a pid that does not run (for example u32::MAX - 1) is described as "no longer running".
+  6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: A waiting or timed-out land names the holder's pid, command, folder and how long it has held the lock, and says when that process no longer runs.
+- verify: cargo test --test lock_atomic_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-234 · allowed_in_code: exact commands that may run in CODE although blocked (DEC-048)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: guard
+- milestone: T-231
+- why: GitHub #16: a generated file (Zephium's TypeScript bindings) is written by a test target; CODE blocks every test run, so the task that changes its source had to be deferred and forced done.
+- summary: The owner can list exact commands, such as a generator that runs as a test, that may run while coding; every other test command stays blocked.
+- final: Config key, guard rule and accepted-copy diff must land together, or a new key would be unchecked or unaccepted.
+- files: src/config.rs,src/guard/rules.rs,src/accepted.rs,src/cmd/init.rs,README.md,tests/guard_rules_tests.rs,tests/accepted_tests.rs,tests/config_tests.rs
+- read: src/guard/shell.rs,src/presets.rs
+- steps:
+  1. Read DEC-048 (dossier show DEC-048); it decides this behaviour. DEC-017 and DEC-020 stay in force.
+  2. src/config.rs: new PhaseConfig field allowed_in_code: Vec<String> (default empty, serde default) after blocked_in_test, with a doc comment. validate: an entry that is empty after trimming is a configuration error. CompiledConfig gets pub fn allowed_in_code(&self) -> &[String] like live_edit_allowlist().
+  3. src/guard/rules.rs code_rule: after todo_check_run and test_changed_run and before the blocked_in_code match, allow the command when command.trim() equals one entry's trim() exactly (case-sensitive, no regex, no prefix match). A command that only contains an entry (cd x && <entry>, <entry>; cargo build, bash -c '<entry>') is not equal and stays blocked. Update the module comment's CODE bullet. TEST, BUILD and LIVE_TEST rules are unchanged.
+  4. src/accepted.rs: diff allowed_in_code with classify_set_diff: an added entry is Loosening ("added allowed command"), a removed one is Stricter ("removed allowed command"), so a new entry needs the owner's phase config accept.
+  5. src/cmd/init.rs: add a commented line '# allowed_in_code = []  # exact commands that may run in CODE although blocked, such as a generator run through a test target (DEC-048)' after the blocked_in_code line.
+  6. README.md: a row for allowed_in_code in the config table after blocked_in_code, and one sentence in the CODE row of the phase table that commands in allowed_in_code are the exception.
+  7. tests/guard_rules_tests.rs: with allowed_in_code = ["cargo test -p zephium-desktop --locked export_typescript_bindings"], that exact command (also with outer spaces) is allowed in CODE for both the Bash and the PowerShell tool; cargo test, the same command with an extra argument, "cd x && <entry>" and "<entry> && cargo build" are blocked; todo verify is still blocked.
+  8. tests/accepted_tests.rs: adding an entry is a Loosening change, removing one is Stricter.
+  9. tests/config_tests.rs: an empty entry is rejected; the key parses.
+  10. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: A command equal to an allowed_in_code entry runs in CODE; anything else that matches blocked_in_code stays blocked; adding an entry needs phase config accept.
+- verify: cargo test --test guard_rules_tests --test accepted_tests --test config_tests
+- note (2026-12-17, claude-opus-5.5): added
