@@ -69,15 +69,17 @@ use crate::config::{self, CompiledConfig, PhaseConfig, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{self, Echo, RunOptions, RunOutcome};
-use crate::select::engine::{TraceContext, select_traced};
+use crate::select::engine::{TraceContext, select_traced, traced_inputs};
 use crate::select::rust_run::{RustBuild, UnitInputs, format_step_line};
-use crate::select::store::{PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now};
+use crate::select::store::{
+    PassRecord, PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now,
+};
 use crate::select::trace::{
     self, DigestContext, Normalizer, Observation, TraceLog, TraceRoots, Tracer,
 };
 use crate::select::{
     self, Choice, Deps, FileUniverse, Project, Reason, Selection, Stack, StackEntry, StackRunner,
-    TestUnit, UnitCommand, UnitResult, default_ignore, in_dir, is_ignored,
+    TestUnit, UnitCommand, UnitResult, default_ignore, digest, in_dir, is_ignored,
 };
 use crate::state::{PhaseKind, StateStore};
 
@@ -237,6 +239,10 @@ struct Plan {
     /// For every project the index of its stack in `entries`.
     owners: Vec<usize>,
     ignore: Vec<String>,
+    /// The owner's `[test_select] ignore` entries, without the built-in list.
+    user_ignore: Vec<String>,
+    /// The owner's `[test_select] global` entries.
+    user_global: Vec<String>,
     store: PassStore,
     selection: Selection,
     tracing: Tracing,
@@ -263,6 +269,7 @@ impl Plan {
                 owners.push(index);
             }
         }
+        drop_ignored_projects(&mut projects, &mut owners, config.test_select_ignore());
         add_global_files(&mut projects, &universe, config.test_select_global());
 
         let mut ignore = default_ignore(config.clean_ignore());
@@ -280,6 +287,8 @@ impl Plan {
                     &store,
                     all,
                     TraceContext::new(root, &env),
+                    config.test_select_ignore(),
+                    config.test_select_global(),
                 )?;
                 run_untraced_passes(&mut selection, &store);
                 selection
@@ -313,6 +322,8 @@ impl Plan {
             projects,
             owners,
             ignore,
+            user_ignore: config.test_select_ignore().to_vec(),
+            user_global: config.test_select_global().to_vec(),
             store,
             selection,
             tracing,
@@ -352,6 +363,26 @@ fn select_skipped(selection: &mut Selection, pick: impl Fn(&str) -> bool, reason
             ..choice
         }));
     selection.selected.sort_by(|a, b| a.id.cmp(&b.id));
+}
+
+/// Drops every project whose folder matches the owner's `[test_select]
+/// ignore` entries, with its `owners` entry, so no unit of an ignored folder
+/// is discovered (DEC-053). A project in the repository root is never dropped.
+fn drop_ignored_projects(projects: &mut Vec<Project>, owners: &mut Vec<usize>, ignore: &[String]) {
+    if ignore.is_empty() {
+        return;
+    }
+    let mut kept = Vec::with_capacity(projects.len());
+    let mut kept_owners = Vec::with_capacity(owners.len());
+    for (project, owner) in projects.drain(..).zip(owners.drain(..)) {
+        if !project.dir.is_empty() && is_ignored(&project.dir, ignore) {
+            continue;
+        }
+        kept.push(project);
+        kept_owners.push(owner);
+    }
+    *projects = kept;
+    *owners = kept_owners;
 }
 
 /// Makes every file that matches a `[test_select] global` pattern an input of
@@ -1162,7 +1193,9 @@ fn run_traced(
                     untraceable: Some(reason.clone()),
                     executable: None,
                 };
-                recorder.store.record_traced_result(
+                record_traced_result(
+                    &mut recorder.store,
+                    plan,
                     input,
                     result.passed,
                     &recorder.sha,
@@ -1395,9 +1428,14 @@ fn retry_untraced(
             untraceable: Some(TRACER_ONLY_FAILURE_REASON.to_string()),
             executable: None,
         };
-        recorder
-            .store
-            .record_traced_result(input, true, &recorder.sha, &recorder.at);
+        record_traced_result(
+            &mut recorder.store,
+            plan,
+            input,
+            true,
+            &recorder.sha,
+            &recorder.at,
+        );
     } else {
         recorder.store.record_fail(&job.unit.id);
     }
@@ -1438,9 +1476,42 @@ fn record_traced_pass(
         untraceable: observed.untraceable.clone().or(digest_error),
         executable: executable.as_deref(),
     };
-    recorder
-        .store
-        .record_traced_result(input, true, &recorder.sha, &recorder.at);
+    record_traced_result(
+        &mut recorder.store,
+        plan,
+        input,
+        true,
+        &recorder.sha,
+        &recorder.at,
+    );
+}
+
+/// Records a traced result like [`PassStore::record_traced_result`], with the
+/// inputs of the owner's `[test_select] global` files in the record (DEC-053):
+/// the next selection compares the same inputs it computes now.
+fn record_traced_result(
+    store: &mut PassStore,
+    plan: &Plan,
+    input: TracedPassInput<'_>,
+    passed: bool,
+    sha: &str,
+    at: &str,
+) {
+    if !passed || plan.user_global.is_empty() {
+        store.record_traced_result(input, passed, sha, at);
+        return;
+    }
+    let id = input.unit.id.clone();
+    let inputs = traced_inputs(
+        input.unit,
+        input.universe,
+        &plan.user_ignore,
+        &plan.user_global,
+    );
+    let mut record = PassRecord::from_traced(input, sha, at);
+    record.digest = digest(&inputs, &record.toolchain);
+    record.inputs = inputs;
+    store.record_pass(&id, record);
 }
 
 /// Finds units in a parallel batch that clashed: two units clash when one

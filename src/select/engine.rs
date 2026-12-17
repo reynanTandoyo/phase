@@ -310,6 +310,39 @@ pub fn static_deps(unit: &TestUnit, universe: &FileUniverse) -> BTreeMap<String,
     inputs
 }
 
+/// The inputs of a traced unit: its [`static_deps`] plus every universe file
+/// matching the owner's `[test_select] global` entries (`user_global`), minus
+/// every path matching the owner's `[test_select] ignore` entries
+/// (`user_ignore`) (DEC-053). The built-in default ignore list does not apply:
+/// a traced unit that reads a Markdown file must run when that file changes.
+pub fn traced_inputs(
+    unit: &TestUnit,
+    universe: &FileUniverse,
+    user_ignore: &[String],
+    user_global: &[String],
+) -> BTreeMap<String, String> {
+    let mut inputs = static_deps(unit, universe);
+    if !user_global.is_empty() {
+        for (path, blob) in universe.iter() {
+            if is_ignored(path, user_global) {
+                inputs.insert(path.to_string(), blob.to_string());
+            }
+        }
+    }
+    if !user_ignore.is_empty() {
+        inputs.retain(|path, _| !is_ignored(path, user_ignore));
+    }
+    inputs
+}
+
+/// True when `obs` is a repository path that matches one of the owner's
+/// `[test_select] ignore` entries. Paths outside the work tree (`abs:`) never
+/// match: the entries are repository-relative.
+fn observation_ignored(obs: &Observation, user_ignore: &[String]) -> bool {
+    let path = obs.path();
+    !user_ignore.is_empty() && !path.starts_with(ABS_PREFIX) && is_ignored(path, user_ignore)
+}
+
 /// The repository-relative test file path of a file-based unit (Python, JS/TS
 /// or Dart), or `None` for Rust or a unit with an empty target.
 pub fn unit_test_file(unit: &TestUnit) -> Option<String> {
@@ -410,6 +443,8 @@ pub fn select(
         None,
         None,
         &listed_digests,
+        &[],
+        &[],
     )
 }
 
@@ -424,6 +459,13 @@ pub fn select(
 /// [`trace::digest_matches`] with one shared [`DigestContext`] for the whole
 /// selection. Units without a traced record keep the static selection rules of
 /// [`select`].
+///
+/// `user_ignore` and `user_global` are the owner's own `[test_select] ignore`
+/// and `global` entries, without the built-in default ignore list (DEC-053):
+/// a change to a file matching `user_global` selects every traced unit, and
+/// a path matching `user_ignore` is left out of the inputs and of the
+/// observations that are compared.
+#[allow(clippy::too_many_arguments)]
 pub fn select_traced(
     projects: &[Project],
     universe: &FileUniverse,
@@ -432,6 +474,8 @@ pub fn select_traced(
     store: &PassStore,
     all: bool,
     trace_ctx: TraceContext<'_>,
+    user_ignore: &[String],
+    user_global: &[String],
 ) -> Result<Selection, PhaseError> {
     let digest_ctx = DigestContext::new(trace_ctx.root, universe);
     let listed_digests = if all {
@@ -453,12 +497,9 @@ pub fn select_traced(
                 {
                     continue;
                 }
-                needed_listed.extend(
-                    traced
-                        .observations
-                        .keys()
-                        .filter(|obs| matches!(obs, Observation::Listed(_))),
-                );
+                needed_listed.extend(traced.observations.keys().filter(|obs| {
+                    matches!(obs, Observation::Listed(_)) && !observation_ignored(obs, user_ignore)
+                }));
             }
         }
         if needed_listed.is_empty() {
@@ -477,6 +518,8 @@ pub fn select_traced(
         Some(trace_ctx),
         Some(&digest_ctx),
         &listed_digests,
+        user_ignore,
+        user_global,
     ))
 }
 
@@ -491,6 +534,8 @@ fn select_with_digests(
     trace_ctx: Option<TraceContext<'_>>,
     digest_ctx: Option<&DigestContext<'_>>,
     listed_digests: &BTreeMap<Observation, String>,
+    user_ignore: &[String],
+    user_global: &[String],
 ) -> Selection {
     let mut selection = Selection::default();
     for project in projects {
@@ -501,7 +546,7 @@ fn select_with_digests(
                 .get(&unit.id)
                 .is_some_and(|record| record.trace.is_some());
             let inputs = if has_trace {
-                static_deps(unit, universe)
+                traced_inputs(unit, universe, user_ignore, user_global)
             } else {
                 let shared =
                     base.get_or_insert_with(|| project_inputs(project, universe, ignore, separate));
@@ -518,6 +563,7 @@ fn select_with_digests(
                 trace_ctx,
                 digest_ctx,
                 listed_digests,
+                user_ignore,
             );
             let choice = Choice {
                 id: unit.id.clone(),
@@ -552,6 +598,7 @@ fn decide(
     trace_ctx: Option<TraceContext<'_>>,
     digest_ctx: Option<&DigestContext<'_>>,
     listed_digests: &BTreeMap<Observation, String>,
+    user_ignore: &[String],
 ) -> Reason {
     if all {
         return Reason::All;
@@ -581,6 +628,9 @@ fn decide(
             changed.extend(changed_paths(&record.inputs, inputs));
         }
         for (obs, recorded) in &traced.observations {
+            if observation_ignored(obs, user_ignore) {
+                continue;
+            }
             let unchanged = match obs {
                 Observation::Listed(_) => {
                     listed_digests.get(obs).map(String::as_str) == Some(recorded.as_str())

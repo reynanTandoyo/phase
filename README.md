@@ -176,9 +176,9 @@ effort = "high"
 | `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after the rebase and before the fast-forward. Presets: `cargo check --all-targets` for Rust, `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
 | `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. It passes only when it exits 0 and prints nothing on stdout. Anything on stdout is shown as the blocker, so write progress and summaries to stderr. `phase status` runs it only with `--gates`; `phase advance` always runs it (DEC-031, DEC-032). |
 | `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. The same contract as `open_tasks_cmd`: exit 0 with nothing on stdout passes, and `phase status` runs it only with `--gates`. |
-| `blocked_in_code` | `[]` | Extra regexes of shell commands blocked in CODE, added to the presets'. |
+| `blocked_in_code` | `[]` | Extra regexes of shell commands blocked in CODE, added to the presets'. On Windows matched without regard to case. |
 | `allowed_in_code` | `[]` | Exact commands that may run in CODE although `blocked_in_code` matches them, such as a generator run through a test target (`cargo test -p zephium-desktop --locked export_typescript_bindings`). A command is allowed only when it equals an entry (outer whitespace trimmed); `cd x && <entry>` stays blocked. Adding an entry needs the owner's `phase config accept` (DEC-048). |
-| `blocked_in_test` | `[]` | Extra regexes of shell commands blocked in TEST, added to the presets'. |
+| `blocked_in_test` | `[]` | Extra regexes of shell commands blocked in TEST, added to the presets'. On Windows matched without regard to case. |
 | `block_edits_in_live_test` | `true` | Whether the guard blocks source edits in LIVE_TEST. |
 | `live_edit_allowlist` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that may be edited in LIVE_TEST. A trailing `/` names a directory. |
 | `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. A generated file that a build or test command rewrites can go here, so its change does not stale the stamp; adding an entry loosens the rules, so the owner accepts it (`phase config accept`). |
@@ -376,7 +376,14 @@ A Rust construct that reaches code without naming its file, such as an inherent 
 
 ### Ignore, global and separate
 
-`[test_select] ignore`, `global` and `separate` do not change which units run, with or without a tracer. A file a test observed is an input of that test whatever those lists say, and a unit without a traced pass always runs. Without a tracer every unit runs.
+With the tracer on, `[test_select] ignore` and `global` apply to traced units (DEC-053):
+
+- `global`: a change to a file that matches an entry selects every unit of the project, with the usual `changed: <path>` reason.
+- `ignore`: a folder that matches an entry yields no project, so no unit of it is discovered or selected. A path that matches an entry is never an input of a traced unit, and a change to it never selects one, even when the unit read it.
+- The built-in ignore list (`*.md` and the `clean_ignore` entries) does not apply to traced units: a unit that read a Markdown file runs when that file changes.
+- `separate` only shapes the inputs of a unit without a traced pass. A trace records what a unit really read, so `separate` does not change it.
+
+A unit without a traced pass always runs. Without a tracer every unit runs.
 
 ### The pass store
 
@@ -402,9 +409,9 @@ phase test-changed --audit                           # run every unit traced; re
 
 ```toml
 [test_select]
-ignore = ["docs/**/*.txt"]        # see "Ignore, global and separate": does not change which units run
-global = ["codegen/schema.json"]  # see "Ignore, global and separate": does not change which units run
-separate = ["mobile/"]            # see "Ignore, global and separate": does not change which units run
+ignore = ["docs/**/*.txt"]        # see "Ignore, global and separate": never selects a unit; its folders yield no project
+global = ["codegen/schema.json"]  # see "Ignore, global and separate": a change selects every unit of the project
+separate = ["mobile/"]            # see "Ignore, global and separate": shapes only the inputs of untraced units
 python_roots = ["src"]            # extra Python import roots
 python_runner = "uv run pytest"   # command that runs the Python tests (default: uv run pytest with a uv.lock, else python -m pytest)
 js_runner = "npx vitest"          # base command of the JS/TS runner (default: detected from the project)

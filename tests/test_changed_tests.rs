@@ -2211,3 +2211,50 @@ fn a_unit_keeps_its_own_test_file_as_a_read_even_when_the_run_writes_it() {
         Some(&phase::select::trace::OUTPUT.to_string())
     );
 }
+
+#[test]
+fn a_project_in_an_ignored_folder_is_not_discovered() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test User"]);
+    for project in ["app", "vendor/lib"] {
+        write(
+            root,
+            &format!("{project}/pyproject.toml"),
+            "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            root,
+            &format!("{project}/tests/test_x.py"),
+            "def test_it():\n    assert True\n",
+        );
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "initial commit"]);
+    let repo = Repo::discover(root).expect("discover repo");
+    let ctx = Ctx {
+        json: true,
+        dir: repo.root().to_path_buf(),
+        quiet: true,
+    };
+
+    let report = run_with_tracer(&dry_run(), &ctx, &no_tracer).expect("dry run");
+    assert_eq!(
+        ids(&report, "selected"),
+        [
+            "python:app/tests/test_x.py",
+            "python:vendor/lib/tests/test_x.py"
+        ]
+    );
+
+    write(
+        root,
+        "phase.toml",
+        "live_check_cmd = \"true\"\n\n[test_select]\nignore = [\"vendor/\"]\n",
+    );
+    let report = run_with_tracer(&dry_run(), &ctx, &no_tracer).expect("dry run");
+    assert_eq!(ids(&report, "selected"), ["python:app/tests/test_x.py"]);
+    assert!(ids(&report, "skipped").is_empty());
+}
