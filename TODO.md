@@ -4971,13 +4971,16 @@
 - note (2026-12-17, phase): done — verify passed again after give-back
 
 ### T-222 · [M28] Traced selection works on a real project (MusicDownloader)
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: On MusicDownloader, a second phase test-changed run right after a full traced run skips every unchanged unit of every stack, the first full run passes without races between units, and a change to src/music_dl/backup.py selects tests/test_ruff_baseline.py.
 - why: The M25 live check on a clone of MusicDownloader found that real tool behaviour (conhost processes, killed flutter_tester, pytest's cache, Flutter's shared build folder, rewritten build outputs) makes units untraceable, always changed or failing.
 - summary: Fix what the first real-project run of traced selection showed, so it skips unchanged tests and never breaks a test run.
+- commit: 28a6c38
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): done
 
 ### T-223 · Tracer: conhost.exe of console children does not make a trace untraceable
 - status: done
