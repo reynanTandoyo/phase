@@ -1552,8 +1552,10 @@ fn audit_reports_a_failing_unit_the_selection_would_have_skipped() {
     // The selection was computed first: both units were skipped.
     assert!(ids(&report, "selected").is_empty(), "{}", report.data);
     assert_eq!(ids(&report, "skipped"), [PY_A, PY_B]);
-    // Every unit ran, traced and alone.
-    assert_eq!(failing.calls().len(), 2);
+    // Every unit ran traced; the failing one ran again alone under the
+    // tracer (retry ladder, T-216) before its untraced retry also failed.
+    assert_eq!(failing.calls().len(), 3);
+    assert_eq!(untraced.calls().len(), 1, "{:?}", untraced.calls());
     assert!(results_passed(&report, PY_A));
     assert!(!results_passed(&report, PY_B));
     // The results are recorded as in a normal run.
