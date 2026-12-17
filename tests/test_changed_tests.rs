@@ -588,7 +588,7 @@ impl FakeTracer {
         command
             .split_whitespace()
             .map(unquote)
-            .filter(|arg| arg.ends_with(".py") || arg.ends_with(".js"))
+            .filter(|arg| arg.ends_with(".py") || arg.ends_with(".js") || arg.ends_with(".dart"))
             .collect()
     }
 }
@@ -677,9 +677,14 @@ impl Tracer for FakeTracer {
             }
         }
         state.active.fetch_sub(1, Ordering::SeqCst);
+        let stdout = if command.starts_with("dart ") || command.starts_with("flutter ") {
+            fake_dart_stdout(&files, &file_failed)
+        } else {
+            format!("fake run of {}\n", files.join(" "))
+        };
         let outcome = RunOutcome {
             exit_code: i32::from(failed),
-            stdout: format!("fake run of {}\n", files.join(" ")),
+            stdout,
             stderr: String::new(),
             duration_ms: 10,
         };
@@ -725,6 +730,38 @@ fn write_fake_report(command: &str, files: &[String], file_failed: &impl Fn(&str
             .collect();
         fs::write(report, json!({ "testResults": suites }).to_string()).unwrap();
     }
+}
+
+fn fake_dart_stdout(files: &[String], file_failed: &impl Fn(&str) -> bool) -> String {
+    let mut lines = Vec::new();
+    let mut all_ok = true;
+    for (idx, file) in files.iter().enumerate() {
+        let suite_id = idx as i64;
+        let test_id = suite_id + 1;
+        lines.push(
+            json!({ "type": "suite", "suite": { "id": suite_id, "path": file } }).to_string(),
+        );
+        lines.push(
+            json!({
+                "type": "testStart",
+                "test": { "id": test_id, "suiteID": suite_id, "name": "test_it" },
+                "time": 0
+            })
+            .to_string(),
+        );
+        let result = if file_failed(file) {
+            all_ok = false;
+            "failure"
+        } else {
+            "success"
+        };
+        lines.push(
+            json!({ "type": "testDone", "testID": test_id, "result": result, "time": 10 })
+                .to_string(),
+        );
+    }
+    lines.push(json!({ "type": "done", "success": all_ok, "time": 10 }).to_string());
+    lines.join("\n")
 }
 
 /// A fake untraced runner for testing the retry ladder without invoking pytest.
@@ -2014,4 +2051,75 @@ fn retry_ladder_real_failure_fails_when_untraced_also_fails() {
     let store = project.store();
     assert!(store.is_failed(PY_B));
     assert!(store.get(PY_B).is_none());
+}
+
+#[test]
+fn dart_units_of_one_package_never_overlap_while_python_runs_concurrently() {
+    // 1. Two Dart/Flutter units in one package with jobs = 4 never overlap.
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test User"]);
+    write(
+        root,
+        "pubspec.yaml",
+        "name: demo_app\ndependencies:\n  flutter:\n    sdk: flutter\n",
+    );
+    write(root, "test/a_test.dart", "void main() {}\n");
+    write(root, "test/b_test.dart", "void main() {}\n");
+    write(
+        root,
+        "phase.toml",
+        "live_check_cmd = \"true\"\n\n[test_select]\njobs = 4\n",
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "initial commit"]);
+    let repo = Repo::discover(root).expect("discover repo");
+
+    let dart_tracer = FakeTracer::new(FakeState {
+        root: repo.root().to_path_buf(),
+        delay: Duration::from_millis(150),
+        ..FakeState::default()
+    });
+    let ctx = Ctx {
+        json: true,
+        dir: root.to_path_buf(),
+        quiet: true,
+    };
+    let dart_report = run_with_tracer(&args(), &ctx, &dart_tracer.factory()).expect("dart run");
+    assert!(dart_report.failed.is_none(), "{}", dart_report.human);
+    assert!(results_passed(&dart_report, "dart:test/a_test.dart"));
+    assert!(results_passed(&dart_report, "dart:test/b_test.dart"));
+
+    let dart_calls = dart_tracer.calls();
+    assert_eq!(dart_calls.len(), 2, "{dart_calls:?}");
+    assert_eq!(dart_tracer.peak(), 1, "{dart_calls:?}");
+    for call in &dart_calls {
+        assert!(
+            !call.concurrent,
+            "Dart units of one package overlapped: {call:?}"
+        );
+    }
+
+    // 2. Python units with jobs = 4 still run concurrently.
+    let py_project = PyProject::new(
+        &[],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 4\n"),
+    );
+    let py_tracer = py_project.tracer(&[], Duration::from_millis(150));
+    let py_report = py_project
+        .run(&args(), &py_tracer.factory())
+        .expect("python run");
+    assert!(py_report.failed.is_none(), "{}", py_report.human);
+    assert!(results_passed(&py_report, PY_A));
+    assert!(results_passed(&py_report, PY_B));
+
+    let py_calls = py_tracer.calls();
+    assert_eq!(py_calls.len(), 2, "{py_calls:?}");
+    assert!(py_tracer.peak() >= 2, "{py_calls:?}");
+    assert!(
+        py_calls.iter().any(|call| call.concurrent),
+        "Python units did not run concurrently: {py_calls:?}"
+    );
 }

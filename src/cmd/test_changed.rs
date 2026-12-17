@@ -52,12 +52,11 @@
 //! The exit code is 1 when any unit failed and 0 otherwise. The report of a
 //! failed run is still printed (see [`Report::with_failure`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1177,8 +1176,55 @@ fn run_traced(
     Ok(())
 }
 
+/// Shared scheduling state for [`run_pool`].
+struct PoolQueue {
+    /// Indices of jobs not yet started, in submission order.
+    pending: VecDeque<usize>,
+    /// Projects of [`Stack::Dart`] jobs currently running; at most one Dart
+    /// job per project runs at a time so parallel `flutter test` / `dart test`
+    /// processes never race on the package's `build/` folder.
+    busy_dart_projects: BTreeSet<usize>,
+    /// Set when the receiver asks the pool to stop starting new jobs.
+    stop: bool,
+}
+
+impl PoolQueue {
+    fn new(len: usize) -> Self {
+        Self {
+            pending: (0..len).collect(),
+            busy_dart_projects: BTreeSet::new(),
+            stop: false,
+        }
+    }
+
+    /// Takes the next runnable job index, skipping any `Stack::Dart` job whose
+    /// project already has a job running.
+    fn take_runnable(&mut self, jobs: &[TracedJob<'_>]) -> Option<usize> {
+        let pos = self.pending.iter().position(|&index| {
+            jobs.get(index).is_some_and(|job| {
+                job.unit.stack != Stack::Dart || !self.busy_dart_projects.contains(&job.project)
+            })
+        })?;
+        let index = self.pending.remove(pos)?;
+        if let Some(job) = jobs.get(index)
+            && job.unit.stack == Stack::Dart
+        {
+            self.busy_dart_projects.insert(job.project);
+        }
+        Some(index)
+    }
+
+    fn finish(&mut self, job: &TracedJob<'_>) {
+        if job.unit.stack == Stack::Dart {
+            self.busy_dart_projects.remove(&job.project);
+        }
+    }
+}
+
 /// Runs `jobs` on `workers` threads, each with its own tracer from `tracers`,
 /// and hands every outcome to `done` on this thread as soon as it is there.
+/// Jobs of [`Stack::Dart`] that share a project run one at a time, while units
+/// of other stacks and other Dart projects still run in parallel.
 /// When `done` returns `false` no further job starts; the running ones
 /// finish and are handed over too.
 fn run_pool(
@@ -1191,22 +1237,41 @@ fn run_pool(
     if jobs.is_empty() {
         return;
     }
-    let next = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
+    let queue = Mutex::new(PoolQueue::new(jobs.len()));
+    let wake = Condvar::new();
     thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel::<(usize, JobOutcome)>();
         for _ in 0..workers.max(1) {
             let sender = sender.clone();
-            let next = &next;
-            let stop = &stop;
+            let queue = &queue;
+            let wake = &wake;
             scope.spawn(move || {
                 let tracer = tracers();
-                while !stop.load(Ordering::SeqCst) {
-                    let index = next.fetch_add(1, Ordering::SeqCst);
+                loop {
+                    let index = {
+                        let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                        loop {
+                            if state.stop {
+                                return;
+                            }
+                            if let Some(index) = state.take_runnable(jobs) {
+                                break index;
+                            }
+                            if state.pending.is_empty() {
+                                return;
+                            }
+                            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+                        }
+                    };
                     let Some(job) = jobs.get(index) else {
                         break;
                     };
                     let outcome = run_job(tracer.as_ref(), job, echo);
+                    {
+                        let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                        state.finish(job);
+                        wake.notify_all();
+                    }
                     if sender.send((index, outcome)).is_err() {
                         break;
                     }
@@ -1216,7 +1281,9 @@ fn run_pool(
         drop(sender);
         for (index, outcome) in receiver {
             if !done(index, outcome) {
-                stop.store(true, Ordering::SeqCst);
+                let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                state.stop = true;
+                wake.notify_all();
             }
         }
     });
