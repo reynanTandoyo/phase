@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 (2026-12-17)
+
+M29: GitHub #14, #15 and #16.
+
+- `phase test-changed` skips a crate inside a workspace that is not one of its members when `cargo metadata` fails for it (a vendored crate the root `Cargo.toml` only patches in); other `cargo metadata` failures stay errors, with a hint (T-232, #14).
+- Every lock writes who holds it (process id, command, folder, start time). A waiting `phase land` prints `waiting for the land lock, held by ...`, and a timed-out lock names the holder or says that it no longer runs (T-233, #15).
+- `allowed_in_code` in `phase.toml`: exact commands, such as a generator run through a test target, that may run in CODE although `blocked_in_code` matches them. Adding an entry is a loosening the owner accepts with `phase config accept` (T-234, #16, DEC-048).
+
+M30: follow-ups from the M29 live check.
+
+- A crate listed in a workspace's `exclude` without its own `[workspace]` table is no test project, like `cargo test` at the workspace root; an excluded folder with its own workspace stays a project (T-236, DEC-051).
+- On Windows, `blocked_in_code` and `blocked_in_test` patterns (presets and `phase.toml`) match without regard to case, so `CARGO TEST` is blocked like `cargo test`; `allowed_in_code` stays an exact match (T-235, DEC-052).
+- `[test_select] global` and `ignore` also apply with the tracer on: a change to a `global` file selects every unit of the project, an `ignore` path never selects a unit, and no project is discovered in an ignored folder. Only the owner's entries count; the built-in `*.md` ignore does not apply to traced units (T-238, DEC-053).
+
 ## 0.6.0 (2026-12-17)
 
 - M25: `phase test-changed` runs a unit only when something its last passing run observed has changed. On Windows each unit runs in its own process tree under phase's tracer (Microsoft Detours, MIT): the files it and its child processes opened, the folders they listed, the paths they looked for while missing, the Rust sources it was compiled from, its environment and its toolchain. Other systems and `[test_select] tracer = "off"` run every unit. `[test_select] jobs` sets how many units run at once, and `phase test-changed --audit` runs every unit traced and reports any failure the selection would have skipped (T-197, DEC-044, DEC-045).

@@ -170,3 +170,5 @@
 {"time":"2026-12-17T07:56:29+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-006","event":"approved","detail":""}
 {"time":"2026-12-17T07:56:29+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-007","event":"approved","detail":""}
 {"time":"2026-12-17T07:56:29+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-008","event":"approved","detail":""}
+{"time":"2026-12-17T08:16:27+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"digest","id":"DIG-009","event":"created","detail":"draft"}
+{"time":"2026-12-17T08:16:31+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-009","event":"approved","detail":""}

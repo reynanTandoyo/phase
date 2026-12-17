@@ -5272,6 +5272,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: On Windows a test or build command in any capitals is blocked in CODE; allowed_in_code still matches exactly.
 - verify: cargo test --test guard_rules_tests
+- verified: 2026-12-17
 - commit: 906080acd0f7dfd043288010dffd9ead9596e2db
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
@@ -5295,19 +5296,23 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A crate in a workspace's exclude list without its own [workspace] yields no units; an excluded folder with its own [workspace] stays a project.
 - verify: cargo test --test select_rust_tests
+- verified: 2026-12-17
 - commit: bceab95a0942b6f2ce59ef968a31d60559a6777c
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-236-antigravity): done — Skipped excluded crates without a [workspace] table in RustGraph::discover while keeping sub-folder workspaces (DEC-051); added fixture tests in tests/select_rust_tests.rs.
 
 ### T-237 · [M30] M29 follow-ups: vendored crates, case-blind guard, test_select keys under tracing
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: In Zephium, phase test-changed --dry-run selects no unit from an excluded vendored crate; on Windows CARGO TEST is blocked in CODE like cargo test; with the tracer on, a change to a [test_select] global file selects every unit of its project and a folder in [test_select] ignore yields no project and never selects a unit.
 - why: Follow-ups FND-045 and FND-046 from the M29 run, and the open question about the [test_select] keys; decided in DEC-051, DEC-052 and DEC-053.
 - summary: Finish what the last milestone uncovered: skip vendored Rust copies, make the coding-phase block ignore capitals on Windows, and make the test selection settings work again with the tracer on.
+- commit: 710cbc7
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, claude-opus-5.5): done — Vendored Rust copies are no longer tested, the coding-phase block ignores capitals on Windows, and the test selection settings work with the tracer on.
 
 ### T-238 · Traced selection honours [test_select] global and ignore; ignored folders yield no projects (DEC-053)
 - status: done
@@ -5331,6 +5336,7 @@
   9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: With the tracer on, a change to a [test_select] global file selects every unit of its project, a path in [test_select] ignore never selects a unit, a folder in ignore yields no project, and a traced unit still reruns when a Markdown file it read changes.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
+- verified: 2026-12-17
 - commit: 3ec58bf484dafbfb838a17ffabe6c195bbf45dca
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
