@@ -2,7 +2,7 @@
 #include <detours.h>
 
 #include <cstdio>
-#include <set>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -144,9 +144,99 @@ void append_launch_log(const std::wstring& log_dir, const std::string& line) {
 }
 
 constexpr DWORD kJobDrainTimeoutMs = 500;
+constexpr DWORD kJobPollIntervalMs = 20;
 
-int wait_and_close(PROCESS_INFORMATION& pi) {
-    WaitForSingleObject(pi.hProcess, INFINITE);
+// Processes seen entering the job, with their image path when it could be read.
+struct JobTracker {
+    std::map<DWORD, std::wstring> images;
+    bool active_zero = false;
+};
+
+std::wstring query_image_path(DWORD pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process == nullptr) {
+        return std::wstring();
+    }
+    std::vector<wchar_t> buf(32768);
+    DWORD size = static_cast<DWORD>(buf.size());
+    std::wstring image;
+    if (QueryFullProcessImageNameW(process, 0, buf.data(), &size) && size > 0 &&
+        size < buf.size()) {
+        image.assign(buf.data(), size);
+    }
+    CloseHandle(process);
+    return image;
+}
+
+std::string wide_to_utf8(const std::wstring& wide) {
+    if (wide.empty()) {
+        return std::string();
+    }
+    int needed = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.c_str(),
+        static_cast<int>(wide.size()),
+        nullptr,
+        0,
+        nullptr,
+        nullptr);
+    if (needed <= 0) {
+        return std::string();
+    }
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.c_str(),
+        static_cast<int>(wide.size()),
+        &out[0],
+        needed,
+        nullptr,
+        nullptr);
+    return out;
+}
+
+// Handles one completion packet. A new process is opened right away: a short
+// lived process (the conhost.exe of a console child) is gone a moment later.
+void handle_job_message(JobTracker& tracker, DWORD msg_id, LPOVERLAPPED overlapped) {
+    if (msg_id == JOB_OBJECT_MSG_NEW_PROCESS) {
+        DWORD pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(overlapped));
+        if (pid != 0) {
+            auto found = tracker.images.find(pid);
+            if (found == tracker.images.end()) {
+                tracker.images.emplace(pid, query_image_path(pid));
+            } else if (found->second.empty()) {
+                found->second = query_image_path(pid);
+            }
+        }
+    } else if (msg_id == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) {
+        tracker.active_zero = true;
+    }
+}
+
+// Waits for the launched process while it records the job's new processes.
+int wait_and_close(
+    PROCESS_INFORMATION& pi,
+    HANDLE iocp = nullptr,
+    JobTracker* tracker = nullptr) {
+    if (iocp == nullptr || tracker == nullptr) {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+    } else {
+        while (WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT) {
+            DWORD msg_id = 0;
+            ULONG_PTR completion_key = 0;
+            LPOVERLAPPED overlapped = nullptr;
+            if (GetQueuedCompletionStatus(
+                    iocp,
+                    &msg_id,
+                    &completion_key,
+                    &overlapped,
+                    kJobPollIntervalMs)) {
+                handle_job_message(*tracker, msg_id, overlapped);
+            }
+        }
+    }
     DWORD exit_code = 1;
     GetExitCodeProcess(pi.hProcess, &exit_code);
     CloseHandle(pi.hThread);
@@ -154,18 +244,16 @@ int wait_and_close(PROCESS_INFORMATION& pi) {
     return static_cast<int>(exit_code);
 }
 
-void drain_job_pids(HANDLE iocp, const std::wstring& log_dir) {
+void drain_job_pids(HANDLE iocp, const std::wstring& log_dir, JobTracker& tracker) {
     if (iocp == nullptr) {
         return;
     }
 
-    std::set<DWORD> job_pids;
-    bool active_zero = false;
     ULONGLONG deadline = GetTickCount64() + kJobDrainTimeoutMs;
 
     for (;;) {
         DWORD timeout = 0;
-        if (!active_zero) {
+        if (!tracker.active_zero) {
             ULONGLONG now = GetTickCount64();
             timeout = (now < deadline) ? static_cast<DWORD>(deadline - now) : 0;
         }
@@ -182,26 +270,24 @@ void drain_job_pids(HANDLE iocp, const std::wstring& log_dir) {
         if (!dequeued) {
             break;
         }
-
-        if (msg_id == JOB_OBJECT_MSG_NEW_PROCESS) {
-            DWORD pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(overlapped));
-            if (pid != 0) {
-                job_pids.insert(pid);
-            }
-        } else if (msg_id == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) {
-            active_zero = true;
-        }
+        handle_job_message(tracker, msg_id, overlapped);
     }
 
-    if (!job_pids.empty()) {
+    if (!tracker.images.empty()) {
         std::string lines;
-        lines.reserve(job_pids.size() * 16);
-        for (DWORD pid : job_pids) {
+        for (const auto& entry : tracker.images) {
             char buf[64];
-            int len = sprintf_s(buf, "J %lu\n", static_cast<unsigned long>(pid));
-            if (len > 0) {
-                lines.append(buf, static_cast<size_t>(len));
+            int len = sprintf_s(buf, "J %lu", static_cast<unsigned long>(entry.first));
+            if (len <= 0) {
+                continue;
             }
+            lines.append(buf, static_cast<size_t>(len));
+            std::string image = wide_to_utf8(entry.second);
+            if (!image.empty()) {
+                lines.push_back(' ');
+                lines.append(image);
+            }
+            lines.push_back('\n');
         }
         append_launch_log(log_dir, lines);
     }
@@ -324,9 +410,10 @@ int wmain() {
         append_launch_log(log_dir, buf);
 
         ResumeThread(pi.hThread);
-        int exit_code = wait_and_close(pi);
+        JobTracker tracker;
+        int exit_code = job_active ? wait_and_close(pi, iocp, &tracker) : wait_and_close(pi);
         if (job_active) {
-            drain_job_pids(iocp, log_dir);
+            drain_job_pids(iocp, log_dir, tracker);
         }
         if (iocp != nullptr) {
             CloseHandle(iocp);

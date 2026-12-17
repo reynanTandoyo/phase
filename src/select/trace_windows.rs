@@ -6,7 +6,7 @@
 //! through `runner::run_shell` wrapped in the launcher, and parses the per-PID
 //! `.log` files into a [`TraceLog`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,8 @@ pub struct ParsedTrace {
     pub children: BTreeSet<u32>,
     /// Process IDs (`J`) observed entering the launcher's Job object.
     pub job_pids: BTreeSet<u32>,
+    /// Image path of a `J` process, when the launcher could read it.
+    pub job_images: BTreeMap<u32, String>,
     /// Detours helper process IDs (`H`).
     pub helper_pids: BTreeSet<u32>,
 }
@@ -257,8 +259,11 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                     parsed.ended.insert(pid);
                 }
             } else if let Some(rest) = line.strip_prefix("J ") {
-                if let Ok(pid) = rest.trim().parse::<u32>() {
+                if let Some((pid, image)) = parse_job_line(rest) {
                     parsed.job_pids.insert(pid);
+                    if let Some(image) = image {
+                        parsed.job_images.insert(pid, image);
+                    }
                 }
             } else if let Some(rest) = line.strip_prefix("H ") {
                 if let Ok(pid) = rest.trim().parse::<u32>() {
@@ -308,8 +313,18 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
         }
     }
 
+    let conhost = system_conhost_path();
     for job_pid in &parsed.job_pids {
         if !traced_pids.contains(job_pid) && !parsed.helper_pids.contains(job_pid) {
+            // The conhost.exe Windows starts for a console child created with
+            // CREATE_NO_WINDOW joins the job but never loads the tracer DLL.
+            let is_conhost = match (parsed.job_images.get(job_pid), conhost.as_deref()) {
+                (Some(image), Some(conhost)) => same_path(image, conhost),
+                _ => false,
+            };
+            if is_conhost {
+                continue;
+            }
             parsed.log.mark_untraceable(format!(
                 "process {job_pid} was started outside the traced path"
             ));
@@ -321,6 +336,36 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
     }
 
     Ok(parsed)
+}
+
+/// Parses the rest of a `J <pid> [<image path>]` line.
+fn parse_job_line(rest: &str) -> Option<(u32, Option<String>)> {
+    let rest = rest.trim();
+    let (pid_text, image) = match rest.split_once(char::is_whitespace) {
+        Some((pid_text, image)) => (pid_text, image.trim()),
+        None => (rest, ""),
+    };
+    let pid = pid_text.parse::<u32>().ok()?;
+    let image = (!image.is_empty()).then(|| image.to_string());
+    Some((pid, image))
+}
+
+/// `%SystemRoot%\System32\conhost.exe`, when `SystemRoot` is known.
+fn system_conhost_path() -> Option<String> {
+    let root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("windir"))
+        .ok()?;
+    let root = root.trim_end_matches(['\\', '/']);
+    if root.is_empty() {
+        return None;
+    }
+    Some(format!("{root}\\System32\\conhost.exe"))
+}
+
+/// Case-insensitive path comparison that treats `/` and `\` alike.
+fn same_path(left: &str, right: &str) -> bool {
+    let normalize = |path: &str| path.replace('/', "\\").to_lowercase();
+    normalize(left) == normalize(right)
 }
 
 fn parse_process_line(rest: &str) -> Option<TracedProcess> {

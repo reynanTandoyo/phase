@@ -447,6 +447,132 @@ fn parse_log_dir_marks_untracked_job_pid_untraceable() {
     );
 }
 
+fn system_conhost() -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    format!("{}\\System32\\conhost.exe", root.trim_end_matches('\\'))
+}
+
+fn write_traced_cmd_and_one_job_line(log_dir: &Path, job_line: &str) {
+    fs::write(
+        log_dir.join("launch.log"),
+        format!("C 100\nJ 100\n{job_line}\n"),
+    )
+    .unwrap();
+    fs::write(
+        log_dir.join("100.log"),
+        "P 100 1 C:\\Windows\\System32\\cmd.exe\nE 100\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn parse_log_dir_ignores_conhost_job_pid_without_p_line() {
+    let log_dir = TempDir::new().unwrap();
+    let image = system_conhost();
+    write_traced_cmd_and_one_job_line(log_dir.path(), &format!("J 555 {image}"));
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(parsed.log.untraceable, None);
+    assert_eq!(parsed.job_pids, BTreeSet::from([100, 555]));
+    assert_eq!(parsed.job_images.get(&555), Some(&image));
+}
+
+#[test]
+fn parse_log_dir_compares_the_conhost_path_case_insensitively() {
+    let log_dir = TempDir::new().unwrap();
+    let image = system_conhost().to_ascii_uppercase();
+    write_traced_cmd_and_one_job_line(log_dir.path(), &format!("J 555 {image}"));
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(parsed.log.untraceable, None);
+}
+
+#[test]
+fn parse_log_dir_marks_other_job_image_without_p_line_untraceable() {
+    let log_dir = TempDir::new().unwrap();
+    write_traced_cmd_and_one_job_line(
+        log_dir.path(),
+        "J 555 C:\\Users\\someone\\AppData\\conhost.exe",
+    );
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert!(
+        parsed.log.untraceable.as_deref().is_some_and(
+            |reason| reason.contains("process 555 was started outside the traced path")
+        ),
+        "unexpected untraceable: {:?}",
+        parsed.log.untraceable
+    );
+}
+
+#[test]
+fn parse_log_dir_marks_job_line_without_image_untraceable() {
+    let log_dir = TempDir::new().unwrap();
+    write_traced_cmd_and_one_job_line(log_dir.path(), "J 555");
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(parsed.job_pids, BTreeSet::from([100, 555]));
+    assert!(!parsed.job_images.contains_key(&555));
+    assert!(
+        parsed.log.untraceable.as_deref().is_some_and(
+            |reason| reason.contains("process 555 was started outside the traced path")
+        ),
+        "unexpected untraceable: {:?}",
+        parsed.log.untraceable
+    );
+}
+
+#[test]
+fn parse_log_dir_keeps_job_image_with_spaces() {
+    let log_dir = TempDir::new().unwrap();
+    write_traced_cmd_and_one_job_line(log_dir.path(), "J 555 C:\\Program Files\\x y\\tool.exe");
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(
+        parsed.job_images.get(&555).map(String::as_str),
+        Some("C:\\Program Files\\x y\\tool.exe")
+    );
+}
+
+#[test]
+fn traced_console_child_without_window_is_not_untraceable_and_has_conhost_j_line() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let cmd = format!(
+        "{python} -c \"import subprocess; subprocess.run(['cmd','/c','echo hi'], creationflags=0x08000000)\""
+    );
+    let (outcome, trace_log) = tracer
+        .run(&cmd, &RunOptions::new().cwd(work.path()), log_dir.path())
+        .expect("traced python run should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    assert_eq!(
+        trace_log.untraceable, None,
+        "trace should be complete, got untraceable: {:?}",
+        trace_log.untraceable
+    );
+
+    let parsed = parse_log_dir(log_dir.path()).expect("should parse trace logs");
+    let conhost = system_conhost();
+    assert!(
+        parsed
+            .job_images
+            .values()
+            .any(|image| image.eq_ignore_ascii_case(&conhost)),
+        "expected a J line naming {conhost}, got: {:?}",
+        parsed.job_images
+    );
+}
+
 #[test]
 fn traced_normal_run_has_e_per_p_j_equals_p_and_cmd_exe_observation() {
     let work = TempDir::new().unwrap();
