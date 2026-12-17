@@ -5089,3 +5089,56 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-227-antigravity): done — Per-project Dart lane in run_pool and concurrency test added; fmt and clippy clean
+
+### T-228 · Traced selection: files a unit writes are its outputs, not its inputs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: select
+- milestone: T-222
+- why: M28 live check: after a full traced run of MusicDownloader every Dart unit and five Python units were 'changed' only by files the units themselves write on every run: dart-flutter-telemetry.log, PowerShell's StartupProfileData-NonInteractive, Flutter's bin/cache/lockfile, ~/.cargo/.global-cache, .venv/.lock, cargo's build locks and the app's own log.
+- summary: A file the test writes during its run (logs, locks, caches) no longer makes it rerun.
+- files: src/select/trace.rs,src/cmd/test_changed.rs,tests/select_trace_tests.rs,tests/test_changed_tests.rs
+- steps:
+  1. When a traced pass is recorded (src/cmd/test_changed.rs, where observations are normalized and digested, or Normalizer in src/select/trace.rs), drop every Read and Absent observation whose path the same unit also wrote (a Written observation of the same normalized path, in any process of its tree). Written observations stay (clash detection uses them). Listed folders stay.
+  2. A unit's own test file and, for Rust, its executable and dep-info inputs are never dropped this way (the self check of trace_contains_unit must still find them).
+  3. Doc comment and README-ready wording in the module docs: a file the test writes during its run is treated as its output; a test whose result depends on the old content of a file it overwrites is flaky, not changed.
+  4. tests: a unit that reads and writes a log file outside the repository is skipped on the next selection after the file changed; a unit that only reads the file is selected; the unit's own test file is kept even when the run writes it.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: Files a test writes during its run do not make it rerun; files it only reads still do.
+- verify: cargo test --test select_trace_tests --test test_changed_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-229 · Tracer: children started with their own environment block are traced too
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: select
+- milestone: T-222
+- why: M28 live check: a child started with a custom environment (Python subprocess env={...}, Rust Command::env_clear, Dart includeParentEnvironment: false) gets the DLL but no PHASE_TRACE_DIR, so it writes no log; MusicDownloader's albums_ffi_test always ran ('child N was not traced').
+- summary: Programs a test starts with a cleaned environment are followed by the tracer as well.
+- files: tracer/windows/hook.cpp,tracer/windows/launch.cpp,tests/select_trace_windows_tests.rs
+- steps:
+  1. Pass the log folder and the DLL paths to each child as a Detours payload (DetourCopyPayloadToProcess with a fixed GUID) right after the child is created suspended, in launch.cpp and in Hook_CreateProcessInternalW; the DLL reads them with DetourFindPayloadEx at DLL_PROCESS_ATTACH and falls back to the PHASE_TRACE_* environment variables only when no payload is found.
+  2. When the payload cannot be copied, write 'U child <pid> could not get the tracer settings (error N)' as today's injection failure does.
+  3. tests: a traced python -c "import subprocess, os; subprocess.run(['cmd','/c','type c.txt'], env={'SystemRoot': os.environ['SystemRoot']})" (skip without python) has a P line for the child cmd.exe, reports c.txt opened and is not untraceable.
+  4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: A child started with an environment block without PHASE_TRACE_DIR is traced.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-230 · Tracer: 'unresolved path' names the path it could not resolve
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: feature · area: select
+- milestone: T-222
+- why: M28 live check: MusicDownloader's tests/test_config.py and albums_ffi_test were 'always runs: unresolved path' once and not on a traced rerun; the U line gives no path, so the cause cannot be found.
+- summary: When the tracer cannot place a file path, it says which path, so the cause can be fixed.
+- depends: T-229
+- files: tracer/windows/hook.cpp,src/select/trace_windows.rs,tests/select_trace_windows_tests.rs
+- steps:
+  1. hook.cpp: record_unresolved_path takes the raw name (the ObjectAttributes name, the GetFinalPathNameByHandleW result or the rename target, as far as known) and writes 'U unresolved path: <raw name as UTF-8>' for the first five distinct names per process instead of one bare line; the API name (NtCreateFile, NtQueryInformationByName, ...) goes in front of the name.
+  2. trace_windows.rs: the untraceable reason keeps the text after 'U ' so --explain and --dry-run show it.
+  3. tests: a parser test that a 'U unresolved path: NtCreateFile \\?\GLOBALROOT\x' line makes the trace untraceable with that text.
+  4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: An untraceable reason for an unresolved path names the API and the path.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-17, claude-opus-5.5): added
