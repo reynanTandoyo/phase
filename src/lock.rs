@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::atomic::write_atomic;
 use crate::error::PhaseError;
 
 /// Default maximum time to wait for a contended lock before returning
@@ -22,6 +26,110 @@ const MIN_RETRY_DELAY_MS: u64 = 10;
 const MAX_RETRY_DELAY_MS: u64 = 50;
 
 static JITTER_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Metadata recorded beside a held [`FileLock`] so waiting processes can report
+/// who holds the lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockHolder {
+    pub pid: u32,
+    pub command: String,
+    pub cwd: PathBuf,
+    pub acquired_at: String,
+}
+
+impl LockHolder {
+    fn current() -> Self {
+        let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+        let cwd = std::env::current_dir().unwrap_or_default();
+        Self {
+            pid: std::process::id(),
+            command,
+            cwd,
+            acquired_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    /// Formats a one-line human description of the lock holder at `now`.
+    pub fn describe(&self, now: DateTime<Utc>) -> String {
+        let cmd = if self.command.is_empty() {
+            "phase".to_owned()
+        } else {
+            format!("phase {}", self.command)
+        };
+        if !is_process_running(self.pid) {
+            return format!("last holder pid {} ({cmd}) is no longer running", self.pid);
+        }
+        let mut line = format!("pid {} ({cmd})", self.pid);
+        if !self.cwd.as_os_str().is_empty() {
+            line.push_str(&format!(" in {}", self.cwd.display()));
+        }
+        if let Ok(acquired) = DateTime::parse_from_rfc3339(&self.acquired_at) {
+            let secs = now
+                .signed_duration_since(acquired.with_timezone(&Utc))
+                .num_seconds()
+                .max(0);
+            line.push_str(&format!(", held for {}", format_duration(secs)));
+        }
+        line
+    }
+}
+
+/// Returns the sibling holder-file path for `lock_path` (`<lock_path>.holder`).
+pub fn holder_path(lock_path: impl AsRef<Path>) -> PathBuf {
+    let mut os = lock_path.as_ref().as_os_str().to_os_string();
+    os.push(".holder");
+    PathBuf::from(os)
+}
+
+/// Reads and parses the holder file beside `path`, returning `None` if it is
+/// missing, unreadable, or invalid JSON.
+pub fn holder(path: impl AsRef<Path>) -> Option<LockHolder> {
+    let raw = fs::read_to_string(holder_path(path)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn format_duration(total_secs: i64) -> String {
+    let secs = total_secs.max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m {}s", secs / 3600, (secs % 3600) / 60, secs % 60)
+    }
+}
+
+#[cfg(windows)]
+fn is_process_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` is safe to call with any PID; a null handle means
+    // the process does not exist or cannot be opened.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut exit_code: u32 = 0;
+    // SAFETY: `handle` is a valid non-null process handle, and `exit_code`
+    // points to valid writable memory.
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    // SAFETY: `handle` was returned by `OpenProcess` and is closed once.
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && exit_code == STILL_ACTIVE as u32
+}
+
+#[cfg(not(windows))]
+fn is_process_running(_pid: u32) -> bool {
+    true
+}
 
 /// An exclusive OS-level file lock that is automatically released on [`Drop`].
 #[derive(Debug)]
@@ -67,16 +175,30 @@ impl FileLock {
 
         loop {
             match try_lock_exclusive(&file)? {
-                LockAttempt::Acquired => return Ok(Self { file, path }),
+                LockAttempt::Acquired => {
+                    let info = LockHolder::current();
+                    if let Ok(bytes) = serde_json::to_vec(&info) {
+                        let _ = write_atomic(holder_path(&path), &bytes);
+                    }
+                    return Ok(Self { file, path });
+                }
                 LockAttempt::Busy => {
                     let elapsed = start.elapsed();
                     if elapsed >= timeout {
-                        return Err(PhaseError::lock_busy(format!(
-                            "lock '{}' is busy (timed out after {}ms)",
-                            path.display(),
-                            timeout.as_millis()
-                        ))
-                        .with_hint(
+                        let message = match holder(&path) {
+                            Some(h) => format!(
+                                "lock '{}' is busy (timed out after {}ms); held by {}",
+                                path.display(),
+                                timeout.as_millis(),
+                                h.describe(Utc::now())
+                            ),
+                            None => format!(
+                                "lock '{}' is busy (timed out after {}ms)",
+                                path.display(),
+                                timeout.as_millis()
+                            ),
+                        };
+                        return Err(PhaseError::lock_busy(message).with_hint(
                             "another phase process holds the lock; retry the command shortly",
                         ));
                     }
@@ -100,6 +222,11 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
+        if let Some(h) = holder(&self.path)
+            && h.pid == std::process::id()
+        {
+            let _ = fs::remove_file(holder_path(&self.path));
+        }
         let _ = unlock_file(&self.file);
     }
 }

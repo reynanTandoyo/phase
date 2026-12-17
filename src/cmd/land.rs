@@ -120,8 +120,20 @@ pub fn run_land_with_todo(
 ) -> Result<Report, PhaseError> {
     let land = resolve(&args.task, &ctx.dir)?;
     // Held until this function returns, so lands never overlap (DEC-037).
-    let _land_lock =
-        FileLock::acquire_with_timeout(land.main.phase_dir().join("land.lock"), LAND_LOCK_TIMEOUT)?;
+    let land_lock_path = land.main.phase_dir().join("land.lock");
+    let _land_lock = match FileLock::try_acquire(&land_lock_path) {
+        Ok(lock) => lock,
+        Err(PhaseError::LockBusy { .. }) => {
+            let who = crate::lock::holder(&land_lock_path)
+                .map(|h| h.describe(Utc::now()))
+                .unwrap_or_else(|| "another phase process".to_owned());
+            let mut err = io::stderr().lock();
+            let _ = writeln!(err, "waiting for the land lock, held by {who}")
+                .and_then(|()| err.flush());
+            FileLock::acquire_with_timeout(&land_lock_path, LAND_LOCK_TIMEOUT)?
+        }
+        Err(err) => return Err(err),
+    };
     ensure_target_checked_out(&land)?;
     let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
     let todo = TodoCli::new(todo_program);

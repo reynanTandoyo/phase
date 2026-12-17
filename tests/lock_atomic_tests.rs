@@ -2,9 +2,10 @@ use std::fs;
 use std::thread;
 use std::time::Duration;
 
+use chrono::Utc;
 use phase::atomic::{write_atomic, write_atomic_str};
 use phase::error::{EXIT_LOCK_BUSY, PhaseError};
-use phase::lock::FileLock;
+use phase::lock::{FileLock, LockHolder, holder, holder_path};
 use tempfile::tempdir;
 
 #[test]
@@ -111,5 +112,72 @@ fn atomic_write_creates_missing_parent_directories_and_writes_str() {
     assert_eq!(
         fs::read_to_string(&target).expect("read_to_string"),
         "{\"seq\":1}\n"
+    );
+}
+
+#[test]
+fn held_lock_writes_holder_file_and_drop_removes_it() {
+    let dir = tempdir().expect("tempdir");
+    let lock_path = dir.path().join("land.lock");
+    let h_path = holder_path(&lock_path);
+
+    let guard = FileLock::acquire(&lock_path).expect("acquire lock");
+    assert!(h_path.exists(), "holder file should exist while locked");
+
+    let info = holder(&lock_path).expect("holder metadata should parse");
+    assert_eq!(info.pid, std::process::id());
+    let expected_cmd = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    assert_eq!(info.command, expected_cmd);
+
+    drop(guard);
+    assert!(!h_path.exists(), "holder file should be removed on drop");
+}
+
+#[test]
+fn contended_lock_error_names_holder_pid() {
+    let dir = tempdir().expect("tempdir");
+    let lock_path = dir.path().join("land.lock");
+
+    let _guard = FileLock::acquire(&lock_path).expect("first lock");
+
+    let lock_path_clone = lock_path.clone();
+    let err = thread::spawn(move || {
+        FileLock::acquire_with_timeout(&lock_path_clone, Duration::from_millis(60))
+            .expect_err("second lock must fail")
+    })
+    .join()
+    .expect("thread");
+
+    let msg = err.to_string();
+    assert!(
+        msg.contains("held by pid"),
+        "expected error to mention 'held by pid', got: {msg}"
+    );
+}
+
+#[test]
+fn dead_pid_holder_is_described_as_no_longer_running() {
+    let dir = tempdir().expect("tempdir");
+    let lock_path = dir.path().join("land.lock");
+    let dead = LockHolder {
+        pid: u32::MAX - 1,
+        command: "land T-12".to_owned(),
+        cwd: dir.path().to_path_buf(),
+        acquired_at: Utc::now().to_rfc3339(),
+    };
+    let bytes = serde_json::to_vec(&dead).expect("serialize");
+    write_atomic(holder_path(&lock_path), &bytes).expect("write holder");
+
+    let read_back = holder(&lock_path).expect("read holder");
+    let desc = read_back.describe(Utc::now());
+    #[cfg(windows)]
+    assert!(
+        desc.contains("no longer running"),
+        "expected 'no longer running', got: {desc}"
+    );
+    #[cfg(not(windows))]
+    assert!(
+        desc.contains(&format!("pid {}", u32::MAX - 1)),
+        "expected pid in description, got: {desc}"
     );
 }
