@@ -204,6 +204,11 @@ pub struct TestChangedArgs {
     /// Print every unit whose inputs contain PATH and why; runs nothing.
     #[arg(long, value_name = "PATH", num_args = 1..)]
     pub explain: Vec<String>,
+
+    /// Run every unit traced and report each failure the selection would
+    /// have skipped as MISSED.
+    #[arg(long, conflicts_with_all = ["dry_run", "explain", "all"])]
+    pub audit: bool,
 }
 
 /// The command `phase run` executes.

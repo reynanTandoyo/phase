@@ -36,7 +36,13 @@
 //!   static input. It then lists the units that always run (`untraceable:
 //!   <reason>`, `no traced pass yet`). It runs nothing either.
 //! - `--all` selects every unit.
+//! - `--audit` (T-208) computes the selection, then runs every unit traced and
+//!   records the results as a normal run. Each unit that failed although the
+//!   selection would have skipped it is printed as `MISSED <unit>` and the
+//!   exit code is 1; otherwise it prints `audit: no failing unit was outside
+//!   the selection (<n> selected, <m> skipped)`.
 //!
+
 //! Phase rule: running tests is refused in `CODE`; `--dry-run` and
 //! `--explain` are allowed in every phase. With no cycle running (`OFF` or
 //! `DONE`) everything is allowed.
@@ -126,6 +132,9 @@ pub fn run_with_tracer(
     }
     if args.dry_run {
         return Ok(dry_run_report(&plan, args.all));
+    }
+    if args.audit {
+        return run_audit(&repo, ctx, plan, tracers, config.test_jobs());
     }
     run_selected(&repo, ctx, &plan, args.all, tracers, config.test_jobs())
 }
@@ -619,6 +628,19 @@ fn run_selected(
         echo_line(ctx, &step_line(&choice.id, "skipped", 0.0));
     }
 
+    let results = execute(repo, ctx, plan, tracers, jobs)?;
+    Ok(run_report(plan, all, &results))
+}
+
+/// Runs the selected units of `plan` (traced when the tracer works), records
+/// every result in the pass store and returns the results.
+fn execute(
+    repo: &Repo,
+    ctx: &Ctx,
+    plan: &Plan,
+    tracers: &TracerFactory,
+    jobs: usize,
+) -> Result<Vec<UnitResult>, PhaseError> {
     let mut recorder = Recorder::new(repo, plan);
     let outcome = if plan.tracing.traced() {
         run_traced(repo, ctx, plan, tracers, jobs, &mut recorder)
@@ -631,8 +653,102 @@ fn run_selected(
         return Err(error);
     }
     recorder.store.save()?;
+    Ok(recorder.results)
+}
 
-    Ok(run_report(plan, all, &recorder.results))
+// ---------------------------------------------------------------- audit
+
+/// `--audit`: the selection is computed first, then every unit runs, traced,
+/// and every result is recorded as in a normal run. A unit that fails although
+/// the selection would have skipped it is reported as `MISSED <unit>` and
+/// fails the audit.
+fn run_audit(
+    repo: &Repo,
+    ctx: &Ctx,
+    mut plan: Plan,
+    tracers: &TracerFactory,
+    jobs: usize,
+) -> Result<Report, PhaseError> {
+    let chosen = plan.selection.clone();
+    if let Some(warning) = plan.tracing.warning() {
+        warn_line(ctx, &warning);
+    }
+    echo_line(ctx, &selection_text(&chosen, plan.unit_count()));
+    echo_line(
+        ctx,
+        &format!("audit: running all {} test units", plan.unit_count()),
+    );
+    select_skipped(&mut plan.selection, |_| true, &Reason::All);
+
+    let results = execute(repo, ctx, &plan, tracers, jobs)?;
+    Ok(audit_report(&plan, &chosen, &results))
+}
+
+fn audit_report(plan: &Plan, chosen: &Selection, results: &[UnitResult]) -> Report {
+    let skipped: BTreeSet<&str> = chosen.skipped_ids().into_iter().collect();
+    let mut missed: Vec<&str> = results
+        .iter()
+        .filter(|result| !result.passed && skipped.contains(result.id.as_str()))
+        .map(|result| result.id.as_str())
+        .collect();
+    missed.sort_unstable();
+    let failed_selected: Vec<&str> = results
+        .iter()
+        .filter(|result| !result.passed && !skipped.contains(result.id.as_str()))
+        .map(|result| result.id.as_str())
+        .collect();
+    let passed = results.iter().filter(|result| result.passed).count();
+
+    let mut lines = Vec::new();
+    if let Some(warning) = plan.tracing.warning() {
+        lines.push(warning);
+    }
+    for id in &failed_selected {
+        lines.push(format!("failed {id}  (it was selected)"));
+    }
+    for id in &missed {
+        lines.push(format!("MISSED {id}"));
+    }
+    if missed.is_empty() {
+        lines.push(format!(
+            "audit: no failing unit was outside the selection ({} selected, {} skipped)",
+            chosen.selected.len(),
+            chosen.skipped.len()
+        ));
+    }
+    let data = json!({
+        "dry_run": false,
+        "all": false,
+        "audit": true,
+        "traced": plan.tracing.traced(),
+        "warning": plan.tracing.warning(),
+        "units": plan.unit_count(),
+        "selected": choices_json(&chosen.selected),
+        "skipped": choices_json(&chosen.skipped),
+        "results": results.iter().map(|result| json!({
+            "id": result.id,
+            "passed": result.passed,
+            "seconds": result.seconds,
+        })).collect::<Vec<_>>(),
+        "passed": passed,
+        "failed": results.len() - passed,
+        "missed": missed,
+        "ok": missed.is_empty(),
+    });
+    let report = Report::new(COMMAND, data, lines.join("\n"));
+    if missed.is_empty() {
+        report.with_next(vec!["phase status".to_string()])
+    } else {
+        report
+            .with_next(vec![
+                "phase test-changed --explain <path of the failing unit's input>".to_string(),
+            ])
+            .with_failure(format!(
+                "{} test unit(s) failed that the selection would have skipped: {}",
+                missed.len(),
+                missed.join(", ")
+            ))
+    }
 }
 
 /// The selected units of every project, with the project's index, in

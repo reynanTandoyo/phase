@@ -264,6 +264,23 @@ fn test_changed_takes_all_dry_run_and_explain_paths() -> TestResult {
 }
 
 #[test]
+fn test_changed_audit_conflicts_with_dry_run_explain_and_all() -> TestResult {
+    let Command::TestChanged(plain) = command(&["test-changed"])? else {
+        return Err("not test-changed".into());
+    };
+    assert!(!plain.audit);
+    let Command::TestChanged(audit) = command(&["test-changed", "--audit"])? else {
+        return Err("not test-changed".into());
+    };
+    assert!(audit.audit && !audit.all && !audit.dry_run && audit.explain.is_empty());
+
+    assert!(parse(&["test-changed", "--audit", "--dry-run"]).is_err());
+    assert!(parse(&["test-changed", "--audit", "--all"]).is_err());
+    assert!(parse(&["test-changed", "--audit", "--explain", "a.rs"]).is_err());
+    Ok(())
+}
+
+#[test]
 fn baseline_defaults_to_record_and_accepts_accept() -> TestResult {
     assert!(matches!(command(&["baseline"])?, Command::Baseline(a) if a.action.is_none()));
     assert!(matches!(
