@@ -4980,8 +4980,8 @@
 - note (2026-12-17, claude-opus-5.5): added
 
 ### T-223 · Tracer: conhost.exe of console children does not make a trace untraceable
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-223-claude
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-222
 - why: M28: Windows starts a conhost.exe for every console child created with CREATE_NO_WINDOW (Flutter, Python subprocess with that flag); it joins the job but never loads the DLL, so every such run is 'started outside the traced path'.
@@ -4994,11 +4994,14 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say (phase land, report, phase leave). Never run cargo test in CODE.
 - accept: A traced command that starts console children with CREATE_NO_WINDOW is not untraceable because of conhost.exe.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 3e8bad6dd2ea6228a8720ad1848706968a3553fa
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-223-claude): done — J lines carry the image path; the system conhost.exe is ignored; tests added (not run in CODE)
 
 ### T-224 · Tracer: a killed process keeps a valid trace; a failed log write removes its log
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-224-claude
 - priority: P1 · difficulty: 3 · type: bug · area: select
 - milestone: T-222
 - why: M28: flutter_tester.exe and dartaotruntime.exe are always killed by the flutter tool, so every Dart unit was 'ended without reporting' and always ran. Each hook writes its log line synchronously before it returns to the caller, so a killed process never used a file whose line is missing; the E check only guarded against lost writes.
@@ -5013,11 +5016,14 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A traced run whose child is killed is still traceable and keeps the child's reads; a log write failure makes the trace untraceable.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 9e72a7344c72703dbfd3bb99c914fffd47001fa9
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-224-claude): done — Killed processes (no E line) keep a valid trace and are counted in ParsedTrace.ended_without_report; a failed log write marks the log delete-on-close so the J-without-P check makes the trace untraceable; tests replaced/added (not run in CODE)
 
 ### T-225 · Python units run pytest without its cache plugin
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-225-claude
 - priority: P1 · difficulty: 1 · type: bug · area: select
 - milestone: T-222
 - why: M28: every per-file pytest run reads and rewrites .pytest_cache/v/cache/lastfailed and nodeids, so each Python unit observed files that the next unit changed and every Python unit was 'changed' on the next run (MusicDownloader: 179 of 179).
@@ -5029,11 +5035,14 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase's pytest runs neither read nor write .pytest_cache.
 - verify: cargo test --test select_python_run_tests
+- commit: f1de7084bf307c3dd8c4c7f9474215bbd070c370
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-225-claude): done — Added -p no:cacheprovider after the runner in build_pytest_command (traced per-file and untraced runs); tests updated; clippy -D warnings clean; test run deferred to TEST
 
 ### T-226 · Observations of ignored files: content hash when len or mtime differ
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-226-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: select
 - milestone: T-222
 - why: M28: Flutter rewrites build/unit_test_assets (and tools rewrite other git-ignored outputs) on every run with the same content; the len/mtime digest of an ignored repository file or an outside file changed anyway, so every unit that read it reran.
@@ -5048,11 +5057,14 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Rewriting an ignored or outside file with identical content does not select a unit; changing its content does.
 - verify: cargo test --test select_trace_tests --test select_engine_tests
+- commit: e7044e11b00c5792ae1fd0ba355acf4ad8009d5a
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-226-antigravity): done — Non-tracked file digests now include sha256 up to 64 MiB with lazy per-selection cached digest_matches in trace.rs/engine.rs, STORE_VERSION bumped to 3 in store.rs, and unit/integration tests added; cargo fmt and clippy clean.
 
 ### T-227 · Dart/Flutter units of one package never run at the same time
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-227-antigravity
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-222
 - why: M28: parallel flutter test processes in one package all rewrite its build/unit_test_assets; in a MusicDownloader clone they corrupted the ink_sparkle.frag shader and 55 Flutter tests failed, even alone and untraced, until build/ was deleted.
@@ -5064,4 +5076,7 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Two Flutter test files of one package are never run at the same time by phase test-changed.
 - verify: cargo test --test test_changed_tests dart
+- commit: 5783af0a78f5a1c8fdfba5db3ba2c29dbc60651d
+- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
+- note (2026-12-17, phase-T-227-antigravity): done — Per-project Dart lane in run_pool and concurrency test added; fmt and clippy clean
