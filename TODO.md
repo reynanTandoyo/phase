@@ -5106,6 +5106,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Files a test writes during its run do not make it rerun; files it only reads still do.
 - verify: cargo test --test select_trace_tests --test test_changed_tests
+- verified: 2026-12-17
 - commit: 741ef14daec21ff71755b022ecf8dbbc812bbd0b
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
@@ -5126,6 +5127,7 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A child started with an environment block without PHASE_TRACE_DIR is traced.
 - verify: cargo test --test select_trace_windows_tests
+- verified: 2026-12-17
 - commit: 05fa9a126802b8fbf9ca5e2f40ee93395188f5f9
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
@@ -5147,6 +5149,7 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: An untraceable reason for an unresolved path names the API and the path.
 - verify: cargo test --test select_trace_windows_tests
+- verified: 2026-12-17
 - commit: 2387c88a69913e1deb88195627747fd30d84a820
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
