@@ -4969,3 +4969,99 @@
 - note (2026-12-17, phase-T-221-claude): done — audit exits 1 when any unit fails: missed units named first, else failing selected units; JSON gains failed_selected, ok only when nothing failed; test updated to the new contract
 - note (2026-12-17, phase): stuck — verify failed after done: audit_reports_a_failing_unit_the_selection_would_have_skipped | test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 27 filtered out; finished in 2.58s | error: test failed, to rerun pass `--test test_changed_tests`
 - note (2026-12-17, phase): done — verify passed again after give-back
+
+### T-222 · [M28] Traced selection works on a real project (MusicDownloader)
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: On MusicDownloader, a second phase test-changed run right after a full traced run skips every unchanged unit of every stack, the first full run passes without races between units, and a change to src/music_dl/backup.py selects tests/test_ruff_baseline.py.
+- why: The M25 live check on a clone of MusicDownloader found that real tool behaviour (conhost processes, killed flutter_tester, pytest's cache, Flutter's shared build folder, rewritten build outputs) makes units untraceable, always changed or failing.
+- summary: Fix what the first real-project run of traced selection showed, so it skips unchanged tests and never breaks a test run.
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-223 · Tracer: conhost.exe of console children does not make a trace untraceable
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: select
+- milestone: T-222
+- why: M28: Windows starts a conhost.exe for every console child created with CREATE_NO_WINDOW (Flutter, Python subprocess with that flag); it joins the job but never loads the DLL, so every such run is 'started outside the traced path'.
+- summary: Console host processes that Windows adds for console children are recognised and ignored.
+- files: tracer/windows/launch.cpp,src/select/trace_windows.rs,tests/select_trace_windows_tests.rs
+- steps:
+  1. launch.cpp: on JOB_OBJECT_MSG_NEW_PROCESS open the pid with PROCESS_QUERY_LIMITED_INFORMATION and read QueryFullProcessImageNameW right away; write 'J <pid> <image path>' (just 'J <pid>' when the image cannot be read).
+  2. trace_windows.rs: a J pid without P or H line is ignored only when its image path equals %SystemRoot%\System32\conhost.exe (compare case-insensitively against GetSystemDirectoryW + conhost.exe, or the SystemRoot environment variable); every other J pid without P or H still makes the trace untraceable, as does a J line without an image path.
+  3. tests: a traced python -c "import subprocess; subprocess.run(['cmd','/c','echo hi'], creationflags=0x08000000)" (skip without python) is not untraceable and has a J line naming conhost.exe; parser unit tests for J lines with and without image path.
+  4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say (phase land, report, phase leave). Never run cargo test in CODE.
+- accept: A traced command that starts console children with CREATE_NO_WINDOW is not untraceable because of conhost.exe.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-224 · Tracer: a killed process keeps a valid trace; a failed log write removes its log
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: select
+- milestone: T-222
+- why: M28: flutter_tester.exe and dartaotruntime.exe are always killed by the flutter tool, so every Dart unit was 'ended without reporting' and always ran. Each hook writes its log line synchronously before it returns to the caller, so a killed process never used a file whose line is missing; the E check only guarded against lost writes.
+- summary: A process that is killed no longer makes its test always run; a broken log is detected another way.
+- depends: T-223
+- files: tracer/windows/hook.cpp,src/select/trace_windows.rs,tests/select_trace_windows_tests.rs
+- steps:
+  1. hook.cpp: open the per-process log with DELETE access too. When a log write fails (write_log_line_locked), mark the log file for deletion with SetFileInformationByHandle(FileDispositionInfo, DeleteFile = TRUE) and stop writing; deleting needs no disk space, and the pid then has a J line without a P line, which makes the trace untraceable. Keep writing the E line at DLL_PROCESS_DETACH for information.
+  2. Make sure every hook writes its line before it returns to its caller (it does now: record_path_event and the other recorders write synchronously); add a comment at write_log_line_locked that the parser relies on this.
+  3. trace_windows.rs: a P line without an E line no longer makes the trace untraceable; keep counting such processes in ParsedTrace (for example ended_without_report) for --explain or debugging.
+  4. tests: replace traced_killed_child_is_untraceable with a test that a child killed with taskkill /f after reading a file keeps that read and the trace is not untraceable; a parser test that a deleted log (J without P) is untraceable.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: A traced run whose child is killed is still traceable and keeps the child's reads; a log write failure makes the trace untraceable.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-225 · Python units run pytest without its cache plugin
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug · area: select
+- milestone: T-222
+- why: M28: every per-file pytest run reads and rewrites .pytest_cache/v/cache/lastfailed and nodeids, so each Python unit observed files that the next unit changed and every Python unit was 'changed' on the next run (MusicDownloader: 179 of 179).
+- summary: Each pytest run of phase leaves pytest's cache alone, so Python tests stop reselecting each other.
+- files: src/select/python_run.rs,tests/select_python_run_tests.rs
+- steps:
+  1. src/select/python_run.rs: add -p no:cacheprovider to every pytest command phase builds (traced per-file runs and the untraced run), after the configured or detected runner and before the test paths.
+  2. tests/select_python_run_tests.rs: the built commands contain -p no:cacheprovider.
+  3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: phase's pytest runs neither read nor write .pytest_cache.
+- verify: cargo test --test select_python_run_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-226 · Observations of ignored files: content hash when len or mtime differ
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: select
+- milestone: T-222
+- why: M28: Flutter rewrites build/unit_test_assets (and tools rewrite other git-ignored outputs) on every run with the same content; the len/mtime digest of an ignored repository file or an outside file changed anyway, so every unit that read it reran.
+- summary: A file rewritten with the same content no longer makes a test rerun.
+- files: src/select/trace.rs,src/select/store.rs,src/select/engine.rs,tests/select_trace_tests.rs,tests/select_engine_tests.rs
+- read: src/cmd/test_changed.rs
+- steps:
+  1. trace.rs: the digest of a file that is not a tracked repository file (git-ignored repository file, file outside the repository) becomes 'len:<bytes>:mtime:<ns>:sha256:<hex>' at record time. Comparing at selection time: equal len and mtime means unchanged without reading; otherwise equal len and equal sha256 of the current content means unchanged; anything else is changed. Expose a compare function (recorded, current path) used by engine.rs instead of string equality for these digests; folders, absent and unreadable digests compare as today.
+  2. Hash lazily and only once per path per selection (cache by path in the DigestContext); files above 64 MiB keep len/mtime only (never hashed) so selection stays fast.
+  3. store.rs: the pass store version goes up; records of the old version load as no record (they run once more).
+  4. tests: a git-ignored file rewritten with the same content (new mtime) leaves the unit skipped; rewritten with different content selects it; an outside file likewise; a file above the size limit with a new mtime selects.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: Rewriting an ignored or outside file with identical content does not select a unit; changing its content does.
+- verify: cargo test --test select_trace_tests --test select_engine_tests
+- note (2026-12-17, claude-opus-5.5): added
+
+### T-227 · Dart/Flutter units of one package never run at the same time
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: select
+- milestone: T-222
+- why: M28: parallel flutter test processes in one package all rewrite its build/unit_test_assets; in a MusicDownloader clone they corrupted the ink_sparkle.frag shader and 55 Flutter tests failed, even alone and untraced, until build/ was deleted.
+- summary: Flutter tests of the same app run one after another, so they cannot break each other's build folder.
+- files: src/cmd/test_changed.rs,tests/test_changed_tests.rs
+- steps:
+  1. src/cmd/test_changed.rs run_traced: traced jobs of Stack::Dart that share a project (package folder) run one at a time: the parallel pool never runs two of them at once (for example a per-project lane: a Dart project's jobs go to one worker queue, while units of other stacks and other Dart packages still run in parallel). Units marked serial keep running after the parallel batch as today.
+  2. tests/test_changed_tests.rs: with the fake tracer and jobs = 4, two Dart units of one package never overlap (the fake tracer's concurrent flag stays false for them) while Python units still run concurrently.
+  3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: Two Flutter test files of one package are never run at the same time by phase test-changed.
+- verify: cargo test --test test_changed_tests dart
+- note (2026-12-17, claude-opus-5.5): added
