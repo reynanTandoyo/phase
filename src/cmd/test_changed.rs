@@ -1027,7 +1027,7 @@ fn run_traced(
                 };
                 let done = match outcome {
                     Ok((outcome, log)) => {
-                        let observed = observe(&normalizer, &log, &job.inputs);
+                        let observed = observe(&normalizer, &log, job);
                         batch_traces.push((job.unit.id.as_str(), observed.clone()));
                         match owner(plan, job.project) {
                             Some(entry) => {
@@ -1345,7 +1345,7 @@ fn run_alone_traced(
         .runner
         .unit_result(job.unit, &job.command, &outcome, ctx.echo());
     if result.passed {
-        let observed = observe(normalizer, &log, &job.inputs);
+        let observed = observe(normalizer, &log, job);
         echo_line(ctx, &format_step_line(&result));
         record_traced_pass(repo, plan, normalizer, job, &observed, recorder);
         if mark_serial_on_pass {
@@ -1543,18 +1543,59 @@ fn parent_dir(path: &str) -> Option<String> {
 /// The normalized observations of a traced run: what `log` reports plus the
 /// unit's `inputs` (its executable and compile-time files, read before the
 /// run), untraceable when the inputs are incomplete.
-fn observe(normalizer: &Normalizer, log: &TraceLog, inputs: &UnitInputs) -> trace::Observed {
-    if inputs.is_empty() {
-        return normalizer.normalize(log);
-    }
-    let mut log = log.clone();
-    let files = inputs.files.iter().chain(inputs.executable.iter());
-    log.opened
+///
+/// The unit's own inputs stay reads even when the run writes them (T-228): its
+/// test file, and for Rust its executable and dep-info files. Every other path
+/// the run wrote is an output ([`trace::OUTPUT`]), see [`observation_digests`].
+fn observe(normalizer: &Normalizer, log: &TraceLog, job: &TracedJob<'_>) -> trace::Observed {
+    let inputs = &job.inputs;
+    let mut observed = if inputs.is_empty() {
+        normalizer.normalize(log)
+    } else {
+        let mut log = log.clone();
+        let files = inputs.files.iter().chain(inputs.executable.iter());
+        log.opened
+            .extend(files.map(|path| path.to_string_lossy().into_owned()));
+        if let Some(reason) = &inputs.untraceable {
+            log.mark_untraceable(reason.clone());
+        }
+        normalizer.normalize(&log)
+    };
+    keep_own_inputs(normalizer, &mut observed, job);
+    observed
+}
+
+/// Puts back the reads of the unit's own inputs that the run also wrote: the
+/// normalizer reports a path that was written as written only, and the self
+/// check of `trace_contains_unit` needs the test file (or the executable) as a
+/// read.
+fn keep_own_inputs(normalizer: &Normalizer, observed: &mut trace::Observed, job: &TracedJob<'_>) {
+    let mut own = TraceLog::default();
+    let files = job.inputs.files.iter().chain(job.inputs.executable.iter());
+    own.opened
         .extend(files.map(|path| path.to_string_lossy().into_owned()));
-    if let Some(reason) = &inputs.untraceable {
-        log.mark_untraceable(reason.clone());
-    }
-    normalizer.normalize(&log)
+    let keep: BTreeSet<String> = normalizer
+        .normalize(&own)
+        .observations
+        .into_iter()
+        .filter_map(|obs| match obs {
+            Observation::Read(path) => Some(path),
+            _ => None,
+        })
+        .chain(select::engine::unit_test_file(job.unit))
+        .map(|path| clash_key(&path))
+        .collect();
+    let rewritten: Vec<String> = observed
+        .observations
+        .iter()
+        .filter_map(|obs| match obs {
+            Observation::Written(path) if keep.contains(&clash_key(path)) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    observed
+        .observations
+        .extend(rewritten.into_iter().map(Observation::Read));
 }
 
 /// The normalized path of `path` as a file read; `None` when it is dropped
@@ -1573,33 +1614,26 @@ fn normalized_read(normalizer: &Normalizer, path: &std::path::Path) -> Option<St
 }
 
 /// The digest of every observation of one run. Repository files read during
-/// the run keep the blob ids of the checkout from before the run; written
-/// paths are digested as the run left them, against a fresh file universe
-/// when the run wrote inside the repository.
+/// the run keep the blob ids of the checkout from before the run. A path the
+/// run wrote is an output, not an input (T-228): it is recorded as
+/// [`trace::OUTPUT`], which matches whatever the path holds later, so a unit
+/// whose own run (or another unit's run) rewrites a log, a lock or a cache
+/// file is not "changed" by it. The observation itself stays in the record,
+/// so the set of paths a unit touches is still known.
 fn observation_digests(
     repo: &Repo,
     plan: &Plan,
     observed: &trace::Observed,
 ) -> Result<BTreeMap<Observation, String>, PhaseError> {
-    let root = repo.root();
     let mut digests = trace::digest_all(
         observed.before_run(),
-        &DigestContext::new(root, &plan.universe),
+        &DigestContext::new(repo.root(), &plan.universe),
     )?;
-    let written: Vec<&Observation> = observed.after_run().collect();
-    if !written.is_empty() {
-        let fresh;
-        let universe = if written.iter().any(|obs| !obs.is_outside_repo()) {
-            fresh = FileUniverse::from_git(root)?;
-            &fresh
-        } else {
-            &plan.universe
-        };
-        digests.extend(trace::digest_all(
-            written,
-            &DigestContext::new(root, universe),
-        )?);
-    }
+    digests.extend(
+        observed
+            .after_run()
+            .map(|obs| (obs.clone(), trace::OUTPUT.to_string())),
+    );
     Ok(digests)
 }
 

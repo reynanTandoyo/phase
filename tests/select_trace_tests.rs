@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use phase::select::FileUniverse;
 use phase::select::trace::{
-    ABSENT, DIR, DigestContext, MAX_CONTENT_HASH_BYTES, Observation, Observed, TraceLog,
+    ABSENT, DIR, DigestContext, MAX_CONTENT_HASH_BYTES, OUTPUT, Observation, Observed, TraceLog,
     TraceRoots, digest, digest_all, digest_matches, env_digest, is_run_variable, normalize,
 };
 
@@ -586,6 +586,55 @@ fn digest_matches_compares_ignored_and_outside_files_by_content_when_mtime_chang
         &ctx
     ));
     assert!(!digest_matches(&recorded_ext, &abs_ext, &ctx));
+}
+
+#[test]
+fn a_path_the_unit_wrote_is_an_output_that_matches_whatever_it_holds_later() {
+    let tmp = repo();
+    let root = tmp.path();
+    let outside = tempfile::tempdir().unwrap();
+    let log = outside.path().join("app.log");
+    fs::write(&log, "run 1").unwrap();
+    let abs_log = format!("abs:{}", log.display());
+    let universe = FileUniverse::from_git(root).unwrap();
+    let ctx = DigestContext::new(root, &universe);
+
+    // The unit read the old log and overwrote it: the read is dropped and the
+    // write stays, so the input digest is the recorded output marker.
+    let raw = log.to_string_lossy().into_owned();
+    let roots = TraceRoots::new(root);
+    let observed = normalize(
+        &TraceLog {
+            opened: set(&[&raw]),
+            written: set(&[&raw]),
+            absent: set(&[&raw]),
+            ..TraceLog::default()
+        },
+        &roots,
+        &universe,
+    );
+    let kinds: Vec<&str> = observed
+        .observations
+        .iter()
+        .map(Observation::kind)
+        .collect();
+    assert_eq!(kinds, ["written"], "{observed:?}");
+
+    // An output matches a changed, a longer and a removed file alike.
+    assert!(digest_matches(OUTPUT, &abs_log, &ctx));
+    fs::write(&log, "a much longer second run").unwrap();
+    let ctx = DigestContext::new(root, &universe);
+    assert!(digest_matches(OUTPUT, &abs_log, &ctx));
+    fs::remove_file(&log).unwrap();
+    let ctx = DigestContext::new(root, &universe);
+    assert!(digest_matches(OUTPUT, &abs_log, &ctx));
+
+    // A unit that only reads the file is still changed by it.
+    fs::write(&log, "run 1").unwrap();
+    let recorded = digest_of(root, &read(&abs_log));
+    fs::write(&log, "run 2, longer").unwrap();
+    let ctx = DigestContext::new(root, &universe);
+    assert!(!digest_matches(&recorded, &abs_log, &ctx));
 }
 
 #[test]

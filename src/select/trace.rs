@@ -22,6 +22,22 @@
 //!   decides when to call. [`digest_matches`] compares a recorded non-listing
 //!   digest against what is on disk now, hashing lazily at most once per path.
 //! - [`env_digest`] hashes the environment a unit ran with.
+//!
+//! # Outputs are not inputs (T-228)
+//!
+//! A file the test writes during its run is treated as its output, not as an
+//! input: the unit's record keeps a [`Observation::Written`] for it (so a
+//! parallel batch can still detect two units that clash), but records the
+//! digest [`OUTPUT`], which matches whatever the file holds later. A path the
+//! run both read and wrote is one `Written` observation (see
+//! [`Normalizer::normalize`]); its earlier reads and look-ups are dropped, in
+//! any process of the unit's tree. Listed folders stay. The unit's own test
+//! file (and, for Rust, its executable and dep-info files) is the exception:
+//! it stays a read even when the run writes it, because the self check needs
+//! it.
+//!
+//! A test whose result depends on the old content of a file it overwrites is
+//! flaky, not changed: phase does not select it when that file changes.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -135,6 +151,12 @@ pub const DIR: &str = "dir";
 
 /// The digest of a path whose metadata cannot be read (other than missing).
 pub const UNREADABLE: &str = "unreadable";
+
+/// The recorded digest of a path the unit wrote during its run (T-228). A
+/// written path is an output of the unit, not an input: [`digest_matches`]
+/// accepts whatever the path holds later, so a log, lock or cache file that
+/// every run rewrites never makes the unit "changed".
+pub const OUTPUT: &str = "output";
 
 /// Maximum file size (64 MiB) for which a content SHA-256 hash is computed for
 /// non-tracked files (git-ignored repository files and files outside the
@@ -937,9 +959,13 @@ fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
 ///   and mtime means unchanged without reading. Otherwise, equal length and
 ///   equal content SHA-256 (for files up to [`MAX_CONTENT_HASH_BYTES`], hashed
 ///   lazily and cached in `ctx`) means unchanged. Anything else is changed.
+/// - [`OUTPUT`] (a path the unit wrote) matches anything.
 /// - Folders ([`DIR`]), missing paths ([`ABSENT`]) and unreadable paths
 ///   ([`UNREADABLE`]) compare by exact digest equality.
 pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bool {
+    if recorded == OUTPUT {
+        return true;
+    }
     if let Some(abs) = path.strip_prefix(ABS_PREFIX) {
         return stat_digest_matches(recorded, Path::new(abs), ctx);
     }

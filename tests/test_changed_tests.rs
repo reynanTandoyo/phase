@@ -2123,3 +2123,91 @@ fn dart_units_of_one_package_never_overlap_while_python_runs_concurrently() {
         "Python units did not run concurrently: {py_calls:?}"
     );
 }
+
+// ------------------------------- outputs are not inputs (T-228)
+
+/// A file outside the repository (and outside the temp folder, which the
+/// trace drops) that belongs to one test of this project, created with
+/// `content`.
+fn outside_log(project: &PyProject, content: &str) -> PathBuf {
+    let name = project
+        .root()
+        .file_name()
+        .expect("project folder name")
+        .to_string_lossy()
+        .into_owned();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("t228-{name}"));
+    fs::create_dir_all(&dir).expect("create the log folder");
+    let log = dir.join("app.log");
+    fs::write(&log, content).expect("write the log");
+    log
+}
+
+#[test]
+fn a_file_a_unit_reads_and_writes_is_its_output_and_does_not_select_it() {
+    let project = PyProject::new(&[], None);
+    let log = outside_log(&project, "run 1\n");
+    let raw = log.to_string_lossy().into_owned();
+    let state = |project: &PyProject| FakeState {
+        root: project.repo.root().to_path_buf(),
+        reads: BTreeMap::from([
+            ("tests/test_a.py".to_string(), vec!["src/a.py".to_string()]),
+            ("tests/test_b.py".to_string(), vec!["src/b.py".to_string()]),
+        ]),
+        // test_a reads and rewrites the log on every run; test_b only reads it.
+        raw_reads: BTreeMap::from([
+            ("tests/test_a.py".to_string(), vec![raw.clone()]),
+            ("tests/test_b.py".to_string(), vec![raw.clone()]),
+        ]),
+        raw_written: BTreeMap::from([("tests/test_a.py".to_string(), vec![raw.clone()])]),
+        ..FakeState::default()
+    };
+    let tracer = FakeTracer::new(state(&project));
+
+    let first = project.run(&args(), &tracer.factory()).expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    assert!(results_passed(&first, PY_A));
+    assert!(results_passed(&first, PY_B));
+
+    // The log changes after the runs (another unit, the app, a later run).
+    fs::write(&log, "a much longer second line of log text\n").expect("rewrite the log");
+    let second = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&second, "skipped"), [PY_A], "{}", second.human);
+    assert_eq!(ids(&second, "selected"), [PY_B], "{}", second.human);
+    let _ = fs::remove_dir_all(log.parent().expect("log folder"));
+}
+
+#[test]
+fn a_unit_keeps_its_own_test_file_as_a_read_even_when_the_run_writes_it() {
+    let project = PyProject::new(&[], None);
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        reads: BTreeMap::from([("tests/test_a.py".to_string(), vec!["src/a.py".to_string()])]),
+        written: BTreeMap::from([(
+            "tests/test_a.py".to_string(),
+            vec!["tests/test_a.py".to_string()],
+        )]),
+        ..FakeState::default()
+    });
+
+    let first = project.run(&args(), &tracer.factory()).expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+
+    let store = project.store();
+    let record = store.get(PY_A).expect("a pass record");
+    let traced = record.trace.as_ref().expect("a traced record");
+    assert_eq!(traced.untraceable, None, "{traced:?}");
+    let own = "tests/test_a.py".to_string();
+    assert!(
+        traced
+            .observations
+            .contains_key(&Observation::Read(own.clone())),
+        "{:?}",
+        traced.observations
+    );
+    // The write itself stays recorded, as an output.
+    assert_eq!(
+        traced.observations.get(&Observation::Written(own)),
+        Some(&phase::select::trace::OUTPUT.to_string())
+    );
+}
