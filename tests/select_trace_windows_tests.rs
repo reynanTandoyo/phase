@@ -407,8 +407,9 @@ fn parse_log_dir_marks_untraced_child_untraceable() {
 }
 
 #[test]
-fn parse_log_dir_marks_missing_end_marker_untraceable() {
+fn parse_log_dir_keeps_process_without_end_marker() {
     let log_dir = TempDir::new().unwrap();
+    fs::write(log_dir.path().join("launch.log"), "C 100\nJ 100\n").unwrap();
     fs::write(
         log_dir.path().join("100.log"),
         "P 100 1 C:\\Windows\\System32\\cmd.exe\nO C:\\repo\\a.txt\n",
@@ -416,15 +417,41 @@ fn parse_log_dir_marks_missing_end_marker_untraceable() {
     .unwrap();
 
     let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(
+        parsed.log.untraceable, None,
+        "a killed process keeps a valid trace, got untraceable: {:?}",
+        parsed.log.untraceable
+    );
+    assert!(parsed.log.opened.contains("C:\\repo\\a.txt"));
+    assert!(parsed.ended.is_empty());
+    assert_eq!(parsed.ended_without_report, BTreeSet::from([100]));
+}
+
+#[test]
+fn parse_log_dir_marks_deleted_log_untraceable() {
+    // A failed log write deletes the process's log: the launcher's J line
+    // stays, the P line is gone.
+    let log_dir = TempDir::new().unwrap();
+    fs::write(
+        log_dir.path().join("launch.log"),
+        "C 100\nJ 100\nJ 200 C:\\tools\\dart.exe\n",
+    )
+    .unwrap();
+    fs::write(
+        log_dir.path().join("100.log"),
+        "P 100 1 C:\\Windows\\System32\\cmd.exe\nE 100\n",
+    )
+    .unwrap();
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
     assert!(
-        parsed
-            .log
-            .untraceable
-            .as_deref()
-            .is_some_and(|reason| reason.contains("process 100 ended without reporting")),
+        parsed.log.untraceable.as_deref().is_some_and(
+            |reason| reason.contains("process 200 was started outside the traced path")
+        ),
         "unexpected untraceable: {:?}",
         parsed.log.untraceable
     );
+    assert!(parsed.ended_without_report.is_empty());
 }
 
 #[test]
@@ -634,29 +661,59 @@ fn traced_normal_run_has_e_per_p_j_equals_p_and_cmd_exe_observation() {
 }
 
 #[test]
-fn traced_killed_child_is_untraceable() {
+fn traced_child_killed_after_read_keeps_read_and_trace_is_valid() {
     let work = TempDir::new().unwrap();
     let phase_dir = TempDir::new().unwrap();
     let log_dir = TempDir::new().unwrap();
 
+    fs::write(work.path().join("read_me.txt"), "read before kill\r\n").unwrap();
+
     let tracer = WindowsTracer::in_dir(phase_dir.path());
     tracer.check().expect("tracer binaries should extract");
 
+    // PowerShell reads the file, then kills itself with taskkill /f, so its
+    // DLL never writes the E line.
     let (_outcome, trace_log) = tracer
         .run(
-            "powershell -NoProfile -Command \"[Diagnostics.Process]::GetCurrentProcess().Kill()\"",
+            "powershell -NoProfile -Command \"Get-Content -Raw read_me.txt | Out-Null; taskkill /f /pid $PID | Out-Null; Start-Sleep -Seconds 30\"",
             &RunOptions::new().cwd(work.path()),
             log_dir.path(),
         )
         .expect("traced run should complete");
 
-    assert!(
-        trace_log
-            .untraceable
-            .as_deref()
-            .is_some_and(|reason| reason.contains("ended without reporting")),
-        "expected untraceable due to killed process, got: {:?}",
+    assert_eq!(
+        trace_log.untraceable, None,
+        "a killed process keeps a valid trace, got untraceable: {:?}",
         trace_log.untraceable
+    );
+    assert!(
+        contains_path_ending_with(&trace_log.opened, "read_me.txt"),
+        "expected read_me.txt in opened set, got: {:?}",
+        trace_log.opened
+    );
+
+    let parsed = parse_log_dir(log_dir.path()).expect("should parse trace logs");
+    let powershell_pids: BTreeSet<u32> = parsed
+        .processes
+        .iter()
+        .filter(|proc_info| {
+            proc_info
+                .exe
+                .to_ascii_lowercase()
+                .ends_with("powershell.exe")
+        })
+        .map(|proc_info| proc_info.pid)
+        .collect();
+    assert!(
+        !powershell_pids.is_empty(),
+        "expected a traced powershell.exe, got: {:?}",
+        parsed.processes
+    );
+    assert!(
+        powershell_pids.is_subset(&parsed.ended_without_report),
+        "expected the killed powershell.exe without an E line: powershell={:?}, ended_without_report={:?}",
+        powershell_pids,
+        parsed.ended_without_report
     );
 }
 

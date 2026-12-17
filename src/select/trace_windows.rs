@@ -65,6 +65,11 @@ pub struct ParsedTrace {
     pub processes: Vec<TracedProcess>,
     /// Process IDs that wrote an end marker (`E`) at DLL detach.
     pub ended: BTreeSet<u32>,
+    /// Traced process IDs (`P`) without an end marker (`E`): processes that
+    /// were killed, for example by `taskkill /f`. Kept for debugging only; the
+    /// hook writes every line before it returns to its caller, so their logs
+    /// are complete and the trace stays valid.
+    pub ended_without_report: BTreeSet<u32>,
     /// Child process IDs (`C`) launched under the tracer.
     pub children: BTreeSet<u32>,
     /// Process IDs (`J`) observed entering the launcher's Job object.
@@ -305,13 +310,15 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
         }
     }
 
-    for pid in &traced_pids {
-        if !parsed.ended.contains(pid) {
-            parsed
-                .log
-                .mark_untraceable(format!("process {pid} ended without reporting"));
-        }
-    }
+    // A process without an `E` line was killed: its log is still complete,
+    // because the hook writes each line before it returns to its caller. A
+    // failed write deletes the whole log instead, which leaves a `J` line
+    // without a `P` line and is caught below.
+    parsed.ended_without_report = traced_pids
+        .iter()
+        .filter(|pid| !parsed.ended.contains(pid))
+        .copied()
+        .collect();
 
     let conhost = system_conhost_path();
     for job_pid in &parsed.job_pids {

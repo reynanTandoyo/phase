@@ -298,21 +298,40 @@ bool write_all_to_handle(HANDLE file, const char* ptr, size_t remaining) {
     return true;
 }
 
+// Marks this process's log for deletion when its last handle closes. The pid
+// then has a `J` line from the launcher but no `P` line, which the parser
+// reports as untraceable. Deleting needs no disk space, so it works when the
+// write failed because the disk is full. Returns false if the mark failed.
+bool delete_log_on_close(HANDLE file) {
+    FILE_DISPOSITION_INFO disposition = {TRUE};
+    return SetFileInformationByHandle(
+               file, FileDispositionInfo, &disposition, sizeof(disposition)) != FALSE;
+}
+
+// Every hook writes its log line here, synchronously and before it returns to
+// its caller. The parser relies on this: a process killed at any moment (for
+// example by TerminateProcess or taskkill /f) never used a file whose line is
+// missing from its log, so a missing `E` line does not make a trace
+// untraceable. Only a failed write loses lines, and a failed write deletes the
+// whole log (see delete_log_on_close).
 void write_log_line_locked(TracerState* state, const char* data, size_t size) {
     if (state == nullptr || state->log_file == INVALID_HANDLE_VALUE || size == 0) {
         return;
     }
-    if (state->write_failed && !state->write_failed_logged) {
-        static const char kWriteFailedLine[] = "U log write failed\n";
-        if (write_all_to_handle(
-                state->log_file,
-                kWriteFailedLine,
-                sizeof(kWriteFailedLine) - 1)) {
-            state->write_failed_logged = true;
-        }
+    if (state->write_failed) {
+        return;
     }
-    if (!write_all_to_handle(state->log_file, data, size)) {
-        state->write_failed = true;
+    if (write_all_to_handle(state->log_file, data, size)) {
+        return;
+    }
+    state->write_failed = true;
+    if (!delete_log_on_close(state->log_file) && !state->write_failed_logged) {
+        // The log stays: say so in it, if anything can still be written.
+        static const char kWriteFailedLine[] = "\nU log write failed\n";
+        state->write_failed_logged = write_all_to_handle(
+            state->log_file,
+            kWriteFailedLine,
+            sizeof(kWriteFailedLine) - 1);
     }
 }
 
@@ -1450,9 +1469,11 @@ HANDLE open_pid_log_handle() {
     }
     log_path.append(file_name);
 
+    // DELETE lets a failed write mark the log for deletion
+    // (delete_log_on_close).
     return CreateFileW(
         log_path.c_str(),
-        FILE_APPEND_DATA,
+        FILE_APPEND_DATA | DELETE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_ALWAYS,
@@ -1496,6 +1517,8 @@ void write_process_header() {
     write_raw_line(line);
 }
 
+// The `E` line is for information only: a killed process never writes it, and
+// its log is still complete (see write_log_line_locked).
 void write_end_marker(TracerState* state, bool use_try_lock) {
     if (state == nullptr || state->log_file == INVALID_HANDLE_VALUE) {
         return;
