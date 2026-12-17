@@ -4,8 +4,8 @@ use std::path::Path;
 use phase::config::{
     AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE,
     DEFAULT_PYTHON_RUNNER, DeferredChecks, Effort, LAUNCH_PLACEHOLDERS, PhaseConfig, Runner,
-    TestScope, TestSelectConfig, TracerMode, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER, discover_config,
-    load_config, load_discovered,
+    TestScope, TestSelectConfig, TracerMode, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER,
+    default_test_jobs, discover_config, load_config, load_discovered,
 };
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::presets::{LIVE_TEST_EDIT_ALLOWLIST, StackPreset};
@@ -1496,10 +1496,14 @@ fn test_select_defaults_when_the_table_is_missing() {
     assert!(!config.dart_integration_tests());
     assert!(config.python_roots().is_empty());
     assert!(config.test_select_separate().is_empty());
+    let expected_jobs = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    assert_eq!(default_test_jobs(), expected_jobs);
     assert_eq!(config.tracer_mode(), TracerMode::Auto);
-    assert_eq!(config.test_jobs(), 1);
+    assert_eq!(config.test_jobs(), expected_jobs);
     assert_eq!(config.raw.test_select.tracer, TracerMode::Auto);
-    assert_eq!(config.raw.test_select.jobs, 1);
+    assert_eq!(config.raw.test_select.jobs, expected_jobs);
 }
 
 #[test]
@@ -1510,9 +1514,12 @@ fn test_select_tracer_and_jobs_are_read() {
     assert_eq!(config.tracer_mode(), TracerMode::Off);
     assert_eq!(config.test_jobs(), 4);
 
+    let serial = ok(&format!("{MINIMAL}[test_select]\njobs = 1\n"));
+    assert_eq!(serial.test_jobs(), 1);
+
     let config = ok(&format!("{MINIMAL}[test_select]\ntracer = \"auto\"\n"));
     assert_eq!(config.tracer_mode(), TracerMode::Auto);
-    assert_eq!(config.test_jobs(), 1);
+    assert_eq!(config.test_jobs(), default_test_jobs());
 }
 
 #[test]

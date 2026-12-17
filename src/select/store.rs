@@ -189,6 +189,8 @@ struct StoreFile {
     units: BTreeMap<String, PassRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     failed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    serial: BTreeSet<String>,
 }
 
 /// The pass records of every unit, loaded from and saved to one file.
@@ -198,8 +200,13 @@ pub struct PassStore {
     records: BTreeMap<String, PassRecord>,
     /// Units whose last recorded result was a failure.
     failed: BTreeSet<String>,
+    /// Units that must run one at a time (after parallel batches) because they
+    /// clashed with another unit.
+    serial: BTreeSet<String>,
     /// Records set (`Some`) or removed (`None`) since the last load or save.
     changes: BTreeMap<String, Option<PassRecord>>,
+    /// Serial flags set (`true`) or cleared (`false`) since the last load or save.
+    serial_changes: BTreeMap<String, bool>,
 }
 
 impl PassStore {
@@ -214,7 +221,9 @@ impl PassStore {
             path: path.into(),
             records: BTreeMap::new(),
             failed: BTreeSet::new(),
+            serial: BTreeSet::new(),
             changes: BTreeMap::new(),
+            serial_changes: BTreeMap::new(),
         }
     }
 
@@ -232,7 +241,9 @@ impl PassStore {
             path,
             records: file.units,
             failed: file.failed,
+            serial: file.serial,
             changes: BTreeMap::new(),
+            serial_changes: BTreeMap::new(),
         })
     }
 
@@ -266,18 +277,46 @@ impl PassStore {
         &self.failed
     }
 
-    /// True when no unit has a pass or failure record.
+    /// True when unit `id` is marked serial (runs one at a time after parallel
+    /// batches).
+    pub fn is_serial(&self, id: &str) -> bool {
+        self.serial.contains(id)
+    }
+
+    /// Units marked serial, sorted by unit id.
+    pub fn serial(&self) -> &BTreeSet<String> {
+        &self.serial
+    }
+
+    /// True when no unit has a pass, failure or serial record.
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty() && self.failed.is_empty()
+        self.records.is_empty() && self.failed.is_empty() && self.serial.is_empty()
     }
 
-    /// True when records changed since the last load or save.
+    /// True when records or serial flags changed since the last load or save.
     pub fn is_dirty(&self) -> bool {
-        !self.changes.is_empty()
+        !self.changes.is_empty() || !self.serial_changes.is_empty()
     }
 
-    /// Records that unit `id` passed.
+    /// Marks unit `id` as serial so future runs execute it one at a time.
+    pub fn mark_serial(&mut self, id: &str) {
+        self.serial.insert(id.to_string());
+        self.serial_changes.insert(id.to_string(), true);
+    }
+
+    /// Clears the serial mark for unit `id`, if it was marked serial.
+    pub fn clear_serial(&mut self, id: &str) {
+        if self.serial.remove(id) {
+            self.serial_changes.insert(id.to_string(), false);
+        }
+    }
+
+    /// Records that unit `id` passed. If its recorded observations changed
+    /// since the previous traced pass, any serial mark for the unit is cleared.
     pub fn record_pass(&mut self, id: &str, record: PassRecord) {
+        if observations_changed(self.records.get(id), &record) {
+            self.clear_serial(id);
+        }
         self.records.insert(id.to_string(), record.clone());
         self.failed.remove(id);
         self.changes.insert(id.to_string(), Some(record));
@@ -338,10 +377,18 @@ impl PassStore {
                 }
             }
         }
+        for (id, is_serial) in &self.serial_changes {
+            if *is_serial {
+                current.serial.insert(id.clone());
+            } else {
+                current.serial.remove(id);
+            }
+        }
         let file = StoreFile {
             version: STORE_VERSION,
             units: current.units,
             failed: current.failed,
+            serial: current.serial,
         };
         let mut text = serde_json::to_string_pretty(&file).map_err(|err| {
             PhaseError::command_failed(format!("cannot serialize the pass store: {err}"))
@@ -350,9 +397,27 @@ impl PassStore {
         write_atomic_str(&self.path, &text)?;
         self.records = file.units;
         self.failed = file.failed;
+        self.serial = file.serial;
         self.changes.clear();
+        self.serial_changes.clear();
         Ok(())
     }
+}
+
+/// True when both `old` and `new` carry traced observations and the set of
+/// observed paths/kinds changed.
+fn observations_changed(old: Option<&PassRecord>, new: &PassRecord) -> bool {
+    let Some(old_trace) = old.and_then(|record| record.trace.as_ref()) else {
+        return false;
+    };
+    let Some(new_trace) = new.trace.as_ref() else {
+        return false;
+    };
+    old_trace.observations.len() != new_trace.observations.len()
+        || !old_trace
+            .observations
+            .keys()
+            .eq(new_trace.observations.keys())
 }
 
 /// The current time as RFC 3339 in UTC, seconds precision, for [`PassRecord::at`].

@@ -16,7 +16,10 @@ use std::thread;
 use std::time::Duration;
 
 use phase::cli::TestChangedArgs;
-use phase::cmd::test_changed::{TracerFactory, run, run_with_tracer};
+use phase::cmd::test_changed::{
+    TRACER_ONLY_FAILURE_REASON, TracerFactory, UntracedRunner, run, run_with_runners,
+    run_with_tracer,
+};
 use phase::cmd::{Ctx, Report};
 use phase::error::PhaseError;
 use phase::git::Repo;
@@ -521,6 +524,8 @@ struct Call {
     cwd: PathBuf,
     log_dir: PathBuf,
     log_dir_existed: bool,
+    /// True when another unit was running at the same time.
+    concurrent: bool,
 }
 
 /// What every copy of one fake tracer shares.
@@ -532,12 +537,20 @@ struct FakeState {
     check_error: Option<String>,
     /// Test file (repository-relative) -> other repository files it reads.
     reads: BTreeMap<String, Vec<String>>,
+    /// Test file -> repository paths it writes.
+    written: BTreeMap<String, Vec<String>>,
+    /// Test file -> raw absolute paths it reads (e.g. under temp dir).
+    raw_reads: BTreeMap<String, Vec<String>>,
+    /// Test file -> raw absolute paths it writes (e.g. under temp dir).
+    raw_written: BTreeMap<String, Vec<String>>,
     /// Test file -> repository folders it lists.
     listed: BTreeMap<String, Vec<String>>,
     /// Test file -> repository paths it looks up that do not exist.
     absent: BTreeMap<String, Vec<String>>,
     /// Test files whose run fails.
     failing: BTreeSet<String>,
+    /// Test files whose run fails only when another unit runs concurrently.
+    fail_when_concurrent: BTreeSet<String>,
     /// How long each run takes.
     delay: Duration,
     calls: Mutex<Vec<Call>>,
@@ -608,53 +621,30 @@ impl Tracer for FakeTracer {
         let now = state.active.fetch_add(1, Ordering::SeqCst) + 1;
         state.peak.fetch_max(now, Ordering::SeqCst);
         let cwd = options.cwd.clone().unwrap_or_default();
+        let half = state.delay / 2;
+        if !half.is_zero() {
+            thread::sleep(half);
+        }
+        let mut concurrent = now > 1 || state.active.load(Ordering::SeqCst) > 1;
+        if !half.is_zero() {
+            thread::sleep(state.delay - half);
+        }
+        concurrent |= state.active.load(Ordering::SeqCst) > 1;
         state.calls.lock().unwrap().push(Call {
             command: command.to_string(),
             cwd: cwd.clone(),
             log_dir: log_dir.to_path_buf(),
             log_dir_existed: log_dir.is_dir(),
+            concurrent,
         });
-        thread::sleep(state.delay);
 
         let files = Self::test_files(command);
-        let failed = files.iter().any(|file| state.failing.contains(file));
-        let args: Vec<String> = command.split_whitespace().map(unquote).collect();
-        if let Some(report) = args.iter().find_map(|arg| arg.strip_prefix("--junitxml=")) {
-            let cases: String = files
-                .iter()
-                .map(|file| {
-                    let class = file.trim_end_matches(".py").replace('/', ".");
-                    let body = if state.failing.contains(file) {
-                        "<failure message=\"boom\">assert False</failure>"
-                    } else {
-                        ""
-                    };
-                    format!(
-                        "<testcase classname=\"{class}\" name=\"test_it\" file=\"{file}\" line=\"1\" time=\"0.01\">{body}</testcase>"
-                    )
-                })
-                .collect();
-            let xml = format!(
-                "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\">{cases}</testsuite></testsuites>"
-            );
-            fs::write(report, xml).unwrap();
-        } else if let Some(report) = args
-            .iter()
-            .find_map(|arg| arg.strip_prefix("--outputFile="))
-        {
-            let suites: Vec<serde_json::Value> = files
-                .iter()
-                .map(|file| {
-                    let status = if state.failing.contains(file) {
-                        "failed"
-                    } else {
-                        "passed"
-                    };
-                    json!({ "name": file, "status": status, "startTime": 1000, "endTime": 1010 })
-                })
-                .collect();
-            fs::write(report, json!({ "testResults": suites }).to_string()).unwrap();
-        }
+        let file_failed = |file: &str| {
+            state.failing.contains(file)
+                || (concurrent && state.fail_when_concurrent.contains(file))
+        };
+        let failed = files.iter().any(|file| file_failed(file));
+        write_fake_report(command, &files, &file_failed);
 
         let mut log = TraceLog::default();
         for file in &files {
@@ -663,6 +653,19 @@ impl Tracer for FakeTracer {
             for read in state.reads.get(file).into_iter().flatten() {
                 log.opened
                     .insert(under(&state.root, read).to_string_lossy().into_owned());
+            }
+            for write_path in state.written.get(file).into_iter().flatten() {
+                log.written.insert(
+                    under(&state.root, write_path)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            for raw in state.raw_reads.get(file).into_iter().flatten() {
+                log.opened.insert(raw.clone());
+            }
+            for raw in state.raw_written.get(file).into_iter().flatten() {
+                log.written.insert(raw.clone());
             }
             for folder in state.listed.get(file).into_iter().flatten() {
                 log.listed
@@ -681,6 +684,86 @@ impl Tracer for FakeTracer {
             duration_ms: 10,
         };
         Ok((outcome, log))
+    }
+}
+
+fn write_fake_report(command: &str, files: &[String], file_failed: &impl Fn(&str) -> bool) {
+    let args: Vec<String> = command.split_whitespace().map(unquote).collect();
+    if let Some(report) = args.iter().find_map(|arg| arg.strip_prefix("--junitxml=")) {
+        let cases: String = files
+            .iter()
+            .map(|file| {
+                let class = file.trim_end_matches(".py").replace('/', ".");
+                let body = if file_failed(file) {
+                    "<failure message=\"boom\">assert False</failure>"
+                } else {
+                    ""
+                };
+                format!(
+                    "<testcase classname=\"{class}\" name=\"test_it\" file=\"{file}\" line=\"1\" time=\"0.01\">{body}</testcase>"
+                )
+            })
+            .collect();
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\">{cases}</testsuite></testsuites>"
+        );
+        fs::write(report, xml).unwrap();
+    } else if let Some(report) = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--outputFile="))
+    {
+        let suites: Vec<serde_json::Value> = files
+            .iter()
+            .map(|file| {
+                let status = if file_failed(file) {
+                    "failed"
+                } else {
+                    "passed"
+                };
+                json!({ "name": file, "status": status, "startTime": 1000, "endTime": 1010 })
+            })
+            .collect();
+        fs::write(report, json!({ "testResults": suites }).to_string()).unwrap();
+    }
+}
+
+/// A fake untraced runner for testing the retry ladder without invoking pytest.
+#[derive(Clone)]
+struct FakeUntraced {
+    failing: Arc<BTreeSet<String>>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeUntraced {
+    fn new(failing: &[&str]) -> Self {
+        Self {
+            failing: Arc::new(failing.iter().map(ToString::to_string).collect()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn runner(
+        &self,
+    ) -> impl Fn(&str, &RunOptions) -> Result<RunOutcome, PhaseError> + Sync + use<> {
+        let failing = Arc::clone(&self.failing);
+        let calls = Arc::clone(&self.calls);
+        move |command: &str, _options: &RunOptions| {
+            calls.lock().unwrap().push(command.to_string());
+            let files = FakeTracer::test_files(command);
+            let file_failed = |file: &str| failing.contains(file);
+            let failed = files.iter().any(|file| file_failed(file));
+            write_fake_report(command, &files, &file_failed);
+            Ok(RunOutcome {
+                exit_code: i32::from(failed),
+                stdout: format!("fake untraced run of {}\n", files.join(" ")),
+                stderr: String::new(),
+                duration_ms: 10,
+            })
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
     }
 }
 
@@ -757,6 +840,15 @@ impl PyProject {
         run_with_tracer(args, &self.ctx(), tracers)
     }
 
+    fn run_with(
+        &self,
+        args: &TestChangedArgs,
+        tracers: &TracerFactory,
+        untraced: &UntracedRunner,
+    ) -> Result<Report, PhaseError> {
+        run_with_runners(args, &self.ctx(), tracers, untraced)
+    }
+
     fn store(&self) -> PassStore {
         PassStore::load(&self.repo.phase_dir()).expect("load store")
     }
@@ -808,8 +900,6 @@ fn traced_run_runs_each_unit_alone_and_records_what_it_observed() {
         calls[0].command.split("--junitxml=").nth(1),
         calls[1].command.split("--junitxml=").nth(1)
     );
-    // One unit at a time by default.
-    assert_eq!(tracer.peak(), 1);
     // The folders of the runs are cleaned up.
     for call in &calls {
         assert!(!call.log_dir.exists(), "{:?} was left behind", call.log_dir);
@@ -876,9 +966,10 @@ fn traced_run_runs_each_unit_alone_and_records_what_it_observed() {
 fn a_failing_traced_unit_is_recorded_and_runs_again() {
     let project = PyProject::new(&[], None);
     let tracer = project.tracer(&["tests/test_b.py"], Duration::ZERO);
+    let untraced = FakeUntraced::new(&["tests/test_b.py"]);
 
     let report = project
-        .run(&args(), &tracer.factory())
+        .run_with(&args(), &tracer.factory(), &untraced.runner())
         .expect("report of a failed run");
     let failure = report.failed.as_deref().expect("the run is marked failed");
     assert!(failure.contains(PY_B), "{failure}");
@@ -1516,4 +1607,378 @@ fn audit_is_refused_in_code_phase() {
     project.set_phase(PhaseKind::Code);
     let error = project.run(&audit()).expect_err("refused in CODE");
     assert!(error.to_string().contains("phase CODE"), "{error}");
+}
+
+// ------------------------------------ clash detection & retry ladder (T-216)
+
+fn all_args() -> TestChangedArgs {
+    TestChangedArgs {
+        all: true,
+        ..TestChangedArgs::default()
+    }
+}
+
+#[test]
+fn clash_from_traces_marks_both_units_serial_and_next_run_runs_them_serially() {
+    let project = PyProject::new(
+        &["c", "d"],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 4\n"),
+    );
+    write(project.root(), "shared/state.txt", "initial\n");
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        written: BTreeMap::from([(
+            "tests/test_a.py".to_string(),
+            vec!["shared/state.txt".to_string()],
+        )]),
+        reads: BTreeMap::from([
+            (
+                "tests/test_b.py".to_string(),
+                vec!["shared/state.txt".to_string()],
+            ),
+            ("tests/test_c.py".to_string(), vec!["src/a.py".to_string()]),
+            ("tests/test_d.py".to_string(), vec!["src/b.py".to_string()]),
+        ]),
+        delay: Duration::from_millis(200),
+        ..FakeState::default()
+    });
+    let untraced = FakeUntraced::new(&[]);
+
+    // Run 1: all 4 run in parallel; test_a wrote shared/state.txt that test_b read.
+    let first = project
+        .run_with(&all_args(), &tracer.factory(), &untraced.runner())
+        .expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    assert!(
+        tracer.peak() >= 2,
+        "expected parallel batch, peak={}",
+        tracer.peak()
+    );
+
+    let store = project.store();
+    assert!(
+        store.is_serial(PY_A),
+        "expected {PY_A} serial: {:?}",
+        store.serial()
+    );
+    assert!(
+        store.is_serial(PY_B),
+        "expected {PY_B} serial: {:?}",
+        store.serial()
+    );
+    assert!(
+        !store.is_serial("python:tests/test_c.py"),
+        "{:?}",
+        store.serial()
+    );
+    assert!(
+        !store.is_serial("python:tests/test_d.py"),
+        "{:?}",
+        store.serial()
+    );
+
+    // Run 2: c and d run in parallel first; a and b run afterwards, one at a time.
+    let tracer2 = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        written: BTreeMap::from([(
+            "tests/test_a.py".to_string(),
+            vec!["shared/state.txt".to_string()],
+        )]),
+        reads: BTreeMap::from([
+            (
+                "tests/test_b.py".to_string(),
+                vec!["shared/state.txt".to_string()],
+            ),
+            ("tests/test_c.py".to_string(), vec!["src/a.py".to_string()]),
+            ("tests/test_d.py".to_string(), vec!["src/b.py".to_string()]),
+        ]),
+        delay: Duration::from_millis(200),
+        ..FakeState::default()
+    });
+    let second = project
+        .run_with(&all_args(), &tracer2.factory(), &untraced.runner())
+        .expect("second run");
+    assert!(second.failed.is_none(), "{}", second.human);
+
+    let calls = tracer2.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    let call_files: Vec<String> = calls
+        .iter()
+        .map(|call| FakeTracer::test_files(&call.command).join(","))
+        .collect();
+    // First two calls are c and d (parallel batch); last two are a and b (serial).
+    let first_two: BTreeSet<&str> = call_files[..2].iter().map(String::as_str).collect();
+    let last_two: BTreeSet<&str> = call_files[2..].iter().map(String::as_str).collect();
+    assert_eq!(
+        first_two,
+        BTreeSet::from(["tests/test_c.py", "tests/test_d.py"]),
+        "{call_files:?}"
+    );
+    assert_eq!(
+        last_two,
+        BTreeSet::from(["tests/test_a.py", "tests/test_b.py"]),
+        "{call_files:?}"
+    );
+    assert!(
+        !calls[2].concurrent,
+        "serial unit ran concurrently: {:?}",
+        calls[2]
+    );
+    assert!(
+        !calls[3].concurrent,
+        "serial unit ran concurrently: {:?}",
+        calls[3]
+    );
+    assert!(untraced.calls().is_empty());
+}
+
+#[test]
+fn clash_detects_write_listed_absent_and_ignores_temp_dir() {
+    let project = PyProject::new(
+        &["c", "d", "e", "f"],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 6\n"),
+    );
+    write(project.root(), "shared/file.txt", "x\n");
+    let temp_shared = std::env::temp_dir()
+        .join("phase-t216-shared-temp-file.txt")
+        .to_string_lossy()
+        .into_owned();
+
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        // a writes shared/file.txt, b lists shared -> clash!
+        // c writes missing/x.txt, d looked up missing/x.txt as absent -> clash!
+        // e writes temp_shared, f reads temp_shared -> temp dir excluded, NO clash!
+        written: BTreeMap::from([
+            (
+                "tests/test_a.py".to_string(),
+                vec!["shared/file.txt".to_string()],
+            ),
+            (
+                "tests/test_c.py".to_string(),
+                vec!["missing/x.txt".to_string()],
+            ),
+        ]),
+        listed: BTreeMap::from([("tests/test_b.py".to_string(), vec!["shared".to_string()])]),
+        absent: BTreeMap::from([(
+            "tests/test_d.py".to_string(),
+            vec!["missing/x.txt".to_string()],
+        )]),
+        raw_written: BTreeMap::from([("tests/test_e.py".to_string(), vec![temp_shared.clone()])]),
+        raw_reads: BTreeMap::from([("tests/test_f.py".to_string(), vec![temp_shared])]),
+        ..FakeState::default()
+    });
+    let untraced = FakeUntraced::new(&[]);
+
+    let report = project
+        .run_with(&all_args(), &tracer.factory(), &untraced.runner())
+        .expect("run");
+    assert!(report.failed.is_none(), "{}", report.human);
+
+    let store = project.store();
+    assert!(store.is_serial(PY_A), "{:?}", store.serial());
+    assert!(store.is_serial(PY_B), "{:?}", store.serial());
+    assert!(
+        store.is_serial("python:tests/test_c.py"),
+        "{:?}",
+        store.serial()
+    );
+    assert!(
+        store.is_serial("python:tests/test_d.py"),
+        "{:?}",
+        store.serial()
+    );
+    assert!(
+        !store.is_serial("python:tests/test_e.py"),
+        "{:?}",
+        store.serial()
+    );
+    assert!(
+        !store.is_serial("python:tests/test_f.py"),
+        "{:?}",
+        store.serial()
+    );
+}
+
+#[test]
+fn serial_flag_clears_when_recorded_observations_change() {
+    let project = PyProject::new(
+        &[],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n"),
+    );
+    write(project.root(), "shared/state.txt", "1\n");
+    let tracer_clash = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        written: BTreeMap::from([(
+            "tests/test_a.py".to_string(),
+            vec!["shared/state.txt".to_string()],
+        )]),
+        reads: BTreeMap::from([
+            ("tests/test_a.py".to_string(), vec!["src/a.py".to_string()]),
+            (
+                "tests/test_b.py".to_string(),
+                vec!["shared/state.txt".to_string()],
+            ),
+        ]),
+        ..FakeState::default()
+    });
+    let untraced = FakeUntraced::new(&[]);
+
+    project
+        .run_with(&args(), &tracer_clash.factory(), &untraced.runner())
+        .expect("initial run");
+    assert!(project.store().is_serial(PY_A));
+    assert!(project.store().is_serial(PY_B));
+
+    // Edit src/a.py without changing which paths test_a observes -> stays serial.
+    write(project.root(), "src/a.py", "def value():\n    return 2\n");
+    project
+        .run_with(&args(), &tracer_clash.factory(), &untraced.runner())
+        .expect("rerun with same observations");
+    assert!(project.store().is_serial(PY_A));
+
+    // Now test_a stops writing shared/state.txt -> observations changed -> serial cleared.
+    write(project.root(), "src/a.py", "def value():\n    return 3\n");
+    let tracer_clean = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        reads: BTreeMap::from([("tests/test_a.py".to_string(), vec!["src/a.py".to_string()])]),
+        ..FakeState::default()
+    });
+    project
+        .run_with(&args(), &tracer_clean.factory(), &untraced.runner())
+        .expect("rerun with changed observations");
+    assert!(!project.store().is_serial(PY_A));
+    assert!(project.store().is_serial(PY_B));
+}
+
+#[test]
+fn retry_ladder_clash_passes_alone_traced_and_marks_serial() {
+    let project = PyProject::new(
+        &[],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n"),
+    );
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        reads: BTreeMap::from([
+            ("tests/test_a.py".to_string(), vec!["src/a.py".to_string()]),
+            ("tests/test_b.py".to_string(), vec!["src/b.py".to_string()]),
+        ]),
+        fail_when_concurrent: BTreeSet::from(["tests/test_b.py".to_string()]),
+        delay: Duration::from_millis(200),
+        ..FakeState::default()
+    });
+    let untraced = FakeUntraced::new(&[]);
+
+    let report = project
+        .run_with(&args(), &tracer.factory(), &untraced.runner())
+        .expect("run");
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert!(results_passed(&report, PY_A));
+    assert!(results_passed(&report, PY_B));
+    assert!(report.data["warning"].is_null(), "{}", report.data);
+
+    // test_b ran twice under the tracer (once in parallel, once alone), never untraced.
+    let b_calls: Vec<Call> = tracer
+        .calls()
+        .into_iter()
+        .filter(|call| FakeTracer::test_files(&call.command) == ["tests/test_b.py"])
+        .collect();
+    assert_eq!(b_calls.len(), 2, "{b_calls:?}");
+    assert!(b_calls[0].concurrent, "first run should have been parallel");
+    assert!(!b_calls[1].concurrent, "retry should have run alone");
+    assert!(untraced.calls().is_empty(), "{:?}", untraced.calls());
+
+    let store = project.store();
+    assert!(store.is_serial(PY_B), "expected {PY_B} marked serial");
+    let traced = store
+        .get(PY_B)
+        .and_then(|record| record.trace.as_ref())
+        .expect("traced pass recorded");
+    assert_eq!(traced.untraceable, None);
+    assert!(!store.is_failed(PY_B));
+}
+
+#[test]
+fn retry_ladder_tracer_only_failure_records_untraceable_with_warning_and_passes() {
+    let project = PyProject::new(
+        &[],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n"),
+    );
+    let tracer = project.tracer(&["tests/test_b.py"], Duration::ZERO);
+    // Untraced runner passes everything -> tracer-only failure for test_b.py.
+    let untraced = FakeUntraced::new(&[]);
+
+    let report = project
+        .run_with(&args(), &tracer.factory(), &untraced.runner())
+        .expect("run");
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert_eq!(report.data["ok"], true);
+    assert!(results_passed(&report, PY_A));
+    assert!(results_passed(&report, PY_B));
+
+    let warning = report.data["warning"].as_str().expect("warning");
+    assert!(warning.contains(PY_B), "{warning}");
+    assert!(warning.contains(TRACER_ONLY_FAILURE_REASON), "{warning}");
+    assert!(report.human.contains(warning), "{}", report.human);
+
+    // Tracer ran test_b twice (parallel + alone), then untraced ran it once.
+    let b_traced = tracer
+        .calls()
+        .into_iter()
+        .filter(|call| FakeTracer::test_files(&call.command) == ["tests/test_b.py"])
+        .count();
+    assert_eq!(b_traced, 2);
+    assert_eq!(untraced.calls().len(), 1, "{:?}", untraced.calls());
+
+    let store = project.store();
+    assert!(!store.is_failed(PY_B));
+    let untraceable = store
+        .get(PY_B)
+        .and_then(|record| record.trace.as_ref())
+        .and_then(|trace| trace.untraceable.as_deref());
+    assert_eq!(untraceable, Some(TRACER_ONLY_FAILURE_REASON));
+
+    // Next dry run still selects test_b as always running.
+    let dry = project
+        .run_with(&dry_run(), &tracer.factory(), &untraced.runner())
+        .expect("dry run");
+    assert_eq!(ids(&dry, "selected"), [PY_B]);
+    assert_eq!(
+        reason_of(&dry, "selected", PY_B),
+        format!("always runs: {TRACER_ONLY_FAILURE_REASON}")
+    );
+}
+
+#[test]
+fn retry_ladder_real_failure_fails_when_untraced_also_fails() {
+    let project = PyProject::new(
+        &[],
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n"),
+    );
+    let tracer = project.tracer(&["tests/test_b.py"], Duration::ZERO);
+    let untraced = FakeUntraced::new(&["tests/test_b.py"]);
+
+    let report = project
+        .run_with(&args(), &tracer.factory(), &untraced.runner())
+        .expect("run");
+    let failure = report.failed.as_deref().expect("real failure");
+    assert!(failure.contains(PY_B), "{failure}");
+    assert_eq!(report.data["ok"], false);
+    assert_eq!(report.data["failed"], 1);
+    assert!(results_passed(&report, PY_A));
+    assert!(!results_passed(&report, PY_B));
+    assert!(report.data["warning"].is_null(), "{}", report.data);
+
+    // Tracer ran test_b twice (parallel + alone), then untraced ran it once and failed.
+    let b_traced = tracer
+        .calls()
+        .into_iter()
+        .filter(|call| FakeTracer::test_files(&call.command) == ["tests/test_b.py"])
+        .count();
+    assert_eq!(b_traced, 2);
+    assert_eq!(untraced.calls().len(), 1, "{:?}", untraced.calls());
+
+    let store = project.store();
+    assert!(store.is_failed(PY_B));
+    assert!(store.get(PY_B).is_none());
 }

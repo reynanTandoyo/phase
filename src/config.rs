@@ -163,8 +163,13 @@ pub enum TracerMode {
     Off,
 }
 
-/// The default of `[test_select] jobs`: one unit at a time.
-pub const DEFAULT_TEST_JOBS: usize = 1;
+/// The default of `[test_select] jobs`: the number of logical CPUs
+/// (`std::thread::available_parallelism`), or 1 when it cannot be read.
+pub fn default_test_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+}
 
 /// The `[test_select]` table: paths that never or always trigger tests, the
 /// command of each stack's tests, extra Python import roots (M23), the tracer
@@ -207,7 +212,7 @@ impl Default for TestSelectConfig {
             python_roots: Vec::new(),
             separate: Vec::new(),
             tracer: TracerMode::default(),
-            jobs: DEFAULT_TEST_JOBS,
+            jobs: default_test_jobs(),
         }
     }
 }
@@ -510,7 +515,7 @@ impl PhaseConfig {
                     "test_select.jobs must be at least 1 (got 0)".to_string(),
                 )
                 .with_hint(
-                    "set jobs to the number of units to run at the same time, or remove it for 1",
+                    "set jobs to the number of units to run at the same time (1 for one at a time), or remove it for the CPU count",
                 ));
         }
         Ok(())

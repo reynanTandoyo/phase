@@ -67,7 +67,7 @@ use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::runner::{Echo, RunOptions, RunOutcome};
+use crate::runner::{self, Echo, RunOptions, RunOutcome};
 use crate::select::engine::{TraceContext, select_traced};
 use crate::select::rust_run::{RustBuild, UnitInputs, format_step_line};
 use crate::select::store::{PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now};
@@ -96,6 +96,10 @@ pub const TRACE_DIR: &str = "trace";
 /// so nothing it observed is known (DEC-044).
 pub const NOT_TRACED_REASON: &str = "its last pass was not traced";
 
+/// Untraceable reason recorded when a unit fails alone under the tracer but
+/// passes when run without the tracer (M25, T-216, DEC-045).
+pub const TRACER_ONLY_FAILURE_REASON: &str = "fails only under the tracer";
+
 /// How often the pass store is saved at most while traced units finish; it is
 /// always saved at the end.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -105,16 +109,31 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// shared between threads. [`run`] uses [`trace::tracer`].
 pub type TracerFactory = dyn Fn() -> Box<dyn Tracer> + Sync;
 
+/// Runs one unit command without the tracer (used by the retry ladder when a
+/// unit fails alone under the tracer). [`run`] uses [`runner::run_shell`].
+pub type UntracedRunner = dyn Fn(&str, &RunOptions) -> Result<RunOutcome, PhaseError> + Sync;
+
 /// Runs `phase test-changed` with the tracer of this system.
 pub fn run(args: &TestChangedArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     run_with_tracer(args, ctx, &trace::tracer)
 }
 
-/// Runs `phase test-changed` with the tracers that `tracers` makes.
+/// Runs `phase test-changed` with the tracers that `tracers` makes and the
+/// real shell runner for untraced retries.
 pub fn run_with_tracer(
     args: &TestChangedArgs,
     ctx: &Ctx,
     tracers: &TracerFactory,
+) -> Result<Report, PhaseError> {
+    run_with_runners(args, ctx, tracers, &runner::run_shell)
+}
+
+/// Runs `phase test-changed` with custom traced and untraced runners.
+pub fn run_with_runners(
+    args: &TestChangedArgs,
+    ctx: &Ctx,
+    tracers: &TracerFactory,
+    untraced: &UntracedRunner,
 ) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let state = StateStore::from_repo(&repo).read_unlocked()?;
@@ -134,9 +153,17 @@ pub fn run_with_tracer(
         return Ok(dry_run_report(&plan, args.all));
     }
     if args.audit {
-        return run_audit(&repo, ctx, plan, tracers, config.test_jobs());
+        return run_audit(&repo, ctx, plan, tracers, untraced, config.test_jobs());
     }
-    run_selected(&repo, ctx, &plan, args.all, tracers, config.test_jobs())
+    run_selected(
+        &repo,
+        ctx,
+        &plan,
+        args.all,
+        tracers,
+        untraced,
+        config.test_jobs(),
+    )
 }
 
 /// Whether the unit runs are traced.
@@ -616,6 +643,7 @@ fn run_selected(
     plan: &Plan,
     all: bool,
     tracers: &TracerFactory,
+    untraced: &UntracedRunner,
     jobs: usize,
 ) -> Result<Report, PhaseError> {
     let selection = &plan.selection;
@@ -628,22 +656,24 @@ fn run_selected(
         echo_line(ctx, &step_line(&choice.id, "skipped", 0.0));
     }
 
-    let results = execute(repo, ctx, plan, tracers, jobs)?;
-    Ok(run_report(plan, all, &results))
+    let (results, warnings) = execute(repo, ctx, plan, tracers, untraced, jobs)?;
+    Ok(run_report(plan, all, &results, &warnings))
 }
 
 /// Runs the selected units of `plan` (traced when the tracer works), records
-/// every result in the pass store and returns the results.
+/// every result in the pass store and returns the results and the warnings
+/// of the retry ladder.
 fn execute(
     repo: &Repo,
     ctx: &Ctx,
     plan: &Plan,
     tracers: &TracerFactory,
+    untraced: &UntracedRunner,
     jobs: usize,
-) -> Result<Vec<UnitResult>, PhaseError> {
+) -> Result<(Vec<UnitResult>, Vec<String>), PhaseError> {
     let mut recorder = Recorder::new(repo, plan);
     let outcome = if plan.tracing.traced() {
-        run_traced(repo, ctx, plan, tracers, jobs, &mut recorder)
+        run_traced(repo, ctx, plan, tracers, untraced, jobs, &mut recorder)
     } else {
         run_untraced(repo, ctx, plan, &mut recorder)
     };
@@ -653,7 +683,7 @@ fn execute(
         return Err(error);
     }
     recorder.store.save()?;
-    Ok(recorder.results)
+    Ok((recorder.results, recorder.warnings))
 }
 
 // ---------------------------------------------------------------- audit
@@ -667,6 +697,7 @@ fn run_audit(
     ctx: &Ctx,
     mut plan: Plan,
     tracers: &TracerFactory,
+    untraced: &UntracedRunner,
     jobs: usize,
 ) -> Result<Report, PhaseError> {
     let chosen = plan.selection.clone();
@@ -680,11 +711,16 @@ fn run_audit(
     );
     select_skipped(&mut plan.selection, |_| true, &Reason::All);
 
-    let results = execute(repo, ctx, &plan, tracers, jobs)?;
-    Ok(audit_report(&plan, &chosen, &results))
+    let (results, warnings) = execute(repo, ctx, &plan, tracers, untraced, jobs)?;
+    Ok(audit_report(&plan, &chosen, &results, &warnings))
 }
 
-fn audit_report(plan: &Plan, chosen: &Selection, results: &[UnitResult]) -> Report {
+fn audit_report(
+    plan: &Plan,
+    chosen: &Selection,
+    results: &[UnitResult],
+    warnings: &[String],
+) -> Report {
     let skipped: BTreeSet<&str> = chosen.skipped_ids().into_iter().collect();
     let mut missed: Vec<&str> = results
         .iter()
@@ -703,6 +739,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, results: &[UnitResult]) -> Repo
     if let Some(warning) = plan.tracing.warning() {
         lines.push(warning);
     }
+    lines.extend(warnings.iter().cloned());
     for id in &failed_selected {
         lines.push(format!("failed {id}  (it was selected)"));
     }
@@ -779,6 +816,7 @@ fn owner(plan: &Plan, index: usize) -> Option<&StackEntry> {
 struct Recorder {
     store: PassStore,
     results: Vec<UnitResult>,
+    warnings: Vec<String>,
     sha: String,
     at: String,
     last_save: Instant,
@@ -789,6 +827,7 @@ impl Recorder {
         Self {
             store: plan.store.clone(),
             results: Vec::new(),
+            warnings: Vec::new(),
             sha: repo.head_sha().unwrap_or_default(),
             at: timestamp_now(),
             last_save: Instant::now(),
@@ -877,13 +916,18 @@ impl TracedJob<'_> {
 type JobOutcome = Result<(RunOutcome, TraceLog), PhaseError>;
 
 /// Runs every selected unit alone under the tracer, up to `jobs` at a time,
-/// and records each traced pass or failure. The units of a stack that cannot
-/// run one unit alone run untraced afterwards and always run.
+/// and records each traced pass or failure. Units marked serial in the pass
+/// store run after the parallel batch, one at a time. After a parallel batch,
+/// clashes found in the traces mark both units serial, and any unit that failed
+/// in the parallel batch goes through the retry ladder (alone traced, then
+/// alone untraced). The units of a stack that cannot run one unit alone run
+/// untraced afterwards and always run.
 fn run_traced(
     repo: &Repo,
     ctx: &Ctx,
     plan: &Plan,
     tracers: &TracerFactory,
+    untraced_runner: &UntracedRunner,
     jobs: usize,
     recorder: &mut Recorder,
 ) -> Result<(), PhaseError> {
@@ -948,37 +992,143 @@ fn run_traced(
         recorder.results.push(result);
     }
 
-    let workers = jobs.clamp(1, traced.len().max(1));
-    // With one unit at a time its output streams live; with more it is
-    // printed in one piece when the unit is done, so outputs never mix.
-    let run_echo = if workers == 1 { echo } else { Echo::Silent };
-    let normalizer = Normalizer::new(&TraceRoots::for_repo(repo), &plan.universe);
-    let mut failure: Option<PhaseError> = None;
+    let (serial, parallel): (Vec<TracedJob<'_>>, Vec<TracedJob<'_>>) = traced
+        .into_iter()
+        .partition(|job| recorder.store.is_serial(&job.unit.id));
 
-    run_pool(&traced, workers, tracers, run_echo, |index, outcome| {
-        let Some(job) = traced.get(index) else {
-            return true;
-        };
-        let done = match outcome {
-            Ok((outcome, log)) => {
-                if run_echo != echo {
-                    echo_output(echo, &outcome);
+    let normalizer = Normalizer::new(&TraceRoots::for_repo(repo), &plan.universe);
+    let workers = jobs.clamp(1, parallel.len().max(1));
+
+    if workers > 1 {
+        let mut failure: Option<PhaseError> = None;
+        let mut batch_traces: Vec<(&str, trace::Observed)> = Vec::new();
+        let mut failed_parallel: Vec<usize> = Vec::new();
+
+        run_pool(
+            &parallel,
+            workers,
+            tracers,
+            Echo::Silent,
+            |index, outcome| {
+                let Some(job) = parallel.get(index) else {
+                    return true;
+                };
+                let done = match outcome {
+                    Ok((outcome, log)) => {
+                        let observed = observe(&normalizer, &log, &job.inputs);
+                        batch_traces.push((job.unit.id.as_str(), observed.clone()));
+                        match owner(plan, job.project) {
+                            Some(entry) => {
+                                let result = entry.runner.unit_result(
+                                    job.unit,
+                                    &job.command,
+                                    &outcome,
+                                    ctx.echo(),
+                                );
+                                if result.passed {
+                                    echo_output(echo, &outcome);
+                                    echo_line(ctx, &format_step_line(&result));
+                                    record_traced_pass(
+                                        repo,
+                                        plan,
+                                        &normalizer,
+                                        job,
+                                        &observed,
+                                        recorder,
+                                    );
+                                    recorder.results.push(result);
+                                    recorder.save_now_and_then()
+                                } else {
+                                    failed_parallel.push(index);
+                                    Ok(())
+                                }
+                            }
+                            None => Ok(()),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = fs::remove_dir_all(&job.dir);
+                match done {
+                    Ok(()) => true,
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                        false
+                    }
                 }
-                finish_traced(repo, ctx, plan, &normalizer, job, &outcome, &log, recorder)
-            }
-            Err(error) => Err(error),
-        };
-        let _ = fs::remove_dir_all(&job.dir);
-        match done {
-            Ok(()) => true,
-            Err(error) => {
-                failure.get_or_insert(error);
-                false
+            },
+        );
+        if let Some(error) = failure {
+            return Err(error);
+        }
+
+        // Clash detection: mark any pair where one wrote a path the other
+        // opened, listed, looked up or wrote.
+        for id in detect_clashes(&batch_traces) {
+            recorder.store.mark_serial(&id);
+        }
+
+        // Retry ladder for units that failed in the parallel batch:
+        // (a) run alone traced -> if it passes, it clashed: record pass + mark serial;
+        // (b) if it fails alone traced -> run alone untraced -> if it passes,
+        //     record untraceable with a warning and count as passed;
+        // (c) if it also fails untraced -> real failure.
+        if !failed_parallel.is_empty() {
+            failed_parallel.sort_unstable();
+            let tracer = tracers();
+            for index in failed_parallel {
+                let Some(job) = parallel.get(index) else {
+                    continue;
+                };
+                run_alone_traced(
+                    repo,
+                    ctx,
+                    plan,
+                    &normalizer,
+                    tracer.as_ref(),
+                    untraced_runner,
+                    job,
+                    echo,
+                    true,
+                    recorder,
+                )?;
             }
         }
-    });
-    if let Some(error) = failure {
-        return Err(error);
+    } else if !parallel.is_empty() {
+        let tracer = tracers();
+        for job in &parallel {
+            run_alone_traced(
+                repo,
+                ctx,
+                plan,
+                &normalizer,
+                tracer.as_ref(),
+                untraced_runner,
+                job,
+                echo,
+                false,
+                recorder,
+            )?;
+        }
+    }
+
+    // Serial units run after the parallel batch, one at a time.
+    if !serial.is_empty() {
+        let tracer = tracers();
+        for job in &serial {
+            run_alone_traced(
+                repo,
+                ctx,
+                plan,
+                &normalizer,
+                tracer.as_ref(),
+                untraced_runner,
+                job,
+                echo,
+                false,
+                recorder,
+            )?;
+        }
     }
 
     for (index, units) in untraced {
@@ -1072,49 +1222,98 @@ fn run_job(tracer: &dyn Tracer, job: &TracedJob<'_>, echo: Echo) -> JobOutcome {
     tracer.run(&job.command.command, &options, &log_dir)
 }
 
-/// Judges a traced unit run, prints its `PHASE-STEP` line and records it: a
-/// pass with its normalized, digested observations, or a failure.
+/// Runs one unit without the tracer in a fresh folder of its own.
+fn run_job_untraced(
+    untraced: &UntracedRunner,
+    job: &TracedJob<'_>,
+    echo: Echo,
+) -> Result<RunOutcome, PhaseError> {
+    match fs::remove_dir_all(&job.dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    fs::create_dir_all(&job.dir)?;
+    let options = RunOptions::new().cwd(&job.command.cwd).echo(echo);
+    untraced(&job.command.command, &options)
+}
+
+/// Runs one unit alone under `tracer`; if it passes, records the traced pass
+/// (and marks it serial when `mark_serial_on_pass` is true, meaning it failed
+/// in a parallel batch and passed alone). If it fails alone under the tracer,
+/// retries it alone without the tracer: a pass is recorded as untraceable
+/// (`fails only under the tracer`) with a warning and counted as passed; a
+/// failure is a real failure.
 #[allow(clippy::too_many_arguments)]
-fn finish_traced(
+fn run_alone_traced(
     repo: &Repo,
     ctx: &Ctx,
     plan: &Plan,
     normalizer: &Normalizer,
+    tracer: &dyn Tracer,
+    untraced: &UntracedRunner,
     job: &TracedJob<'_>,
-    outcome: &RunOutcome,
-    log: &TraceLog,
+    echo: Echo,
+    mark_serial_on_pass: bool,
+    recorder: &mut Recorder,
+) -> Result<(), PhaseError> {
+    let Some(entry) = owner(plan, job.project) else {
+        return Ok(());
+    };
+    let (outcome, log) = run_job(tracer, job, echo)?;
+    let result = entry
+        .runner
+        .unit_result(job.unit, &job.command, &outcome, ctx.echo());
+    if result.passed {
+        let observed = observe(normalizer, &log, &job.inputs);
+        echo_line(ctx, &format_step_line(&result));
+        record_traced_pass(repo, plan, normalizer, job, &observed, recorder);
+        if mark_serial_on_pass {
+            recorder.store.mark_serial(&job.unit.id);
+        }
+        recorder.results.push(result);
+    } else {
+        retry_untraced(ctx, plan, untraced, job, echo, recorder)?;
+    }
+    let _ = fs::remove_dir_all(&job.dir);
+    recorder.save_now_and_then()
+}
+
+/// Step (b) and (c) of the retry ladder: runs `job` alone without the tracer.
+/// If it passes, records `untraceable: fails only under the tracer` with a
+/// warning and counts the run as passed; if it fails, records a real failure.
+fn retry_untraced(
+    ctx: &Ctx,
+    plan: &Plan,
+    untraced: &UntracedRunner,
+    job: &TracedJob<'_>,
+    echo: Echo,
     recorder: &mut Recorder,
 ) -> Result<(), PhaseError> {
     let (Some(project), Some(entry)) = (plan.projects.get(job.project), owner(plan, job.project))
     else {
         return Ok(());
     };
+    let outcome = run_job_untraced(untraced, job, echo)?;
     let result = entry
         .runner
-        .unit_result(job.unit, &job.command, outcome, ctx.echo());
+        .unit_result(job.unit, &job.command, &outcome, ctx.echo());
     echo_line(ctx, &format_step_line(&result));
     if result.passed {
-        let observed = observe(normalizer, log, &job.inputs);
-        let executable = job
-            .inputs
-            .executable
-            .as_deref()
-            .and_then(|exe| normalized_read(normalizer, exe));
-        let (observations, digest_error) = match observation_digests(repo, plan, &observed) {
-            Ok(digests) => (digests, None),
-            Err(error) => (
-                BTreeMap::new(),
-                Some(format!("its observations could not be digested: {error}")),
-            ),
-        };
+        let warning = format!(
+            "warning: {} failed under the tracer but passed untraced (untraceable: {TRACER_ONLY_FAILURE_REASON})",
+            job.unit.id
+        );
+        warn_line(ctx, &warning);
+        recorder.warnings.push(warning);
         let input = TracedPassInput {
             unit: job.unit,
             toolchain: &project.toolchain,
             universe: &plan.universe,
-            observations,
+            observations: BTreeMap::new(),
             env: plan.env.clone(),
-            untraceable: observed.untraceable.clone().or(digest_error),
-            executable: executable.as_deref(),
+            untraceable: Some(TRACER_ONLY_FAILURE_REASON.to_string()),
+            executable: None,
         };
         recorder
             .store
@@ -1123,7 +1322,142 @@ fn finish_traced(
         recorder.store.record_fail(&job.unit.id);
     }
     recorder.results.push(result);
-    recorder.save_now_and_then()
+    Ok(())
+}
+
+/// Records a passing traced unit with its normalized, digested observations.
+fn record_traced_pass(
+    repo: &Repo,
+    plan: &Plan,
+    normalizer: &Normalizer,
+    job: &TracedJob<'_>,
+    observed: &trace::Observed,
+    recorder: &mut Recorder,
+) {
+    let Some(project) = plan.projects.get(job.project) else {
+        return;
+    };
+    let executable = job
+        .inputs
+        .executable
+        .as_deref()
+        .and_then(|exe| normalized_read(normalizer, exe));
+    let (observations, digest_error) = match observation_digests(repo, plan, observed) {
+        Ok(digests) => (digests, None),
+        Err(error) => (
+            BTreeMap::new(),
+            Some(format!("its observations could not be digested: {error}")),
+        ),
+    };
+    let input = TracedPassInput {
+        unit: job.unit,
+        toolchain: &project.toolchain,
+        universe: &plan.universe,
+        observations,
+        env: plan.env.clone(),
+        untraceable: observed.untraceable.clone().or(digest_error),
+        executable: executable.as_deref(),
+    };
+    recorder
+        .store
+        .record_traced_result(input, true, &recorder.sha, &recorder.at);
+}
+
+/// Finds units in a parallel batch that clashed: two units clash when one
+/// wrote a path the other opened, listed (itself or its containing folder),
+/// looked up or wrote. Normalized observations already drop paths under the
+/// system temp dir.
+fn detect_clashes(batch: &[(&str, trace::Observed)]) -> BTreeSet<String> {
+    let mut written_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut touched_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut listed_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+
+    for (index, (_, observed)) in batch.iter().enumerate() {
+        for obs in &observed.observations {
+            let key = clash_key(obs.path());
+            push_index(&mut touched_by, key.clone(), index);
+            match obs {
+                Observation::Written(_) => push_index(&mut written_by, key, index),
+                Observation::Listed(_) => push_index(&mut listed_by, key, index),
+                Observation::Read(_) | Observation::Absent(_) => {}
+            }
+        }
+    }
+
+    let mut clashing = BTreeSet::new();
+    for (path, writers) in &written_by {
+        if let Some(touchers) = touched_by.get(path) {
+            mark_cross_clashes(batch, writers, touchers, &mut clashing);
+        }
+        if let Some(parent) = parent_dir(path)
+            && let Some(listers) = listed_by.get(&parent)
+        {
+            mark_cross_clashes(batch, writers, listers, &mut clashing);
+        }
+    }
+    clashing
+}
+
+fn push_index(map: &mut BTreeMap<String, Vec<usize>>, key: String, index: usize) {
+    let list = map.entry(key).or_default();
+    if list.last() != Some(&index) {
+        list.push(index);
+    }
+}
+
+fn mark_cross_clashes(
+    batch: &[(&str, trace::Observed)],
+    writers: &[usize],
+    others: &[usize],
+    clashing: &mut BTreeSet<String>,
+) {
+    let multi_writer = writers.len() >= 2;
+    let single_writer = (writers.len() == 1)
+        .then(|| writers.first().copied())
+        .flatten();
+    let mut writer_clashed = multi_writer;
+    for &other in others {
+        if multi_writer || single_writer.is_some_and(|w| w != other) {
+            if let Some((id, _)) = batch.get(other) {
+                clashing.insert((*id).to_string());
+            }
+            writer_clashed = true;
+        }
+    }
+    if writer_clashed {
+        for &writer in writers {
+            if let Some((id, _)) = batch.get(writer) {
+                clashing.insert((*id).to_string());
+            }
+        }
+    }
+}
+
+fn clash_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    }
+}
+
+fn parent_dir(path: &str) -> Option<String> {
+    if let Some(rest) = path.strip_prefix(trace::ABS_PREFIX) {
+        let sep = if cfg!(windows) { '\\' } else { '/' };
+        let (dir, _) = rest.rsplit_once(sep)?;
+        if !cfg!(windows) && dir.is_empty() {
+            Some(format!("{}/", trace::ABS_PREFIX))
+        } else {
+            Some(format!("{}{dir}", trace::ABS_PREFIX))
+        }
+    } else if path.is_empty() {
+        None
+    } else {
+        Some(
+            path.rsplit_once('/')
+                .map_or(String::new(), |(dir, _)| dir.to_string()),
+        )
+    }
 }
 
 /// The normalized observations of a traced run: what `log` reports plus the
@@ -1226,7 +1560,7 @@ fn missing_result(unit: &TestUnit, ctx: &Ctx) -> UnitResult {
     }
 }
 
-fn run_report(plan: &Plan, all: bool, results: &[UnitResult]) -> Report {
+fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String]) -> Report {
     let selection = &plan.selection;
     let passed = results.iter().filter(|result| result.passed).count();
     let failed: Vec<&str> = results
@@ -1255,15 +1589,26 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult]) -> Report {
     for id in &failed {
         human.push_str(&format!("\n  failed {id}"));
     }
+    let mut all_warnings: Vec<String> = Vec::new();
     if let Some(warning) = plan.tracing.warning() {
-        human = format!("{warning}\n{human}");
+        all_warnings.push(warning);
     }
+    all_warnings.extend(warnings.iter().cloned());
+    if !all_warnings.is_empty() {
+        human = format!("{}\n{human}", all_warnings.join("\n"));
+    }
+    let warning = if all_warnings.is_empty() {
+        None
+    } else {
+        Some(all_warnings.join("\n"))
+    };
 
     let data = json!({
         "dry_run": false,
         "all": all,
         "traced": plan.tracing.traced(),
-        "warning": plan.tracing.warning(),
+        "warning": warning,
+        "warnings": all_warnings,
         "units": plan.unit_count(),
         "selected": choices_json(&selection.selected),
         "skipped": choices_json(&selection.skipped),
