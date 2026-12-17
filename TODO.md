@@ -4981,7 +4981,7 @@
 
 ### T-223 · Tracer: conhost.exe of console children does not make a trace untraceable
 - status: done
-- owner: phase-T-223-claude
+- owner: phase
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-222
 - why: M28: Windows starts a conhost.exe for every console child created with CREATE_NO_WINDOW (Flutter, Python subprocess with that flag); it joins the job but never loads the DLL, so every such run is 'started outside the traced path'.
@@ -4994,14 +4994,17 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say (phase land, report, phase leave). Never run cargo test in CODE.
 - accept: A traced command that starts console children with CREATE_NO_WINDOW is not untraceable because of conhost.exe.
 - verify: cargo test --test select_trace_windows_tests
+- attempts: 1
+- verified: 2026-12-17
 - commit: 3e8bad6dd2ea6228a8720ad1848706968a3553fa
-- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-223-claude): done — J lines carry the image path; the system conhost.exe is ignored; tests added (not run in CODE)
+- note (2026-12-17, phase): stuck — verify failed after done: traced_child_killed_after_read_keeps_read_and_trace_is_valid | test result: FAILED. 20 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.61s | error: test failed, to rerun pass `--test select_trace_windows_tests`
+- note (2026-12-17, phase): done — verify passed again after give-back
 
 ### T-224 · Tracer: a killed process keeps a valid trace; a failed log write removes its log
 - status: done
-- owner: phase-T-224-claude
+- owner: phase
 - priority: P1 · difficulty: 3 · type: bug · area: select
 - milestone: T-222
 - why: M28: flutter_tester.exe and dartaotruntime.exe are always killed by the flutter tool, so every Dart unit was 'ended without reporting' and always ran. Each hook writes its log line synchronously before it returns to the caller, so a killed process never used a file whose line is missing; the E check only guarded against lost writes.
@@ -5016,10 +5019,13 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A traced run whose child is killed is still traceable and keeps the child's reads; a log write failure makes the trace untraceable.
 - verify: cargo test --test select_trace_windows_tests
+- attempts: 1
+- verified: 2026-12-17
 - commit: 9e72a7344c72703dbfd3bb99c914fffd47001fa9
-- by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-224-claude): done — Killed processes (no E line) keep a valid trace and are counted in ParsedTrace.ended_without_report; a failed log write marks the log delete-on-close so the J-without-P check makes the trace untraceable; tests replaced/added (not run in CODE)
+- note (2026-12-17, phase): stuck — verify failed after done: traced_child_killed_after_read_keeps_read_and_trace_is_valid | test result: FAILED. 20 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.03s | error: test failed, to rerun pass `--test select_trace_windows_tests`
+- note (2026-12-17, phase): done — verify passed again after give-back
 
 ### T-225 · Python units run pytest without its cache plugin
 - status: done
@@ -5035,6 +5041,7 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase's pytest runs neither read nor write .pytest_cache.
 - verify: cargo test --test select_python_run_tests
+- verified: 2026-12-17
 - commit: f1de7084bf307c3dd8c4c7f9474215bbd070c370
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
@@ -5057,6 +5064,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Rewriting an ignored or outside file with identical content does not select a unit; changing its content does.
 - verify: cargo test --test select_trace_tests --test select_engine_tests
+- verified: 2026-12-17
 - commit: e7044e11b00c5792ae1fd0ba355acf4ad8009d5a
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
@@ -5076,6 +5084,7 @@
   3. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Two Flutter test files of one package are never run at the same time by phase test-changed.
 - verify: cargo test --test test_changed_tests dart
+- verified: 2026-12-17
 - commit: 5783af0a78f5a1c8fdfba5db3ba2c29dbc60651d
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
