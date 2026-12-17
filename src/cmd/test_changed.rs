@@ -17,6 +17,13 @@
 //! is normalized and digested and recorded with its pass. A stack that cannot
 //! run one unit alone yet runs its units untraced, and they always run.
 //!
+//! Rust (T-205): the selected targets of each project are built once,
+//! untraced ([`RustBuild::build`]); each unit then runs its test executable
+//! directly under the tracer. A compiled test binary reads no source files,
+//! so the files its dep-info lists (with its executable and the manifests,
+//! [`RustBuild::unit_inputs`]) are added to its trace as read. A failed build
+//! fails every selected unit of its package; doc tests run untraced.
+//!
 //! Without a tracer (`tracer = "off"`, or the check fails) every unit runs,
 //! untraced as before, with the warning `warning: no tracer (<reason>):
 //! every unit runs`; there is no static-only guess.
@@ -56,13 +63,13 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{Echo, RunOptions, RunOutcome};
 use crate::select::engine::{TraceContext, select_traced};
-use crate::select::rust_run::format_step_line;
+use crate::select::rust_run::{RustBuild, UnitInputs, format_step_line};
 use crate::select::store::{PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now};
 use crate::select::trace::{
     self, DigestContext, Normalizer, Observation, TraceLog, TraceRoots, Tracer,
 };
 use crate::select::{
-    self, Choice, Deps, FileUniverse, Project, Reason, Selection, StackEntry, StackRunner,
+    self, Choice, Deps, FileUniverse, Project, Reason, Selection, Stack, StackEntry, StackRunner,
     TestUnit, UnitCommand, UnitResult, default_ignore, in_dir, is_ignored,
 };
 use crate::state::{PhaseKind, StateStore};
@@ -738,6 +745,9 @@ struct TracedJob<'a> {
     command: UnitCommand,
     /// The folder of this unit run: the report and the `log` folder.
     dir: PathBuf,
+    /// What the unit observed before it ran (a Rust unit's compile-time
+    /// inputs); added to its trace.
+    inputs: UnitInputs,
 }
 
 impl TracedJob<'_> {
@@ -765,23 +775,49 @@ fn run_traced(
     let trace_root = repo.phase_dir().join(STORE_DIR).join(TRACE_DIR);
     let pid = std::process::id();
 
+    let echo = ctx.echo();
     let mut traced: Vec<TracedJob<'_>> = Vec::new();
     let mut untraced: Vec<(usize, Vec<&TestUnit>)> = Vec::new();
+    let mut build_failures: Vec<UnitResult> = Vec::new();
     for (index, units) in selected_by_project(plan) {
         let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
             continue;
+        };
+        // Rust units run their test executables, built once per project.
+        let rust_build = if project.stack == Stack::Rust {
+            Some(RustBuild::build(root, project, &units, echo)?)
+        } else {
+            None
         };
         let mut plain = Vec::new();
         for unit in units {
             // The process id keeps the folders of runs in other worktrees,
             // which share the phase folder, apart.
             let dir = trace_root.join(format!("{pid}-{}", traced.len() + 1));
-            match entry.runner.unit_command(root, project, unit, &dir)? {
+            let (command, inputs) = match &rust_build {
+                Some(build) => {
+                    if let Some(seconds) = build.failed(unit) {
+                        build_failures.push(UnitResult {
+                            id: unit.id.clone(),
+                            passed: false,
+                            seconds,
+                        });
+                        continue;
+                    }
+                    (build.unit_command(unit), build.unit_inputs(unit))
+                }
+                None => (
+                    entry.runner.unit_command(root, project, unit, &dir)?,
+                    UnitInputs::default(),
+                ),
+            };
+            match command {
                 Some(command) => traced.push(TracedJob {
                     project: index,
                     unit,
                     command,
                     dir,
+                    inputs,
                 }),
                 None => plain.push(unit),
             }
@@ -790,8 +826,12 @@ fn run_traced(
             untraced.push((index, plain));
         }
     }
+    for result in build_failures {
+        echo_line(ctx, &format_step_line(&result));
+        recorder.store.record_fail(&result.id);
+        recorder.results.push(result);
+    }
 
-    let echo = ctx.echo();
     let workers = jobs.clamp(1, traced.len().max(1));
     // With one unit at a time its output streams live; with more it is
     // printed in one piece when the unit is done, so outputs never mix.
@@ -938,7 +978,12 @@ fn finish_traced(
         .unit_result(job.unit, &job.command, outcome, ctx.echo());
     echo_line(ctx, &format_step_line(&result));
     if result.passed {
-        let observed = normalizer.normalize(log);
+        let observed = observe(normalizer, log, &job.inputs);
+        let executable = job
+            .inputs
+            .executable
+            .as_deref()
+            .and_then(|exe| normalized_read(normalizer, exe));
         let (observations, digest_error) = match observation_digests(repo, plan, &observed) {
             Ok(digests) => (digests, None),
             Err(error) => (
@@ -953,7 +998,7 @@ fn finish_traced(
             observations,
             env: plan.env.clone(),
             untraceable: observed.untraceable.clone().or(digest_error),
-            executable: None,
+            executable: executable.as_deref(),
         };
         recorder
             .store
@@ -963,6 +1008,38 @@ fn finish_traced(
     }
     recorder.results.push(result);
     recorder.save_now_and_then()
+}
+
+/// The normalized observations of a traced run: what `log` reports plus the
+/// unit's `inputs` (its executable and compile-time files, read before the
+/// run), untraceable when the inputs are incomplete.
+fn observe(normalizer: &Normalizer, log: &TraceLog, inputs: &UnitInputs) -> trace::Observed {
+    if inputs.is_empty() {
+        return normalizer.normalize(log);
+    }
+    let mut log = log.clone();
+    let files = inputs.files.iter().chain(inputs.executable.iter());
+    log.opened
+        .extend(files.map(|path| path.to_string_lossy().into_owned()));
+    if let Some(reason) = &inputs.untraceable {
+        log.mark_untraceable(reason.clone());
+    }
+    normalizer.normalize(&log)
+}
+
+/// The normalized path of `path` as a file read; `None` when it is dropped
+/// (such as a path under the temp folder).
+fn normalized_read(normalizer: &Normalizer, path: &std::path::Path) -> Option<String> {
+    let mut log = TraceLog::default();
+    log.opened.insert(path.to_string_lossy().into_owned());
+    normalizer
+        .normalize(&log)
+        .observations
+        .into_iter()
+        .find_map(|obs| match obs {
+            Observation::Read(path) => Some(path),
+            _ => None,
+        })
 }
 
 /// The digest of every observation of one run. Repository files read during

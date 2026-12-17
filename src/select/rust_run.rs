@@ -1,19 +1,42 @@
-//! Rust test runner for `phase test-changed` (T-181).
+//! Rust test runner for `phase test-changed` (T-181, T-205).
 //!
-//! Builds the selected Cargo targets once with `cargo test --no-run`, then
-//! runs each selected [`TestUnit`] individually and prints a `PHASE-STEP`
-//! line (T-162 format) after each unit.
+//! Untraced ([`StackRunner::run`]): builds the selected Cargo targets once
+//! with `cargo test --no-run`, then runs each selected [`TestUnit`]
+//! individually through `cargo test` and prints a `PHASE-STEP` line (T-162
+//! format) after each unit.
+//!
+//! Traced (M25, T-205): [`RustBuild::build`] builds the selected targets once,
+//! untraced, with `cargo test --no-run --message-format=json-render-diagnostics`
+//! and reads every test executable from the `compiler-artifact` messages.
+//! [`RustBuild::unit_command`] runs one unit's executable directly from its
+//! package folder (a lib unit with its module filter), so the tracer sees
+//! only the test run. A compiled test binary reads no source files when it
+//! runs, so [`RustBuild::unit_inputs`] adds the unit's compile-time inputs:
+//! every file rustc's dep-info (`<target>/deps/<name>-<hash>.d`) lists for
+//! the executable (`include_str!` files too), the files the dep-info of the
+//! local (path) crates built with it lists (its library, path dependencies,
+//! build scripts), their `Cargo.toml` files and the workspace's `Cargo.toml`
+//! and `Cargo.lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use serde_json::Value;
+
 use crate::error::PhaseError;
 use crate::runner::Echo;
-use crate::select::{Project, StackRunner, TestUnit, UnitResult};
+use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
+
+/// The longest list of exact lib test names (in bytes, with separators) a
+/// traced lib unit passes on its command line; a longer list is replaced by
+/// a module-prefix filter, so the command stays below the 8191-character
+/// limit of `cmd.exe`.
+pub const MAX_EXACT_FILTER_LEN: usize = 6000;
 
 /// Windows process creation flag that stops a console window from opening.
 #[cfg(windows)]
@@ -65,6 +88,580 @@ impl StackRunner for RustRunner {
 
         Ok(results)
     }
+
+    /// Builds `unit`'s target (untraced) and returns the command that runs
+    /// its test executable directly; `Ok(None)` for a doc unit, a failed
+    /// build or an executable that was not found. `phase test-changed`
+    /// builds all selected units of a project at once with
+    /// [`RustBuild::build`] instead.
+    fn unit_command(
+        &self,
+        root: &Path,
+        project: &Project,
+        unit: &TestUnit,
+        _report_dir: &Path,
+    ) -> Result<Option<UnitCommand>, PhaseError> {
+        if unit_key(unit).is_none() {
+            return Ok(None);
+        }
+        let build = RustBuild::build(root, project, &[unit], Echo::Silent)?;
+        Ok(build.unit_command(unit))
+    }
+}
+
+/// The compile-time inputs of one traced unit (M25, T-205): what its test
+/// executable was built from. The paths are absolute OS paths, made
+/// repository-relative by [`crate::select::trace::Normalizer`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitInputs {
+    /// The test executable the unit runs.
+    pub executable: Option<PathBuf>,
+    /// Every source and manifest file the executable was compiled from.
+    pub files: BTreeSet<PathBuf>,
+    /// Why the inputs are incomplete (a dep-info file that could not be
+    /// found or read); `None` when they are complete.
+    pub untraceable: Option<String>,
+}
+
+impl UnitInputs {
+    /// True when there is no executable, no file and no untraceable reason.
+    pub fn is_empty(&self) -> bool {
+        self.executable.is_none() && self.files.is_empty() && self.untraceable.is_none()
+    }
+}
+
+/// One test executable from the build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestBinary {
+    /// The test executable (`<target>/deps/<name>-<hash>[.exe]`).
+    pub executable: PathBuf,
+    /// The package folder the executable runs in (as `cargo test` does).
+    pub package_dir: PathBuf,
+    /// The package's `Cargo.toml`.
+    pub manifest: PathBuf,
+    /// The executable's dep-info file, when it could be read.
+    pub dep_info: Option<PathBuf>,
+    /// Every file the dep-info lists, as absolute paths.
+    pub sources: BTreeSet<PathBuf>,
+    /// Why `sources` is incomplete; `None` when it is complete.
+    pub untraceable: Option<String>,
+}
+
+/// One package's part of a [`RustBuild`].
+#[derive(Debug, Clone, Default)]
+struct PackageBuild {
+    /// How long the build took when it failed; `None` when it succeeded.
+    failed: Option<f64>,
+    /// The test executables by (`test` | `bin` | `lib`, target name; empty
+    /// for `lib`).
+    binaries: BTreeMap<(String, String), TestBinary>,
+    /// The inputs every test executable of the package shares: the files of
+    /// the local non-test crates built with them and the manifests.
+    shared: BTreeSet<PathBuf>,
+    /// Why `shared` is incomplete; `None` when it is complete.
+    untraceable: Option<String>,
+    /// The test names of the lib executable, or why listing them failed;
+    /// `None` when no lib unit was built.
+    lib_tests: Option<Result<Vec<String>, String>>,
+}
+
+/// The test executables of the selected units of one project, built once,
+/// untraced (M25, T-205).
+#[derive(Debug, Clone, Default)]
+pub struct RustBuild {
+    packages: BTreeMap<String, PackageBuild>,
+}
+
+impl RustBuild {
+    /// Builds the selected non-doc targets of `units` (all from `project`)
+    /// once per package with `cargo test --no-run
+    /// --message-format=json-render-diagnostics` (the package and target
+    /// flags of [`StackRunner::run`]) and reads every test executable and
+    /// dep-info file. Compiler errors are printed to stderr as `echo` says;
+    /// a failed build fails every selected unit of its package
+    /// ([`RustBuild::failed`]).
+    pub fn build(
+        root: &Path,
+        project: &Project,
+        units: &[&TestUnit],
+        echo: Echo,
+    ) -> Result<Self, PhaseError> {
+        let cwd = project_cwd(root, project);
+        let err_sink = match echo {
+            Echo::Silent => Sink::None,
+            Echo::Split | Echo::Stderr => Sink::Stderr,
+        };
+        let mut packages = BTreeMap::new();
+        for (pkg, targets) in group_targets(units) {
+            let mut args = vec![
+                "test".to_string(),
+                "--no-run".to_string(),
+                "--message-format=json-render-diagnostics".to_string(),
+            ];
+            args.extend(targets.args(&pkg));
+            let started = Instant::now();
+            let outcome = run_program(Path::new("cargo"), &cwd, &args, Sink::None, err_sink)?;
+            let mut build = PackageBuild::default();
+            if !outcome.success {
+                build.failed = Some(started.elapsed().as_secs_f64());
+                packages.insert(pkg, build);
+                continue;
+            }
+            build.collect(&cwd, &read_artifacts(&outcome.stdout));
+            if targets.lib {
+                build.lib_tests = Some(build.list_lib_tests()?);
+            }
+            packages.insert(pkg, build);
+        }
+        Ok(Self { packages })
+    }
+
+    /// How long the failed build of `unit`'s package took; `None` when it
+    /// did not fail (or was not built).
+    pub fn failed(&self, unit: &TestUnit) -> Option<f64> {
+        self.packages.get(&unit.run.package)?.failed
+    }
+
+    /// The test executable of `unit`; `None` for a doc unit or when the
+    /// build did not report one.
+    pub fn binary(&self, unit: &TestUnit) -> Option<&TestBinary> {
+        let key = unit_key(unit)?;
+        self.packages.get(&unit.run.package)?.binaries.get(&key)
+    }
+
+    /// The command that runs `unit`'s test executable directly from its
+    /// package folder, with `CARGO_MANIFEST_DIR` set as `cargo test` sets
+    /// it. A lib unit runs only the tests of its module (see
+    /// [`lib_filter_args`]); the unit's own `args` follow. `None` for a doc
+    /// unit, a failed build, a missing executable or a lib executable whose
+    /// tests could not be listed: such a unit runs through
+    /// [`StackRunner::run`].
+    pub fn unit_command(&self, unit: &TestUnit) -> Option<UnitCommand> {
+        let package = self.packages.get(&unit.run.package)?;
+        if package.failed.is_some() {
+            return None;
+        }
+        let binary = package.binaries.get(&unit_key(unit)?)?;
+        let mut args = Vec::new();
+        if unit.run.kind == "lib" {
+            let Some(Ok(all)) = &package.lib_tests else {
+                return None;
+            };
+            args = lib_filter_args(all, &unit.run.target);
+        }
+        args.extend(unit.run.args.iter().cloned());
+        Some(UnitCommand {
+            command: direct_command(binary, &args),
+            cwd: binary.package_dir.clone(),
+            report: None,
+        })
+    }
+
+    /// The compile-time inputs of `unit`: its executable, every file its
+    /// dep-info lists, the inputs its package's test executables share and
+    /// its package's `Cargo.toml`. Untraceable when the unit has no
+    /// executable or a dep-info file could not be read.
+    pub fn unit_inputs(&self, unit: &TestUnit) -> UnitInputs {
+        let Some(package) = self.packages.get(&unit.run.package) else {
+            return UnitInputs {
+                untraceable: Some(format!("`{}` was not built", unit.id)),
+                ..UnitInputs::default()
+            };
+        };
+        let Some(binary) = unit_key(unit).and_then(|key| package.binaries.get(&key)) else {
+            return UnitInputs {
+                untraceable: Some(format!(
+                    "the build reported no test executable for `{}`",
+                    unit.id
+                )),
+                ..UnitInputs::default()
+            };
+        };
+        let mut files = binary.sources.clone();
+        files.extend(package.shared.iter().cloned());
+        files.insert(binary.manifest.clone());
+        UnitInputs {
+            executable: Some(binary.executable.clone()),
+            files,
+            untraceable: join_reasons(binary.untraceable.clone(), package.untraceable.clone()),
+        }
+    }
+}
+
+impl PackageBuild {
+    /// Takes the test executables and the shared inputs from `artifacts`.
+    /// Relative dep-info paths are relative to the workspace folder `cwd`
+    /// (where rustc ran).
+    fn collect(&mut self, cwd: &Path, artifacts: &[Artifact]) {
+        self.shared.insert(cwd.join("Cargo.toml"));
+        self.shared.insert(cwd.join("Cargo.lock"));
+        for artifact in artifacts {
+            let package_dir = artifact
+                .manifest_path
+                .parent()
+                .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+            if artifact.test {
+                let (Some(executable), Some(key)) = (&artifact.executable, artifact.test_key())
+                else {
+                    continue;
+                };
+                let candidate = executable.with_extension("d");
+                let (dep_info, sources, untraceable) = match read_dep_info(
+                    &candidate,
+                    &[cwd, &package_dir],
+                ) {
+                    Ok(sources) => (Some(candidate), sources, None),
+                    Err(error) => {
+                        let reason = format!(
+                            "the dep-info file {} of a test executable could not be read: {error}",
+                            candidate.display()
+                        );
+                        (None, BTreeSet::new(), Some(reason))
+                    }
+                };
+                self.binaries.entry(key).or_insert(TestBinary {
+                    executable: executable.clone(),
+                    package_dir,
+                    manifest: artifact.manifest_path.clone(),
+                    dep_info,
+                    sources,
+                    untraceable,
+                });
+            } else if artifact.is_local() {
+                self.shared.insert(artifact.manifest_path.clone());
+                let found = find_dep_info(artifact)
+                    .ok_or_else(|| "no dep-info file was found".to_string())
+                    .and_then(|path| {
+                        read_dep_info(&path, &[cwd, &package_dir]).map_err(|e| e.to_string())
+                    });
+                match found {
+                    Ok(sources) => self.shared.extend(sources),
+                    Err(error) => {
+                        let reason = format!(
+                            "the compile inputs of `{}` ({}) are unknown: {error}",
+                            artifact.name,
+                            artifact.manifest_path.display()
+                        );
+                        self.untraceable = join_reasons(self.untraceable.take(), Some(reason));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The test names of the lib executable (`--list --format terse`), or
+    /// why they could not be listed.
+    fn list_lib_tests(&self) -> Result<Result<Vec<String>, String>, PhaseError> {
+        let Some(binary) = self.binaries.get(&("lib".to_string(), String::new())) else {
+            return Ok(Err("the build reported no lib test executable".to_string()));
+        };
+        let args = ["--list", "--format", "terse"].map(str::to_string);
+        let outcome = run_program(
+            &binary.executable,
+            &binary.package_dir,
+            &args,
+            Sink::None,
+            Sink::None,
+        )?;
+        if !outcome.success {
+            return Ok(Err(format!(
+                "listing the tests of {} failed: {}",
+                binary.executable.display(),
+                outcome.stderr.trim()
+            )));
+        }
+        Ok(Ok(outcome
+            .stdout
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix(": test"))
+            .map(str::to_string)
+            .collect()))
+    }
+}
+
+/// The key of `unit`'s test executable in a [`PackageBuild`]; `None` for a
+/// doc unit (or an unknown kind).
+fn unit_key(unit: &TestUnit) -> Option<(String, String)> {
+    match unit.run.kind.as_str() {
+        "test" | "bin" => Some((unit.run.kind.clone(), unit.run.target.clone())),
+        "lib" => Some(("lib".to_string(), String::new())),
+        _ => None,
+    }
+}
+
+/// Joins two optional reasons with `; `.
+fn join_reasons(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (None, second) => second,
+        (first, None) => first,
+        (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+    }
+}
+
+/// The libtest arguments that run exactly the tests of module `mod_path`
+/// out of `all` (the lib executable's test names; an empty `mod_path` is the
+/// crate root, see [`filter_lib_tests`]):
+///
+/// - `--exact` and every matching name, while they fit in
+///   [`MAX_EXACT_FILTER_LEN`] (always for the crate root);
+/// - else the filter `<mod_path>::` with a `--skip` for every other test
+///   whose name contains it without starting with it;
+/// - with no matching test, `--exact <mod_path>::`, which matches no test
+///   name, so the run passes with 0 tests.
+pub fn lib_filter_args(all: &[String], mod_path: &str) -> Vec<String> {
+    let matching = filter_cached_lib_tests(all, mod_path);
+    let prefix = format!("{mod_path}::");
+    if matching.is_empty() {
+        return vec!["--exact".to_string(), prefix];
+    }
+    let len: usize = matching.iter().map(|name| name.len() + 3).sum();
+    if mod_path.is_empty() || len <= MAX_EXACT_FILTER_LEN {
+        let mut args = vec!["--exact".to_string()];
+        args.extend(matching);
+        return args;
+    }
+    let mut args = vec![prefix.clone()];
+    for name in all {
+        if name.contains(prefix.as_str()) && !name.starts_with(prefix.as_str()) {
+            args.push("--skip".to_string());
+            args.push(name.clone());
+        }
+    }
+    args
+}
+
+/// The shell command that runs `binary` with `args`, with
+/// `CARGO_MANIFEST_DIR` set to its package folder.
+fn direct_command(binary: &TestBinary, args: &[String]) -> String {
+    let dir = binary.package_dir.to_string_lossy();
+    let mut parts = Vec::with_capacity(args.len() + 2);
+    if cfg!(windows) {
+        parts.push(format!("set \"CARGO_MANIFEST_DIR={dir}\" &&"));
+    } else {
+        parts.push(format!("CARGO_MANIFEST_DIR={}", shell_quote(&dir)));
+    }
+    parts.push(shell_quote(&binary.executable.to_string_lossy()));
+    parts.extend(args.iter().map(|arg| shell_quote(arg)));
+    parts.join(" ")
+}
+
+/// Quotes one command argument for the platform shell (`cmd /D /S /C` on
+/// Windows, `/bin/sh -c` on Unix).
+fn shell_quote(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b':' | b'=')
+        });
+    if safe {
+        return arg.to_string();
+    }
+    if cfg!(windows) {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// One `compiler-artifact` message of `cargo --message-format=json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artifact {
+    /// The package id (`path+file://...` for a local package).
+    pub package_id: String,
+    /// The package's `Cargo.toml`.
+    pub manifest_path: PathBuf,
+    /// The target kinds, such as `lib`, `test`, `bin` or `custom-build`.
+    pub kinds: Vec<String>,
+    /// The target name.
+    pub name: String,
+    /// True for a test build (`profile.test`).
+    pub test: bool,
+    /// The files the compiler produced.
+    pub filenames: Vec<PathBuf>,
+    /// The executable, for a test, a bin or a build script.
+    pub executable: Option<PathBuf>,
+}
+
+impl Artifact {
+    /// True for a package on disk (a workspace member or a path dependency),
+    /// not one from a registry or git.
+    pub fn is_local(&self) -> bool {
+        self.package_id.contains("path+file://")
+    }
+
+    /// The [`PackageBuild`] key of a test artifact: `test` and `bin`
+    /// targets by name, every library kind as `lib`; `None` for benches,
+    /// examples and build scripts.
+    fn test_key(&self) -> Option<(String, String)> {
+        let has = |kind: &str| self.kinds.iter().any(|k| k == kind);
+        if has("test") {
+            Some(("test".to_string(), self.name.clone()))
+        } else if has("bin") {
+            Some(("bin".to_string(), self.name.clone()))
+        } else if has("bench") || has("example") || has("custom-build") {
+            None
+        } else {
+            Some(("lib".to_string(), String::new()))
+        }
+    }
+}
+
+/// Every `compiler-artifact` message in the JSON lines `stdout`; other lines
+/// are skipped.
+pub fn read_artifacts(stdout: &str) -> Vec<Artifact> {
+    fn text(value: Option<&Value>) -> Option<String> {
+        value.and_then(Value::as_str).map(str::to_string)
+    }
+    fn strings(value: Option<&Value>) -> Vec<String> {
+        value
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(|item| text(Some(item))).collect())
+            .unwrap_or_default()
+    }
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let value: Value = serde_json::from_str(line.trim()).ok()?;
+            if value.get("reason")?.as_str()? != "compiler-artifact" {
+                return None;
+            }
+            let target = value.get("target");
+            Some(Artifact {
+                package_id: text(value.get("package_id")).unwrap_or_default(),
+                manifest_path: PathBuf::from(text(value.get("manifest_path")).unwrap_or_default()),
+                kinds: strings(target.and_then(|t| t.get("kind"))),
+                name: text(target.and_then(|t| t.get("name"))).unwrap_or_default(),
+                test: value
+                    .get("profile")
+                    .and_then(|p| p.get("test"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                filenames: strings(value.get("filenames"))
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+                executable: text(value.get("executable")).map(PathBuf::from),
+            })
+        })
+        .collect()
+}
+
+/// The dep-info file of a non-test artifact: for each produced file
+/// `<dir>/<stem>.<ext>`, `<dir>/<stem>.d` or (for `lib<name>-<hash>.rlib`)
+/// `<dir>/<name>-<hash>.d`, the first that exists (cargo's own dep-info of
+/// an uplifted file has absolute paths); else the one `<crate>-<hash>.d` in
+/// the folder of a produced file (a build script's folder), when there is
+/// exactly one.
+fn find_dep_info(artifact: &Artifact) -> Option<PathBuf> {
+    let produced: Vec<&PathBuf> = artifact
+        .filenames
+        .iter()
+        .chain(artifact.executable.iter())
+        .collect();
+    for file in &produced {
+        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+            continue;
+        };
+        let name = name.to_string_lossy();
+        let stem = name.split('.').next().unwrap_or_default();
+        let stems = [Some(stem), stem.strip_prefix("lib")];
+        for stem in stems.into_iter().flatten() {
+            let candidate = dir.join(format!("{stem}.d"));
+            if !stem.is_empty() && candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let prefix = format!("{}-", artifact.name.replace('-', "_"));
+    let dirs: BTreeSet<&Path> = produced.iter().filter_map(|file| file.parent()).collect();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let found: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext == "d")
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+            })
+            .collect();
+        if let [only] = found.as_slice() {
+            return Some(only.clone());
+        }
+    }
+    None
+}
+
+/// Reads the dep-info file `path` and returns every file it lists, made
+/// absolute: a relative path is joined to the first of `bases` where it
+/// exists, else to the first base.
+pub fn read_dep_info(path: &Path, bases: &[&Path]) -> io::Result<BTreeSet<PathBuf>> {
+    let text = fs::read_to_string(path)?;
+    Ok(parse_dep_info(&text)
+        .into_iter()
+        .map(|dep| {
+            let dep = PathBuf::from(dep);
+            if dep.is_absolute() {
+                return dep;
+            }
+            bases
+                .iter()
+                .map(|base| base.join(&dep))
+                .find(|joined| joined.exists())
+                .or_else(|| bases.first().map(|base| base.join(&dep)))
+                .unwrap_or(dep)
+        })
+        .collect())
+}
+
+/// The files a Makefile-style dep-info text (rustc's `--emit=dep-info`, or
+/// cargo's) lists: the prerequisites of every rule, in order, each once.
+/// A rule is `<target>: <file> <file> ...` (a Windows target holds a drive
+/// colon, so the separator is `: `); a line that ends with `:` is a file's
+/// empty rule; `#` lines (`# env-dep:`) are comments; `\ ` is an escaped
+/// space.
+pub fn parse_dep_info(text: &str) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') || line.ends_with(':') {
+            continue;
+        }
+        let Some((_, prerequisites)) = line.split_once(": ") else {
+            continue;
+        };
+        for file in split_escaped(prerequisites) {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    files
+}
+
+/// Splits `text` at whitespace that is not escaped with `\`.
+fn split_escaped(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&' ') {
+            word.push(' ');
+            chars.next();
+        } else if ch.is_whitespace() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(ch);
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// Formats one `PHASE-STEP` line in the T-162 format.
@@ -121,17 +718,29 @@ impl PackageTargets {
     fn is_empty(&self) -> bool {
         !self.lib && self.tests.is_empty() && self.bins.is_empty()
     }
+
+    /// The package and target flags of `cargo test --no-run` for `pkg`.
+    fn args(&self, pkg: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        push_pkg(&mut args, pkg);
+        if self.lib {
+            args.push("--lib".to_string());
+        }
+        for test_name in &self.tests {
+            args.push("--test".to_string());
+            args.push(test_name.clone());
+        }
+        for bin_name in &self.bins {
+            args.push("--bin".to_string());
+            args.push(bin_name.clone());
+        }
+        args
+    }
 }
 
-/// Builds all selected non-doc targets once per package using `cargo test --no-run`.
-///
-/// Returns a map of `package_name -> build_seconds` for any package whose build
-/// failed. A build failure causes every selected unit of that package to fail.
-fn build_selected_targets(
-    cwd: &Path,
-    units: &[&TestUnit],
-    echo: Echo,
-) -> Result<BTreeMap<String, f64>, PhaseError> {
+/// The selected non-doc targets of `units` per package; packages without
+/// one are left out.
+fn group_targets(units: &[&TestUnit]) -> BTreeMap<String, PackageTargets> {
     let mut by_pkg: BTreeMap<String, PackageTargets> = BTreeMap::new();
     for unit in units {
         let entry = by_pkg.entry(unit.run.package.clone()).or_default();
@@ -148,28 +757,23 @@ fn build_selected_targets(
             _ => {}
         }
     }
+    by_pkg.retain(|_, targets| !targets.is_empty());
+    by_pkg
+}
 
+/// Builds all selected non-doc targets once per package using `cargo test --no-run`.
+///
+/// Returns a map of `package_name -> build_seconds` for any package whose build
+/// failed. A build failure causes every selected unit of that package to fail.
+fn build_selected_targets(
+    cwd: &Path,
+    units: &[&TestUnit],
+    echo: Echo,
+) -> Result<BTreeMap<String, f64>, PhaseError> {
     let mut failed_packages = BTreeMap::new();
-    for (pkg, targets) in by_pkg {
-        if targets.is_empty() {
-            continue;
-        }
+    for (pkg, targets) in group_targets(units) {
         let mut args = vec!["test".to_string(), "--no-run".to_string()];
-        if !pkg.is_empty() {
-            args.push("-p".to_string());
-            args.push(pkg.clone());
-        }
-        if targets.lib {
-            args.push("--lib".to_string());
-        }
-        for test_name in &targets.tests {
-            args.push("--test".to_string());
-            args.push(test_name.clone());
-        }
-        for bin_name in &targets.bins {
-            args.push("--bin".to_string());
-            args.push(bin_name.clone());
-        }
+        args.extend(targets.args(&pkg));
 
         let started = Instant::now();
         let outcome = run_cargo(cwd, &args, echo)?;
@@ -349,7 +953,24 @@ struct CargoOutcome {
 }
 
 fn run_cargo(cwd: &Path, args: &[String], echo: Echo) -> Result<CargoOutcome, PhaseError> {
-    let mut cmd = Command::new("cargo");
+    let (out_sink, err_sink) = match echo {
+        Echo::Silent => (Sink::None, Sink::None),
+        Echo::Split => (Sink::Stdout, Sink::Stderr),
+        Echo::Stderr => (Sink::Stderr, Sink::Stderr),
+    };
+    run_program(Path::new("cargo"), cwd, args, out_sink, err_sink)
+}
+
+/// Runs `program` with `args` in `cwd`, copying its stdout and stderr to the
+/// sinks while capturing both.
+fn run_program(
+    program: &Path,
+    cwd: &Path,
+    args: &[String],
+    out_sink: Sink,
+    err_sink: Sink,
+) -> Result<CargoOutcome, PhaseError> {
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -362,19 +983,15 @@ fn run_cargo(cwd: &Path, args: &[String], echo: Echo) -> Result<CargoOutcome, Ph
     }
 
     let mut child = cmd.spawn().map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
+        if err.kind() != io::ErrorKind::NotFound {
+            PhaseError::from(err)
+        } else if program == Path::new("cargo") {
             PhaseError::prereq_missing("cargo is not installed or not on PATH")
                 .with_hint("install Rust so `cargo` runs in a terminal")
         } else {
-            PhaseError::from(err)
+            PhaseError::command_failed(format!("{} was not found", program.display()))
         }
     })?;
-
-    let (out_sink, err_sink) = match echo {
-        Echo::Silent => (Sink::None, Sink::None),
-        Echo::Split => (Sink::Stdout, Sink::Stderr),
-        Echo::Stderr => (Sink::Stderr, Sink::Stderr),
-    };
 
     let stdout_reader = child.stdout.take().map(|pipe| pump(pipe, out_sink));
     let stderr_reader = child.stderr.take().map(|pipe| pump(pipe, err_sink));
@@ -442,7 +1059,7 @@ fn collect(
     match reader.join() {
         Ok(result) => result.map_err(PhaseError::from),
         Err(_) => Err(PhaseError::command_failed(format!(
-            "reading the {stream} of `cargo` failed unexpectedly"
+            "reading the {stream} of a test process failed unexpectedly"
         ))),
     }
 }
