@@ -1241,3 +1241,77 @@ fn test_allows_phase_test_changed_all_under_test_scope_all() {
         "TEST with test_scope = all should allow `phase test-changed --all`"
     );
 }
+
+// ---- allowed_in_code: exact commands that may run in CODE (DEC-048) ----
+
+const GENERATOR: &str = "cargo test -p zephium-desktop --locked export_typescript_bindings";
+
+fn config_allowing_generator() -> CompiledConfig {
+    compiled(PhaseConfig {
+        presets: vec!["rust".to_string()],
+        allowed_in_code: vec![GENERATOR.to_string()],
+        ..base()
+    })
+}
+
+fn code_decision(tool: &str, command: &str) -> Decision {
+    let action = HookAction::ShellCommand {
+        tool: tool.to_string(),
+        command: command.to_string(),
+    };
+    evaluate(
+        &action,
+        PhaseKind::Code,
+        &config_allowing_generator(),
+        &CycleState::default(),
+        false,
+        &root(),
+    )
+}
+
+#[test]
+fn code_allows_the_exact_allowed_in_code_command_in_both_shells() {
+    for tool in ["Bash", "PowerShell"] {
+        for command in [
+            GENERATOR,
+            &format!("  {GENERATOR}  "),
+            &format!("{GENERATOR}\n"),
+        ] {
+            assert!(
+                !blocked(&code_decision(tool, command)),
+                "CODE should allow `{command}` for {tool}"
+            );
+        }
+    }
+}
+
+#[test]
+fn code_still_blocks_what_is_not_exactly_an_allowed_in_code_command() {
+    for tool in ["Bash", "PowerShell"] {
+        for command in [
+            "cargo test".to_string(),
+            format!("{GENERATOR} --nocapture"),
+            format!("cd x && {GENERATOR}"),
+            format!("{GENERATOR} && cargo build"),
+            format!("{GENERATOR}; cargo build"),
+            format!("bash -c '{GENERATOR}'"),
+            GENERATOR.to_uppercase(),
+        ] {
+            assert!(
+                blocked(&code_decision(tool, &command)),
+                "CODE should block `{command}` for {tool}"
+            );
+        }
+    }
+}
+
+#[test]
+fn allowed_in_code_does_not_unblock_todo_verify_or_other_phases() {
+    assert!(blocked(&code_decision("Bash", "todo verify T-1")));
+    assert!(blocked(&code_decision(
+        "Bash",
+        "todo done T-1 --commit HEAD"
+    )));
+    // Without the entry the same command stays blocked.
+    assert!(code_blocks(GENERATOR));
+}

@@ -15,7 +15,10 @@
 //!   `phase run test`. A `todo` run with `-h` or `--help` prints help only and
 //!   is allowed. So is a `phase test-changed` run that executes tests (T-189);
 //!   `--dry-run`, `--explain` and `-h` or `--help` run no test and are allowed.
-//!   Edits are allowed.
+//!   A command that equals an `allowed_in_code` entry (after trimming outer
+//!   whitespace, case-sensitive) is allowed although it matches
+//!   `blocked_in_code` (DEC-048); a command that only contains an entry, such
+//!   as `cd x && <entry>`, stays blocked. Edits are allowed.
 //! * `TEST`: a shell command matching `blocked_in_test` (release and app
 //!   builds) is blocked. Under `test_scope = "changed"` so is a whole-suite
 //!   test command, `phase test-changed --all` included (T-189). Test runs and
@@ -138,6 +141,16 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     }
     if let Some(blocked) = test_changed_run(command, dialect) {
         return blocked;
+    }
+    // DEC-048: an exact entry of `allowed_in_code` runs although it is blocked.
+    // Only equality counts (after trimming outer whitespace); a command that
+    // merely contains an entry stays judged by `blocked_in_code`.
+    if config
+        .allowed_in_code()
+        .iter()
+        .any(|entry| entry.trim() == command.trim())
+    {
+        return Decision::Allow;
     }
     match first_match(&config.blocked_in_code, command, dialect) {
         Some(pattern) => block(

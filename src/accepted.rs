@@ -304,6 +304,18 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         "removed pattern",
     );
 
+    // allowed_in_code (DEC-048): added = Loosening, removed = Stricter.
+    classify_set_diff(
+        &mut changes,
+        "allowed_in_code",
+        &old.allowed_in_code,
+        &new.allowed_in_code,
+        ChangeKind::Loosening,
+        ChangeKind::Stricter,
+        "added allowed command",
+        "removed allowed command",
+    );
+
     // block_edits_in_live_test: turned on = Stricter, turned off = Loosening.
     if old.block_edits_in_live_test != new.block_edits_in_live_test {
         let (kind, summary) = if new.block_edits_in_live_test {

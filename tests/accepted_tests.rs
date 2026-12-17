@@ -169,6 +169,27 @@ fn classify_loosening_changes() {
 }
 
 #[test]
+fn classify_allowed_in_code_entry_added_is_loosening_removed_is_stricter() {
+    let old = base_config();
+    let mut added = old.clone();
+    added
+        .allowed_in_code
+        .push("cargo test -p app --locked export_bindings".to_string());
+
+    let changes = classify(&old, &added);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "allowed_in_code");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert!(changes[0].summary.contains("added allowed command"));
+
+    let changes = classify(&added, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "allowed_in_code");
+    assert_eq!(changes[0].kind, ChangeKind::Stricter);
+    assert!(changes[0].summary.contains("removed allowed command"));
+}
+
+#[test]
 fn classify_clean_cmd_change_is_loosening() {
     let old = base_config();
 

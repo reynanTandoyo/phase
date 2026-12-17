@@ -122,7 +122,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
-| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify`. | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. |
+| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify`. | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. A command listed in `allowed_in_code` is the exception. |
 | TEST | `phase run test` (retries given-back tasks, runs `todo verify --wave`, then `test_cmd`), fixing code. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
@@ -177,6 +177,7 @@ effort = "high"
 | `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. It passes only when it exits 0 and prints nothing on stdout. Anything on stdout is shown as the blocker, so write progress and summaries to stderr. `phase status` runs it only with `--gates`; `phase advance` always runs it (DEC-031, DEC-032). |
 | `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. The same contract as `open_tasks_cmd`: exit 0 with nothing on stdout passes, and `phase status` runs it only with `--gates`. |
 | `blocked_in_code` | `[]` | Extra regexes of shell commands blocked in CODE, added to the presets'. |
+| `allowed_in_code` | `[]` | Exact commands that may run in CODE although `blocked_in_code` matches them, such as a generator run through a test target (`cargo test -p zephium-desktop --locked export_typescript_bindings`). A command is allowed only when it equals an entry (outer whitespace trimmed); `cd x && <entry>` stays blocked. Adding an entry needs the owner's `phase config accept` (DEC-048). |
 | `blocked_in_test` | `[]` | Extra regexes of shell commands blocked in TEST, added to the presets'. |
 | `block_edits_in_live_test` | `true` | Whether the guard blocks source edits in LIVE_TEST. |
 | `live_edit_allowlist` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that may be edited in LIVE_TEST. A trailing `/` names a directory. |

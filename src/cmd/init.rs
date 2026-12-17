@@ -43,6 +43,7 @@ live_check_cmd = ""
 # live_edit_allowlist = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
 # clean_ignore = ["TODO.md", "TODO-archive.md", "DOSSIER/"]
 # blocked_in_code = []
+# allowed_in_code = []  # exact commands that may run in CODE although blocked, such as a generator run through a test target (DEC-048)
 # blocked_in_test = []
 {clean_cmd_line}
 # open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.

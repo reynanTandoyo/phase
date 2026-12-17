@@ -310,6 +310,10 @@ pub struct PhaseConfig {
     pub max_build_cache_gb: f64,
     /// Extra regexes of commands blocked in CODE, added to the presets' patterns.
     pub blocked_in_code: Vec<String>,
+    /// Exact commands that may run in CODE although `blocked_in_code` matches them,
+    /// such as a generator run through a test target (DEC-048). A command is allowed
+    /// only when it equals an entry after trimming outer whitespace.
+    pub allowed_in_code: Vec<String>,
     /// Extra regexes of commands blocked in TEST, added to the presets' patterns.
     pub blocked_in_test: Vec<String>,
     /// Whether the guard blocks source edits in LIVE_TEST.
@@ -343,6 +347,7 @@ impl Default for PhaseConfig {
             max_test_minutes: None,
             max_build_cache_gb: DEFAULT_MAX_BUILD_CACHE_GB,
             blocked_in_code: Vec::new(),
+            allowed_in_code: Vec::new(),
             blocked_in_test: Vec::new(),
             block_edits_in_live_test: true,
             live_edit_allowlist: LIVE_TEST_EDIT_ALLOWLIST
@@ -421,6 +426,7 @@ impl PhaseConfig {
         for (key, list) in [
             ("clean_ignore", &self.clean_ignore),
             ("live_edit_allowlist", &self.live_edit_allowlist),
+            ("allowed_in_code", &self.allowed_in_code),
         ] {
             if list.iter().any(|entry| entry.trim().is_empty()) {
                 return Err(src.error(src.key_line(key), format!("{key} contains an empty entry")));
@@ -678,6 +684,11 @@ impl CompiledConfig {
     /// Paths that may still be edited in LIVE_TEST.
     pub fn live_edit_allowlist(&self) -> &[String] {
         &self.raw.live_edit_allowlist
+    }
+
+    /// Exact commands that may run in CODE although `blocked_in_code` matches them (DEC-048).
+    pub fn allowed_in_code(&self) -> &[String] {
+        &self.raw.allowed_in_code
     }
 
     /// Whether the guard blocks source edits in LIVE_TEST.

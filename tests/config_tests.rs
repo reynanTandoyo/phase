@@ -174,6 +174,31 @@ fn live_edit_allowlist_rejects_an_empty_entry() {
     assert!(message.contains("live_edit_allowlist"), "{message}");
 }
 
+// ---------------------------------------------------------- allowed_in_code
+
+#[test]
+fn allowed_in_code_defaults_to_empty_and_parses() {
+    assert!(ok(MINIMAL).allowed_in_code().is_empty());
+    let text = format!(
+        "{MINIMAL}allowed_in_code = [\"cargo test -p app --locked export_bindings\", \"make gen\"]\n"
+    );
+    let config = ok(&text);
+    assert_eq!(
+        config.allowed_in_code(),
+        strings(&["cargo test -p app --locked export_bindings", "make gen"])
+    );
+    assert_eq!(config.raw.allowed_in_code, config.allowed_in_code());
+}
+
+#[test]
+fn allowed_in_code_rejects_an_empty_entry() {
+    for entry in ["\"\"", "\"  \""] {
+        let message = failure(&format!("{MINIMAL}allowed_in_code = [{entry}]\n"));
+        assert!(message.contains("allowed_in_code"), "{message}");
+        assert!(message.contains("empty"), "{message}");
+    }
+}
+
 // ------------------------------------------------------- required and empty
 
 #[test]
