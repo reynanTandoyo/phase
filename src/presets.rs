@@ -151,13 +151,22 @@ impl StackPreset {
     }
 }
 
+/// Compiles one `blocked_in_code` or `blocked_in_test` pattern. On Windows the
+/// pattern ignores case, because cmd and PowerShell run `CARGO TEST` like
+/// `cargo test` (DEC-052); elsewhere it is case-sensitive.
+pub(crate) fn block_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(cfg!(windows))
+        .build()
+}
+
 /// Compiles every pattern of `preset`. A failure means a built-in pattern is
 /// wrong, so it is reported as a configuration error naming the pattern.
 fn compile(preset: StackPreset, patterns: &[&str]) -> Result<Vec<Regex>, PhaseError> {
     patterns
         .iter()
         .map(|pattern| {
-            Regex::new(pattern).map_err(|err| {
+            block_regex(pattern).map_err(|err| {
                 PhaseError::config_error(format!(
                     "built-in {} preset pattern `{pattern}` does not compile: {err}",
                     preset.name()

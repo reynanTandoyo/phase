@@ -309,12 +309,14 @@ pub struct PhaseConfig {
     /// Defaults to 20; `0` turns the check off.
     pub max_build_cache_gb: f64,
     /// Extra regexes of commands blocked in CODE, added to the presets' patterns.
+    /// On Windows the patterns ignore case (DEC-052).
     pub blocked_in_code: Vec<String>,
     /// Exact commands that may run in CODE although `blocked_in_code` matches them,
     /// such as a generator run through a test target (DEC-048). A command is allowed
     /// only when it equals an entry after trimming outer whitespace.
     pub allowed_in_code: Vec<String>,
     /// Extra regexes of commands blocked in TEST, added to the presets' patterns.
+    /// On Windows the patterns ignore case (DEC-052).
     pub blocked_in_test: Vec<String>,
     /// Whether the guard blocks source edits in LIVE_TEST.
     pub block_edits_in_live_test: bool,
@@ -1065,7 +1067,7 @@ fn merge_patterns(
                 format!("{key} contains an empty pattern, which would match every command"),
             ));
         }
-        let regex = Regex::new(pattern).map_err(|error| {
+        let regex = crate::presets::block_regex(pattern).map_err(|error| {
             src.error(
                 src.line_after_key(key, pattern),
                 format!("{key} pattern `{pattern}` is not a valid regex: {error}"),

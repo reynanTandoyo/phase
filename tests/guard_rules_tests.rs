@@ -1314,3 +1314,67 @@ fn allowed_in_code_does_not_unblock_todo_verify_or_other_phases() {
     // Without the entry the same command stays blocked.
     assert!(code_blocks(GENERATOR));
 }
+
+// ---- Windows: block patterns ignore case (DEC-052) ----
+
+#[cfg(windows)]
+#[test]
+fn windows_code_blocks_case_variants_of_test_runs_and_builds() {
+    let config = rust_config();
+    for tool in ["Bash", "PowerShell"] {
+        for command in ["CARGO TEST", "Cargo Test", "CARGO BUILD --RELEASE"] {
+            let action = HookAction::ShellCommand {
+                tool: tool.to_string(),
+                command: command.to_string(),
+            };
+            let decision = evaluate(
+                &action,
+                PhaseKind::Code,
+                &config,
+                &CycleState::default(),
+                false,
+                &root(),
+            );
+            assert!(
+                blocked(&decision),
+                "CODE should block `{command}` for {tool}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_custom_patterns_ignore_case() {
+    let config = compiled(PhaseConfig {
+        blocked_in_code: vec![r"\bmake\s+check\b".to_string()],
+        blocked_in_test: vec![r"\bmake\s+release\b".to_string()],
+        ..base()
+    });
+    let state = CycleState::default();
+    let decide_cmd = |command: &str, phase: PhaseKind| {
+        blocked(&evaluate(
+            &shell(command),
+            phase,
+            &config,
+            &state,
+            false,
+            &root(),
+        ))
+    };
+    assert!(decide_cmd("make check", PhaseKind::Code));
+    assert!(decide_cmd("MAKE CHECK", PhaseKind::Code));
+    assert!(decide_cmd("MAKE RELEASE", PhaseKind::Test));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_code_blocks_a_case_variant_of_an_allowed_in_code_command() {
+    let upper = GENERATOR.to_uppercase();
+    for tool in ["Bash", "PowerShell"] {
+        assert!(
+            blocked(&code_decision(tool, &upper)),
+            "CODE should block `{upper}` for {tool}"
+        );
+    }
+}

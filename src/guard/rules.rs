@@ -37,7 +37,8 @@
 //! from [`crate::guard::shell::command_starts`] at its beginning. So
 //! `git commit -m "needs cargo test"` or `echo 'cargo test'` is allowed in
 //! CODE, while `cd x && cargo test` or `bash -c 'cargo test'` is not. When the
-//! command cannot be split, the whole text is matched as before.
+//! command cannot be split, the whole text is matched as before. On Windows the
+//! patterns ignore case (DEC-052), so `CARGO TEST` is blocked like `cargo test`.
 //!
 //! The command is split in the dialect of the shell tool (DEC-029): the
 //! PowerShell tool (`PowerShell`, `pwsh`) reads PowerShell quoting, where a
