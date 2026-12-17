@@ -70,7 +70,8 @@ fn build_pytest_command_includes_xunit1_and_project_relative_files() {
         "backend",
         &units,
     );
-    assert!(cmd.starts_with("uv run pytest -o junit_family=xunit1 "));
+    assert!(cmd.starts_with("uv run pytest -p no:cacheprovider -o junit_family=xunit1 "));
+    assert!(cmd.contains("-p no:cacheprovider"));
     assert!(cmd.contains("--junitxml=/repo/.git/phase/test-select/pytest.xml"));
     assert!(cmd.contains("tests/test_a.py"));
     assert!(cmd.contains("tests/test_b.py"));
@@ -310,7 +311,7 @@ fn unit_command_runs_one_test_file_with_its_own_junit_report() {
     assert!(
         command
             .command
-            .starts_with("uv run pytest -o junit_family=xunit1 "),
+            .starts_with("uv run pytest -p no:cacheprovider -o junit_family=xunit1 "),
         "{}",
         command.command
     );

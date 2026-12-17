@@ -190,15 +190,20 @@ pub struct JunitTestcase {
     pub passed: bool,
 }
 
-/// Builds the full pytest shell command for one project run.
+/// Builds the full pytest shell command for one project run. The runner is
+/// followed by `-p no:cacheprovider`, so pytest never reads or writes its
+/// `.pytest_cache` (every unit would otherwise see the files of the others),
+/// and then by the JUnit options and the test paths.
 pub fn build_pytest_command(
     base_cmd: &str,
     report_path: &Path,
     project_dir: &str,
     units: &[&TestUnit],
 ) -> String {
-    let mut parts = Vec::with_capacity(units.len() + 4);
+    let mut parts = Vec::with_capacity(units.len() + 6);
     parts.push(base_cmd.trim().to_string());
+    parts.push("-p".to_string());
+    parts.push("no:cacheprovider".to_string());
     parts.push("-o".to_string());
     parts.push("junit_family=xunit1".to_string());
     let report_arg = format!("--junitxml={}", report_path.to_string_lossy());
