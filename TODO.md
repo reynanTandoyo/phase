@@ -5517,13 +5517,16 @@
 - note (2026-12-18, phase-T-245-antigravity): done — Updated locate_worktree to match numbered suffixes and skip earlier dispatch worktrees, guarded find_worktree against landing a different worktree when run from a linked worktree, restricted empty commits to in-worktree lands, and added dispatch and land tests
 
 ### T-246 · [M32] GitHub #22: configured commands run with a console like a terminal; set --force explains the missing test stamp
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase run test starts test_cmd sharing phase's console (no CREATE_NO_WINDOW) when phase has one, and phase set --force past TEST says that run build needs a test stamp and how to get one; released as v0.8.1 for the Zephium agent to check.
 - why: GitHub #22 from Zephium: a Vitest+Playwright browser test fails only under phase. DEC-060.
 - summary: Tests started by phase see a console as they do from a terminal, and a forced phase move explains what is still missing.
+- commit: 91e3dfd
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): done — GitHub 22: commands share phase's console when it has one; set --force names the missing stamps. Not reproducible here: a Vitest browser probe passed under 0.8.0 too; the Zephium agent checks.
 
 ### T-247 · set --force past TEST says that run build needs a test stamp and how to get one (GitHub #22)
 - status: done
@@ -5541,6 +5544,7 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase set build --force without a fresh passing test stamp prints that phase run build needs one and the commands to get it; with a fresh stamp it prints no such note.
 - verify: cargo test --test lifecycle_tests
+- verified: 2026-12-18
 - commit: 1051c3d443287ebaf04f5ed29094a49f8bd694c5
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5566,6 +5570,7 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Under phase run test, test_cmd runs attached to phase's console (a console query in the command succeeds) when phase has a console, output is still captured, and without a console no window appears (CREATE_NO_WINDOW).
 - verify: cargo test --test runner_tests
+- verified: 2026-12-18
 - commit: 57e0e183131d8d26e09ae18a31c0c6d6659a3932
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
