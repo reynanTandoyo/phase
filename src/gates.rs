@@ -599,6 +599,10 @@ where
     Ok(())
 }
 
+/// Most task IDs created after the cycle started that the dispatch-record gate
+/// looks up; when more were created, only the highest ones are checked.
+const MAX_CREATED_LOOKUPS: u32 = 500;
+
 /// Checks that every in-scope task finished during this cycle has a matching
 /// [`crate::state::DispatchRecord`] and was finished by that record's
 /// `agent_name` (DEC-016), or landed by the dispatched worker after its dispatch
@@ -631,6 +635,19 @@ where
     // tasks and `scope_only` is empty.
     for open_id in &state.open_at_start {
         ids_to_lookup.insert(open_id.clone());
+    }
+    // Tasks created after the cycle started (numbers above `start_max_task_id`)
+    // and closed by hand are in no list above. A `max_task_id` error must not
+    // hide the other blockers, so on error this extra lookup is skipped.
+    if let Some(start) = state.start_max_task_id
+        && let Ok(max) = todo.max_task_id()
+    {
+        let first = start
+            .saturating_add(1)
+            .max(max.saturating_sub(MAX_CREATED_LOOKUPS - 1));
+        for number in first..=max {
+            ids_to_lookup.insert(format!("T-{number:03}"));
+        }
     }
 
     for id in ids_to_lookup {
