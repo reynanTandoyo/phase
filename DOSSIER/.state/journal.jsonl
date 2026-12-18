@@ -185,3 +185,8 @@
 {"time":"2026-12-18T09:41:45+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-060","event":"created","detail":"approved"}
 {"time":"2026-12-18T09:53:16+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"digest","id":"DIG-011","event":"created","detail":"draft"}
 {"time":"2026-12-18T09:53:24+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-011","event":"approved","detail":""}
+{"time":"2026-12-18T21:11:58+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-061","event":"created","detail":"approved"}
+{"time":"2026-12-18T21:11:58+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-062","event":"created","detail":"approved"}
+{"time":"2026-12-18T21:11:58+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-063","event":"created","detail":"approved"}
+{"time":"2026-12-18T21:11:58+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-064","event":"created","detail":"approved"}
+{"time":"2026-12-18T21:11:58+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-065","event":"created","detail":"approved"}

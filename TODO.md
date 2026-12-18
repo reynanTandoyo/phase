@@ -5606,6 +5606,7 @@
 - accept: A task branch that merged the target to resolve a conflict lands with phase land as one commit on the target holding the resolution; the conflict does not come back; branches without merge commits land exactly as before.
 - verify: cargo test --test land_tests --test git_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided in DEC-061.
 
 ### T-251 · phase adopt <id> --reason: a task the orchestrator finished by hand passes the dispatch-record gate with a recorded reason (GitHub #24)
 - status: open
@@ -5628,6 +5629,7 @@
 - accept: After todo done <id> --commit HEAD --defer-verify by the orchestrator in CODE, phase adopt <id> --reason clears the dispatch-record blocker, the adoption is journaled and shown in phase status, and the blocker's fix names phase adopt.
 - verify: cargo test --test adopt_tests --test gates_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided in DEC-062.
 
 ### T-252 · land check gets the task and its changed files; phase land <id> --check runs it before landing (GitHub #25)
 - status: open
@@ -5649,6 +5651,7 @@
 - accept: phase land <id> --check runs the configured land check in the worktree with PHASE_TASK and PHASE_CHANGED_FILES and changes nothing else; phase land passes the same variables to the land check after the rebase.
 - verify: cargo test --test land_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided in DEC-063.
 
 ### T-253 · phase run test runs configured test stages in order and stops at the first failing one, before the deferred checks and test_cmd (GitHub #27)
 - status: open
@@ -5672,6 +5675,7 @@
 - accept: With [[test_stages]] configured, phase run test runs the stages in order before the deferred checks and test_cmd; the first failing stage stops the run and records it failed; without stages nothing changes.
 - verify: cargo test --test run_tests --test config_tests --test accepted_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided in DEC-064.
 
 ### T-254 · Guard hint names allowed_in_code for generators; playbooks: check before land, no lint suppressions, land conflicts, phase adopt, stages (GitHub #24 #25 #26)
 - status: open
@@ -5693,3 +5697,4 @@
 - accept: The CODE refusal mentions allowed_in_code; phase help worker and phase help orchestrator describe phase land --check, no suppressions, land conflict resolution, phase adopt and test stages, matching the code.
 - verify: cargo test --test guard_rules_tests --test skill_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided in DEC-065 (and DEC-061..DEC-064 for what the playbooks describe).
