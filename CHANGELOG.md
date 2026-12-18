@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0 (2026-12-18)
+
+M33: GitHub #23 to #27. M34: a follow-up from its live test.
+
+- `phase land` squashes a task branch that merged its target into one commit on the merge base before it rebases, so a conflict the worker resolved by merging the target stays resolved instead of coming back (T-250, #23, DEC-061).
+- New `phase adopt <id> --reason "<why>"`: a task the orchestrator closed by hand in CODE or TEST passes the dispatch-record gate with the reason journaled and listed in `phase status`, instead of being reopened and redone (T-251, #24, DEC-062).
+- The dispatch-record gate also checks tasks created after `phase start`, so a task added and closed by hand mid-cycle needs a dispatch or `phase adopt` like any other (T-256, M34).
+- `land_check_cmd` gets `PHASE_TASK` and the files the branch changed (`PHASE_CHANGED_FILES`, `_PATH`, `_TRUNCATED`); `phase land <id> --check` runs the land check in the worktree before landing, without rebasing, landing or recording anything (T-252, #25, DEC-063).
+- `[[test_stages]]` (`name`, `cmd`) in `phase.toml` run in order at the start of `phase run test` with `PHASE_STAGE` set; the first failing stage stops the run before the deferred task checks and `test_cmd`. Any change to the stages needs the owner's `phase config accept` (T-253, #27, DEC-064).
+- The CODE refusal of a test command says a generator run through a test target can be listed in `allowed_in_code`; the worker and orchestrator playbooks cover `phase land --check`, no lint suppressions, resolving land conflicts, `phase adopt` and test stages (T-254, #26, DEC-065).
+
 ## 0.8.1 (2026-12-18)
 
 M32: GitHub #22.
