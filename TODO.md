@@ -5789,6 +5789,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: cycle_times turns a journal into per-cycle CODE, TEST, BUILD and LIVE_TEST durations, totals and run counts by the stated rules, including returns to a phase and a running cycle.
 - verify: cargo test --test timing_tests
+- verified: 2026-12-18
 - commit: 680aec69be4bbdce0f7e93537929188798547a62
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5815,6 +5816,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase status shows the running cycle's time per phase, reaching DONE and phase finish print the cycle time, and phase log --cycles lists past cycles with phase times, totals and run counts, human and --json.
 - verify: cargo test --test cycle_time_tests
+- verified: 2026-12-18
 - commit: 6e1e4bcba8ba1bf9de4944f0e5b92c3e45b6baf5
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
