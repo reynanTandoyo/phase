@@ -5727,13 +5727,16 @@
 - note (2026-12-18, phase-T-254-claude): done — CODE guard hint names allowed_in_code; worker and orchestrator playbooks and README updated (check before land, no suppressions, land conflicts, phase adopt, stages); tests deferred to TEST
 
 ### T-255 · [M34] M33 live-test follow-up: tasks added and closed by hand during a cycle are checked by the dispatch-record gate
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: The CODE -> TEST dispatch-record gate also checks in-scope tasks created after phase start, so a task added and closed by hand mid-cycle needs a dispatch or phase adopt like any other; released with M33 as v0.9.0.
 - why: Found in the M33 live test: TodoCli has no finished_this_cycle, so the gate only looks up dispatched, scope_only and open-at-start tasks.
 - summary: A task added during a cycle cannot skip the worker rule by being closed by hand.
+- commit: 765a6df
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): done — gate looks up tasks created after phase start; live-tested: a hand-closed mid-cycle task blocks until adopted
 
 ### T-256 · Dispatch-record gate looks up tasks created after phase start (numbers above start_max_task_id)
 - status: done
