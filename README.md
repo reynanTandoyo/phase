@@ -18,12 +18,18 @@ State is shared across all linked git worktrees, so parallel agents see the same
 
 A dispatched worker finishes its task in four steps (DEC-037):
 
-1. Commit the files listed in its brief on its own branch.
-2. Run `phase land <id> --note "<result>"` in CODE. It rebases the branch onto `target_branch`, runs `land_check_cmd` in the worktree, fast-forwards `target_branch` in the main checkout (pushing it when it has an upstream) and runs `todo done` for the task with the deferred check. On a rebase conflict it changes nothing and the worker reports the conflict with `todo stuck`; the orchestrator resolves it.
+1. Commit the files listed in its brief on its own branch (or run `phase land <id> --check` first to run `land_check_cmd` on the worktree's current state, including uncommitted files, without rebasing or landing).
+2. Run `phase land <id> --note "<result>"` in CODE. It rebases the branch onto `target_branch`, runs `land_check_cmd` in the worktree (passing `PHASE_TASK`, `PHASE_CHANGED_FILES`, `PHASE_CHANGED_FILES_PATH` and `PHASE_CHANGED_FILES_TRUNCATED`), fast-forwards `target_branch` in the main checkout (pushing it when it has an upstream) and runs `todo done` for the task with the deferred check. On a rebase conflict it changes nothing and the worker reports the conflict with `todo stuck`; the orchestrator resolves it.
 3. Report to the orchestrator. With Orca that is `worker_done`.
 4. Run `phase leave <id>` as its last command. It removes the worktree and the branch: through `orca worktree rm --delete-branch` when Orca manages the worktree (which also ends the worker's session), and through `git worktree remove` and `git branch -d` without Orca. If the folder is still in use, a detached `phase leave <id> --wait` retries for up to 30 minutes; `phase dispatch` removes what remains, and `phase finish` is the final sweep.
 
 `phase land` and `phase leave` do not need Orca. Only the way the worktree is removed differs. The orchestrator does not merge worker branches: it dispatches each task as soon as its dependencies have landed and resolves the land conflicts that workers report.
+
+Because `land_check_cmd` runs inside `phase` (configured by the owner), the guard does not judge its inner commands. For example, a Rust repository can run formatting, clippy and the unit tests of the changed crates before any task lands:
+
+```toml
+land_check_cmd = "pwsh -NoProfile -Command \"cargo fmt --all -- --check; if ($LASTEXITCODE) { exit $LASTEXITCODE }; cargo clippy --all-targets -- -D warnings; if ($LASTEXITCODE) { exit $LASTEXITCODE }; $files = Get-Content $env:PHASE_CHANGED_FILES_PATH; ...\""
+```
 
 ## Who runs phase
 
@@ -98,7 +104,7 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. A milestone ID in `--only` covers every task below it at any depth, through nested milestones. Milestones are never dispatched. |
 | `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. `phase dispatch` refuses a milestone. |
 | `model <id>` | Preview which worker `dispatch` would pick. |
-| `land <id> [--note ..]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). |
+| `land <id> [--note ..] [--check]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). With `--check`, run only `land_check_cmd` on the worktree's current state without rebasing, landing or recording anything (DEC-063). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
 | `run test\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
 | `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
@@ -174,7 +180,7 @@ effort = "high"
 | `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those added or dispatched during the cycle (DEC-039), with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so the owner accepts it (`phase config accept`). |
 | `test_scope` | `"changed"` | `"changed"` makes the guard refuse whole-suite test commands in TEST (see [Whole-suite test commands](#whole-suite-test-commands)). `"all"` allows them. Changing it to `"all"` loosens the rules, so the owner accepts it (`phase config accept`) (DEC-041). |
 | `max_test_minutes` | unset | `phase run test` warns when a run takes longer than this many minutes. It must be a positive number. The warning never changes the outcome, and changing this key needs no owner acceptance (DEC-040). |
-| `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after the rebase and before the fast-forward. Presets: `cargo check --all-targets` for Rust, `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
+| `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after the rebase and before the fast-forward (and `phase land <id> --check` runs early on the worktree's current state, DEC-063). It receives `PHASE_TASK`, `PHASE_CHANGED_FILES`, `PHASE_CHANGED_FILES_PATH` (a file under `<git-common-dir>/phase/run/` named for the task) and `PHASE_CHANGED_FILES_TRUNCATED` (set to `1` when the space-joined list exceeds 8000 characters). Because it runs inside `phase`, the guard does not judge its inner commands; the owner chooses what it runs (for example `cargo fmt --check`, `cargo clippy` and the unit tests of the changed crates). Presets: `cargo check --all-targets` for Rust, `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
 | `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. It passes only when it exits 0 and prints nothing on stdout. Anything on stdout is shown as the blocker, so write progress and summaries to stderr. `phase status` runs it only with `--gates`; `phase advance` always runs it (DEC-031, DEC-032). |
 | `unmerged_cmd` | built-in worktree check | Replaces the unmerged-worktree check of CODE -> TEST. The same contract as `open_tasks_cmd`: exit 0 with nothing on stdout passes, and `phase status` runs it only with `--gates`. |
 | `blocked_in_code` | `[]` | Extra regexes of shell commands blocked in CODE, added to the presets'. On Windows matched without regard to case. |

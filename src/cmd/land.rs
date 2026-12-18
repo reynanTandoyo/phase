@@ -20,6 +20,7 @@
 //! half removed is finished, and a second leave reports that the task already
 //! left.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
@@ -32,8 +33,10 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 use crate::accepted;
+use crate::atomic::write_atomic_str;
 use crate::cli::{LandArgs, LeaveArgs};
 use crate::cmd::finish::same_path;
+use crate::cmd::run::changed_list_env;
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
@@ -124,6 +127,9 @@ pub fn run_land_with_todo(
     ctx: &Ctx,
     todo_program: &OsStr,
 ) -> Result<Report, PhaseError> {
+    if args.check {
+        return run_land_check_only(args, ctx);
+    }
     let land = resolve(&args.task, &ctx.dir)?;
     // Held until this function returns, so lands never overlap (DEC-037).
     let land_lock_path = land.main.phase_dir().join("land.lock");
@@ -405,17 +411,59 @@ fn rebase_or_refuse(land: &LandContext) -> Result<(), PhaseError> {
     Ok(())
 }
 
+/// Environment variables set for `land_check_cmd` (DEC-063).
+const LAND_CHECK_VARS: [&str; 4] = [
+    "PHASE_TASK",
+    "PHASE_CHANGED_FILES",
+    "PHASE_CHANGED_FILES_PATH",
+    "PHASE_CHANGED_FILES_TRUNCATED",
+];
+
+/// Runs `phase land <id> --check` (DEC-063): runs only `land_check_cmd` in the
+/// task worktree on its current state, with no rebase, no todo call, no
+/// fast-forward, no push and no journal entry. Changed files are the committed
+/// changes since `merge-base(HEAD, target)` plus uncommitted and untracked paths.
+fn run_land_check_only(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let land = resolve_inner(&args.task, &ctx.dir, false)?;
+    let task = land.record.task_id.as_str();
+    let Some(check) = land.config.effective_land_check_cmd() else {
+        let data = json!({
+            "task": task,
+            "check": Value::Null,
+            "passed": true,
+            "configured": false,
+        });
+        return Ok(Report::new("land", data, "No land check configured."));
+    };
+    let changed = land_check_changed_files(&land, true)?;
+    let outcome = execute_land_check(ctx, &land, check, &changed)?;
+    if !outcome.success() {
+        return Err(PhaseError::command_failed(format!(
+            "land check `{check}` failed with exit {}",
+            outcome.exit_code
+        ))
+        .with_hint("fix the errors in your task's files and run phase land --check again")
+        .with_fix(format!("phase land {task} --check")));
+    }
+    let data = json!({
+        "task": task,
+        "check": check,
+        "passed": true,
+        "configured": true,
+        "changed_files": changed,
+    });
+    let human = format!("land check passed (`{check}`).");
+    Ok(Report::new("land", data, human))
+}
+
 /// Runs `land_check_cmd` in the task worktree, when one is configured. A failing
 /// check is refused and the target branch is not moved.
 fn run_land_check(ctx: &Ctx, land: &LandContext) -> Result<(), PhaseError> {
     let Some(check) = land.config.effective_land_check_cmd() else {
         return Ok(());
     };
-    echo_line(ctx, &format!("Running land check (`{check}`)..."));
-    let options = RunOptions::new()
-        .cwd(land.worktree.root())
-        .echo(Echo::Stderr);
-    let outcome = runner::run_shell(check, &options)?;
+    let changed = land_check_changed_files(land, false)?;
+    let outcome = execute_land_check(ctx, land, check, &changed)?;
     if !outcome.success() {
         return Err(PhaseError::command_failed(format!(
             "land check `{check}` failed with exit {} after rebasing onto {}; nothing was merged",
@@ -425,6 +473,73 @@ fn run_land_check(ctx: &Ctx, land: &LandContext) -> Result<(), PhaseError> {
         .with_fix(format!("phase land {}", land.record.task_id)));
     }
     Ok(())
+}
+
+/// Returns the files changed by the task branch against `land.target`:
+/// committed changes since `merge-base(HEAD, target)` (`git diff --name-only <target>...HEAD`),
+/// plus uncommitted and untracked paths when `include_dirty` is true (DEC-063).
+fn land_check_changed_files(
+    land: &LandContext,
+    include_dirty: bool,
+) -> Result<Vec<String>, PhaseError> {
+    let base = land.worktree.merge_base("HEAD", &land.target)?;
+    let committed = land.worktree.changed_paths(&base)?;
+    if !include_dirty {
+        return Ok(committed);
+    }
+    let mut paths: BTreeSet<String> = committed.into_iter().collect();
+    paths.extend(land.worktree.dirty_paths()?);
+    Ok(paths.into_iter().collect())
+}
+
+/// Executes `check` in `land.worktree`, passing `PHASE_TASK`,
+/// `PHASE_CHANGED_FILES`, `PHASE_CHANGED_FILES_PATH` and (when truncated)
+/// `PHASE_CHANGED_FILES_TRUNCATED` (DEC-063).
+fn execute_land_check(
+    ctx: &Ctx,
+    land: &LandContext,
+    check: &str,
+    changed: &[String],
+) -> Result<runner::RunOutcome, PhaseError> {
+    echo_line(ctx, &format!("Running land check (`{check}`)..."));
+    let task = land.record.task_id.as_str();
+    let safe_task: String = task
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let list_path = land
+        .main
+        .phase_dir()
+        .join("run")
+        .join(format!("land-changed-{safe_task}.txt"));
+    let mut content = String::new();
+    for path in changed {
+        content.push_str(path);
+        content.push('\n');
+    }
+    write_atomic_str(&list_path, &content)?;
+
+    let (text, truncated) = changed_list_env(changed);
+    let mut options = LAND_CHECK_VARS.iter().fold(
+        RunOptions::new()
+            .cwd(land.worktree.root())
+            .echo(Echo::Stderr),
+        |options, var| options.unset(*var),
+    );
+    options = options
+        .env("PHASE_TASK", task)
+        .env("PHASE_CHANGED_FILES_PATH", list_path.as_os_str())
+        .env("PHASE_CHANGED_FILES", text);
+    if truncated {
+        options = options.env("PHASE_CHANGED_FILES_TRUNCATED", "1");
+    }
+    runner::run_shell(check, &options)
 }
 
 /// Runs `todo done --dry-run` for the task in its worktree, with the rebased
@@ -861,6 +976,12 @@ fn detach(_command: &mut Command, _breakaway: bool) {}
 /// in this cycle, its worktree still has the recorded branch checked out, and
 /// that worktree has no uncommitted path.
 pub fn resolve(task: &str, dir: &Path) -> Result<LandContext, PhaseError> {
+    resolve_inner(task, dir, true)
+}
+
+/// Resolves `task` for `phase land` (`require_clean = true`) or
+/// `phase land --check` (`require_clean = false`).
+fn resolve_inner(task: &str, dir: &Path, require_clean: bool) -> Result<LandContext, PhaseError> {
     let cycle = read_cycle(dir)?;
     if cycle.state.phase != PhaseKind::Code {
         return Err(PhaseError::gate_refused(format!(
@@ -871,13 +992,15 @@ pub fn resolve(task: &str, dir: &Path) -> Result<LandContext, PhaseError> {
     }
     let site = find_task(task, &cycle)?;
 
-    let dirty = site.worktree.dirty_paths()?;
-    if !dirty.is_empty() {
-        return Err(PhaseError::gate_refused(format!(
-            "commit your work first: {}",
-            dirty.join(", ")
-        ))
-        .with_hint("commit the changes in the task worktree, then run phase land again"));
+    if require_clean {
+        let dirty = site.worktree.dirty_paths()?;
+        if !dirty.is_empty() {
+            return Err(PhaseError::gate_refused(format!(
+                "commit your work first: {}",
+                dirty.join(", ")
+            ))
+            .with_hint("commit the changes in the task worktree, then run phase land again"));
+        }
     }
 
     let config = accepted::load_accepted(&cycle.main)?.ok_or_else(|| {

@@ -276,6 +276,10 @@ pub struct LandArgs {
     /// The result to record in the task's done note.
     #[arg(long)]
     pub note: Option<String>,
+
+    /// Run only the land check in the task worktree on its current state, without rebasing or landing.
+    #[arg(long)]
+    pub check: bool,
 }
 
 /// Arguments of `phase leave` (DEC-037).
