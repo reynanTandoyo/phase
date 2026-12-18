@@ -158,7 +158,9 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
             format!(
                 "CODE blocks test runs and builds: `{command}` matches blocked_in_code `{pattern}`"
             ),
-            "write the tests now but run them in TEST: finish the code, then `phase advance`",
+            "write the tests now but run them in TEST: finish the code, then `phase advance`; \
+             a generator that a test target runs (an exact command) can be listed in \
+             allowed_in_code in phase.toml, which the owner accepts (`phase config accept`)",
         ),
         None => Decision::Allow,
     }

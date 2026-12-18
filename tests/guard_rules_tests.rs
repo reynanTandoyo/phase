@@ -275,6 +275,24 @@ fn block_reason_names_the_matched_pattern() {
     assert!(reason(&decision).contains("blocked_in_code"));
 }
 
+#[test]
+fn code_block_hint_names_allowed_in_code_for_generators() {
+    let decision = decide(
+        &shell("cargo test"),
+        PhaseKind::Code,
+        &CycleState::default(),
+        false,
+    );
+    match decision {
+        Decision::Block { hint, .. } => {
+            assert!(hint.contains("allowed_in_code"), "{hint}");
+            assert!(hint.contains("generator"), "{hint}");
+            assert!(hint.contains("phase.toml"), "{hint}");
+        }
+        Decision::Allow => panic!("CODE should block `cargo test`"),
+    }
+}
+
 // ---- TEST ----
 
 #[test]
