@@ -1,7 +1,11 @@
 //! Runs the shell commands configured in `phase.toml` (DEC-011).
 //!
 //! Every command goes through one fixed shell per platform: `cmd /D /S /C`
-//! on Windows, started with `CREATE_NO_WINDOW`, and `/bin/sh -c` on Unix.
+//! on Windows and `/bin/sh -c` on Unix. On Windows the shell shares phase's
+//! console when phase has one, so the command runs as from a terminal; only
+//! when phase has no console (started from a GUI host or detached) is the shell
+//! started with `CREATE_NO_WINDOW`, so no window pops up (DEC-060). stdin is
+//! always null.
 //! A phase.toml author who needs PowerShell writes `pwsh -NoProfile -Command
 //! ...` inside the command.
 //!
@@ -457,6 +461,25 @@ fn validate(command: &str) -> Result<(), PhaseError> {
     Ok(())
 }
 
+/// Whether this process is attached to a console (DEC-060). Decided once per
+/// process: a console is attached when `GetConsoleProcessList` reports at least
+/// one process on it or `GetConsoleWindow` returns a window.
+#[cfg(windows)]
+pub fn has_console() -> bool {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+
+    static HAS_CONSOLE: OnceLock<bool> = OnceLock::new();
+    *HAS_CONSOLE.get_or_init(|| {
+        let mut processes = [0u32; 4];
+        // SAFETY: the pointer and length describe the live `processes` array.
+        let listed =
+            unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+        // SAFETY: GetConsoleWindow takes no arguments and only returns a handle.
+        listed > 0 || !unsafe { GetConsoleWindow() }.is_null()
+    })
+}
+
 #[cfg(windows)]
 fn shell_command(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
@@ -469,8 +492,12 @@ fn shell_command(command: &str) -> Command {
     // /D skips AutoRun hooks; /S strips exactly the outer quotes added here,
     // so the command reaches cmd.exe verbatim with its own quoting intact.
     cmd.args(["/D", "/S", "/C"])
-        .raw_arg(format!("\"{command}\""))
-        .creation_flags(CREATE_NO_WINDOW);
+        .raw_arg(format!("\"{command}\""));
+    // With a console, the shell and its children share it as from a terminal
+    // (DEC-060); only without one is CREATE_NO_WINDOW set so no window pops up.
+    if !has_console() {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd
 }
 

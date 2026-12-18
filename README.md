@@ -190,7 +190,7 @@ effort = "high"
 
 With the default `deferred_checks = "cycle"`, `phase run test` checks only the tasks of the current cycle. Tasks finished before the cycle may still have unverified checks; `phase status` and `phase start` list them as information only, and they never block TEST. To clear those old unverified tasks once, run `todo verify --mark-verified --before <task> --note "..."`; in CODE the guard refuses `todo verify`, so run it outside CODE.
 
-The commands of `phase.toml` run through `cmd /D /S /C` on Windows and `/bin/sh -c` elsewhere. If you need PowerShell, write `pwsh -NoProfile -Command "..."` inside the command.
+The commands of `phase.toml` run through `cmd /D /S /C` on Windows and `/bin/sh -c` elsewhere. If you need PowerShell, write `pwsh -NoProfile -Command "..."` inside the command. On Windows they share phase's console when phase has one, as from a terminal (stdin is null); only without a console does `phase` start them with `CREATE_NO_WINDOW`, so no window pops up.
 
 ### Presets
 

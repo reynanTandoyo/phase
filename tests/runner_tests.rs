@@ -382,6 +382,45 @@ fn keep_survivors_does_not_hold_the_callers_output_pipe() {
     );
 }
 
+/// DEC-060: a configured command shares phase's console when phase has one. The
+/// script asks `GetConsoleProcessList` from inside the command: it exits 0 only
+/// with a console, and its output still comes back through the pipes.
+#[cfg(windows)]
+#[test]
+fn command_shares_phases_console_when_phase_has_one() {
+    if !phase::runner::has_console() {
+        eprintln!("skipped: the test process has no console, so the command has none either");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("console-check.ps1");
+    fs::write(
+        &script,
+        "Add-Type -Namespace Probe -Name Native -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint GetConsoleProcessList(uint[] list, uint count);'\r\n\
+         $list = New-Object uint32[] 4\r\n\
+         $count = [Probe.Native]::GetConsoleProcessList($list, 4)\r\n\
+         Write-Output \"console-processes=$count\"\r\n\
+         if ($count -gt 0) { exit 0 } else { exit 1 }\r\n",
+    )
+    .unwrap();
+    let command = format!(
+        "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+        script.display()
+    );
+    let outcome = run_shell(&command, &RunOptions::new().cwd(dir.path())).unwrap();
+    assert!(
+        outcome.success(),
+        "the command had no console; stdout: {} stderr: {}",
+        outcome.stdout,
+        outcome.stderr
+    );
+    assert!(
+        outcome.stdout.contains("console-processes="),
+        "output capture broke: {}",
+        outcome.stdout
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn a_normal_run_kills_the_started_ping() {
