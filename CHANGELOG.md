@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0 (2026-12-18)
+
+M31: GitHub #17 to #21, and todo 1.8.0.
+
+- `phase test-changed`: a test unit without pass history runs only when one of its import-graph inputs changed since the cycle's start commit (outside a cycle, since the merge-base with the target branch); the others are skipped as `no history, unchanged since <sha>`. `--dry-run` and the run report count them. So the first run no longer runs the whole suite (T-240, #17, DEC-059).
+- `phase land` lands a task with no commits of its own as one empty commit under the worker's name (T-241, #18, DEC-055).
+- `phase dispatch --again` records the new worker's worktree (`<task>-2`), not the first worker's, and `phase land` never lands a worktree other than the one it runs in (T-245, #21).
+- `phase run test` runs `test_cmd` even when deferred task checks fail, and one report lists both; the run still fails and nothing is stamped (T-242, #19, DEC-056).
+- The CODE gate accepts a task its dispatched worker landed that a given-back retry closed again (T-243, #20, DEC-057).
+- phase needs todo 1.8.0; `phase defer` suggests `todo block --release`, so a deferred task holds no files (T-244, DEC-058).
+
 ## 0.7.0 (2026-12-17)
 
 M29: GitHub #14, #15 and #16.
