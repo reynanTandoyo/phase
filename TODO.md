@@ -5587,8 +5587,8 @@
 - note (2026-12-18, claude-opus-5.5): added
 
 ### T-250 · land: a branch that merged the target is squashed onto the merge base first, so the merge resolution is kept (GitHub #23)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-250-claude
 - priority: P1 · difficulty: 3 · type: bug · area: land
 - milestone: T-249
 - why: GitHub #23: a worker resolved a land conflict by merging the target into its branch; phase land rebased commit by commit, dropped the merge and the same conflict came back. Two workers hit it in one batch.
@@ -5605,17 +5605,20 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A task branch that merged the target to resolve a conflict lands with phase land as one commit on the target holding the resolution; the conflict does not come back; branches without merge commits land exactly as before.
 - verify: cargo test --test land_tests --test git_tests
+- commit: 7e5aacb1908797e2220b496d0f8fbce77927def6
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-061.
+- note (2026-12-18, phase-T-250-claude): done — phase land squashes a branch with merge commits onto merge-base(HEAD, target) before rebasing (DEC-061); new Repo helpers merge_commits_since, merge_base, own_commit_subjects, same_tree, squash_onto; conflict hint explains rebase/merge resolution; tests in land_tests and git_tests (not run in CODE)
 
 ### T-251 · phase adopt <id> --reason: a task the orchestrator finished by hand passes the dispatch-record gate with a recorded reason (GitHub #24)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-251-antigravity
 - priority: P1 · difficulty: 3 · type: feature · area: gates
 - milestone: T-249
 - why: GitHub #24: the orchestrator playbook allows closing a task by hand with --defer-verify in CODE, but the gate then refuses it for having no dispatch record, phase dispatch refuses done tasks and phase defer refuses non-blocked tasks; the only way out was reopening and redoing the work.
 - summary: The orchestrator can say why a finished task needed no worker, and the cycle goes on instead of redoing the work.
-- files: src/cmd/adopt.rs,src/cli.rs,src/cmd/mod.rs,src/state.rs,src/gates.rs,src/cmd/status.rs,tests/adopt_tests.rs,tests/gates_tests.rs
+- files: src/cmd/adopt.rs, src/cli.rs, src/cmd/mod.rs, src/state.rs, src/gates.rs, src/cmd/status.rs, tests/adopt_tests.rs, tests/gates_tests.rs, tests/state_tests.rs
 - read: src/cmd/defer.rs,tests/defer_tests.rs,src/gates.rs,src/state.rs
 - steps:
   1. Read GitHub #24 (gh issue view 24), DEC-015, DEC-016, DEC-057 and the M33 decisions (dossier status; dossier show <id>).
@@ -5628,12 +5631,16 @@
   8. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: After todo done <id> --commit HEAD --defer-verify by the orchestrator in CODE, phase adopt <id> --reason clears the dispatch-record blocker, the adoption is journaled and shown in phase status, and the blocker's fix names phase adopt.
 - verify: cargo test --test adopt_tests --test gates_tests
+- commit: e7c4115dded2f5f811e38923cd4553314f140227
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-062.
+- note (2026-12-18, claude-opus-5.5): Allowed: add only 'adopted: Vec::new(),' to literal CycleState constructions in tests/*.rs that fail to compile (state_tests.rs and any other); no other changes to those files.
+- note (2026-12-18, phase-T-251-antigravity): done — Implemented phase adopt <id> --reason (Adoption state, adopt command & CLI, gate bypass for missing dispatch record + updated fix hint, status display, adopt_tests and gates_tests); cargo fmt and cargo clippy --all-targets -- -D warnings clean.
 
 ### T-252 · land check gets the task and its changed files; phase land <id> --check runs it before landing (GitHub #25)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-252-antigravity
 - priority: P1 · difficulty: 2 · type: feature · area: land
 - milestone: T-249
 - why: GitHub #25: in one batch all 7 TEST failures (clippy, typecheck, unit mistakes) would have been caught in minutes before landing, but workers only had cargo check at land and no way to run the configured check before land.
@@ -5650,12 +5657,16 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase land <id> --check runs the configured land check in the worktree with PHASE_TASK and PHASE_CHANGED_FILES and changes nothing else; phase land passes the same variables to the land check after the rebase.
 - verify: cargo test --test land_tests
+- commit: 508eeef5379173bc6b5827d919d0ca26e4ee0cde
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-063.
+- note (2026-12-18, phase-T-252-antigravity): forced claim (files held by T-251, T-253)
+- note (2026-12-18, phase-T-252-antigravity): done — land check gets PHASE_TASK and changed files env vars; added phase land <id> --check; updated tests and README (GitHub #25)
 
 ### T-253 · phase run test runs configured test stages in order and stops at the first failing one, before the deferred checks and test_cmd (GitHub #27)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-253-claude
 - priority: P1 · difficulty: 3 · type: feature · area: run
 - milestone: T-249
 - why: GitHub #27: a one-minute typecheck or fmt failure was followed by 30 to 45 minutes of browser suites, and the deferred task checks compiled for 25 minutes first; every fix cost a full run.
@@ -5674,12 +5685,15 @@
   9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: With [[test_stages]] configured, phase run test runs the stages in order before the deferred checks and test_cmd; the first failing stage stops the run and records it failed; without stages nothing changes.
 - verify: cargo test --test run_tests --test config_tests --test accepted_tests
+- commit: 4c4fa1e625a72449734af9f875b10b9ab0540ade
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-064.
+- note (2026-12-18, phase-T-253-claude): done — test_stages in phase.toml run in order before the retry, deferred wave and test_cmd; first failing stage stops and records a failed run; PHASE_STAGE set; data.stages; any change loosening; README + init template; fmt/clippy clean, tests deferred to TEST
 
 ### T-254 · Guard hint names allowed_in_code for generators; playbooks: check before land, no lint suppressions, land conflicts, phase adopt, stages (GitHub #24 #25 #26)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-254-claude
 - priority: P2 · difficulty: 2 · type: docs · area: playbooks
 - milestone: T-249
 - why: GitHub #26: allowed_in_code (DEC-048) already lets an exact generator command run in CODE, but nothing pointed the Zephium orchestrator to it. GitHub #25: workers added #[allow(dead_code)] because nothing said checks run. GitHub #24: the orchestrator playbook and the gate disagreed.
@@ -5696,5 +5710,8 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: The CODE refusal mentions allowed_in_code; phase help worker and phase help orchestrator describe phase land --check, no suppressions, land conflict resolution, phase adopt and test stages, matching the code.
 - verify: cargo test --test guard_rules_tests --test skill_tests
+- commit: 8b72b6d55de67f30aed653a038bb2a81c16b0f37
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-065 (and DEC-061..DEC-064 for what the playbooks describe).
+- note (2026-12-18, phase-T-254-claude): done — CODE guard hint names allowed_in_code; worker and orchestrator playbooks and README updated (check before land, no suppressions, land conflicts, phase adopt, stages); tests deferred to TEST
