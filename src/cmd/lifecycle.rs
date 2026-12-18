@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::accepted::{self, AcceptOutcome, Change};
 use crate::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
 use crate::cmd::{Ctx, Report};
-use crate::config::{CompiledConfig, TestScope};
+use crate::config::{CompiledConfig, DEFAULT_CLEAN_IGNORE, TestScope};
 use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
 use crate::gates::{self, DossierInspector, TodoInspector};
@@ -28,7 +28,9 @@ use crate::guard::{shell, whole_suite};
 use crate::integrity;
 use crate::owner;
 use crate::presets::StackPreset;
-use crate::state::{CycleOutcome, CycleState, JournalEntry, PhaseKind, StampOutcome, StateStore};
+use crate::state::{
+    CycleOutcome, CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
+};
 use crate::todo_cli::TodoCli;
 
 /// Journal actor for the commands the orchestrating agent runs.
@@ -693,6 +695,9 @@ pub struct SetData {
     pub reason: String,
     /// Always true: the gates were skipped.
     pub forced: bool,
+    /// The stamps the forced phase still needs (GitHub #22), one report line
+    /// each; empty when every stamp it needs is already fresh.
+    pub warnings: Vec<String>,
     /// The highest todo task ID recorded on entering LIVE_TEST.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_start_max_task_id: Option<u32>,
@@ -754,6 +759,7 @@ where
         to,
         reason,
         forced: true,
+        warnings: forced_set_notes(repo, &state, to),
         live_start_max_task_id,
         outcome,
     };
@@ -772,11 +778,75 @@ where
         Ok(())
     })?;
 
-    let human = format!(
+    let mut human = format!(
         "Forced {} -> {} (owner override).\nReason: {}",
         data.from, data.to, data.reason
     );
+    for note in &data.warnings {
+        human.push('\n');
+        human.push_str(note);
+    }
     Ok(Report::new("set", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
+}
+
+/// The line that says BUILD lacks a fresh passing test stamp (GitHub #22).
+const TEST_NOTE: &str =
+    "note: there is no fresh passing test stamp; phase run build refuses without one.";
+
+/// How to get a fresh passing test stamp.
+const TEST_FIX: &str = "to get one: phase set test --force --reason \"<why>\", then phase run test (green), then phase advance";
+
+/// The line that says LIVE_TEST or DONE lacks a fresh passing build stamp.
+const BUILD_NOTE: &str =
+    "note: there is no fresh passing build stamp; phase run live-check refuses without one.";
+
+/// How to get a fresh passing build stamp.
+const BUILD_FIX: &str = "to get one: phase set build --force --reason \"<why>\", then phase run build (green), then phase advance";
+
+/// The notes `phase set --force` prints for the stamps the forced phase still
+/// needs (GitHub #22), so the owner learns why the next `run` refuses. BUILD
+/// needs a fresh passing test stamp (`run build`); LIVE_TEST and DONE also need
+/// a fresh passing build stamp (`run live-check`). Each entry is one report
+/// line. Read-only, and empty when nothing is missing.
+#[must_use]
+pub fn forced_set_notes(repo: &Repo, state: &CycleState, to: PhaseKind) -> Vec<String> {
+    let needs_test = matches!(to, PhaseKind::Build | PhaseKind::LiveTest | PhaseKind::Done);
+    let needs_build = matches!(to, PhaseKind::LiveTest | PhaseKind::Done);
+    let clean_ignore = clean_ignore_for(repo);
+    let mut notes = Vec::new();
+    if needs_test && !has_fresh_pass(repo, state.test_stamp.as_ref(), &clean_ignore) {
+        notes.push(TEST_NOTE.to_owned());
+        notes.push(TEST_FIX.to_owned());
+    }
+    if needs_build && !has_fresh_pass(repo, state.build_stamp.as_ref(), &clean_ignore) {
+        notes.push(BUILD_NOTE.to_owned());
+        notes.push(BUILD_FIX.to_owned());
+    }
+    notes
+}
+
+/// True when `stamp` passed and is still fresh (DEC-019). This is the test the
+/// `run build` and `run live-check` refusals apply, so the note appears exactly
+/// when the next run would refuse.
+fn has_fresh_pass(repo: &Repo, stamp: Option<&Stamp>, clean_ignore: &[String]) -> bool {
+    stamp.is_some_and(|stamp| {
+        stamp.outcome == StampOutcome::Pass && repo.is_fresh(&stamp.sha, clean_ignore)
+    })
+}
+
+/// The `clean_ignore` paths of the accepted phase.toml, or the defaults when no
+/// accepted copy can be read: the owner's override must still run.
+fn clean_ignore_for(repo: &Repo) -> Vec<String> {
+    accepted::load_accepted(repo)
+        .ok()
+        .flatten()
+        .map(|config| config.clean_ignore().to_vec())
+        .unwrap_or_else(|| {
+            DEFAULT_CLEAN_IGNORE
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect()
+        })
 }
 
 // ---------------------------------------------------------------------------

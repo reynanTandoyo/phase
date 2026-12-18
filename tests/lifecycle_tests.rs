@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use phase::accepted;
 use phase::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
 use phase::cmd::Report;
-use phase::cmd::lifecycle::{Lifecycle, run_in_with_dossier};
+use phase::cmd::lifecycle::{Lifecycle, forced_set_notes, run_in_with_dossier};
 use phase::cmd::status;
 use phase::config::{CompiledConfig, PhaseConfig};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
@@ -2129,6 +2129,101 @@ fn set_without_force_or_reason_is_invalid() {
     .unwrap_err();
     assert_refused(&err, "invalid_args");
     assert_eq!(fx.state().phase, PhaseKind::Off);
+}
+
+// `set --force` needs an interactive terminal, so these tests check the notes
+// it prints through `forced_set_notes`, the function `set` calls (GitHub #22).
+
+const TEST_NOTE_PREFIX: &str =
+    "note: there is no fresh passing test stamp; phase run build refuses without one.";
+const TEST_FIX_PREFIX: &str = "to get one: phase set test --force --reason";
+const BUILD_NOTE_PREFIX: &str =
+    "note: there is no fresh passing build stamp; phase run live-check refuses without one.";
+const BUILD_FIX_PREFIX: &str = "to get one: phase set build --force --reason";
+
+#[test]
+fn forced_build_without_a_test_stamp_prints_the_note() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    let notes = forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Build);
+
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(notes[0], TEST_NOTE_PREFIX);
+    assert!(notes[1].starts_with(TEST_FIX_PREFIX), "{notes:?}");
+    assert!(
+        notes[1].contains("phase run test (green), then phase advance"),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn forced_build_with_a_fresh_test_stamp_prints_no_note() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| state.test_stamp = Some(stamp(&head, StampOutcome::Pass)));
+
+    assert!(forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Build).is_empty());
+}
+
+#[test]
+fn forced_build_with_a_stale_or_failed_test_stamp_prints_the_note() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| state.test_stamp = Some(stamp(&head, StampOutcome::Fail)));
+    assert_eq!(
+        forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Build)[0],
+        TEST_NOTE_PREFIX
+    );
+
+    fx.edit_state(|state| state.test_stamp = Some(stamp(&head, StampOutcome::Pass)));
+    fx.write("src/lib.rs", "pub fn b() {}\n");
+    fx.commit("change code after the tests passed");
+    assert_eq!(
+        forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Build)[0],
+        TEST_NOTE_PREFIX
+    );
+}
+
+#[test]
+fn forced_live_test_needs_a_fresh_build_stamp_too() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| state.test_stamp = Some(stamp(&head, StampOutcome::Pass)));
+
+    let notes = forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::LiveTest);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(notes[0], BUILD_NOTE_PREFIX);
+    assert!(notes[1].starts_with(BUILD_FIX_PREFIX), "{notes:?}");
+
+    fx.edit_state(|state| state.build_stamp = Some(stamp(&head, StampOutcome::Pass)));
+    assert!(forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::LiveTest).is_empty());
+    assert!(forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Done).is_empty());
+}
+
+#[test]
+fn forced_done_without_stamps_names_both_runs() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    let notes = forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Done);
+
+    assert_eq!(notes.len(), 4, "{notes:?}");
+    assert_eq!(notes[0], TEST_NOTE_PREFIX);
+    assert_eq!(notes[2], BUILD_NOTE_PREFIX);
+    assert!(notes[3].starts_with(BUILD_FIX_PREFIX), "{notes:?}");
+}
+
+#[test]
+fn forced_code_and_test_need_no_stamp_note() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+
+    assert!(forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Code).is_empty());
+    assert!(forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Test).is_empty());
 }
 
 const CHILD_ENV: &str = "PHASE_LIFECYCLE_OWNER_CHILD";
