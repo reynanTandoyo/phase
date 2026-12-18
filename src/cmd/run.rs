@@ -2,7 +2,8 @@
 //! DEC-024, DEC-029, DEC-030).
 //!
 //! Executes the configured command from the frozen accepted `phase.toml`,
-//! streams output to the terminal while capturing it, retries the tasks a failed
+//! streams output to the terminal while capturing it, runs the configured test
+//! stages first and stops at the first failing one (DEC-064), retries the tasks a failed
 //! check gave back and runs deferred task checks via `todo verify --wave` before
 //! `test_cmd` (DEC-030), stamps `HEAD` on completion, and bounces failed builds
 //! back to `CODE`.
@@ -19,7 +20,7 @@ use crate::atomic::write_atomic_str;
 use crate::cli::{RunArgs, RunTarget};
 use crate::cmd::lifecycle::cycle_check_ids;
 use crate::cmd::{Ctx, Report};
-use crate::config::{CompiledConfig, DeferredChecks};
+use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
@@ -704,8 +705,9 @@ fn changed_list_options(
     Ok(options)
 }
 
-/// Every variable `phase run test` may give test_cmd.
-const PHASE_RUN_VARS: [&str; 8] = [
+/// Every variable `phase run test` may give test_cmd or a test stage.
+const PHASE_RUN_VARS: [&str; 9] = [
+    "PHASE_STAGE",
     "PHASE_RERUN_STEPS",
     "PHASE_CHANGED_SINCE",
     "PHASE_CHANGED_FILES",
@@ -715,6 +717,188 @@ const PHASE_RUN_VARS: [&str; 8] = [
     "PHASE_CHANGED_SINCE_LAST_RUN_PATH",
     "PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED",
 ];
+
+/// The result of one `[[test_stages]]` command (DEC-064).
+struct StageRun {
+    /// The stage's name.
+    name: String,
+    /// The command the stage ran.
+    cmd: String,
+    /// The command's exit code.
+    exit_code: i32,
+    /// How long the command ran.
+    duration_ms: u64,
+    /// The PHASE-STEP lines the command printed.
+    steps: Vec<StepResult>,
+}
+
+impl StageRun {
+    fn passed(&self) -> bool {
+        self.exit_code == 0
+    }
+
+    /// The `stage <name>: passed|failed in <duration>` line.
+    fn line(&self) -> String {
+        format!(
+            "stage {}: {} in {}",
+            self.name,
+            if self.passed() { "passed" } else { "failed" },
+            format_duration(self.duration_ms)
+        )
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "cmd": self.cmd,
+            "passed": self.passed(),
+            "exit_code": self.exit_code,
+            "seconds": self.duration_ms as f64 / 1000.0,
+        })
+    }
+}
+
+/// A duration for the stage lines: `12.3 s` under a minute, else `4 min 05 s`.
+fn format_duration(duration_ms: u64) -> String {
+    if duration_ms < MS_PER_MINUTE {
+        format!("{:.1} s", duration_ms as f64 / 1000.0)
+    } else {
+        let seconds = duration_ms / 1000;
+        format!("{} min {:02} s", seconds / 60, seconds % 60)
+    }
+}
+
+/// Adds `more` to the steps of a run, as [`steps::parse_steps`] does within one
+/// command: a name reported again keeps its last result at the position where
+/// it was first reported.
+fn merge_steps(steps: &mut Vec<StepResult>, more: Vec<StepResult>) {
+    for step in more {
+        if let Some(known) = steps.iter_mut().find(|known| known.name == step.name) {
+            known.status = step.status;
+            known.seconds = step.seconds;
+        } else {
+            steps.push(step);
+        }
+    }
+}
+
+/// Runs the `[[test_stages]]` in order with `options` plus `PHASE_STAGE`
+/// (DEC-064), printing a line before each stage starts and one when it ends.
+/// Stops after the first stage that fails; that stage is the last of the
+/// returned runs.
+fn run_stages(
+    stages: &[TestStage],
+    options: &RunOptions,
+    ctx: &Ctx,
+) -> Result<Vec<StageRun>, PhaseError> {
+    let mut runs: Vec<StageRun> = Vec::new();
+    for stage in stages {
+        let cmd = stage.cmd.trim();
+        echo_line(ctx, &format!("Running test stage `{}`: {cmd}", stage.name));
+        let stage_options = options.clone().env("PHASE_STAGE", &stage.name);
+        let outcome = runner::run_shell(cmd, &stage_options)?;
+        let run = StageRun {
+            name: stage.name.clone(),
+            cmd: cmd.to_owned(),
+            exit_code: outcome.exit_code,
+            duration_ms: outcome.duration_ms,
+            steps: steps::parse_steps(&outcome.stdout, &outcome.stderr),
+        };
+        echo_line(ctx, &run.line());
+        let passed = run.passed();
+        runs.push(run);
+        if !passed {
+            break;
+        }
+    }
+    Ok(runs)
+}
+
+/// Records a `phase run test` that a failing test stage stopped (DEC-064) as a
+/// failed run, as a failing `test_cmd` is recorded, and returns its error. The
+/// given-back retry, the deferred checks and `test_cmd` did not run.
+#[allow(clippy::too_many_arguments)]
+fn stage_failure(
+    repo: &Repo,
+    config: &CompiledConfig,
+    store: &StateStore,
+    state: &CycleState,
+    ctx: &Ctx,
+    test_cmd: &str,
+    runs: &[StageRun],
+    changed: &[String],
+) -> Result<PhaseError, PhaseError> {
+    let Some(failed) = runs.last() else {
+        return Ok(PhaseError::command_failed(
+            "a test stage failed; TEST remains open",
+        ));
+    };
+    let mut steps: Vec<StepResult> = Vec::new();
+    for run in runs {
+        merge_steps(&mut steps, run.steps.clone());
+    }
+    let duration_ms: u64 = runs.iter().map(|run| run.duration_ms).sum();
+    let sha = repo.head_sha()?;
+    let at = Utc::now().to_rfc3339();
+    let warnings = run_warnings(
+        state.runs.test.as_ref(),
+        &steps,
+        duration_ms,
+        config.max_test_minutes(),
+    );
+    let record = RunRecord {
+        sha: sha.clone(),
+        at,
+        duration_ms,
+        exit_code: failed.exit_code,
+        outcome: StampOutcome::Fail,
+        steps: steps.clone(),
+    };
+    let mut details = json!({
+        "sha": sha,
+        "command": test_cmd,
+        "exit_code": failed.exit_code,
+        "outcome": StampOutcome::Fail,
+        "duration_ms": duration_ms,
+        "stages": runs.iter().map(StageRun::to_json).collect::<Vec<_>>(),
+        "failed_stage": failed.name,
+        "deferred_checks": "not run",
+        "steps": steps,
+        "warnings": warnings,
+    });
+    if !changed.is_empty() {
+        details["changed_by_command"] = json!(changed);
+    }
+    let entry = JournalEntry::new("orchestrator", "run_test", details);
+    store.mutate_locked_with_journal(entry, |cycle| {
+        cycle.runs.record_test(record);
+        Ok(())
+    })?;
+
+    // A failed run returns an error and no report, so these go to the terminal.
+    for warning in &warnings {
+        echo_line(ctx, warning);
+    }
+    if !changed.is_empty() {
+        echo_line(
+            ctx,
+            &format!(
+                "The test stages changed or created files: {}.",
+                changed.join(", ")
+            ),
+        );
+    }
+
+    Ok(PhaseError::command_failed(format!(
+        "test stage `{}` failed with exit code {}; the deferred checks and test_cmd did not run; TEST remains open",
+        failed.name, failed.exit_code
+    ))
+    .with_hint(format!(
+        "fix what stage `{}` (`{}`) reports, then run `phase run test` again; it starts again with the first stage",
+        failed.name, failed.cmd
+    ))
+    .with_fix("phase run test"))
+}
 
 fn run_test<W>(
     repo: &Repo,
@@ -742,34 +926,6 @@ where
                 .with_hint("set test_cmd in phase.toml and accept it")
                 .with_fix("phase config accept")
         })?;
-
-    // DEC-038: `phase run test` checks only the cycle's tasks unless
-    // deferred_checks = "all", which checks every task (`None`).
-    let scope = match config.deferred_checks() {
-        DeferredChecks::Cycle => Some(match verifier.inspector() {
-            Some(todo) => cycle_check_ids(state, todo),
-            None => state.cycle_task_ids(),
-        }),
-        DeferredChecks::All => None,
-    };
-    let (deferred_checks, deferred_human, deferred_failures) =
-        if matches!(scope.as_deref(), Some([])) {
-            // No task of this cycle to check: neither todo step runs, test_cmd still does.
-            echo_line(ctx, "No cycle tasks to check.");
-            (
-                json!({
-                    "checked": 0,
-                    "passed": [],
-                    "retried": [],
-                    "given_back": [],
-                    "without_check": 0,
-                }),
-                "No cycle tasks to check.".to_owned(),
-                Vec::new(),
-            )
-        } else {
-            run_deferred_checks(ctx, verifier, scope.as_deref())?
-        };
 
     // A phase run inside another phase run (the phase repo's own tests) must
     // not inherit the outer run's variables: only the ones set below apply.
@@ -800,11 +956,91 @@ where
         )?;
     }
 
+    // DEC-064: the test stages run first, in order, with test_cmd's
+    // environment plus PHASE_STAGE. The first failing stage stops the run:
+    // neither the task checks nor test_cmd run.
+    let stages = config.test_stages();
+    let stages_before = if stages.is_empty() {
+        Vec::new()
+    } else {
+        repo.dirty_paths().unwrap_or_default()
+    };
+    let stage_runs = run_stages(stages, &options, ctx)?;
+    let stage_changed = if stages.is_empty() {
+        Vec::new()
+    } else {
+        let after = repo.dirty_paths().unwrap_or_default();
+        changed_by_command(&stages_before, &after, config.clean_ignore())
+    };
+    if stage_runs.iter().any(|run| !run.passed()) {
+        return Err(stage_failure(
+            repo,
+            config,
+            store,
+            state,
+            ctx,
+            cmd,
+            &stage_runs,
+            &stage_changed,
+        )?);
+    }
+    let stages_json: Vec<Value> = stage_runs.iter().map(StageRun::to_json).collect();
+    let stages_ms: u64 = stage_runs.iter().map(|run| run.duration_ms).sum();
+    let mut steps: Vec<StepResult> = Vec::new();
+    for run in &stage_runs {
+        merge_steps(&mut steps, run.steps.clone());
+    }
+
+    // DEC-038: `phase run test` checks only the cycle's tasks unless
+    // deferred_checks = "all", which checks every task (`None`).
+    let scope = match config.deferred_checks() {
+        DeferredChecks::Cycle => Some(match verifier.inspector() {
+            Some(todo) => cycle_check_ids(state, todo),
+            None => state.cycle_task_ids(),
+        }),
+        DeferredChecks::All => None,
+    };
+    let (deferred_checks, deferred_human, deferred_failures) =
+        if matches!(scope.as_deref(), Some([])) {
+            // No task of this cycle to check: neither todo step runs, test_cmd still does.
+            echo_line(ctx, "No cycle tasks to check.");
+            (
+                json!({
+                    "checked": 0,
+                    "passed": [],
+                    "retried": [],
+                    "given_back": [],
+                    "without_check": 0,
+                }),
+                "No cycle tasks to check.".to_owned(),
+                Vec::new(),
+            )
+        } else {
+            run_deferred_checks(ctx, verifier, scope.as_deref())?
+        };
+    // With stages, the human report starts with their lines; without, it is unchanged.
+    let deferred_human = if stage_runs.is_empty() {
+        deferred_human
+    } else {
+        let mut lines: Vec<String> = stage_runs.iter().map(StageRun::line).collect();
+        lines.push(deferred_human);
+        lines.join("\n")
+    };
+
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &options)?;
     let after = repo.dirty_paths().unwrap_or_default();
-    let changed = changed_by_command(&before, &after, config.clean_ignore());
-    let steps = steps::parse_steps(&outcome.stdout, &outcome.stderr);
+    let mut changed = changed_by_command(&before, &after, config.clean_ignore());
+    changed.extend(stage_changed);
+    changed.sort();
+    changed.dedup();
+    // PHASE-STEP lines of the stages and of test_cmd are the steps of one run.
+    merge_steps(
+        &mut steps,
+        steps::parse_steps(&outcome.stdout, &outcome.stderr),
+    );
+    // The run record and the duration warnings count the stages too.
+    let run_ms = stages_ms.saturating_add(outcome.duration_ms);
 
     let sha = repo.head_sha()?;
     let at = Utc::now().to_rfc3339();
@@ -843,7 +1079,7 @@ where
     let record = RunRecord {
         sha: sha.clone(),
         at: at.clone(),
-        duration_ms: outcome.duration_ms,
+        duration_ms: run_ms,
         exit_code: outcome.exit_code,
         outcome: stamp_outcome,
         steps: steps.clone(),
@@ -851,7 +1087,7 @@ where
     let warnings = run_warnings(
         state.runs.test.as_ref(),
         &steps,
-        outcome.duration_ms,
+        run_ms,
         config.max_test_minutes(),
     );
 
@@ -865,6 +1101,7 @@ where
                 "exit_code": outcome.exit_code,
                 "outcome": StampOutcome::Fail,
                 "duration_ms": outcome.duration_ms,
+                "stages": stages_json,
                 "deferred_checks": deferred_checks,
                 "steps": steps,
                 "warnings": warnings,
@@ -968,6 +1205,7 @@ where
         "exit_code": outcome.exit_code,
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
+        "stages": stages_json,
         "deferred_checks": deferred_checks,
         "steps": steps,
         "warnings": warnings,
@@ -1023,6 +1261,7 @@ where
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
         "stamp": stamp,
+        "stages": stages_json,
         "deferred_checks": deferred_checks,
         "steps": steps,
         "warnings": warnings,

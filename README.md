@@ -100,7 +100,7 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `model <id>` | Preview which worker `dispatch` would pick. |
 | `land <id> [--note ..]` | A worker's finish in CODE: rebase the task branch onto the target, run `land_check_cmd`, fast-forward and push the target, and run `todo done` for the task (DEC-037). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
-| `run test\|build\|live-check` | Run the configured command; `run test` first retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
+| `run test\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
 | `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
 | `baseline` | Tests the cycle's start commit in a temporary worktree and records the steps that fail there as a proposed baseline (CODE or TEST). |
 | `baseline accept` | Owner only: accepts the proposed baseline (see [Baseline](#baseline)). |
@@ -123,7 +123,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
 | CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify`. | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. A command listed in `allowed_in_code` is the exception. |
-| TEST | `phase run test` (retries given-back tasks, runs `todo verify --wave`, then `test_cmd`), fixing code. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
+| TEST | `phase run test` (runs the `[[test_stages]]`, retries given-back tasks, runs `todo verify --wave`, then `test_cmd`), fixing code. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
 | DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
@@ -168,6 +168,7 @@ effort = "high"
 | `presets` | `[]` | Stack presets whose blocked patterns are merged in: `python`, `rust`, `flutter`, `node`. |
 | `target_branch` | `"main"` | The branch finished work must be merged into. |
 | `test_cmd` | unset | The command `phase run test` runs. It gets the changed files and the steps to rerun in environment variables, and should print `PHASE-STEP` lines (see [Test runs](#test-runs)). |
+| `[[test_stages]]` | none | Named commands (`name`, `cmd`) that `phase run test` runs one after another before the deferred task checks and `test_cmd`; the first failing stage stops the run (DEC-064). A name uses letters, digits, `-` and `_` and is unique; `cmd` is not empty. `test_cmd` is still required. Any change to the stages needs the owner (see [Test stages](#test-stages)). |
 | `build_cmd` | unset | The command `phase run build` runs. |
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. Processes started by `live_check_cmd` keep running after the command ends; stop them yourself (or in the next `live_check_cmd`). The command's stdout and stderr go to a log file in the temp folder (`phase-run`), which phase reads until the command ends and no longer reads afterwards: a started process keeps writing there, never blocks the caller's output and never gets a broken pipe when phase exits. phase deletes the log once no started process holds it. |
 | `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those added or dispatched during the cycle (DEC-039), with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so the owner accepts it (`phase config accept`). |
@@ -263,11 +264,31 @@ launch = "claude --model {model} --print \"Read and follow {brief}\""
 
 ### Changing phase.toml
 
-Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing `[agents]` entries. `phase config diff` shows the difference.
+Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing `[agents]` entries. `phase config diff` shows the difference.
 
 ## Test runs
 
 `phase run test` records every run: its outcome, the SHA it ran on, its duration and the steps `test_cmd` reported (DEC-040). `phase run build` and `phase run live-check` record their runs the same way. `phase status` shows the last run of each target in its Runs block, with the slowest step.
+
+### Test stages
+
+A one-minute fmt or typecheck failure should not wait behind half an hour of browser suites and deferred task checks (GitHub #27). `[[test_stages]]` tables in `phase.toml` name quick commands that `phase run test` runs first (DEC-064):
+
+```toml
+test_cmd = "scripts/test-all.cmd"   # the long suites: component and browser tests
+
+[[test_stages]]
+name = "quick"
+cmd = "cargo fmt --check && cargo clippy --all-targets -- -D warnings && npm run typecheck && npm run lint"
+```
+
+- The stages run one after another, in the order written. There is no parallel mode: the tests of some projects break under load (GitHub #22).
+- Each stage gets the same environment as `test_cmd` (see [Variables for test_cmd](#variables-for-test_cmd)), plus `PHASE_STAGE` set to its name.
+- The first stage that fails stops the run: the later stages, the given-back retry, the deferred task checks and `test_cmd` do not run. The run is recorded as failed like a failing `test_cmd` (no stamp, a run record, the rerun warning), and the error names the stage and its exit code.
+- When every stage passes, `phase run test` goes on as without stages: the given-back retry, the deferred task checks, then `test_cmd`.
+- `PHASE-STEP` lines a stage prints are steps of the run, so `PHASE_RERUN_STEPS` names a failed stage step in the next run.
+- `phase run test` prints a line before each stage and `stage <name>: passed|failed in <duration>` after it. With `--json`, `data.stages` lists `{name, cmd, passed, exit_code, seconds}` per stage that ran (an empty list without stages).
+- Adding, removing, renaming or changing a stage loosens the rules, so the owner accepts it with `phase config accept`, as for `test_cmd`.
 
 ### Step results
 

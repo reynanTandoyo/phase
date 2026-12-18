@@ -217,6 +217,28 @@ impl Default for TestSelectConfig {
     }
 }
 
+/// One `[[test_stages]]` table (DEC-064): a named command that `phase run test`
+/// runs before the deferred task checks and `test_cmd`. The stages run in the
+/// order they are written; the first one that fails stops the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestStage {
+    /// The stage's name: letters, digits, `-` and `_`, unique among the stages.
+    /// The stage command receives it as `PHASE_STAGE`.
+    pub name: String,
+    /// The shell command the stage runs. Must not be empty.
+    pub cmd: String,
+}
+
+/// True when `name` is a valid test stage name: not empty, and only ASCII
+/// letters, digits, `-` and `_` (DEC-064).
+pub fn is_valid_stage_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// One allowed worker for a todo level: the runner, the exact model id and an
 /// optional effort (DEC-016, DEC-023).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +304,10 @@ pub struct PhaseConfig {
     pub target_branch: String,
     /// The command `phase run test` runs.
     pub test_cmd: Option<String>,
+    /// The `[[test_stages]]` tables (DEC-064): commands `phase run test` runs in
+    /// order before the deferred task checks and `test_cmd`; the first failing
+    /// stage stops the run. Empty by default.
+    pub test_stages: Vec<TestStage>,
     /// The command `phase run build` runs.
     pub build_cmd: Option<String>,
     /// The command `phase run live-check` runs. Required and not empty (DEC-018).
@@ -338,6 +364,7 @@ impl Default for PhaseConfig {
             presets: Vec::new(),
             target_branch: DEFAULT_TARGET_BRANCH.to_string(),
             test_cmd: None,
+            test_stages: Vec::new(),
             build_cmd: None,
             live_check_cmd: String::new(),
             open_tasks_cmd: None,
@@ -462,9 +489,61 @@ impl PhaseConfig {
                     "set max_build_cache_gb to 0 to turn the check off, or a positive number of GB",
                 ));
         }
+        self.validate_test_stages(src)?;
         self.validate_test_select(src)?;
         self.validate_agents(src)?;
         self.validate_runners(src)
+    }
+
+    /// Checks the `[[test_stages]]` tables (DEC-064): each name is not empty,
+    /// uses only letters, digits, `-` and `_`, and is unique; each command is
+    /// not empty.
+    fn validate_test_stages(&self, src: &Source<'_>) -> Result<(), PhaseError> {
+        for (index, stage) in self.test_stages.iter().enumerate() {
+            let line = src.stage_line(index);
+            let position = index + 1;
+            if stage.name.trim().is_empty() {
+                return Err(src
+                    .error(
+                        line,
+                        format!("test stage {position} has an empty name"),
+                    )
+                    .with_hint(
+                        "give every [[test_stages]] table a name such as \"quick\" (letters, digits, '-' and '_')",
+                    ));
+            }
+            if !is_valid_stage_name(&stage.name) {
+                return Err(src
+                    .error(
+                        line,
+                        format!(
+                            "test stage name `{}` may only use letters, digits, '-' and '_'",
+                            stage.name
+                        ),
+                    )
+                    .with_hint("rename the stage, such as \"quick\" or \"unit_tests\""));
+            }
+            if self.test_stages[..index]
+                .iter()
+                .any(|earlier| earlier.name == stage.name)
+            {
+                return Err(src
+                    .error(
+                        line,
+                        format!("test stage name `{}` is used more than once", stage.name),
+                    )
+                    .with_hint("give every [[test_stages]] table its own name"));
+            }
+            if stage.cmd.trim().is_empty() {
+                return Err(src
+                    .error(
+                        line,
+                        format!("test stage `{}` has an empty cmd", stage.name),
+                    )
+                    .with_hint("set cmd to the command the stage runs, or remove the stage"));
+            }
+        }
+        Ok(())
     }
 
     fn validate_test_select(&self, src: &Source<'_>) -> Result<(), PhaseError> {
@@ -793,6 +872,11 @@ impl CompiledConfig {
         })
     }
 
+    /// The `[[test_stages]]` that `phase run test` runs first, in order (DEC-064).
+    pub fn test_stages(&self) -> &[TestStage] {
+        &self.raw.test_stages
+    }
+
     /// Which unverified done tasks `phase run test` checks (DEC-038).
     pub fn deferred_checks(&self) -> DeferredChecks {
         self.raw.deferred_checks
@@ -1005,6 +1089,23 @@ impl Source<'_> {
             .find(|(_, line)| line.contains(needle) || line.contains(&escaped))
             .map(|(index, _)| index + 1)
             .or_else(|| self.key_line(key))
+    }
+
+    /// The line of the `index`-th (0-based) `[[test_stages]]` header, else the
+    /// line of a `test_stages = [...]` key.
+    fn stage_line(&self, index: usize) -> Option<usize> {
+        self.text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                line.trim_start()
+                    .strip_prefix("[[")
+                    .and_then(|rest| rest.trim_start().strip_prefix("test_stages"))
+                    .is_some_and(|rest| rest.trim_start().starts_with("]]"))
+            })
+            .nth(index)
+            .map(|(number, _)| number + 1)
+            .or_else(|| self.key_line("test_stages"))
     }
 
     /// The line of the table or key that names `level` under `agents.levels`.

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::atomic;
 use crate::config::{
     self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks, PhaseConfig, TestScope,
-    TracerMode,
+    TestStage, TracerMode,
 };
 use crate::error::PhaseError;
 use crate::git::Repo;
@@ -168,6 +168,9 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
             summary: format_opt_change(&old.test_cmd, &new.test_cmd),
         });
     }
+    // test_stages run before test_cmd and can stop the run (DEC-064), so any
+    // change (added, removed, renamed, command changed, reordered) is Loosening.
+    classify_test_stages(&mut changes, &old.test_stages, &new.test_stages);
     if old.build_cmd != new.build_cmd {
         changes.push(Change {
             key: "build_cmd".to_string(),
@@ -628,6 +631,55 @@ fn classify_set_diff(
             key: key.to_string(),
             kind: removed_kind,
             summary: format!("{removed_verb} `{item}`"),
+        });
+    }
+}
+
+/// Classifies the `[[test_stages]]` differences (DEC-064): every added, removed
+/// or changed stage is one Loosening change keyed `test_stages.<name>`; a rename
+/// shows as a removed and an added stage. When the same stages only changed
+/// order, one Loosening `test_stages` change says so.
+fn classify_test_stages(out: &mut Vec<Change>, old: &[TestStage], new: &[TestStage]) {
+    if old == new {
+        return;
+    }
+    let before = out.len();
+    for stage in new {
+        match old.iter().find(|known| known.name == stage.name) {
+            None => out.push(Change {
+                key: format!("test_stages.{}", stage.name),
+                kind: ChangeKind::Loosening,
+                summary: format!("added stage `{}` running `{}`", stage.name, stage.cmd),
+            }),
+            Some(known) if known.cmd != stage.cmd => out.push(Change {
+                key: format!("test_stages.{}", stage.name),
+                kind: ChangeKind::Loosening,
+                summary: format!("changed from `{}` to `{}`", known.cmd, stage.cmd),
+            }),
+            Some(_) => {}
+        }
+    }
+    for stage in old {
+        if !new.iter().any(|kept| kept.name == stage.name) {
+            out.push(Change {
+                key: format!("test_stages.{}", stage.name),
+                kind: ChangeKind::Loosening,
+                summary: format!("removed stage `{}` running `{}`", stage.name, stage.cmd),
+            });
+        }
+    }
+    if out.len() == before {
+        let names = |stages: &[TestStage]| {
+            stages
+                .iter()
+                .map(|stage| stage.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        out.push(Change {
+            key: "test_stages".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format!("reordered from [{}] to [{}]", names(old), names(new)),
         });
     }
 }

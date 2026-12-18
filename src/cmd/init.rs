@@ -72,6 +72,14 @@ live_check_cmd = ""
 # tracer = "auto"  # "auto" traces each run where the system has a tracer (Windows); "off" runs every unit
 # jobs = 1  # units run at the same time, at least 1; default: the number of logical CPUs
 
+# Test stages for `phase run test` (DEC-064). The stages run one after another, in the order written,
+# before the deferred task checks and test_cmd, with test_cmd's environment plus PHASE_STAGE=<name>.
+# The first failing stage stops the run, so quick checks fail fast before the long suites in test_cmd.
+# Names use letters, digits, '-' and '_'. Uncomment a block per stage; a change needs the owner's accept.
+# [[test_stages]]
+# name = "quick"
+# cmd = "<quick checks: fmt, lint, typecheck>"
+
 # Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
 # the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.
 [agents]
