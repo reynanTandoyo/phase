@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 (2026-12-18)
+
+M32: GitHub #22.
+
+- On Windows, the commands in `phase.toml` (`test_cmd`, `build_cmd`, `live_check_cmd` and the others) share phase's console when phase has one, as they do when started from a terminal. Only without a console are they started with `CREATE_NO_WINDOW`, so no window pops up. stdin stays empty (T-248, #22, DEC-060).
+- `phase set <phase> --force` to BUILD, LIVE_TEST or DONE says which stamp is still missing (`phase run build` needs a fresh test stamp, `phase run live-check` a fresh build stamp) and the commands that get it (T-247, #22).
+
 ## 0.8.0 (2026-12-18)
 
 M31: GitHub #17 to #21, and todo 1.8.0.
