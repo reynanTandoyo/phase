@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.8.1 -->
+<!-- todo-tool: 1.9.0 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -5771,8 +5771,8 @@
 - note (2026-12-18, claude-opus-5.5): added
 
 ### T-258 · timing: compute each cycle's time per phase from the journal
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-258-claude
 - priority: P2 · difficulty: 2 · type: feature · area: status
 - milestone: T-257
 - why: M35: the per-phase durations of every cycle, past ones included, follow from the journal's start and transition entries; one pure module keeps the rules in one place for status, DONE, finish and log.
@@ -5789,18 +5789,21 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: cycle_times turns a journal into per-cycle CODE, TEST, BUILD and LIVE_TEST durations, totals and run counts by the stated rules, including returns to a phase and a running cycle.
 - verify: cargo test --test timing_tests
+- commit: 680aec69be4bbdce0f7e93537929188798547a62
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-066.
+- note (2026-12-18, phase-T-258-claude): done — timing module with cycle_times and format_duration; clippy clean, tests run in TEST
 
 ### T-259 · Show cycle time per phase in phase status, at DONE, in phase finish and in phase log --cycles
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-259-antigravity
 - priority: P2 · difficulty: 2 · type: feature · area: status
 - milestone: T-257
 - why: M35: the owner wants to see how long each part of a cycle takes; T-258 computes it, this task shows it where the orchestrator and the owner look.
 - summary: The time per phase appears in status, at the end of a cycle, and in a list of recent cycles.
 - depends: T-258
-- files: src/cli.rs,src/cmd/lifecycle.rs,src/cmd/status.rs,src/cmd/finish.rs,tests/cycle_time_tests.rs,README.md
+- files: src/cli.rs, src/cmd/lifecycle.rs, src/cmd/status.rs, src/cmd/finish.rs, tests/cycle_time_tests.rs, README.md, tests/lifecycle_tests.rs
 - read: src/timing.rs,src/state.rs,tests/lifecycle_tests.rs,tests/finish_tests.rs
 - steps:
   1. Read the M35 decision (dossier status; dossier show <id>) and src/timing.rs from T-258.
@@ -5812,5 +5815,10 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase status shows the running cycle's time per phase, reaching DONE and phase finish print the cycle time, and phase log --cycles lists past cycles with phase times, totals and run counts, human and --json.
 - verify: cargo test --test cycle_time_tests
+- commit: 6e1e4bcba8ba1bf9de4944f0e5b92c3e45b6baf5
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-066.
+- note (2026-12-18, claude-opus-5.5): Allowed: add only 'cycles: false' to LogArgs literals in tests/*.rs that fail to compile (lifecycle_tests.rs:332 and any other); nothing else in those files.
+- note (2026-12-18, phase-T-259-antigravity): files added: tests/lifecycle_tests.rs — coordinator approved adding cycles: false to LogArgs literal
+- note (2026-12-18, phase-T-259-antigravity): done — Show cycle time per phase in status, DONE, finish and log --cycles; clippy clean, tests deferred to TEST
