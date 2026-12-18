@@ -5578,13 +5578,16 @@
 - note (2026-12-18, phase-T-248-claude): done — runner shares phase's console when it has one; CREATE_NO_WINDOW only without; Win32_System_Console feature added; test added (not run in CODE)
 
 ### T-249 · [M33] GitHub #23-#27: land keeps a merge resolution, adopt hand-closed tasks, quick checks before land, test stages that stop early
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: A worker that merged the target into its branch lands without the conflict coming back; a task the orchestrator closed by hand can be adopted with a reason instead of reopened; workers run the configured land check (with the changed files) before landing; phase run test runs configured stages in order and stops at the first failing one before the deferred checks and test_cmd; the guard and playbooks point to allowed_in_code for generators. Released as v0.9.0.
 - why: GitHub #23 to #27 from the Zephium orchestrator after batches 30 and 31: repeated land conflicts, a gate the playbook contradicts, broken code reaching a 30 to 45 minute TEST, generator tasks deferred a cycle.
 - summary: Fewer wasted TEST runs and fewer dead ends for workers and the orchestrator.
+- commit: dc8871c
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): done — GitHub 23-27: land squashes merged branches, phase adopt, land check env and --check, test stages, generator hint and playbooks; live-tested in a scratch repo; follow-up T-256 filed
 
 ### T-250 · land: a branch that merged the target is squashed onto the merge base first, so the merge resolution is kept (GitHub #23)
 - status: done
@@ -5722,3 +5725,31 @@
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-065 (and DEC-061..DEC-064 for what the playbooks describe).
 - note (2026-12-18, phase-T-254-claude): done — CODE guard hint names allowed_in_code; worker and orchestrator playbooks and README updated (check before land, no suppressions, land conflicts, phase adopt, stages); tests deferred to TEST
+
+### T-255 · [M34] M33 live-test follow-up: tasks added and closed by hand during a cycle are checked by the dispatch-record gate
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: The CODE -> TEST dispatch-record gate also checks in-scope tasks created after phase start, so a task added and closed by hand mid-cycle needs a dispatch or phase adopt like any other; released with M33 as v0.9.0.
+- why: Found in the M33 live test: TodoCli has no finished_this_cycle, so the gate only looks up dispatched, scope_only and open-at-start tasks.
+- summary: A task added during a cycle cannot skip the worker rule by being closed by hand.
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-256 · Dispatch-record gate looks up tasks created after phase start (numbers above start_max_task_id)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: gates
+- milestone: T-255
+- why: M33 live test: a task added during the cycle and closed by hand with todo done --defer-verify, with no dispatch and no adoption, passed the CODE -> TEST gate unseen, because TodoCli does not implement finished_this_cycle and the gate only looks up dispatched, scope_only and open_at_start IDs.
+- summary: Closing a task by hand that was added mid-cycle is caught like any other hand-closed task.
+- files: src/gates.rs,tests/gates_tests.rs
+- read: src/state.rs,src/todo_cli.rs,tests/lifecycle_tests.rs
+- steps:
+  1. Read DEC-016, DEC-062 (dossier show) and check_dispatched_completions in src/gates.rs.
+  2. In check_dispatched_completions: when state.start_max_task_id is Some(start), also add to ids_to_lookup every ID T-<n> for n from start+1 to todo.max_task_id() inclusive, written as todo writes IDs (T- plus at least three digits, e.g. T-007, T-256). Cap the range at 500 IDs and look up only the highest 500 when more were created. A lookup that todo reports as missing (a gap in the numbers) is ignored unless the task was dispatched, as now. A max_task_id error must not hide the other blockers: on error skip this extra lookup.
+  3. Everything else stays: milestones, out-of-scope, deferred and adopted tasks pass; open tasks are not this check's business.
+  4. tests/gates_tests.rs: with a fake todo, a task created after start (number above start_max_task_id), in scope, done, no dispatch record, gives the 'finished without a phase dispatch record' blocker with the phase adopt fix; adopted it passes; a created-in-cycle milestone passes; a created task outside scope_only passes; start_max_task_id None changes nothing.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: phase advance from CODE refuses while a task created during the cycle was closed by hand without a dispatch record or adoption, and passes once it is adopted.
+- verify: cargo test --test gates_tests
+- note (2026-12-18, claude-opus-5.5): added
