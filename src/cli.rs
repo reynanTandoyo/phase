@@ -59,6 +59,8 @@ pub enum Command {
     Leave(LeaveArgs),
     /// Move an in-scope task that is blocked out of the cycle.
     Defer(DeferArgs),
+    /// Adopt a hand-closed in-scope task so it passes the dispatch-record gate.
+    Adopt(AdoptArgs),
     /// Start the worker for a task with the model and effort its level requires.
     Dispatch(DispatchArgs),
     /// Print the model and effort for a task.
@@ -114,6 +116,7 @@ impl Command {
             Self::Land(_) => "land",
             Self::Leave(_) => "leave",
             Self::Defer(_) => "defer",
+            Self::Adopt(_) => "adopt",
             Self::Dispatch(_) => "dispatch",
             Self::Model(_) => "model",
             Self::Set(_) => "set",
@@ -294,6 +297,17 @@ pub struct DeferArgs {
     pub id: String,
 
     /// Why the task is deferred.
+    #[arg(long)]
+    pub reason: String,
+}
+
+/// Arguments of `phase adopt` (DEC-062).
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct AdoptArgs {
+    /// The task ID to adopt.
+    pub id: String,
+
+    /// Why no worker was needed.
     #[arg(long)]
     pub reason: String,
 }

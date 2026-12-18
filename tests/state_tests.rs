@@ -82,6 +82,7 @@ fn round_trip_full_cycle_state() {
             at: "2026-12-15T00:10:00Z".to_string(),
             by: Some("orchestrator".to_string()),
         }],
+        adopted: Vec::new(),
         dispatches: vec![DispatchRecord {
             task_id: "T-013".to_string(),
             level: 2,

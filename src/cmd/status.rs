@@ -36,8 +36,8 @@ use crate::git::Repo;
 use crate::integrity;
 use crate::next;
 use crate::state::{
-    Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord, RunRecords,
-    Stamp, StampOutcome, StateStore,
+    Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord,
+    RunRecords, Stamp, StampOutcome, StateStore,
 };
 use crate::steps::{StepList, StepResult};
 use crate::todo_cli::{TaskInfo, TodoCli};
@@ -76,6 +76,8 @@ pub struct StatusData {
     /// Tasks deferred out of the cycle, with their reasons. In LIVE_TEST each
     /// carries the command that closes it after the hand check.
     pub deferred: Vec<DeferralStatus>,
+    /// Hand-closed tasks adopted into the cycle, with their reasons (DEC-062).
+    pub adopted: Vec<Adoption>,
     /// The deferred verify checks still pending (DEC-038). `None` when there are
     /// none, when the phase is OFF, or when todo cannot tell.
     pub deferred_checks: Option<DeferredChecksStatus>,
@@ -554,6 +556,7 @@ where
         tasks,
         tasks_error,
         deferred,
+        adopted: state.adopted.clone(),
         deferred_checks,
         config: config_status,
         warnings,
@@ -957,6 +960,13 @@ pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
             if let Some(command) = &deferral.close_command {
                 lines.push(format!("  close after the hand check: {command}"));
             }
+        }
+    }
+
+    if !data.adopted.is_empty() {
+        lines.push(format!("Adopted ({}):", data.adopted.len()));
+        for adoption in &data.adopted {
+            lines.push(format!("  {}: {}", adoption.task_id, adoption.reason));
         }
     }
 

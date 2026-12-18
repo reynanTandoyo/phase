@@ -142,6 +142,22 @@ pub struct Deferral {
     pub by: Option<String>,
 }
 
+/// A hand-closed task adopted into the active cycle so it passes the
+/// dispatch-record gate with a recorded reason (DEC-062).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Adoption {
+    /// Task identifier (e.g. `"T-013"`).
+    pub task_id: String,
+    /// Task title in `todo` when adopted.
+    pub title: String,
+    /// Phase the task was adopted in (`CODE` or `TEST`).
+    pub phase: PhaseKind,
+    /// Human-readable reason why no worker was needed.
+    pub reason: String,
+    /// RFC 3339 UTC timestamp when the adoption was recorded.
+    pub at: String,
+}
+
 /// Record of a worker dispatched through `phase dispatch` (DEC-016).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchRecord {
@@ -348,6 +364,11 @@ pub struct CycleState {
     /// Tasks deferred out of this cycle while blocked.
     #[serde(default)]
     pub deferred: Vec<Deferral>,
+    /// Hand-closed tasks adopted into this cycle with a recorded reason
+    /// (DEC-062). Skipped when empty so the state hash of a state written
+    /// before this field existed does not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopted: Vec<Adoption>,
     /// Workers dispatched during this cycle.
     #[serde(default)]
     pub dispatches: Vec<DispatchRecord>,
@@ -397,6 +418,7 @@ impl Default for CycleState {
             start_max_task_id: None,
             start_sha: None,
             deferred: Vec::new(),
+            adopted: Vec::new(),
             dispatches: Vec::new(),
             lands: Vec::new(),
             test_stamp: None,

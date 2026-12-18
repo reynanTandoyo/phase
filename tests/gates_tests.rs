@@ -1327,7 +1327,10 @@ fn code_to_test_refuses_undispatched_and_wrongly_finished_tasks() {
         "{msg}"
     );
     assert!(err.fixes().contains(&"phase dispatch T-016".to_string()));
-    assert!(err.fixes().contains(&"phase dispatch T-017".to_string()));
+    assert!(
+        err.fixes()
+            .contains(&"phase adopt T-017 --reason \"<why no worker was needed>\"".to_string())
+    );
 
     // Turning agents.enforce off skips dispatch enforcement.
     let mut relaxed = PhaseConfig {
@@ -1360,7 +1363,10 @@ fn code_to_test_refuses_undispatched_task_reported_via_finished_this_cycle() {
         validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
     );
     assert!(err.to_string().contains("T-030"), "{err}");
-    assert!(err.fixes().contains(&"phase dispatch T-030".to_string()));
+    assert!(
+        err.fixes()
+            .contains(&"phase adopt T-030 --reason \"<why no worker was needed>\"".to_string())
+    );
 }
 
 #[test]

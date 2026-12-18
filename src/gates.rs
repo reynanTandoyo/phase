@@ -675,13 +675,17 @@ where
             .find(|record| record.task_id.eq_ignore_ascii_case(&task.id));
 
         match latest_dispatch {
+            None if is_adopted(&task.id, state) => {}
             None => {
                 blockers.push(GateBlocker::new(
                     format!(
                         "in-scope task {} ({}) was finished without a phase dispatch record",
                         task.id, task.title
                     ),
-                    format!("phase dispatch {}", task.id),
+                    format!(
+                        "phase adopt {} --reason \"<why no worker was needed>\"",
+                        task.id
+                    ),
                 ));
             }
             Some(record) => match task.done_by.as_deref() {
@@ -1009,6 +1013,14 @@ pub fn is_deferred(task_id: &str, state: &CycleState) -> bool {
         .deferred
         .iter()
         .any(|deferral| deferral.task_id.eq_ignore_ascii_case(task_id))
+}
+
+/// Returns true when `task_id` is listed in `state.adopted` (DEC-062).
+pub fn is_adopted(task_id: &str, state: &CycleState) -> bool {
+    state
+        .adopted
+        .iter()
+        .any(|adoption| adoption.task_id.eq_ignore_ascii_case(task_id))
 }
 
 /// The last dispatch of `task_id` in this cycle, when no land record exists for

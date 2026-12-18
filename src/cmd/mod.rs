@@ -9,6 +9,7 @@
 //! returns the error only so the binary can pick the exit code; the report is
 //! already on screen.
 
+pub mod adopt;
 pub mod agents;
 pub mod baseline;
 pub mod completions;
@@ -214,6 +215,7 @@ fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
             with_status_next(lifecycle::run(&lifecycle::Lifecycle::Back(args), ctx), ctx)
         }
         Command::Defer(args) => with_status_next(defer::run(args, ctx), ctx),
+        Command::Adopt(args) => with_status_next(adopt::run(args, ctx), ctx),
         Command::Finish(args) => finish::run(args, ctx),
         Command::Land(args) => land::run_land(args, ctx),
         Command::Leave(args) => land::run_leave(args, ctx),
