@@ -2,7 +2,7 @@
 # DEC-054 · A unit with no pass history runs only when its import-graph inputs changed since the cycle's start commit
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-18T08:36:58+01:00
 - author: reyna
 - via: reyna - claude
@@ -11,8 +11,11 @@
 - topic: testing
 - revisit-if: a test without history that reaches files without importing them (like a ruff run over src, FND-026) is skipped while it should have run
 - code: src/select/engine.rs, src/cmd/test_changed.rs
+- valid-until: 2026-12-18T08:50:58+01:00
+- superseded-by: DEC-059
 - history: 2026-12-18T08:36:58+01:00 reyna via reyna - claude: created
 - history: 2026-12-18T08:36:58+01:00 reyna via reyna - claude: approved
+- history: 2026-12-18T08:50:58+01:00 reyna via reyna - claude: superseded — by DEC-059
 
 ## Decision
 

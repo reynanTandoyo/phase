@@ -5352,8 +5352,8 @@
 - note (2026-12-18, claude-opus-5.5): added
 
 ### T-240 · test-changed: a unit without pass history runs only when its import-graph inputs changed since the cycle start (DEC-054, GitHub #17)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-240-claude
 - priority: P1 · difficulty: 2 · type: bug · area: select
 - milestone: T-239
 - why: GitHub #17: the first test-changed run selected every unit (2059 of 2059), the whole suite including old known failures.
@@ -5373,12 +5373,15 @@
   9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: In a cycle, phase test-changed --dry-run on a repo without pass history selects only units whose import-graph inputs changed since the cycle start and lists the rest as 'no history, unchanged since <sha>'; failed units and units with history behave as before.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
+- commit: 8cd9a66a3b603ca529bfc762a1d3076ab30e5469
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): decided in DEC-054 (dossier show DEC-054); read it first
+- note (2026-12-18, phase-T-240-claude): done — first run of test-changed judges units without history by the change set since the cycle start or merge-base (DEC-054)
 
 ### T-241 · land: a task with no commits of its own lands as an empty commit, and a re-dispatched task's dry run sees only its own commit (GitHub #18, #21)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-241-antigravity
 - priority: P1 · difficulty: 3 · type: bug · area: land
 - milestone: T-239
 - why: GitHub #18 and #21: todo done --dry-run refused OUT_OF_SCOPE with other tasks' files, so a no-change probe task and a re-dispatched task could not land and needed owner workarounds.
@@ -5397,12 +5400,15 @@
   8. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase land finishes a task whose branch has no commits of its own as one empty commit under the worker's name, and a re-dispatched task lands although other tasks landed meanwhile; the todo dry run never sees another task's files.
 - verify: cargo test --test land_tests
+- commit: 65b2fda3ba1569d8a5e260dc0e3e14a3d6704ce0
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): decided in DEC-055 (dossier show DEC-055); read it first
+- note (2026-12-18, phase-T-241-antigravity): done — Added empty-commit landing for no-change tasks (#18) and regression test for re-dispatched tasks (#21); cargo fmt and clippy pass.
 
 ### T-242 · run test: run test_cmd even when the deferred task checks fail, and report both lists in one run (GitHub #19)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-242-claude
 - priority: P1 · difficulty: 2 · type: bug · area: run
 - milestone: T-239
 - why: GitHub #19: a failed deferred check stopped phase run test before test_cmd, so the test failures showed only in a second round.
@@ -5420,12 +5426,17 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: When deferred task checks fail, phase run test still runs test_cmd and reports both failure lists in the same run; the run fails, the cycle stays in TEST and nothing is stamped.
 - verify: cargo test --test run_tests
+- commit: bb6cadd5d30f85b29a296a5e0c0989a8c610ae01
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): decided in DEC-056 (dossier show DEC-056); read it first
+- note (2026-12-18, phase-T-242-claude): done
+- note (2026-12-18, phase-T-242-claude): reopened — I closed it with todo done before phase land; reopening so phase land can finish it
+- note (2026-12-18, phase-T-242-claude): done — run test runs test_cmd when deferred or retry checks fail; one report lists both
 
 ### T-243 · CODE gate: a landed task that phase's given-back retry closed again passes (GitHub #20)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-243-claude
 - priority: P1 · difficulty: 1 · type: bug · area: gates
 - milestone: T-239
 - why: GitHub #20: after a build bounce, the CODE gate refused six landed tasks because todo verify --retry-given-back had closed them again as agent phase, and its fix (phase dispatch) made no sense.
@@ -5440,12 +5451,15 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: The CODE to TEST gate accepts a task that its dispatched worker landed and that phase's given-back retry (or the orchestrator's retry) finished again, and still refuses a task finished by someone else without a land.
 - verify: cargo test --test gates_tests
+- commit: 6f9bbc64844ae17ca1803de1e7abe47c4cb623d0
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): decided in DEC-057 (dossier show DEC-057); read it first
+- note (2026-12-18, phase-T-243-claude): done — CODE gate passes a done in-scope task finished by another name when its dispatched worker landed it no earlier than the latest dispatch (DEC-057, GitHub #20); four tests in tests/gates_tests.rs cover the pass, the orchestrator name, the no-land block and the older-land block; clippy is clean; cargo test runs in TEST.
 
 ### T-244 · Require todo 1.8.0; phase defer's fix uses todo block --release so a deferred task holds no files
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-244-antigravity
 - priority: P1 · difficulty: 2 · type: chore · area: prereq
 - milestone: T-239
 - why: todo 1.8.0 (todo GitHub issue 11): todo block --release postpones a task and gives its claim back, so a deferred task no longer keeps its files busy for other workers.
@@ -5462,5 +5476,30 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase refuses todo older than 1.8.0 with prereq_missing naming 1.8.0, and phase defer's fix for a task that is not blocked is todo block --release.
 - verify: cargo test --test prereq_tests --test defer_tests
+- commit: d7c016e833149c85e49815223cf8ed5a9da128b2
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): decided in DEC-058 (dossier show DEC-058); read it first
+- note (2026-12-18, phase-T-244-antigravity): done — Required todo 1.8.0 in prereq, updated phase defer fix to use --release, updated README and test fixtures
+
+### T-245 · dispatch --again records the new worker's worktree, and phase land never lands a stale earlier worktree of the task (GitHub #21 cause)
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug · area: land
+- milestone: T-239
+- why: GitHub #21 cause, found in review of T-241: locate_worktree in src/cmd/dispatch.rs matches only a folder or branch equal to the task id, so after dispatch --again (Orca names the new worktree <task>-2) it records the first worker's worktree, and phase land lands that stale branch. With T-241's empty commit that would close the task as an empty land and drop the real work.
+- summary: A task started a second time lands the second worker's work, never the first worker's leftover folder.
+- final: Dispatch recording and the land refusal are one fix for one scenario; the tests share the two-worktree fixture.
+- files: src/cmd/dispatch.rs,src/cmd/land.rs,tests/dispatch_tests.rs,tests/land_tests.rs
+- read: src/state.rs,src/git.rs,src/worktree_ops.rs
+- steps:
+  1. Read DEC-024, DEC-037 and DEC-055 (dossier show), GitHub #21 (gh issue view 21) and the T-241 commit 65b2fda.
+  2. src/cmd/dispatch.rs locate_worktree: without a receipt path, also match a folder or branch last segment of the form <id_lower>-<number> (Orca's suffix for a second worktree). Never pick a worktree whose path is already in an earlier dispatch record of the same task in this cycle; among the rest prefer the folder match, then the branch match. Pass the earlier records' paths in from the caller.
+  3. src/cmd/land.rs find_worktree: when phase land runs in a linked worktree (here is not the main checkout) whose root differs from the recorded worktree_path, refuse with a message that names both folders and says the dispatch record points to another worktree of the task (fix: phase status). Never land a worktree other than the one the command runs in when run from a linked worktree.
+  4. src/cmd/land.rs, the T-241 empty-commit path: make the empty commit only when phase land runs inside that worktree (here's root is the worktree root). Run from the main checkout with a branch that has no commits of its own, refuse: 'the task branch has no commits of its own; run phase land from the task worktree to land it as a no-change task' (DEC-055 stays for the worker's own land).
+  5. tests/dispatch_tests.rs: a first worktree t-x (recorded by dispatch 1) and a second t-x-2 exist; dispatch --again without a receipt records t-x-2 and its branch.
+  6. tests/land_tests.rs: the #21 scenario with the stale record: record 2 still names the first worktree, phase land runs from the second worktree -> refused naming both folders, nothing landed; phase land from the main checkout on a branch with no commits -> refused, no empty commit.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: After dispatch --again, phase records the second worker's worktree, and phase land never lands or empty-commits a worktree other than the one it runs in; the #21 scenario lands the second worker's commit.
+- verify: cargo test --test dispatch_tests --test land_tests
+- note (2026-12-18, claude-opus-5.5): added
