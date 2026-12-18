@@ -24,7 +24,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// How a fake tool answers `where --json`.
 #[derive(Debug, Clone, Copy)]
 enum Answer {
-    /// Exit 0 with `"ok": true` and `running_version` 1.6.0: installed, initialized, new enough.
+    /// Exit 0 with `"ok": true` and `running_version` 1.8.0: installed, initialized, new enough.
     Ready,
     /// Exit 0 with `"ok": true` and the given `running_version`.
     Version(&'static str),
@@ -40,7 +40,7 @@ impl Answer {
     /// The JSON a fake tool prints for this answer, and its exit code.
     fn reply(self) -> (String, i32) {
         match self {
-            Self::Ready => (version_reply("1.6.0"), 0),
+            Self::Ready => (version_reply("1.8.0"), 0),
             Self::Version(version) => (version_reply(version), 0),
             Self::NoVersion => (r#"{"ok": true, "data": {}}"#.to_owned(), 0),
             Self::NotInitialized => (r#"{"ok": false}"#.to_owned(), 1),
@@ -196,8 +196,8 @@ fn both_tools_ready_lets_the_command_run() -> TestResult {
 // ------------------------------------------------------------- todo version
 
 #[test]
-fn todo_1_6_0_passes_the_version_check() -> TestResult {
-    let sandbox = Sandbox::new(Some(Answer::Version("1.6.0")), Some(Answer::Ready))?;
+fn todo_1_8_0_passes_the_version_check() -> TestResult {
+    let sandbox = Sandbox::new(Some(Answer::Version("1.8.0")), Some(Answer::Ready))?;
     let output = sandbox.phase(&["status"])?;
     let envelope = parse_envelope(&output)?;
     assert_ne!(
@@ -210,8 +210,8 @@ fn todo_1_6_0_passes_the_version_check() -> TestResult {
 }
 
 #[test]
-fn todo_1_5_0_is_refused_naming_both_versions() -> TestResult {
-    let sandbox = Sandbox::new(Some(Answer::Version("1.5.0")), Some(Answer::Ready))?;
+fn todo_1_7_0_is_refused_naming_both_versions() -> TestResult {
+    let sandbox = Sandbox::new(Some(Answer::Version("1.7.0")), Some(Answer::Ready))?;
     let output = sandbox.phase(&["status"])?;
     assert_eq!(output.status.code(), Some(2));
     let envelope = parse_envelope(&output)?;
@@ -221,8 +221,8 @@ fn todo_1_5_0_is_refused_naming_both_versions() -> TestResult {
         "{envelope}"
     );
     let message = error_text(&envelope, "message");
-    assert!(message.contains("1.6.0"), "{envelope}");
-    assert!(message.contains("1.5.0"), "{envelope}");
+    assert!(message.contains("1.8.0"), "{envelope}");
+    assert!(message.contains("1.7.0"), "{envelope}");
     assert!(
         error_text(&envelope, "hint").contains("update todo"),
         "{envelope}"

@@ -161,7 +161,7 @@ fn check_task(task: &TaskInfo, state: &CycleState) -> Result<(), PhaseError> {
         ))
         .with_hint("if the task waits on a person, block it in todo first, then defer it")
         .with_fix(format!(
-            "todo block {} --note \"<why>\" --agent <agent>",
+            "todo block {} --note \"<why>\" --release --agent <agent>",
             task.id
         )));
     }

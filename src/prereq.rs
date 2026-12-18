@@ -20,9 +20,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// A `major.minor.patch` version.
 type Version = (u32, u32, u32);
 
-/// The oldest todo phase works with (DEC-038). Older todo has no `--only`, so
-/// `todo verify --wave` would take every unverified done task of the repository.
-pub const MIN_TODO_VERSION: Version = (1, 6, 0);
+/// The oldest todo phase works with (DEC-038). Older todo lacks `--only` for
+/// `todo verify --wave` and `todo block --release` so a deferred task holds no
+/// files.
+pub const MIN_TODO_VERSION: Version = (1, 8, 0);
 
 /// A tool that phase needs in every repository.
 struct Tool {
@@ -288,15 +289,15 @@ mod tests {
     }
 
     #[test]
-    fn versions_of_1_6_0_and_newer_pass() {
-        for version in ["1.6.0", "1.10.0", "2.0.0", "1.6.0-dev"] {
+    fn versions_of_1_8_0_and_newer_pass() {
+        for version in ["1.8.0", "1.10.0", "2.0.0", "1.8.0-dev"] {
             assert!(!too_old(version), "{version}");
         }
     }
 
     #[test]
-    fn versions_older_than_1_6_0_or_unparsable_are_refused() {
-        for version in ["1.5.9", "1.5", "x"] {
+    fn versions_older_than_1_8_0_or_unparsable_are_refused() {
+        for version in ["1.7.9", "1.7.0", "1.6.0", "1.5.9", "1.5", "x"] {
             assert!(too_old(version), "{version}");
         }
     }
@@ -312,13 +313,13 @@ mod tests {
         let error = missing_error(&[(
             todo(),
             Problem::TooOld {
-                found: Some("1.5.0".to_owned()),
+                found: Some("1.7.0".to_owned()),
             },
         )]);
         assert_eq!(error.code(), "prereq_missing");
         assert_eq!(error.exit_code(), 2);
-        assert!(error.to_string().contains("1.6.0"), "{error}");
-        assert!(error.to_string().contains("1.5.0"), "{error}");
+        assert!(error.to_string().contains("1.8.0"), "{error}");
+        assert!(error.to_string().contains("1.7.0"), "{error}");
         assert_eq!(
             error.hint(),
             Some("update todo, then run the command again")
@@ -330,6 +331,6 @@ mod tests {
     fn todo_without_a_version_error_says_it_reports_no_version() {
         let error = missing_error(&[(todo(), Problem::TooOld { found: None })]);
         assert!(error.to_string().contains("reports no version"), "{error}");
-        assert!(error.to_string().contains("1.6.0"), "{error}");
+        assert!(error.to_string().contains("1.8.0"), "{error}");
     }
 }

@@ -45,7 +45,7 @@ Workers are dispatched agents that each finish one task. Run `phase help orchest
 
 `phase` never reads the files of the other two tools. It calls their commands (`todo where --json`, `dossier where --json`, `todo list --json`, `todo show --json`) and refuses every command except `version`, `help`, `completions` and `guard` with exit code 2 if either tool is missing or not initialized in the repository. Fix it with `todo init` or `dossier init --code <CODE>`.
 
-phase needs **todo 1.6.0 or newer** (DEC-038). `todo where --json` must report a `running_version` of 1.6.0 or higher; an older todo, or one that reports no version, is refused with `prereq_missing` (exit code 2), which names the installed and the needed version and says to update todo. Older todo has no `--only`, so `todo verify --wave` would take every unverified done task of the repository.
+phase needs **todo 1.8.0 or newer** (DEC-038). `todo where --json` must report a `running_version` of 1.8.0 or higher; an older todo, or one that reports no version, is refused with `prereq_missing` (exit code 2), which names the installed and the needed version and says to update todo. Older todo lacks `--only` for `todo verify --wave` and `todo block --release` so a deferred task holds no files.
 
 Workers are started through Orca (`orca orchestration worker-start`) by default, or through a custom launch template per runner (see [Custom launchers](#custom-launchers)). `phase dispatch` needs `orca` on `PATH` only for runners using the default Orca template.
 

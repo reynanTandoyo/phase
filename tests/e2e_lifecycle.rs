@@ -77,7 +77,7 @@ fn compile_fake(dir: &Path, name: &str, source: &str) -> Vec<u8> {
 ///   `findings.txt` next to the marker file
 /// - `list [--task <id>] ... --json`: lists the recorded findings (of `<id>`
 ///   only, with `--task`) in a `dossier.list.v1` envelope
-/// - anything else (`where --json`): `{"ok":true,"data":{"running_version":"1.6.0"}}`
+/// - anything else (`where --json`): `{"ok":true,"data":{"running_version":"1.8.0"}}`
 const FAKE_DOSSIER_SRC: &str = r#"
 use std::fs;
 use std::io::Write;
@@ -136,7 +136,7 @@ fn main() {
                 entries.join(",")
             );
         }
-        _ => println!("{{\"ok\":true,\"data\":{{\"running_version\":\"1.6.0\"}}}}"),
+        _ => println!("{{\"ok\":true,\"data\":{{\"running_version\":\"1.8.0\"}}}}"),
     }
 }
 "#;
@@ -243,7 +243,7 @@ fn main() {
                 .map(|path| Path::new(&path).is_file())
                 .unwrap_or(false);
             if ready {
-                println!("{{\"ok\":true,\"data\":{{\"running_version\":\"1.6.0\"}}}}");
+                println!("{{\"ok\":true,\"data\":{{\"running_version\":\"1.8.0\"}}}}");
             } else {
                 println!("{{\"ok\":false}}");
                 std::process::exit(1);

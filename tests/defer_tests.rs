@@ -242,7 +242,7 @@ fn open_claimed_and_done_tasks_are_refused_with_the_block_fix() {
         open_err
             .fixes()
             .iter()
-            .any(|fix| fix.starts_with("todo block T-001")),
+            .any(|fix| fix.starts_with("todo block T-001") && fix.contains("--release")),
         "{:?}",
         open_err.fixes()
     );
