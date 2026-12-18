@@ -24,6 +24,11 @@
 //! [`RustBuild::unit_inputs`]) are added to its trace as read. A failed build
 //! fails every selected unit of its package; doc tests run untraced.
 //!
+//! First run (DEC-054): a unit without a pass record that did not fail runs
+//! only when one of its static inputs changed since the base (the cycle's
+//! start commit, else the merge-base with the target branch); otherwise it is
+//! skipped without a record ([`no_history_base`]).
+//!
 //! Without a tracer (`tracer = "off"`, or the check fails) every unit runs,
 //! untraced as before, with the warning `warning: no tracer (<reason>):
 //! every unit runs`; there is no static-only guess.
@@ -56,6 +61,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -69,7 +75,9 @@ use crate::config::{self, CompiledConfig, PhaseConfig, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{self, Echo, RunOptions, RunOutcome};
-use crate::select::engine::{TraceContext, select_traced, traced_inputs};
+use crate::select::engine::{
+    NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
+};
 use crate::select::rust_run::{RustBuild, UnitInputs, format_step_line};
 use crate::select::store::{
     PassRecord, PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now,
@@ -81,7 +89,7 @@ use crate::select::{
     self, Choice, Deps, FileUniverse, Project, Reason, Selection, Stack, StackEntry, StackRunner,
     TestUnit, UnitCommand, UnitResult, default_ignore, digest, in_dir, is_ignored,
 };
-use crate::state::{PhaseKind, StateStore};
+use crate::state::{CycleState, PhaseKind, StateStore};
 
 /// The command name in the JSON envelope.
 const COMMAND: &str = "test-changed";
@@ -147,7 +155,12 @@ pub fn run_with_runners(
     }
     let config = load_config(&repo, state.phase)?;
     let tracing = Tracing::decide(&config, tracers);
-    let plan = Plan::build(&repo, &config, args.all, tracing)?;
+    let no_history = if args.all {
+        None
+    } else {
+        no_history_base(&repo, &state, &config)
+    };
+    let plan = Plan::build(&repo, &config, args.all, tracing, no_history)?;
 
     if explaining {
         return Ok(explain_report(&plan, &args.explain));
@@ -230,6 +243,59 @@ fn load_config(repo: &Repo, phase: PhaseKind) -> Result<CompiledConfig, PhaseErr
     })
 }
 
+/// The base that judges the units without pass history (DEC-054): the start
+/// commit of the running cycle, else the merge-base of HEAD and the accepted
+/// target branch, else none (then every such unit runs as `new`). The change
+/// set is what changed between the base and the working tree: the committed
+/// changes plus the dirty paths, repository-relative with `/`.
+///
+/// Outside a cycle a merge-base equal to HEAD (the target branch itself is
+/// checked out) is no base: nothing separates the checkout from it, so no
+/// change set tells a unit from its neighbour. A base that cannot be worked
+/// out is no base either.
+fn no_history_base(
+    repo: &Repo,
+    state: &CycleState,
+    config: &CompiledConfig,
+) -> Option<NoHistoryBase> {
+    let head = repo.head_sha().ok()?;
+    let running = !matches!(state.phase, PhaseKind::Off | PhaseKind::Done);
+    let start = state
+        .start_sha
+        .as_deref()
+        .map(str::trim)
+        .filter(|sha| running && !sha.is_empty());
+    let sha = match start {
+        Some(sha) => sha.to_string(),
+        None => {
+            let base = merge_base(repo, &head, config.target_branch())?;
+            if base == head {
+                return None;
+            }
+            base
+        }
+    };
+    let mut paths: BTreeSet<String> = repo.changed_paths(&sha).ok()?.into_iter().collect();
+    paths.extend(repo.dirty_paths().ok()?);
+    Some(NoHistoryBase::new(sha, paths))
+}
+
+/// The merge-base of `head` and branch `target` (`git merge-base`), `None`
+/// when git fails (no such branch, unrelated histories).
+fn merge_base(repo: &Repo, head: &str, target: &str) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo.root())
+        .args(["merge-base", head, target])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!sha.is_empty()).then_some(sha)
+}
+
 /// Everything the selection needs and produced.
 struct Plan {
     universe: FileUniverse,
@@ -248,6 +314,8 @@ struct Plan {
     tracing: Tracing,
     /// The environment digest of this run, recorded with every traced pass.
     env: String,
+    /// The base that judged the units without pass history, if any (DEC-054).
+    no_history: Option<NoHistoryBase>,
 }
 
 impl Plan {
@@ -256,6 +324,7 @@ impl Plan {
         config: &CompiledConfig,
         all: bool,
         tracing: Tracing,
+        no_history: Option<NoHistoryBase>,
     ) -> Result<Self, PhaseError> {
         let root = repo.root();
         let universe = FileUniverse::from_git(root)?;
@@ -279,7 +348,7 @@ impl Plan {
         let env = trace::current_env_digest();
         let selection = match &tracing {
             Tracing::On => {
-                let mut selection = select_traced(
+                let mut selection = select_traced_since(
                     &projects,
                     &universe,
                     &ignore,
@@ -289,18 +358,20 @@ impl Plan {
                     TraceContext::new(root, &env),
                     config.test_select_ignore(),
                     config.test_select_global(),
+                    no_history.as_ref(),
                 )?;
                 run_untraced_passes(&mut selection, &store);
                 selection
             }
             Tracing::Off(reason) => {
-                let mut selection = select::select(
+                let mut selection = select_since(
                     &projects,
                     &universe,
                     &ignore,
                     config.test_select_separate(),
                     &store,
                     all,
+                    no_history.as_ref(),
                 );
                 let reason = Reason::Untraceable(format!("no tracer ({reason})"));
                 if !all {
@@ -328,6 +399,7 @@ impl Plan {
             selection,
             tracing,
             env,
+            no_history,
         })
     }
 
@@ -338,20 +410,29 @@ impl Plan {
 
 /// Selects every skipped unit whose last pass was not traced: with a working
 /// tracer only a traced pass may skip a unit (DEC-044).
+///
+/// A unit without a pass record that was skipped because none of its inputs
+/// changed since the base (DEC-054) stays skipped: it never passed, but it
+/// is not to run either.
 fn run_untraced_passes(selection: &mut Selection, store: &PassStore) {
     select_skipped(
         selection,
-        |id| store.get(id).is_none_or(|record| record.trace.is_none()),
+        |choice| {
+            !matches!(choice.reason, Reason::NoHistoryUnchanged { .. })
+                && store
+                    .get(&choice.id)
+                    .is_none_or(|record| record.trace.is_none())
+        },
         &Reason::Untraceable(NOT_TRACED_REASON.to_string()),
     );
 }
 
 /// Moves every skipped unit whose id `pick` accepts to the selected ones,
 /// with `reason`; the selected units stay sorted by id.
-fn select_skipped(selection: &mut Selection, pick: impl Fn(&str) -> bool, reason: &Reason) {
+fn select_skipped(selection: &mut Selection, pick: impl Fn(&Choice) -> bool, reason: &Reason) {
     let (moved, kept): (Vec<Choice>, Vec<Choice>) = std::mem::take(&mut selection.skipped)
         .into_iter()
-        .partition(|choice| pick(&choice.id));
+        .partition(pick);
     selection.skipped = kept;
     if moved.is_empty() {
         return;
@@ -406,12 +487,17 @@ fn add_global_files(projects: &mut [Project], universe: &FileUniverse, global: &
 
 fn dry_run_report(plan: &Plan, all: bool) -> Report {
     let mut human = selection_text(&plan.selection, plan.unit_count());
+    if let Some(line) = no_history_line(plan) {
+        human.push('\n');
+        human.push_str(&line);
+    }
     if let Some(warning) = plan.tracing.warning() {
         human = format!("{warning}\n{human}");
     }
     let data = json!({
         "dry_run": true,
         "all": all,
+        "no_history": no_history_json(plan),
         "traced": plan.tracing.traced(),
         "warning": plan.tracing.warning(),
         "units": plan.unit_count(),
@@ -420,6 +506,47 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
         "results": [],
     });
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed".to_string()])
+}
+
+/// How many units without pass history were selected because an input changed
+/// since the base, and how many were skipped because none did (DEC-054).
+fn no_history_counts(selection: &Selection) -> (usize, usize) {
+    let selected = selection
+        .selected
+        .iter()
+        .filter(|choice| matches!(choice.reason, Reason::New { since: Some(_) }))
+        .count();
+    let skipped = selection
+        .skipped
+        .iter()
+        .filter(|choice| matches!(choice.reason, Reason::NoHistoryUnchanged { .. }))
+        .count();
+    (selected, skipped)
+}
+
+/// The `N without history: X selected (changed since <short>), Y skipped
+/// (unchanged)` line, `None` when no unit was judged by a base.
+fn no_history_line(plan: &Plan) -> Option<String> {
+    let base = plan.no_history.as_ref()?;
+    let (selected, skipped) = no_history_counts(&plan.selection);
+    let total = selected + skipped;
+    (total > 0).then(|| {
+        format!(
+            "{total} without history: {selected} selected (changed since {}), {skipped} skipped (unchanged)",
+            base.short()
+        )
+    })
+}
+
+/// The `no_history` object of the JSON data: the base commit (`null` without
+/// one) and the counts of selected and skipped units without history.
+fn no_history_json(plan: &Plan) -> Value {
+    let (selected, skipped) = no_history_counts(&plan.selection);
+    json!({
+        "base": plan.no_history.as_ref().map(|base| base.sha.clone()),
+        "selected": selected,
+        "skipped": skipped,
+    })
 }
 
 /// The selected units with their reasons and the count of skipped ones.
@@ -1774,6 +1901,9 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String
     if plan.unit_count() == 0 {
         human = "No test units found.".to_string();
     }
+    if let Some(line) = no_history_line(plan) {
+        human.push_str(&format!("\n{line}"));
+    }
     for id in &failed {
         human.push_str(&format!("\n  failed {id}"));
     }
@@ -1794,6 +1924,7 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String
     let data = json!({
         "dry_run": false,
         "all": all,
+        "no_history": no_history_json(plan),
         "traced": plan.tracing.traced(),
         "warning": warning,
         "warnings": all_warnings,

@@ -2258,3 +2258,148 @@ fn a_project_in_an_ignored_folder_is_not_discovered() {
     assert_eq!(ids(&report, "selected"), ["python:app/tests/test_x.py"]);
     assert!(ids(&report, "skipped").is_empty());
 }
+
+// ------------------------------------------- no pass history (DEC-054)
+
+/// The first 8 characters of a commit id, as the reports show it.
+fn short(sha: &str) -> String {
+    sha.chars().take(8).collect()
+}
+
+#[test]
+fn outside_a_cycle_the_base_is_the_merge_base_with_the_target_branch() {
+    let project = PyProject::new(&[], None);
+    let tracer = project.tracer(&[], Duration::ZERO);
+    let root = project.root();
+
+    // On the target branch itself there is no base: every unit is new.
+    let on_main = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert!(
+        on_main.data["no_history"]["base"].is_null(),
+        "{}",
+        on_main.data
+    );
+    assert_eq!(reason_of(&on_main, "selected", PY_A), "new");
+    assert_eq!(reason_of(&on_main, "selected", PY_B), "new");
+    assert!(
+        !on_main.human.contains("without history"),
+        "{}",
+        on_main.human
+    );
+
+    // On a feature branch the merge-base with main is the base, and only the
+    // units whose inputs changed since then run.
+    let fork = project.repo.head_sha().expect("head");
+    git(root, &["checkout", "-b", "feature"]);
+    write(
+        root,
+        "tests/test_a.py",
+        "def test_it():\n    assert 1 == 1\n",
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "change test a"]);
+
+    let report = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    let short = short(&fork);
+    assert_eq!(ids(&report, "selected"), [PY_A]);
+    assert_eq!(ids(&report, "skipped"), [PY_B]);
+    assert_eq!(
+        reason_of(&report, "selected", PY_A),
+        format!("new, changed since {short}")
+    );
+    assert_eq!(
+        reason_of(&report, "skipped", PY_B),
+        format!("no history, unchanged since {short}")
+    );
+    assert_eq!(report.data["no_history"]["base"], fork.as_str());
+    assert_eq!(report.data["no_history"]["selected"], 1);
+    assert_eq!(report.data["no_history"]["skipped"], 1);
+    assert!(
+        report.human.contains(&format!(
+            "2 without history: 1 selected (changed since {short}), 1 skipped (unchanged)"
+        )),
+        "{}",
+        report.human
+    );
+
+    // A skipped unit gets no pass record; a selected one gets the normal one.
+    let run = project.run(&args(), &tracer.factory()).expect("run");
+    assert!(run.failed.is_none(), "{}", run.human);
+    assert_eq!(ids(&run, "selected"), [PY_A]);
+    assert!(results_passed(&run, PY_A));
+    let store = project.store();
+    assert!(store.get(PY_A).is_some_and(|record| record.trace.is_some()));
+    assert!(store.get(PY_B).is_none());
+    assert!(
+        run.human.contains("2 without history"),
+        "the run summary says it: {}",
+        run.human
+    );
+    assert_eq!(run.data["no_history"]["selected"], 1);
+
+    // The unit with a record is decided by it (DEC-044) and stays skipped; the
+    // other one has still no record and is judged by the base again.
+    write(
+        root,
+        "tests/test_b.py",
+        "def test_it():\n    assert 2 == 2\n",
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "change test b"]);
+    let later = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&later, "selected"), [PY_B]);
+    assert_eq!(ids(&later, "skipped"), [PY_A]);
+    assert!(
+        reason_of(&later, "selected", PY_B).starts_with("new, changed since"),
+        "{}",
+        later.data
+    );
+}
+
+#[test]
+fn in_a_cycle_the_base_is_the_start_commit_and_the_dirty_files_count() {
+    let project = PyProject::new(&[], None);
+    let tracer = project.tracer(&[], Duration::ZERO);
+    let start = project.repo.head_sha().expect("head");
+    let entry = JournalEntry::new("test", "setup", json!({ "phase": PhaseKind::Test }));
+    StateStore::from_repo(&project.repo)
+        .mutate_locked_with_journal(entry, |state| {
+            state.phase = PhaseKind::Test;
+            state.start_sha = Some(start.clone());
+            Ok(())
+        })
+        .expect("set state");
+
+    // Nothing changed since the cycle start: no unit without history runs.
+    let clean = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert!(ids(&clean, "selected").is_empty(), "{}", clean.data);
+    assert_eq!(ids(&clean, "skipped"), [PY_A, PY_B]);
+    assert_eq!(clean.data["no_history"]["base"], start.as_str());
+    assert_eq!(clean.data["no_history"]["skipped"], 2);
+
+    // A dirty (uncommitted) change to a unit's own test file selects it.
+    write(
+        project.root(),
+        "tests/test_b.py",
+        "def test_it():\n    assert 3 == 3\n",
+    );
+    let dirty = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&dirty, "selected"), [PY_B]);
+    assert_eq!(ids(&dirty, "skipped"), [PY_A]);
+    assert_eq!(
+        reason_of(&dirty, "selected", PY_B),
+        format!("new, changed since {}", short(&start))
+    );
+
+    // --all still selects every unit.
+    let all = project
+        .run(
+            &TestChangedArgs {
+                dry_run: true,
+                ..all_args()
+            },
+            &tracer.factory(),
+        )
+        .expect("dry run --all");
+    assert_eq!(ids(&all, "selected"), [PY_A, PY_B]);
+}

@@ -333,13 +333,27 @@ Not covered: the tracer sees the file accesses of the test's own process tree. I
 
 A test unit is one independently runnable group of tests: a Rust test target, binary, doc test or unit-test module, or one Python, JS/TS or Dart test file. A unit runs when one of these holds:
 
-- it has no pass record, because it never passed or failed the last time it ran (`new`, `failed last run`);
+- it has no pass record, because it never passed or failed the last time it ran (`new`, `failed last run`); a unit that never ran is judged by [the first run](#the-first-run) below;
 - its last pass was not traced, or its trace could not be trusted (`always runs: <reason>`); it runs, and the rules below apply from its next traced pass;
 - the toolchain line of its project changed, such as the output of `rustc -V`, `python --version`, `node --version` or the Dart or Flutter version (`toolchain changed`);
 - the environment changed (`environment changed`): every variable of the run except phase's own `PHASE_*` run variables;
 - something it observed changed (`changed: <paths>`): a file it opened or wrote, a folder it listed, a path it looked for while missing, or a static dependency of its graph.
 
 Otherwise the unit is skipped (`unchanged since it passed at <sha>`). Repository files are compared by git blob id, so a rebase or a revert that leaves the content as it was gives the same answer. A skipped unit still prints `PHASE-STEP <id> skipped 0`, so `phase run test` sees every unit.
+
+### The first run
+
+A repository with no pass history would select every unit on its first run, the whole suite with its old known failures (DEC-054). So a unit without a pass record that did not fail its last run is judged by what changed, not selected unconditionally:
+
+- The base is the start commit of the running cycle. With no cycle running it is the merge-base of `HEAD` and the `target_branch`; on the target branch itself, or when git cannot work out a base, there is none and every such unit runs as `new`.
+- The change set is every path that changed between the base and the working tree: committed changes plus uncommitted, staged and untracked files.
+- The unit runs (`new, changed since <sha>`) when one of its static import-graph inputs is in the change set: the files its language's graph resolves for it, its own test file, and its project's manifest, lock and config files. A unit that depends on its whole project (an import phase cannot resolve) runs when any non-ignored file of the project changed.
+- Otherwise it is skipped (`no history, unchanged since <sha>`) and gets no pass record. A unit that runs gets the normal record, with its trace, and from then on its own record decides, as in the rule above.
+- A unit that failed its last run always runs. `--all` still selects every unit.
+
+`--dry-run` and the run summary add a line `N without history: X selected (changed since <sha>), Y skipped (unchanged)`; the JSON `data` carries `no_history` with `base`, `selected` and `skipped`. Without a working tracer every unit runs, as before.
+
+Known gap: before a unit has a pass record only its import graph is known. A test that reaches files without importing them (like a `ruff` run over `src`) runs on the first run only once one of its own inputs changes; after its first pass its trace covers what it really touched.
 
 ### What counts as an input
 

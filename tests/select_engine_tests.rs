@@ -10,7 +10,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use phase::select::engine::{
-    MISSING_SELF_REASON, Reason, TraceContext, changed_paths, select_traced, traced_inputs,
+    MISSING_SELF_REASON, NoHistoryBase, Reason, TraceContext, changed_paths, select_since,
+    select_traced, traced_inputs,
 };
 use phase::select::store::{PassRecord, PassStore, STORE_VERSION, TracedPassInput};
 use phase::select::trace::{
@@ -146,7 +147,7 @@ fn every_unit_is_new_without_a_pass_record() {
     );
     assert!(selection.skipped.is_empty());
     for choice in &selection.selected {
-        assert_eq!(choice.reason, Reason::New);
+        assert_eq!(choice.reason, Reason::New { since: None });
         assert_eq!(choice.reason.to_string(), "new");
     }
 }
@@ -1161,7 +1162,12 @@ fn old_version_stores_load_as_empty_and_select_everything() {
         );
         assert_eq!(selection.selected.len(), 3);
         assert!(selection.skipped.is_empty());
-        assert!(selection.selected.iter().all(|c| c.reason == Reason::New));
+        assert!(
+            selection
+                .selected
+                .iter()
+                .all(|c| c.reason == Reason::New { since: None })
+        );
     }
 }
 
@@ -2103,4 +2109,163 @@ fn traced_unit_that_read_a_markdown_file_runs_when_it_changes() {
             more: 0
         }
     );
+}
+
+// ------------------------------------------------- no pass history (DEC-054)
+
+fn base_with(paths: &[&str]) -> NoHistoryBase {
+    NoHistoryBase::new(SHA_A, paths.iter().map(|p| (*p).to_string()))
+}
+
+fn select_no_history(
+    store: &PassStore,
+    base: Option<&NoHistoryBase>,
+) -> phase::select::engine::Selection {
+    select_since(
+        &base_projects(),
+        &universe(&base_universe()),
+        &ignore(),
+        &[],
+        store,
+        false,
+        base,
+    )
+}
+
+#[test]
+fn a_unit_without_history_and_without_a_changed_input_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store_in(tmp.path());
+    // Only ignored files changed (a doc, the TODO file, the dossier).
+    let base = base_with(&["README.md", "TODO.md", "DOSSIER/decisions/DEC-001.yaml"]);
+    let selection = select_no_history(&store, Some(&base));
+    assert!(
+        selection.selected.is_empty(),
+        "{:?}",
+        selection.selected_ids()
+    );
+    assert_eq!(selection.skipped.len(), 3);
+    for choice in &selection.skipped {
+        assert_eq!(
+            choice.reason,
+            Reason::NoHistoryUnchanged {
+                since: SHA_A.to_string()
+            }
+        );
+        assert_eq!(
+            choice.reason.to_string(),
+            "no history, unchanged since aaaaaaaa"
+        );
+        assert!(!choice.reason.selects());
+    }
+}
+
+#[test]
+fn a_unit_without_history_runs_when_an_input_changed_since_the_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store_in(tmp.path());
+    let base = base_with(&["src/a.rs"]);
+    let selection = select_no_history(&store, Some(&base));
+    // a_tests imports src/a.rs; all_tests depends on its whole project; b_tests
+    // does neither.
+    assert_eq!(
+        selection.selected_ids(),
+        vec!["rust:demo:test:a_tests", "rust:demo:test:all_tests"]
+    );
+    assert_eq!(selection.skipped_ids(), vec!["rust:demo:test:b_tests"]);
+    let a = selection.get("rust:demo:test:a_tests").unwrap();
+    assert_eq!(
+        a.reason,
+        Reason::New {
+            since: Some(SHA_A.to_string())
+        }
+    );
+    assert_eq!(a.reason.to_string(), "new, changed since aaaaaaaa");
+}
+
+#[test]
+fn a_changed_manifest_selects_every_unit_without_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store_in(tmp.path());
+    let base = base_with(&["Cargo.lock"]);
+    let selection = select_no_history(&store, Some(&base));
+    assert_eq!(selection.selected.len(), 3);
+    assert!(selection.skipped.is_empty());
+}
+
+#[test]
+fn a_changed_test_file_selects_only_its_unit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store_in(tmp.path());
+    let base = base_with(&["tests/b_tests.rs"]);
+    let selection = select_no_history(&store, Some(&base));
+    assert_eq!(
+        selection.selected_ids(),
+        vec!["rust:demo:test:all_tests", "rust:demo:test:b_tests"]
+    );
+}
+
+#[test]
+fn a_failed_unit_runs_even_without_a_changed_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = store_in(tmp.path());
+    store.record_fail("rust:demo:test:b_tests");
+    let base = base_with(&["README.md"]);
+    let selection = select_no_history(&store, Some(&base));
+    assert_eq!(selection.selected_ids(), vec!["rust:demo:test:b_tests"]);
+    assert_eq!(
+        selection.get("rust:demo:test:b_tests").unwrap().reason,
+        Reason::Failed
+    );
+    assert_eq!(selection.skipped.len(), 2);
+}
+
+#[test]
+fn without_a_change_set_a_unit_without_history_is_new() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store_in(tmp.path());
+    let selection = select_no_history(&store, None);
+    assert_eq!(selection.selected.len(), 3);
+    for choice in &selection.selected {
+        assert_eq!(choice.reason, Reason::New { since: None });
+        assert_eq!(choice.reason.to_string(), "new");
+    }
+}
+
+#[test]
+fn a_unit_with_history_ignores_the_change_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = store_in(tmp.path());
+    let projects = base_projects();
+    let uni = universe(&base_universe());
+    pass_all(&projects, &uni, &mut store, SHA_B);
+    // The change set names src/a.rs, but the inputs are unchanged since the
+    // pass: DEC-044 decides, not the change set.
+    let base = base_with(&["src/a.rs"]);
+    let selection = select_no_history(&store, Some(&base));
+    assert!(selection.selected.is_empty());
+    assert!(
+        selection
+            .skipped
+            .iter()
+            .all(|c| matches!(c.reason, Reason::Unchanged { .. }))
+    );
+}
+
+#[test]
+fn all_selects_every_unit_whatever_the_change_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store_in(tmp.path());
+    let base = base_with(&["README.md"]);
+    let selection = select_since(
+        &base_projects(),
+        &universe(&base_universe()),
+        &ignore(),
+        &[],
+        &store,
+        true,
+        Some(&base),
+    );
+    assert_eq!(selection.selected.len(), 3);
+    assert!(selection.selected.iter().all(|c| c.reason == Reason::All));
 }

@@ -64,8 +64,14 @@ impl<'a> TraceContext<'a> {
 pub enum Reason {
     /// Every unit was requested (`--all`).
     All,
-    /// The unit has no pass record: it has never passed.
-    New,
+    /// The unit has no pass record: it has never passed. `since` is the
+    /// short commit the change set was measured from when the unit was
+    /// selected because one of its inputs changed since then (DEC-054); `None`
+    /// without a change set.
+    New { since: Option<String> },
+    /// The unit has no pass record, but none of its import-graph inputs
+    /// changed since commit `since` (DEC-054).
+    NoHistoryUnchanged { since: String },
     /// The unit has no pass record and failed its last run.
     Failed,
     /// The unit's last traced pass cannot be trusted to skip future runs.
@@ -86,7 +92,10 @@ pub enum Reason {
 impl Reason {
     /// True when the reason selects the unit.
     pub fn selects(&self) -> bool {
-        !matches!(self, Reason::Unchanged { .. })
+        !matches!(
+            self,
+            Reason::Unchanged { .. } | Reason::NoHistoryUnchanged { .. }
+        )
     }
 }
 
@@ -94,7 +103,13 @@ impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Reason::All => f.write_str("all tests requested"),
-            Reason::New => f.write_str("new"),
+            Reason::New { since: None } => f.write_str("new"),
+            Reason::New { since: Some(since) } => {
+                write!(f, "new, changed since {}", short_sha(since))
+            }
+            Reason::NoHistoryUnchanged { since } => {
+                write!(f, "no history, unchanged since {}", short_sha(since))
+            }
             Reason::Failed => f.write_str("failed last run"),
             Reason::Untraceable(reason) => write!(f, "always runs: {reason}"),
             Reason::ToolchainChanged => f.write_str("toolchain changed"),
@@ -114,6 +129,38 @@ impl fmt::Display for Reason {
                 write!(f, "unchanged since it passed at {short}")
             }
         }
+    }
+}
+
+/// The first 8 characters of a commit id.
+fn short_sha(sha: &str) -> String {
+    sha.chars().take(8).collect()
+}
+
+/// The change set a unit without pass history is judged by (DEC-054): the
+/// repository-relative paths (with `/`) that changed between commit `sha` and
+/// the working tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoHistoryBase {
+    /// The commit the change set is measured from (the cycle's start commit,
+    /// or the merge-base of HEAD and the target branch).
+    pub sha: String,
+    /// The paths that changed since `sha`, committed or dirty.
+    pub paths: BTreeSet<String>,
+}
+
+impl NoHistoryBase {
+    /// The base `sha` with the changed `paths`.
+    pub fn new(sha: impl Into<String>, paths: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            sha: sha.into(),
+            paths: paths.into_iter().collect(),
+        }
+    }
+
+    /// The first 8 characters of the base commit.
+    pub fn short(&self) -> String {
+        short_sha(&self.sha)
     }
 }
 
@@ -432,6 +479,23 @@ pub fn select(
     store: &PassStore,
     all: bool,
 ) -> Selection {
+    select_since(projects, universe, ignore, separate, store, all, None)
+}
+
+/// Like [`select`], but a unit without a pass record that did not fail is
+/// judged by `no_history` (DEC-054): selected (`new, changed since <sha>`)
+/// only when one of its import-graph inputs is in the change set, else skipped
+/// (`no history, unchanged since <sha>`). Without a change set it is selected
+/// as `new`.
+pub fn select_since(
+    projects: &[Project],
+    universe: &FileUniverse,
+    ignore: &[String],
+    separate: &[String],
+    store: &PassStore,
+    all: bool,
+    no_history: Option<&NoHistoryBase>,
+) -> Selection {
     let listed_digests = BTreeMap::new();
     select_with_digests(
         projects,
@@ -445,6 +509,7 @@ pub fn select(
         &listed_digests,
         &[],
         &[],
+        no_history,
     )
 }
 
@@ -476,6 +541,35 @@ pub fn select_traced(
     trace_ctx: TraceContext<'_>,
     user_ignore: &[String],
     user_global: &[String],
+) -> Result<Selection, PhaseError> {
+    select_traced_since(
+        projects,
+        universe,
+        ignore,
+        separate,
+        store,
+        all,
+        trace_ctx,
+        user_ignore,
+        user_global,
+        None,
+    )
+}
+
+/// Like [`select_traced`], with the change set that judges the units without
+/// pass history (see [`select_since`], DEC-054).
+#[allow(clippy::too_many_arguments)]
+pub fn select_traced_since(
+    projects: &[Project],
+    universe: &FileUniverse,
+    ignore: &[String],
+    separate: &[String],
+    store: &PassStore,
+    all: bool,
+    trace_ctx: TraceContext<'_>,
+    user_ignore: &[String],
+    user_global: &[String],
+    no_history: Option<&NoHistoryBase>,
 ) -> Result<Selection, PhaseError> {
     let digest_ctx = DigestContext::new(trace_ctx.root, universe);
     let listed_digests = if all {
@@ -520,6 +614,7 @@ pub fn select_traced(
         &listed_digests,
         user_ignore,
         user_global,
+        no_history,
     ))
 }
 
@@ -536,6 +631,7 @@ fn select_with_digests(
     listed_digests: &BTreeMap<Observation, String>,
     user_ignore: &[String],
     user_global: &[String],
+    no_history: Option<&NoHistoryBase>,
 ) -> Selection {
     let mut selection = Selection::default();
     for project in projects {
@@ -553,18 +649,28 @@ fn select_with_digests(
                 with_deps(shared.clone(), project, unit, universe, ignore)
             };
             let unit_digest = digest(&inputs, &toolchain);
-            let reason = decide(
-                store,
-                &unit.id,
-                &inputs,
-                &toolchain,
-                &unit_digest,
-                all,
-                trace_ctx,
-                digest_ctx,
-                listed_digests,
-                user_ignore,
-            );
+            let no_history_reason = match no_history {
+                Some(base)
+                    if !all && store.get(&unit.id).is_none() && !store.is_failed(&unit.id) =>
+                {
+                    Some(no_history_reason(project, unit, universe, ignore, base))
+                }
+                _ => None,
+            };
+            let reason = no_history_reason.unwrap_or_else(|| {
+                decide(
+                    store,
+                    &unit.id,
+                    &inputs,
+                    &toolchain,
+                    &unit_digest,
+                    all,
+                    trace_ctx,
+                    digest_ctx,
+                    listed_digests,
+                    user_ignore,
+                )
+            });
             let choice = Choice {
                 id: unit.id.clone(),
                 stack: unit.stack,
@@ -587,6 +693,40 @@ fn select_with_digests(
     selection
 }
 
+/// The reason for a unit with no pass record that did not fail, judged by the
+/// change set `base` (DEC-054): the unit is selected when one of its
+/// import-graph inputs changed since `base.sha`, else skipped. Its inputs are
+/// its [`static_deps`], its test file and the project's `global_files`
+/// (manifests, lock and config files); a unit that depends on its whole
+/// project ([`Deps::Global`], an unresolvable import) has every non-ignored
+/// file of the project as an input.
+fn no_history_reason(
+    project: &Project,
+    unit: &TestUnit,
+    universe: &FileUniverse,
+    ignore: &[String],
+    base: &NoHistoryBase,
+) -> Reason {
+    let touched = |path: &str| base.paths.contains(path);
+    let changed = static_deps(unit, universe).keys().any(|path| touched(path))
+        || project.global_files.iter().any(|path| touched(path))
+        || unit_test_file(unit).is_some_and(|path| touched(&path))
+        || (matches!(unit.deps, Deps::Global)
+            && base
+                .paths
+                .iter()
+                .any(|path| in_dir(path, &project.dir) && !is_ignored(path, ignore)));
+    if changed {
+        Reason::New {
+            since: Some(base.sha.clone()),
+        }
+    } else {
+        Reason::NoHistoryUnchanged {
+            since: base.sha.clone(),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decide(
     store: &PassStore,
@@ -607,7 +747,7 @@ fn decide(
         return if store.is_failed(id) {
             Reason::Failed
         } else {
-            Reason::New
+            Reason::New { since: None }
         };
     };
     if let Some(traced) = &record.trace {
