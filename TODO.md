@@ -5613,8 +5613,8 @@
 - note (2026-12-18, phase-T-250-claude): done — phase land squashes a branch with merge commits onto merge-base(HEAD, target) before rebasing (DEC-061); new Repo helpers merge_commits_since, merge_base, own_commit_subjects, same_tree, squash_onto; conflict hint explains rebase/merge resolution; tests in land_tests and git_tests (not run in CODE)
 
 ### T-251 · phase adopt <id> --reason: a task the orchestrator finished by hand passes the dispatch-record gate with a recorded reason (GitHub #24)
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature · area: gates
 - milestone: T-249
 - why: GitHub #24: the orchestrator playbook allows closing a task by hand with --defer-verify in CODE, but the gate then refuses it for having no dispatch record, phase dispatch refuses done tasks and phase defer refuses non-blocked tasks; the only way out was reopening and redoing the work.
@@ -5633,12 +5633,14 @@
 - accept: After todo done <id> --commit HEAD --defer-verify by the orchestrator in CODE, phase adopt <id> --reason clears the dispatch-record blocker, the adoption is journaled and shown in phase status, and the blocker's fix names phase adopt.
 - verify: cargo test --test adopt_tests --test gates_tests
 - attempts: 1
+- verified: 2026-12-18
 - commit: e7c4115dded2f5f811e38923cd4553314f140227
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-062.
 - note (2026-12-18, claude-opus-5.5): Allowed: add only 'adopted: Vec::new(),' to literal CycleState constructions in tests/*.rs that fail to compile (state_tests.rs and any other); no other changes to those files.
 - note (2026-12-18, phase-T-251-antigravity): done — Implemented phase adopt <id> --reason (Adoption state, adopt command & CLI, gate bypass for missing dispatch record + updated fix hint, status display, adopt_tests and gates_tests); cargo fmt and cargo clippy --all-targets -- -D warnings clean.
 - note (2026-12-18, phase): stuck — verify failed after done: code_to_test_skips_milestones_but_still_refuses_undispatched_tasks | test result: FAILED. 43 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.01s | error: test failed, to rerun pass `--test gates_tests`
+- note (2026-12-18, phase): done — verify passed again after give-back
 
 ### T-252 · land check gets the task and its changed files; phase land <id> --check runs it before landing (GitHub #25)
 - status: done
