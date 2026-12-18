@@ -672,10 +672,45 @@ fn near_miss_worktree_names_are_not_recorded() {
     add_worktree(&fx, "wt-longer", "feat/t-0011");
     add_worktree(&fx, "wt-prefixed", "feat/xt-001");
     add_worktree(&fx, "wt-nested", "feat/t-001/extra");
+    add_worktree(&fx, "t-001-extra", "feat/t-001-extra");
 
     dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
 
     assert_eq!(recorded_worktree(&fx), (None, None));
+}
+
+#[test]
+fn dispatch_again_without_a_receipt_records_the_numbered_second_worktree() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let first = add_worktree(&fx, "t-001", "t-001");
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    // Orca creates `<id_lower>-2` on a second dispatch while the first worktree still exists (#21).
+    let second = add_worktree(&fx, "t-001-2", "t-001-2");
+    dispatch_with(&fx, &todo, &orca, "T-001", None, true).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.dispatches.len(), 2);
+    assert_eq!(
+        state.dispatches[0]
+            .worktree_path
+            .as_deref()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(&first).unwrap())
+    );
+    assert_eq!(state.dispatches[0].branch.as_deref(), Some("t-001"));
+    assert_eq!(
+        state.dispatches[1]
+            .worktree_path
+            .as_deref()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(&second).unwrap())
+    );
+    assert_eq!(state.dispatches[1].branch.as_deref(), Some("t-001-2"));
 }
 
 // ---------------------------------------------------------------------------

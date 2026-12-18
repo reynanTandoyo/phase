@@ -1347,3 +1347,78 @@ fn a_redispatched_task_lands_only_its_own_commit_while_first_worktree_stays_at_t
         fs::canonicalize(&wt2).unwrap()
     );
 }
+
+#[test]
+fn land_from_linked_worktree_refuses_when_dispatch_record_points_to_another_worktree() {
+    let env = TestRepo::new();
+    // #21 stale-record scenario: record 2 still names the first worktree, while
+    // phase land runs from the second worktree.
+    let wt1 = env.add_empty_worktree("t-001");
+    let wt2 = env.add_worktree("t-001-2");
+    env.set_state(
+        PhaseKind::Code,
+        vec![
+            record("T-001", &wt1, "t-001"),
+            record("T-001", &wt1, "t-001"),
+        ],
+    );
+    let main_before = env.main_sha();
+    let wt1_before = git_stdout(&wt1, &["rev-parse", "HEAD"]);
+
+    let err = env.land("T-001", &wt2).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    let text = err.to_string();
+    assert!(text.contains(&wt1.display().to_string()), "{text}");
+    assert!(text.contains(&wt2.display().to_string()), "{text}");
+    assert!(
+        text.contains("points to another worktree of the task"),
+        "{text}"
+    );
+    assert!(
+        err.fixes().iter().any(|fix| fix == "phase status"),
+        "{:?}",
+        err.fixes()
+    );
+    assert_eq!(env.main_sha(), main_before);
+    assert_eq!(git_stdout(&wt1, &["rev-parse", "HEAD"]), wt1_before);
+    assert!(
+        env.store
+            .read_unlocked()
+            .unwrap()
+            .land_for("T-001")
+            .is_none()
+    );
+    assert!(env.todo_calls().is_empty(), "{:?}", env.todo_calls());
+}
+
+#[test]
+fn land_from_main_checkout_refuses_a_branch_with_no_commits_without_making_an_empty_commit() {
+    let env = TestRepo::new();
+    let wt = env.add_empty_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &wt, "t-001")]);
+    let main_before = env.main_sha();
+    let wt_before = git_stdout(&wt, &["rev-parse", "HEAD"]);
+
+    let err = env.land("T-001", env.root()).unwrap_err();
+
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    assert!(
+        err.to_string().contains(
+            "the task branch has no commits of its own; run phase land from the task worktree to land it as a no-change task"
+        ),
+        "{err}"
+    );
+    assert_eq!(env.main_sha(), main_before);
+    assert_eq!(git_stdout(&wt, &["rev-parse", "HEAD"]), wt_before);
+    assert!(
+        env.store
+            .read_unlocked()
+            .unwrap()
+            .land_for("T-001")
+            .is_none()
+    );
+    assert!(env.todo_calls().is_empty(), "{:?}", env.todo_calls());
+}

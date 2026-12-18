@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cli::{LandArgs, LeaveArgs};
+use crate::cmd::finish::same_path;
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
@@ -89,6 +90,9 @@ pub struct LandContext {
     pub config: CompiledConfig,
     /// The state store of the cycle, shared by every worktree of the repository.
     pub store: StateStore,
+    /// True when `phase land` runs inside the task worktree (`here`'s root is
+    /// the worktree root), rather than from the main checkout.
+    pub in_worktree: bool,
 }
 
 /// Runs `phase land <id>` (DEC-037) with the `todo` on `PATH` for `todo done`.
@@ -141,8 +145,10 @@ pub fn run_land_with_todo(
     let mut attempt = 1;
     let mut no_repo_change = false;
     loop {
+        refuse_empty_from_main(&land)?;
         rebase_or_refuse(&land)?;
         if land.worktree.commits_ahead(&land.target)? == 0 {
+            refuse_empty_from_main(&land)?;
             let message = format!(
                 "{}: no repository change (landed by phase land)",
                 land.record.task_id
@@ -282,6 +288,19 @@ fn ensure_target_checked_out(land: &LandContext) -> Result<(), PhaseError> {
         land.main.root().display(),
         land.target
     )))
+}
+
+/// Refuses to land a branch with no commits of its own when `phase land` runs
+/// outside that worktree (e.g. from the main checkout). DEC-055's empty commit
+/// is only for the worker's own land inside the task worktree.
+fn refuse_empty_from_main(land: &LandContext) -> Result<(), PhaseError> {
+    if !land.in_worktree && land.worktree.commits_ahead(&land.target)? == 0 {
+        return Err(PhaseError::gate_refused(
+            "the task branch has no commits of its own; run phase land from the task worktree to land it as a no-change task",
+        )
+        .with_fix(format!("phase land {}", land.record.task_id)));
+    }
+    Ok(())
 }
 
 /// Rebases the task branch onto the target branch. A conflict is refused and
@@ -784,6 +803,8 @@ pub fn resolve(task: &str, dir: &Path) -> Result<LandContext, PhaseError> {
     })?;
     let target = config.target_branch().trim().to_owned();
 
+    let in_worktree = same_path(cycle.here.root(), site.worktree.root());
+
     Ok(LandContext {
         main: cycle.main,
         worktree: site.worktree,
@@ -792,6 +813,7 @@ pub fn resolve(task: &str, dir: &Path) -> Result<LandContext, PhaseError> {
         record: site.record,
         config,
         store: cycle.store,
+        in_worktree,
     })
 }
 
@@ -921,9 +943,12 @@ fn leave_path(
 
 /// Returns the linked worktree of `task` that has `branch` checked out.
 ///
-/// The recorded worktree folder wins when it still exists. Otherwise the
-/// checkout `here` is used, when it is a linked worktree on `branch`. The main
-/// checkout is never a task worktree.
+/// When run from a linked worktree (`here` is not the main checkout), it never
+/// lands a different worktree: if the recorded `worktree_path` differs from
+/// `here`, it refuses naming both folders. From the main checkout, the recorded
+/// worktree folder wins when it still exists. Without a recorded folder, `here`
+/// is used when it is a linked worktree on `branch`. The main checkout is never
+/// a task worktree.
 fn find_worktree(
     task: &str,
     record: &DispatchRecord,
@@ -937,6 +962,19 @@ fn find_worktree(
             .with_fix("phase status")
     };
 
+    let linked = !same_path(here.root(), main.root());
+    if linked && let Some(recorded_path) = record.worktree_path.as_deref() {
+        let recorded_norm = normalize_path(Path::new(recorded_path));
+        if !same_path(&recorded_norm, here.root()) {
+            return Err(PhaseError::gate_refused(format!(
+                "phase land is running in {}, but the dispatch record of {task} points to another worktree of the task ({})",
+                here.root().display(),
+                recorded_norm.display(),
+            ))
+            .with_fix("phase status"));
+        }
+    }
+
     let recorded = record
         .worktree_path
         .as_deref()
@@ -946,7 +984,6 @@ fn find_worktree(
     let worktree = match recorded {
         Some(repo) => repo,
         None => {
-            let linked = here.root() != main.root();
             if linked && here.current_branch()?.as_deref() == Some(branch) {
                 here.clone()
             } else {
@@ -954,7 +991,7 @@ fn find_worktree(
             }
         }
     };
-    if worktree.root() == main.root() {
+    if same_path(worktree.root(), main.root()) {
         return Err(not_found());
     }
 

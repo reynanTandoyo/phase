@@ -414,6 +414,13 @@ where
     let main_root = main_checkout_root(repo)?;
     let mut failed: Vec<FailedAttempt> = Vec::new();
 
+    let earlier_worktrees: Vec<PathBuf> = state
+        .dispatches
+        .iter()
+        .filter(|record| record.task_id.eq_ignore_ascii_case(&task.id))
+        .filter_map(|record| record.worktree_path.as_deref().map(PathBuf::from))
+        .collect();
+
     for (index, spec) in candidates.iter().enumerate() {
         let name = agent_name(&task.id, spec.runner);
         let attempt = check_runner_installed(&config, spec.runner, &orca_installed, options)
@@ -431,7 +438,7 @@ where
         match attempt {
             Ok(started) => {
                 let (worktree_path, branch) =
-                    locate_worktree(repo, started.receipt.as_ref(), &task.id);
+                    locate_worktree(repo, started.receipt.as_ref(), &task.id, &earlier_worktrees);
                 let data = DispatchData {
                     record: DispatchRecord {
                         task_id: task.id.clone(),
@@ -687,17 +694,20 @@ fn launch(
 
 /// Finds the linked worktree a launch started the worker in (DEC-024), as
 /// `(path, branch)`. The launch's JSON receipt wins when it names a worktree
-/// path. Without a receipt, the linked worktree whose folder name is the
-/// task's `id_lower` (the default template passes `--name {id_lower}`) is used,
-/// or else the one whose branch's last `/` segment is `id_lower` (a custom
-/// launcher's `git worktree add -b feat/{id_lower}`). The folder match wins
-/// when both exist. The branch comes from the receipt or from `git worktree
-/// list`. The main checkout is never recorded; both stay empty when nothing
-/// matches.
+/// path. Without a receipt, linked worktrees already recorded by an earlier
+/// dispatch of the same task in this cycle are skipped; among the rest, the
+/// one whose folder name is `id_lower` or `<id_lower>-<number>` (the default
+/// template passes `--name {id_lower}`, and Orca appends `-2`, `-3`, ... on
+/// `dispatch --again`) is used, or else the one whose branch's last `/`
+/// segment matches that form (a custom launcher's
+/// `git worktree add -b feat/{id_lower}`). The folder match wins when both
+/// exist. The branch comes from the receipt or from `git worktree list`. The
+/// main checkout is never recorded; both stay empty when nothing matches.
 fn locate_worktree(
     repo: &Repo,
     receipt: Option<&Value>,
     task_id: &str,
+    earlier_worktrees: &[PathBuf],
 ) -> (Option<String>, Option<String>) {
     let listed = repo.worktrees().unwrap_or_default();
     // `git worktree list` always prints the main checkout first.
@@ -723,13 +733,22 @@ fn locate_worktree(
     }
 
     let id_lower = task_id.to_ascii_lowercase();
-    let is_id = |name: Option<&str>| name.is_some_and(|name| name.eq_ignore_ascii_case(&id_lower));
+    let is_earlier = |path: &Path| {
+        earlier_worktrees
+            .iter()
+            .any(|earlier| same_path(path, earlier))
+    };
+    let matches_task =
+        |name: Option<&str>| name.is_some_and(|name| matches_task_worktree_name(name, &id_lower));
     let by_folder = linked.iter().find(|worktree| {
-        !is_main(&worktree.path) && is_id(worktree.path.file_name().and_then(|name| name.to_str()))
+        !is_main(&worktree.path)
+            && !is_earlier(&worktree.path)
+            && matches_task(worktree.path.file_name().and_then(|name| name.to_str()))
     });
     let by_branch = linked.iter().find(|worktree| {
         !is_main(&worktree.path)
-            && is_id(
+            && !is_earlier(&worktree.path)
+            && matches_task(
                 worktree
                     .branch
                     .as_deref()
@@ -742,6 +761,21 @@ fn locate_worktree(
             worktree.branch.clone(),
         )
     })
+}
+
+/// True when `name` matches `id_lower` or `<id_lower>-<number>` (case-insensitive),
+/// where `<number>` is one or more ASCII digits.
+fn matches_task_worktree_name(name: &str, id_lower: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == id_lower {
+        return true;
+    }
+    lower
+        .strip_prefix(id_lower)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|digits| {
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 /// The worktree path and branch a launch receipt names: a `worktreePath` or
