@@ -5760,3 +5760,55 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, phase-T-256-claude): done — Gate looks up IDs above start_max_task_id (cap 500); 6 new gates_tests
+
+### T-257 · [M35] Cycle time per phase: CODE, TEST, BUILD and LIVE_TEST durations from the journal
+- status: open
+- owner: —
+- priority: P2 · type: milestone
+- goal: phase status shows the running cycle's time per phase, reaching DONE and phase finish print the cycle's time per phase and total, and phase log --cycles lists recent cycles with their phase times and run counts; all computed from the existing journal, so past cycles are included. Released as v0.10.0.
+- why: The owner wants to see how long each part of a cycle takes (asked 2026-12-18).
+- summary: See where a cycle's time goes: coding, testing, building or live testing.
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-258 · timing: compute each cycle's time per phase from the journal
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: status
+- milestone: T-257
+- why: M35: the per-phase durations of every cycle, past ones included, follow from the journal's start and transition entries; one pure module keeps the rules in one place for status, DONE, finish and log.
+- summary: One place that works out how long each cycle spent in CODE, TEST, BUILD and LIVE_TEST.
+- files: src/timing.rs,src/lib.rs,tests/timing_tests.rs
+- read: src/state.rs,src/cmd/lifecycle.rs,src/cmd/run.rs
+- steps:
+  1. Read the M35 decision (dossier status; dossier show <id>) and how the journal entries look: JournalEntry in src/state.rs; start (details.cycle_id), advance, back, set and off (details.from and details.to), run_test, run_build and run_live_check.
+  2. src/timing.rs: pub fn cycle_times(entries: &[JournalEntry], now: chrono::DateTime<Utc>) -> Vec<CycleTimes>, oldest cycle first. CycleTimes: cycle_id (Option<String>), started_at, ended_at (Option: the time the cycle reached DONE or was turned off), current (Option<PhaseKind>: the phase it is in while it still runs), seconds per phase for CODE, TEST, BUILD and LIVE_TEST (always all four, 0 when never entered), total seconds (the sum of the four), and the number of run_test, run_build and run_live_check entries inside the cycle. Serialize with serde for --json.
+  3. Rules: a start entry opens a cycle in CODE. advance, back and set move it to details.to and add the elapsed time to the phase it left; going back to a phase adds to that phase's total. Reaching DONE or OFF ends the cycle at that time (DONE and OFF themselves are not counted). A new start while a cycle is still open ends the open one at that start. An open cycle's current phase counts until now. Entries before the first start, entries with an unreadable time or an unknown to-phase, and unknown actions are skipped, never an error. A negative interval (clock change) counts as 0.
+  4. pub fn format_duration(seconds: f64) -> String: '45s' under a minute, '10m40s' under an hour, '1h02m' from an hour on.
+  5. src/lib.rs: pub mod timing.
+  6. tests/timing_tests.rs: a straight cycle; a cycle that went BUILD -> CODE and back (CODE summed); a running cycle counted to now with current set; a start without DONE followed by another start; an off; run counts; skipped bad entries; format_duration edges (0, 59.9, 60, 3599, 3600, 3725).
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: cycle_times turns a journal into per-cycle CODE, TEST, BUILD and LIVE_TEST durations, totals and run counts by the stated rules, including returns to a phase and a running cycle.
+- verify: cargo test --test timing_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-259 · Show cycle time per phase in phase status, at DONE, in phase finish and in phase log --cycles
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature · area: status
+- milestone: T-257
+- why: M35: the owner wants to see how long each part of a cycle takes; T-258 computes it, this task shows it where the orchestrator and the owner look.
+- summary: The time per phase appears in status, at the end of a cycle, and in a list of recent cycles.
+- depends: T-258
+- files: src/cli.rs,src/cmd/lifecycle.rs,src/cmd/status.rs,src/cmd/finish.rs,tests/cycle_time_tests.rs,README.md
+- read: src/timing.rs,src/state.rs,tests/lifecycle_tests.rs,tests/finish_tests.rs
+- steps:
+  1. Read the M35 decision (dossier status; dossier show <id>) and src/timing.rs from T-258.
+  2. src/cmd/status.rs: while a cycle exists (not OFF), one human line 'Time: CODE 10m40s · TEST 4m12s (now) · BUILD 0s · LIVE_TEST 0s · total 14m52s' for the current cycle (the last CycleTimes), using timing::format_duration; mark the current phase with (now); after DONE no (now). JSON: data.time with the CycleTimes value. A journal that cannot be read leaves the line out, never fails status.
+  3. src/cmd/lifecycle.rs: the advance report that reaches DONE adds 'Cycle time: CODE … · TEST … · BUILD … · LIVE_TEST … · total …' and data.cycle_time. phase log --cycles (new flag in src/cli.rs LogArgs; --limit applies to cycles, newest last): one row per cycle with its start date and time (UTC, minutes), the four phase times, total, 'tests N, builds N, live N', and '(running, in <PHASE>)' or '(off)' where it applies; data.cycles holds the CycleTimes list. Without --cycles phase log is unchanged.
+  4. src/cmd/finish.rs: the finish report adds the same 'Cycle time:' line for the cycle it finishes, and data.cycle_time.
+  5. tests/cycle_time_tests.rs: through the real commands in a temp repo (as tests/lifecycle_tests.rs does): status shows the Time line with (now); advancing to DONE prints Cycle time; phase log --cycles lists the cycle with run counts and --json has data.cycles; finish prints Cycle time. Do not assert exact durations other than their format.
+  6. README.md: in the phase status, phase log and phase finish sections, the time lines and phase log --cycles; say the times come from the journal, so cycles from before this version are included.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: phase status shows the running cycle's time per phase, reaching DONE and phase finish print the cycle time, and phase log --cycles lists past cycles with phase times, totals and run counts, human and --json.
+- verify: cargo test --test cycle_time_tests
+- note (2026-12-18, claude-opus-5.5): added
