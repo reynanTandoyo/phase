@@ -5605,6 +5605,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: A task branch that merged the target to resolve a conflict lands with phase land as one commit on the target holding the resolution; the conflict does not come back; branches without merge commits land exactly as before.
 - verify: cargo test --test land_tests --test git_tests
+- verified: 2026-12-18
 - commit: 7e5aacb1908797e2220b496d0f8fbce77927def6
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5612,8 +5613,8 @@
 - note (2026-12-18, phase-T-250-claude): done — phase land squashes a branch with merge commits onto merge-base(HEAD, target) before rebasing (DEC-061); new Repo helpers merge_commits_since, merge_base, own_commit_subjects, same_tree, squash_onto; conflict hint explains rebase/merge resolution; tests in land_tests and git_tests (not run in CODE)
 
 ### T-251 · phase adopt <id> --reason: a task the orchestrator finished by hand passes the dispatch-record gate with a recorded reason (GitHub #24)
-- status: done
-- owner: phase-T-251-antigravity
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 3 · type: feature · area: gates
 - milestone: T-249
 - why: GitHub #24: the orchestrator playbook allows closing a task by hand with --defer-verify in CODE, but the gate then refuses it for having no dispatch record, phase dispatch refuses done tasks and phase defer refuses non-blocked tasks; the only way out was reopening and redoing the work.
@@ -5631,12 +5632,13 @@
   8. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: After todo done <id> --commit HEAD --defer-verify by the orchestrator in CODE, phase adopt <id> --reason clears the dispatch-record blocker, the adoption is journaled and shown in phase status, and the blocker's fix names phase adopt.
 - verify: cargo test --test adopt_tests --test gates_tests
+- attempts: 1
 - commit: e7c4115dded2f5f811e38923cd4553314f140227
-- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided in DEC-062.
 - note (2026-12-18, claude-opus-5.5): Allowed: add only 'adopted: Vec::new(),' to literal CycleState constructions in tests/*.rs that fail to compile (state_tests.rs and any other); no other changes to those files.
 - note (2026-12-18, phase-T-251-antigravity): done — Implemented phase adopt <id> --reason (Adoption state, adopt command & CLI, gate bypass for missing dispatch record + updated fix hint, status display, adopt_tests and gates_tests); cargo fmt and cargo clippy --all-targets -- -D warnings clean.
+- note (2026-12-18, phase): stuck — verify failed after done: code_to_test_skips_milestones_but_still_refuses_undispatched_tasks | test result: FAILED. 43 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.01s | error: test failed, to rerun pass `--test gates_tests`
 
 ### T-252 · land check gets the task and its changed files; phase land <id> --check runs it before landing (GitHub #25)
 - status: done
@@ -5657,6 +5659,7 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase land <id> --check runs the configured land check in the worktree with PHASE_TASK and PHASE_CHANGED_FILES and changes nothing else; phase land passes the same variables to the land check after the rebase.
 - verify: cargo test --test land_tests
+- verified: 2026-12-18
 - commit: 508eeef5379173bc6b5827d919d0ca26e4ee0cde
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5685,6 +5688,7 @@
   9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: With [[test_stages]] configured, phase run test runs the stages in order before the deferred checks and test_cmd; the first failing stage stops the run and records it failed; without stages nothing changes.
 - verify: cargo test --test run_tests --test config_tests --test accepted_tests
+- verified: 2026-12-18
 - commit: 4c4fa1e625a72449734af9f875b10b9ab0540ade
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5710,6 +5714,7 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: The CODE refusal mentions allowed_in_code; phase help worker and phase help orchestrator describe phase land --check, no suppressions, land conflict resolution, phase adopt and test stages, matching the code.
 - verify: cargo test --test guard_rules_tests --test skill_tests
+- verified: 2026-12-18
 - commit: 8b72b6d55de67f30aed653a038bb2a81c16b0f37
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
