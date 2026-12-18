@@ -276,6 +276,27 @@ impl Repo {
         Ok(unmerged)
     }
 
+    /// Number of commits reachable from HEAD that `target` does not have
+    /// (`git rev-list --count <target>..HEAD`).
+    pub fn commits_ahead(&self, target: &str) -> Result<u64, PhaseError> {
+        reject_option_like(target, "target branch")?;
+        let range = format!("{target}..HEAD");
+        let text = run_text(&self.root, &["rev-list", "--count", &range])?;
+        text.parse::<u64>().map_err(|err| {
+            PhaseError::git_error(format!(
+                "`git rev-list --count` returned `{text}`, not a commit count: {err}"
+            ))
+        })
+    }
+
+    /// Creates an empty commit on HEAD with `message`
+    /// (`git commit --allow-empty -m <message>`), using the configured identity
+    /// of this work tree.
+    pub fn commit_empty(&self, message: &str) -> Result<(), PhaseError> {
+        run_bytes(&self.root, &["commit", "--allow-empty", "-m", message])?;
+        Ok(())
+    }
+
     /// Rebases the branch checked out in this work tree onto `target`
     /// (`git rebase <target>`). When the rebase stops on conflicts, the
     /// conflicting paths are returned and the rebase is aborted, so the branch

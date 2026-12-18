@@ -139,8 +139,17 @@ pub fn run_land_with_todo(
     let todo = TodoCli::new(todo_program);
 
     let mut attempt = 1;
+    let mut no_repo_change = false;
     loop {
         rebase_or_refuse(&land)?;
+        if land.worktree.commits_ahead(&land.target)? == 0 {
+            let message = format!(
+                "{}: no repository change (landed by phase land)",
+                land.record.task_id
+            );
+            land.worktree.commit_empty(&message)?;
+            no_repo_change = true;
+        }
         run_land_check(ctx, &land)?;
         check_todo_done(&land, todo_program, note)?;
         match fast_forward(ctx, &land)? {
@@ -177,8 +186,13 @@ pub fn run_land_with_todo(
 
     let task = land.record.task_id.as_str();
     let short = sha.get(..8).unwrap_or(&sha);
+    let label = if no_repo_change {
+        format!("{task} (no repository change)")
+    } else {
+        task.to_owned()
+    };
     let human = format!(
-        "Landed {task}: {} is now at {short} ({}). todo done ok.\nReport to the orchestrator now (Orca: worker_done), then run `phase leave {task}` as your last command.",
+        "Landed {label}: {} is now at {short} ({}). todo done ok.\nReport to the orchestrator now (Orca: worker_done), then run `phase leave {task}` as your last command.",
         land.target,
         push.describe(&land.target)
     );

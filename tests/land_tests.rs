@@ -135,18 +135,25 @@ impl TestRepo {
     }
 
     /// Adds a linked worktree `<tmp>/worktrees/<name>` on a new branch
-    /// `<name>` with one commit, and returns its normalized path.
-    fn add_worktree(&self, name: &str) -> PathBuf {
+    /// `<name>` with no commits of its own, and returns its normalized path.
+    fn add_empty_worktree(&self, name: &str) -> PathBuf {
         let path = self.tmp.path().join("worktrees").join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         git(
             self.root(),
             &["worktree", "add", "-b", name, path.to_str().unwrap()],
         );
+        normalize_path(&path)
+    }
+
+    /// Adds a linked worktree `<tmp>/worktrees/<name>` on a new branch
+    /// `<name>` with one commit, and returns its normalized path.
+    fn add_worktree(&self, name: &str) -> PathBuf {
+        let path = self.add_empty_worktree(name);
         fs::write(path.join(format!("{name}.txt")), "work\n").unwrap();
         git(&path, &["add", "."]);
         git(&path, &["commit", "-m", &format!("{name}: work")]);
-        normalize_path(&path)
+        path
     }
 
     /// Adds a bare `origin` next to the repository, pushes `main` to it and
@@ -1198,4 +1205,145 @@ fn a_second_leave_after_a_successful_one_reports_already_left_and_changes_nothin
     assert_eq!(report.human, "T-001 already left.");
     let journal_after = fs::read_to_string(env.store.journal_path()).unwrap();
     assert_eq!(journal_before, journal_after, "no journal entry is written");
+}
+
+#[test]
+fn a_branch_with_no_commits_lands_as_an_empty_commit_under_the_workers_agent() {
+    let env = TestRepo::new();
+    let path = env.add_empty_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    // Another task lands on main while this no-change task has no commits of its own (#18).
+    env.commit_on_main("other.txt", "other work\n", "T-002: other work");
+    let main_before = env.main_sha();
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    let landed_sha = git_stdout(&path, &["rev-parse", "HEAD"]);
+    assert_ne!(landed_sha, main_before);
+    assert_eq!(env.main_sha(), landed_sha);
+    assert_eq!(
+        git_stdout(
+            env.root(),
+            &["rev-list", "--count", &format!("{main_before}..main")]
+        ),
+        "1"
+    );
+    assert_eq!(
+        git_stdout(env.root(), &["log", "-1", "--format=%s", "main"]),
+        "T-001: no repository change (landed by phase land)"
+    );
+    assert_eq!(
+        git_stdout(
+            env.root(),
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "main^",
+                "main"
+            ]
+        ),
+        ""
+    );
+    assert!(
+        landed.human.contains("no repository change"),
+        "{}",
+        landed.human
+    );
+
+    let calls = env.todo_calls();
+    assert!(
+        calls.iter().any(|call| call.starts_with("done T-001 ")
+            && call.contains("--dry-run")
+            && call.contains(&format!("--commit {landed_sha}"))
+            && call.contains("--agent phase-T-001-claude")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call.starts_with("done T-001 ")
+            && !call.contains("--dry-run")
+            && call.contains(&format!("--commit {landed_sha}"))
+            && call.contains("--agent phase-T-001-claude")),
+        "{calls:?}"
+    );
+    let state = env.store.read_unlocked().unwrap();
+    assert_eq!(
+        state.land_for("T-001").map(|land| land.sha.as_str()),
+        Some(landed_sha.as_str())
+    );
+}
+
+#[test]
+fn a_branch_with_no_commits_whose_target_moved_between_rounds_adds_only_one_empty_commit() {
+    let env = TestRepo::new();
+    let path = env.add_empty_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    env.set_land_check(MOVE_MAIN_ONCE);
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        git_stdout(env.root(), &["log", "--format=%s", "-n", "3", "main"]),
+        "T-001: no repository change (landed by phase land)\nmain-moved\ninitial commit"
+    );
+    assert!(
+        landed.human.contains("no repository change"),
+        "{}",
+        landed.human
+    );
+}
+
+#[test]
+fn a_redispatched_task_lands_only_its_own_commit_while_first_worktree_stays_at_target_tip() {
+    let env = TestRepo::new();
+    // Dispatch record 1: branch t-001 with no commits, sitting at the target tip.
+    let wt1 = env.add_empty_worktree("t-001");
+    let wt1_before = git_stdout(&wt1, &["rev-parse", "HEAD"]);
+    // Dispatch record 2 (dispatch --again): branch t-001-2 with one commit changing only its own file.
+    let wt2 = env.add_worktree("t-001-2");
+    env.set_state(
+        PhaseKind::Code,
+        vec![
+            record("T-001", &wt1, "t-001"),
+            record("T-001", &wt2, "t-001-2"),
+        ],
+    );
+    // Two commits of other tasks land on main meanwhile, changing other files (#21).
+    env.commit_on_main("other1.txt", "other 1\n", "T-002: other 1");
+    env.commit_on_main("other2.txt", "other 2\n", "T-003: other 2");
+
+    let landed = env.land("T-001", &wt2).unwrap();
+
+    let landed_sha = git_stdout(&wt2, &["rev-parse", "HEAD"]);
+    assert_eq!(env.main_sha(), landed_sha);
+    assert_eq!(landed.data["sha"].as_str(), Some(landed_sha.as_str()));
+    assert_eq!(git_stdout(&wt1, &["rev-parse", "HEAD"]), wt1_before);
+    assert_eq!(
+        git_stdout(
+            env.root(),
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                &format!("{landed_sha}^"),
+                &landed_sha,
+            ]
+        ),
+        "t-001-2.txt"
+    );
+    let calls = env.todo_calls();
+    assert!(
+        calls.iter().any(|call| call.starts_with("done T-001 ")
+            && call.contains("--dry-run")
+            && call.contains(&format!("--commit {landed_sha}"))
+            && call.contains("--agent phase-T-001-claude")),
+        "{calls:?}"
+    );
+    assert_eq!(
+        fs::canonicalize(env.todo_cwd()).unwrap(),
+        fs::canonicalize(&wt2).unwrap()
+    );
 }
