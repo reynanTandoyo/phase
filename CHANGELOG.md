@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0 (2026-12-18)
+
+M35: cycle time per phase.
+
+- phase works out each cycle's time in CODE, TEST, BUILD and LIVE_TEST from its journal, so cycles from before this version are included. A return to a phase adds to that phase's time; the clock stops at DONE or OFF; a running cycle counts until now (T-258, DEC-066).
+- `phase status` shows the cycle's `Time:` line with the current phase marked `(now)`; reaching DONE and `phase finish` print `Cycle time:`; `phase log --cycles` lists recent cycles with their phase times, total and test, build and live-check run counts. `--json` gives `data.time`, `data.cycle_time` and `data.cycles` (T-259, DEC-066).
+
 ## 0.9.0 (2026-12-18)
 
 M33: GitHub #23 to #27. M34: a follow-up from its live test.
