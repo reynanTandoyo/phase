@@ -625,7 +625,11 @@ fn dispatch_gate_refuses_an_undispatched_task_finished_in_an_all_tasks_scope() {
         message.contains("without a phase dispatch record"),
         "{message}"
     );
-    assert!(err.fixes().iter().any(|fix| fix == "phase dispatch T-001"));
+    assert!(
+        err.fixes()
+            .iter()
+            .any(|fix| fix == "phase adopt T-001 --reason \"<why no worker was needed>\"")
+    );
     assert_eq!(fx.state().phase, PhaseKind::Code);
 }
 
@@ -666,7 +670,10 @@ fn gates_look_up_open_at_start_tasks() {
         .find(|b| b.reason.contains("T-007"))
         .unwrap_or_else(|| panic!("no T-007 blocker in {blockers:?}"));
     assert!(blocker.reason.contains("without a phase dispatch record"));
-    assert_eq!(blocker.fix, "phase dispatch T-007");
+    assert_eq!(
+        blocker.fix,
+        "phase adopt T-007 --reason \"<why no worker was needed>\""
+    );
 }
 
 #[test]

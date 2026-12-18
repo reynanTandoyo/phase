@@ -1590,7 +1590,8 @@ fn code_to_test_skips_milestones_but_still_refuses_undispatched_tasks() {
         "{msg}"
     );
     assert!(
-        err.fixes().contains(&"phase dispatch T-200".to_string()),
+        err.fixes()
+            .contains(&"phase adopt T-200 --reason \"<why no worker was needed>\"".to_string()),
         "{:?}",
         err.fixes()
     );

@@ -216,15 +216,22 @@ fn keep_survivors_leaves_background_children_alive_and_returns_promptly() {
         "run took {elapsed:?}; the run waited for the survivor"
     );
 
+    // The redirection creates marker.txt before `echo` writes into it, so wait
+    // for the content, not just for the file.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !marker.exists() && Instant::now() < deadline {
+    let mut content = String::new();
+    while Instant::now() < deadline {
+        content = fs::read_to_string(&marker).unwrap_or_default();
+        if content.trim() == "alive" {
+            break;
+        }
         thread::sleep(Duration::from_millis(100));
     }
     assert!(
         marker.is_file(),
         "survivor did not write marker.txt after run_shell returned"
     );
-    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "alive");
+    assert_eq!(content.trim(), "alive");
 }
 
 #[test]
