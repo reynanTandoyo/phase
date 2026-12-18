@@ -7,7 +7,9 @@
 //! target moved, up to three rounds), and pushes the target when the main
 //! checkout tracks it on an upstream. It records the landed commit in the cycle
 //! state and the journal, then runs `todo done` for the task from the worktree
-//! under the worker's agent name.
+//! under the worker's agent name. A task branch that merged the target into
+//! itself is first squashed into one commit on its merge base with the target
+//! (DEC-061), so the rebase keeps the merge resolution (GitHub #23).
 //!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
 //! reported to its orchestrator. When Orca manages the worktree it does the
@@ -35,7 +37,7 @@ use crate::cmd::finish::same_path;
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
-use crate::git::{FfOutcome, RebaseOutcome, Repo, normalize_path};
+use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, normalize_path};
 use crate::lock::FileLock;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
@@ -142,6 +144,7 @@ pub fn run_land_with_todo(
     let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
     let todo = TodoCli::new(todo_program);
 
+    squash_merged_branch(ctx, &land)?;
     let mut attempt = 1;
     let mut no_repo_change = false;
     loop {
@@ -295,12 +298,89 @@ fn ensure_target_checked_out(land: &LandContext) -> Result<(), PhaseError> {
 /// is only for the worker's own land inside the task worktree.
 fn refuse_empty_from_main(land: &LandContext) -> Result<(), PhaseError> {
     if !land.in_worktree && land.worktree.commits_ahead(&land.target)? == 0 {
-        return Err(PhaseError::gate_refused(
-            "the task branch has no commits of its own; run phase land from the task worktree to land it as a no-change task",
-        )
-        .with_fix(format!("phase land {}", land.record.task_id)));
+        return Err(empty_from_main_error(land));
     }
     Ok(())
+}
+
+/// The refusal of a no-change land from outside the task worktree.
+fn empty_from_main_error(land: &LandContext) -> PhaseError {
+    PhaseError::gate_refused(
+        "the task branch has no commits of its own; run phase land from the task worktree to land it as a no-change task",
+    )
+    .with_fix(format!("phase land {}", land.record.task_id))
+}
+
+/// Squashes a task branch that has merge commits the target does not have onto
+/// `merge-base(HEAD, target)` (DEC-061, GitHub #23). A worker that resolved a
+/// land conflict by merging the target into its branch keeps the resolution:
+/// the one new commit holds HEAD's tree, and the merged-in target changes are
+/// part of its base, so the rebase after it replays only the task's own,
+/// resolved changes. A branch without merge commits is left as it is. A merge
+/// that leaves no change of its own moves the branch to the merge base, so the
+/// land ends in the no-change path (GitHub #18); from outside the task worktree
+/// that is refused before the branch is touched, as [`refuse_empty_from_main`] does.
+fn squash_merged_branch(ctx: &Ctx, land: &LandContext) -> Result<(), PhaseError> {
+    let merges = land.worktree.merge_commits_since(&land.target)?;
+    if merges.is_empty() {
+        return Ok(());
+    }
+    let base = land.worktree.merge_base("HEAD", &land.target)?;
+    if !land.in_worktree && land.worktree.same_tree("HEAD", &base)? {
+        return Err(empty_from_main_error(land));
+    }
+    let subjects = land.worktree.own_commit_subjects(&land.target)?;
+    let message = squash_message(&land.record.task_id, &land.target, &subjects);
+    let short_base = base.get(..8).unwrap_or(&base);
+    let count = merges.len();
+    let merge_commits = if count == 1 {
+        "a merge commit".to_owned()
+    } else {
+        format!("{count} merge commits")
+    };
+    let line = match land.worktree.squash_onto(&base, &message)? {
+        SquashOutcome::Squashed(_) => format!(
+            "Squashed {} into one commit on its merge base with {} ({short_base}): the branch has {merge_commits}, and a commit-by-commit rebase would drop the merge resolution.",
+            land.branch, land.target
+        ),
+        SquashOutcome::NoChange => format!(
+            "Squashed {} onto its merge base with {} ({short_base}): the branch has {merge_commits} and no change of its own left, so it lands as a no-change task.",
+            land.branch, land.target
+        ),
+    };
+    echo_line(ctx, &line);
+    Ok(())
+}
+
+/// The message of the squashed commit (DEC-061): the task's own commit subjects,
+/// oldest first. The first subject is the first line and keeps its task ID
+/// prefix, or gets `<task>: ` when it has none; the others follow as body lines
+/// after a blank line. Without any own commit the message says the branch only
+/// merged the target.
+pub fn squash_message(task: &str, target: &str, subjects: &[String]) -> String {
+    let mut subjects = subjects
+        .iter()
+        .map(|subject| subject.trim())
+        .filter(|subject| !subject.is_empty());
+    let first = match subjects.next() {
+        Some(first) if has_task_prefix(first, task) => first.to_owned(),
+        Some(first) => format!("{task}: {first}"),
+        None => format!("{task}: merge of {target} (squashed by phase land)"),
+    };
+    let rest: Vec<&str> = subjects.collect();
+    if rest.is_empty() {
+        first
+    } else {
+        format!("{first}\n\n{}", rest.join("\n"))
+    }
+}
+
+/// True when `subject` starts with the task ID as a whole word, as in
+/// `T-250: fix` or `T-250 fix`, but not `T-2501: fix`.
+fn has_task_prefix(subject: &str, task: &str) -> bool {
+    subject.strip_prefix(task).is_some_and(|rest| {
+        !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 /// Rebases the task branch onto the target branch. A conflict is refused and
@@ -308,11 +388,15 @@ fn refuse_empty_from_main(land: &LandContext) -> Result<(), PhaseError> {
 fn rebase_or_refuse(land: &LandContext) -> Result<(), PhaseError> {
     if let RebaseOutcome::Conflict(files) = land.worktree.rebase_onto(&land.target)? {
         let files = files.join(", ");
+        let target = &land.target;
+        let task = &land.record.task_id;
         return Err(PhaseError::gate_refused(format!(
-            "land conflict: {} does not rebase cleanly onto {}; conflicting files: {files}; nothing was changed",
-            land.branch, land.target
+            "land conflict: {} does not rebase cleanly onto {target}; conflicting files: {files}; nothing was changed",
+            land.branch
         ))
-        .with_hint("report it to the orchestrator; do not resolve another task's conflict yourself")
+        .with_hint(format!(
+            "report it to the orchestrator; do not resolve another task's conflict yourself. The orchestrator may have you resolve it in this worktree: git rebase {target}, resolve the files, git add them, git rebase --continue, then phase land {task} again. Merging {target} into the branch works too, because phase land squashes such a branch onto its merge base first"
+        ))
         .with_fix(format!(
             "todo stuck {} --note \"land conflict: {files}\" --agent {}",
             land.record.task_id, land.record.agent_name

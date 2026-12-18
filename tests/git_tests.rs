@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use phase::git::{FfOutcome, RebaseOutcome, Repo, normalize_path};
+use phase::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, normalize_path};
 use tempfile::TempDir;
 
 /// Runs git in `dir` with a fixed identity and returns trimmed stdout.
@@ -779,6 +779,137 @@ fn rebase_onto_a_missing_or_option_like_target_is_a_git_error() {
     assert_eq!(repo.head_sha().unwrap(), branch_head);
     assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature-a"));
     assert!(repo.dirty_paths().unwrap().is_empty());
+}
+
+/// A worktree `wt-a` on `feature-a` with one own commit, a later main commit on
+/// another file, and main merged into the branch. Returns the worktree path and
+/// the main commit that was merged in.
+fn merged_branch(fx: &Fixture) -> (PathBuf, String) {
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/feature.rs", "pub fn feature() {}\n");
+    commit_all(&wt, "T-001: feature work");
+    write(&fx.main, "README.md", "readme, changed on main\n");
+    let main_head = commit_all(&fx.main, "main work");
+    git(&wt, &["merge", "-q", "--no-edit", "main"]);
+    (wt, main_head)
+}
+
+#[test]
+fn merge_commits_since_lists_only_the_merges_the_target_lacks() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-b", "feature-b");
+    write(&wt, "src/b.rs", "pub fn b() {}\n");
+    commit_all(&wt, "branch work");
+    let plain = Repo::discover(&wt).unwrap();
+    assert!(plain.merge_commits_since("main").unwrap().is_empty());
+
+    let (merged_wt, _) = merged_branch(&fx);
+    let repo = Repo::discover(&merged_wt).unwrap();
+    let merges = repo.merge_commits_since("main").unwrap();
+    assert_eq!(merges, vec![git(&merged_wt, &["rev-parse", "HEAD"])]);
+    assert_eq!(
+        repo.own_commit_subjects("main").unwrap(),
+        vec!["T-001: feature work".to_string()]
+    );
+
+    assert_eq!(
+        repo.merge_commits_since("--all").unwrap_err().code(),
+        "git_error"
+    );
+    assert_eq!(
+        repo.merge_commits_since("no-such-branch")
+            .unwrap_err()
+            .code(),
+        "git_error"
+    );
+}
+
+#[test]
+fn merge_base_of_a_merged_branch_is_the_merged_target_commit() {
+    let fx = Fixture::new();
+    let (wt, main_head) = merged_branch(&fx);
+    let repo = Repo::discover(&wt).unwrap();
+
+    assert_eq!(repo.merge_base("HEAD", "main").unwrap(), main_head);
+    assert_eq!(
+        repo.merge_base("-x", "main").unwrap_err().code(),
+        "git_error"
+    );
+}
+
+#[test]
+fn squash_onto_makes_one_commit_with_heads_tree_on_the_base() {
+    let fx = Fixture::new();
+    let (wt, main_head) = merged_branch(&fx);
+    let repo = Repo::discover(&wt).unwrap();
+    let tree_before = git(&wt, &["rev-parse", "HEAD^{tree}"]);
+
+    let outcome = repo
+        .squash_onto(&main_head, "T-001: feature work\n\nmore")
+        .unwrap();
+
+    let SquashOutcome::Squashed(sha) = outcome else {
+        panic!("expected a squashed commit, got {outcome:?}");
+    };
+    assert_eq!(repo.head_sha().unwrap(), sha);
+    assert_eq!(
+        git(&wt, &["rev-list", "--parents", "-n", "1", "HEAD"]),
+        format!("{sha} {main_head}")
+    );
+    assert_eq!(git(&wt, &["rev-parse", "HEAD^{tree}"]), tree_before);
+    assert_eq!(
+        git(&wt, &["log", "-1", "--format=%B"]),
+        "T-001: feature work\n\nmore"
+    );
+    // The branch moved, the index and the work tree are unchanged and clean.
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature-a"));
+    assert!(repo.dirty_paths().unwrap().is_empty());
+    assert!(repo.merge_commits_since("main").unwrap().is_empty());
+    assert_eq!(repo.commits_ahead("main").unwrap(), 1);
+}
+
+#[test]
+fn squash_onto_with_no_change_moves_the_branch_to_the_base() {
+    let fx = Fixture::new();
+    let wt = fx.add_worktree("wt-a", "feature-a");
+    write(&wt, "src/lib.rs", "pub fn changed() {}\n");
+    commit_all(&wt, "change");
+    write(&wt, "src/lib.rs", "pub fn a() {}\n");
+    commit_all(&wt, "change back");
+    let base = git(&fx.main, &["rev-parse", "main"]);
+    let repo = Repo::discover(&wt).unwrap();
+
+    assert_eq!(
+        repo.squash_onto("main", "T-001: nothing").unwrap(),
+        SquashOutcome::NoChange
+    );
+    assert_eq!(repo.head_sha().unwrap(), base);
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("feature-a"));
+    assert!(repo.dirty_paths().unwrap().is_empty());
+}
+
+#[test]
+fn squash_onto_refuses_option_like_bases_and_empty_messages_without_moving() {
+    let fx = Fixture::new();
+    let (wt, main_head) = merged_branch(&fx);
+    let repo = Repo::discover(&wt).unwrap();
+    let head_before = repo.head_sha().unwrap();
+
+    assert_eq!(
+        repo.squash_onto("--root", "T-001: x").unwrap_err().code(),
+        "git_error"
+    );
+    assert_eq!(
+        repo.squash_onto("no-such-branch", "T-001: x")
+            .unwrap_err()
+            .code(),
+        "git_error"
+    );
+    assert_eq!(
+        repo.squash_onto(&main_head, "  ").unwrap_err().code(),
+        "git_error"
+    );
+    assert_eq!(repo.head_sha().unwrap(), head_before);
 }
 
 #[test]

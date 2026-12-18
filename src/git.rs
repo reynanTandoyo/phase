@@ -79,6 +79,17 @@ pub enum RebaseOutcome {
     Conflict(Vec<String>),
 }
 
+/// The result of [`Repo::squash_onto`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SquashOutcome {
+    /// The checked-out branch now points at this one new commit: HEAD's tree
+    /// with the base as its only parent.
+    Squashed(String),
+    /// HEAD's tree equals the base's tree, so there was nothing of its own to
+    /// keep: the checked-out branch now points at the base itself.
+    NoChange,
+}
+
 /// The result of [`Repo::ff_merge`] when git itself did not fail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FfOutcome {
@@ -287,6 +298,103 @@ impl Repo {
                 "`git rev-list --count` returned `{text}`, not a commit count: {err}"
             ))
         })
+    }
+
+    /// The merge commits reachable from HEAD that `target` does not have
+    /// (`git rev-list --merges <target>..HEAD`), newest first. A task branch
+    /// that merged the target into itself has at least one (GitHub #23).
+    pub fn merge_commits_since(&self, target: &str) -> Result<Vec<String>, PhaseError> {
+        reject_option_like(target, "target branch")?;
+        let range = format!("{target}..HEAD");
+        let text = run_text(&self.root, &["rev-list", "--merges", &range])?;
+        Ok(text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The best common ancestor of `a` and `b` (`git merge-base <a> <b>`) as a
+    /// full SHA. Fails when the two have no common ancestor.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String, PhaseError> {
+        reject_option_like(a, "revision")?;
+        reject_option_like(b, "revision")?;
+        let sha = run_text(&self.root, &["merge-base", a, b])?;
+        check_sha(&sha)?;
+        Ok(sha)
+    }
+
+    /// The subjects of the commits reachable from HEAD that `target` does not
+    /// have, without merge commits, oldest first
+    /// (`git log --no-merges --reverse --format=%s <target>..HEAD`).
+    pub fn own_commit_subjects(&self, target: &str) -> Result<Vec<String>, PhaseError> {
+        reject_option_like(target, "target branch")?;
+        let range = format!("{target}..HEAD");
+        let text = run_text(
+            &self.root,
+            &[
+                "log",
+                "--no-merges",
+                "--reverse",
+                "--no-color",
+                "--format=%s",
+                &range,
+                "--",
+            ],
+        )?;
+        Ok(text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// True when the commits `a` and `b` have the same tree, so they hold the
+    /// same files with the same content.
+    pub fn same_tree(&self, a: &str, b: &str) -> Result<bool, PhaseError> {
+        Ok(self.tree_of(a)? == self.tree_of(b)?)
+    }
+
+    /// The tree object of the commit `rev` (`git rev-parse --verify <rev>^{tree}`).
+    fn tree_of(&self, rev: &str) -> Result<String, PhaseError> {
+        reject_option_like(rev, "revision")?;
+        let spec = format!("{rev}^{{tree}}");
+        let sha = run_text(&self.root, &["rev-parse", "--verify", &spec])?;
+        check_sha(&sha)?;
+        Ok(sha)
+    }
+
+    /// Replaces the commits of the checked-out branch since `base` with one
+    /// commit that has HEAD's tree, `base` as its only parent and `message`
+    /// (`git commit-tree HEAD^{tree} -p <base> -m <message>`), and moves the
+    /// branch to it with `git reset --soft`. The index and the work tree already
+    /// hold that tree, so they stay as they are. When HEAD's tree equals the
+    /// tree of `base`, no commit is made and the branch moves to `base` itself
+    /// ([`SquashOutcome::NoChange`]). Used by `phase land` for a branch that
+    /// merged its target (DEC-061).
+    pub fn squash_onto(&self, base: &str, message: &str) -> Result<SquashOutcome, PhaseError> {
+        reject_option_like(base, "base commit")?;
+        if message.trim().is_empty() {
+            return Err(PhaseError::git_error(
+                "the squashed commit needs a non-empty message",
+            ));
+        }
+        let spec = format!("{base}^{{commit}}");
+        let base_sha = run_text(&self.root, &["rev-parse", "--verify", &spec])?;
+        check_sha(&base_sha)?;
+        if self.same_tree("HEAD", &base_sha)? {
+            run_bytes(&self.root, &["reset", "-q", "--soft", &base_sha])?;
+            return Ok(SquashOutcome::NoChange);
+        }
+        let sha = run_text(
+            &self.root,
+            &["commit-tree", "HEAD^{tree}", "-p", &base_sha, "-m", message],
+        )?;
+        check_sha(&sha)?;
+        run_bytes(&self.root, &["reset", "-q", "--soft", &sha])?;
+        Ok(SquashOutcome::Squashed(sha))
     }
 
     /// Creates an empty commit on HEAD with `message`
