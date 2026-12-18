@@ -1382,6 +1382,119 @@ fn code_to_test_refuses_dispatched_task_with_missing_done_by() {
     );
 }
 
+/// Persists a CODE state with the given dispatch records and, when `land_at` is
+/// given, one land record of T-016 at that time (GitHub #20, DEC-057).
+fn code_state_with_land(
+    git: &FakeGit,
+    dispatches: Vec<DispatchRecord>,
+    land_at: Option<&str>,
+) -> CycleState {
+    git.persist_state(&CycleState {
+        phase: PhaseKind::Code,
+        dispatches,
+        lands: land_at
+            .map(|at| LandRecord {
+                task_id: "T-016".to_string(),
+                sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                at: at.to_string(),
+                left_at: None,
+            })
+            .into_iter()
+            .collect(),
+        ..CycleState::default()
+    })
+}
+
+#[test]
+fn a_task_landed_by_its_worker_and_closed_again_by_phase_passes_the_code_gate() {
+    let git = FakeGit::new();
+    let state = code_state_with_land(
+        &git,
+        vec![make_dispatch("T-016", "phase-T-016-claude")],
+        Some("2026-12-16T00:00:00Z"),
+    );
+    let todo = FakeTodo::default().with_task(make_task("T-016", "done", Some("phase"), None));
+
+    let next =
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap();
+    assert_eq!(next, PhaseKind::Test);
+}
+
+#[test]
+fn a_task_landed_by_its_worker_and_closed_again_by_the_orchestrator_passes_the_code_gate() {
+    let git = FakeGit::new();
+    let state = code_state_with_land(
+        &git,
+        vec![make_dispatch("T-016", "phase-T-016-claude")],
+        Some("2026-12-16T00:00:00Z"),
+    );
+    let todo =
+        FakeTodo::default().with_task(make_task("T-016", "done", Some("orchestrator"), None));
+
+    let next =
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap();
+    assert_eq!(next, PhaseKind::Test);
+}
+
+#[test]
+fn a_land_at_the_dispatch_instant_still_passes_the_code_gate() {
+    let git = FakeGit::new();
+    let state = code_state_with_land(
+        &git,
+        vec![make_dispatch("T-016", "phase-T-016-claude")],
+        Some("2026-12-15T00:00:00Z"),
+    );
+    let todo = FakeTodo::default().with_task(make_task("T-016", "done", Some("phase"), None));
+
+    let next =
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap();
+    assert_eq!(next, PhaseKind::Test);
+}
+
+#[test]
+fn a_task_finished_by_phase_without_a_land_is_still_refused() {
+    let git = FakeGit::new();
+    let state = code_state_with_land(
+        &git,
+        vec![make_dispatch("T-016", "phase-T-016-claude")],
+        None,
+    );
+    let todo = FakeTodo::default().with_task(make_task("T-016", "done", Some("phase"), None));
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("T-016") && msg.contains("was finished by `phase`"),
+        "{msg}"
+    );
+    assert!(err.fixes().contains(&"phase dispatch T-016".to_string()));
+}
+
+#[test]
+fn a_land_older_than_a_later_dispatch_again_is_still_refused() {
+    let git = FakeGit::new();
+    let mut again = make_dispatch("T-016", "phase-T-016-claude");
+    again.at = "2026-12-17T00:00:00Z".to_string();
+    let state = code_state_with_land(
+        &git,
+        vec![make_dispatch("T-016", "phase-T-016-claude"), again],
+        Some("2026-12-16T00:00:00Z"),
+    );
+    let todo = FakeTodo::default().with_task(make_task("T-016", "done", Some("phase"), None));
+
+    let err = assert_gate_refused(
+        validate_advance(&state, &base_config(), &git, &todo, &FakeDossier::default()).unwrap_err(),
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("T-016") && msg.contains("was finished by `phase`"),
+        "{msg}"
+    );
+    assert!(err.fixes().contains(&"phase dispatch T-016".to_string()));
+}
+
 #[test]
 fn scope_only_milestone_covers_tasks_at_any_depth() {
     let state = CycleState {

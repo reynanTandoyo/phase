@@ -601,7 +601,8 @@ where
 
 /// Checks that every in-scope task finished during this cycle has a matching
 /// [`crate::state::DispatchRecord`] and was finished by that record's
-/// `agent_name` (DEC-016).
+/// `agent_name` (DEC-016), or landed by the dispatched worker after its dispatch
+/// (DEC-057).
 fn check_dispatched_completions<T>(
     state: &CycleState,
     todo: &T,
@@ -685,6 +686,10 @@ where
             }
             Some(record) => match task.done_by.as_deref() {
                 Some(finisher) if finisher == record.agent_name => {}
+                // phase's own given-back retry closes a task again under agent
+                // `phase` (GitHub #20). The dispatched worker's landed work still
+                // counts, so such a task passes (DEC-057).
+                Some(_) if landed_since_dispatch(&task.id, record, state) => {}
                 Some(finisher) => {
                     blockers.push(GateBlocker::new(
                         format!(
@@ -708,6 +713,20 @@ where
     }
 
     Ok(())
+}
+
+/// Does `state` hold a [`crate::state::LandRecord`] for `task_id` made no earlier
+/// than `record`'s dispatch (DEC-057)? Both times must parse as RFC 3339; a time
+/// that cannot be read never passes, so the gate stays closed.
+fn landed_since_dispatch(task_id: &str, record: &DispatchRecord, state: &CycleState) -> bool {
+    let Ok(dispatched) = chrono::DateTime::parse_from_rfc3339(&record.at) else {
+        return false;
+    };
+    state.lands.iter().any(|land| {
+        land.task_id.eq_ignore_ascii_case(task_id)
+            && chrono::DateTime::parse_from_rfc3339(&land.at)
+                .is_ok_and(|landed| landed >= dispatched)
+    })
 }
 
 /// Validates `TEST -> BUILD` or `BUILD -> LIVE_TEST`: the stamp must exist,
