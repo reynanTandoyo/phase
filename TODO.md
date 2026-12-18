@@ -5790,6 +5790,7 @@
 - accept: cycle_times turns a journal into per-cycle CODE, TEST, BUILD and LIVE_TEST durations, totals and run counts by the stated rules, including returns to a phase and a running cycle.
 - verify: cargo test --test timing_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided in DEC-066.
 
 ### T-259 · Show cycle time per phase in phase status, at DONE, in phase finish and in phase log --cycles
 - status: open
@@ -5812,3 +5813,4 @@
 - accept: phase status shows the running cycle's time per phase, reaching DONE and phase finish print the cycle time, and phase log --cycles lists past cycles with phase times, totals and run counts, human and --json.
 - verify: cargo test --test cycle_time_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided in DEC-066.
