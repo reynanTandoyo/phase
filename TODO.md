@@ -5374,6 +5374,7 @@
 - accept: In a cycle, phase test-changed --dry-run on a repo without pass history selects only units whose import-graph inputs changed since the cycle start and lists the rest as 'no history, unchanged since <sha>'; failed units and units with history behave as before.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): decided in DEC-054 (dossier show DEC-054); read it first
 
 ### T-241 · land: a task with no commits of its own lands as an empty commit, and a re-dispatched task's dry run sees only its own commit (GitHub #18, #21)
 - status: open
@@ -5397,6 +5398,7 @@
 - accept: phase land finishes a task whose branch has no commits of its own as one empty commit under the worker's name, and a re-dispatched task lands although other tasks landed meanwhile; the todo dry run never sees another task's files.
 - verify: cargo test --test land_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): decided in DEC-055 (dossier show DEC-055); read it first
 
 ### T-242 · run test: run test_cmd even when the deferred task checks fail, and report both lists in one run (GitHub #19)
 - status: open
@@ -5419,6 +5421,7 @@
 - accept: When deferred task checks fail, phase run test still runs test_cmd and reports both failure lists in the same run; the run fails, the cycle stays in TEST and nothing is stamped.
 - verify: cargo test --test run_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): decided in DEC-056 (dossier show DEC-056); read it first
 
 ### T-243 · CODE gate: a landed task that phase's given-back retry closed again passes (GitHub #20)
 - status: open
@@ -5438,6 +5441,7 @@
 - accept: The CODE to TEST gate accepts a task that its dispatched worker landed and that phase's given-back retry (or the orchestrator's retry) finished again, and still refuses a task finished by someone else without a land.
 - verify: cargo test --test gates_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): decided in DEC-057 (dossier show DEC-057); read it first
 
 ### T-244 · Require todo 1.8.0; phase defer's fix uses todo block --release so a deferred task holds no files
 - status: open
@@ -5459,3 +5463,4 @@
 - accept: phase refuses todo older than 1.8.0 with prereq_missing naming 1.8.0, and phase defer's fix for a task that is not blocked is todo block --release.
 - verify: cargo test --test prereq_tests --test defer_tests
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): decided in DEC-058 (dossier show DEC-058); read it first
