@@ -1,0 +1,315 @@
+//! Integration tests for cycle time per phase in `phase status`, `phase advance`
+//! (reaching DONE), `phase finish` and `phase log --cycles` (T-259; DEC-066).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use phase::cli::{AdvanceArgs, FinishArgs, LogArgs, StartArgs};
+use phase::cmd::lifecycle::{Lifecycle, run_in_with_dossier};
+use phase::cmd::{Ctx, Report, finish, status};
+use phase::error::PhaseError;
+use phase::gates::{DossierInspector, TodoInspector};
+use phase::git::Repo;
+use phase::output;
+use phase::state::{JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
+use phase::todo_cli::TaskInfo;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const PHASE_TOML: &str = "live_check_cmd = \"echo ok\"\n";
+const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#;
+
+struct Fixture {
+    _tmp: TempDir,
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        write_file(&root, "phase.toml", PHASE_TOML);
+        write_file(&root, ".claude/settings.json", CLAUDE_HOOK);
+        write_file(&root, "TODO.md", "# tasks\n");
+        write_file(&root, "src/lib.rs", "pub fn a() {}\n");
+        commit_all(&root, "initial");
+        Self { _tmp: tmp, root }
+    }
+
+    fn repo(&self) -> Repo {
+        Repo::discover(&self.root).unwrap()
+    }
+
+    fn store(&self) -> StateStore {
+        StateStore::from_repo(&self.repo())
+    }
+
+    fn head(&self) -> String {
+        git(&self.root, &["rev-parse", "HEAD"])
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Phase Test",
+            "-c",
+            "user.email=phase@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn write_file(root: &Path, relative: &str, content: &str) {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn commit_all(root: &Path, message: &str) -> String {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", message]);
+    git(root, &["rev-parse", "HEAD"])
+}
+
+#[derive(Default)]
+struct EmptyTodo;
+
+impl TodoInspector for EmptyTodo {
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, PhaseError> {
+        Ok(Vec::new())
+    }
+
+    fn task(&self, id: &str) -> Result<TaskInfo, PhaseError> {
+        Err(PhaseError::gate_refused(format!("unknown task {id}")))
+    }
+
+    fn max_task_id(&self) -> Result<u32, PhaseError> {
+        Ok(0)
+    }
+
+    fn pending_deferred_checks(&self) -> Result<Vec<String>, PhaseError> {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Default)]
+struct EmptyDossier;
+
+impl DossierInspector for EmptyDossier {
+    fn findings_for_task(&self, _task_id: &str) -> Result<Vec<String>, PhaseError> {
+        Ok(Vec::new())
+    }
+}
+
+fn json_envelope(report: &Report) -> Value {
+    let mut buf: Vec<u8> = Vec::new();
+    output::write_ok(
+        &mut buf,
+        true,
+        &report.command,
+        report.data.clone(),
+        &report.human,
+        &report.next,
+    )
+    .unwrap();
+    serde_json::from_slice(&buf).unwrap()
+}
+
+fn stamp(sha: &str, cmd: &str) -> Stamp {
+    Stamp {
+        sha: sha.to_owned(),
+        at: chrono::Utc::now().to_rfc3339(),
+        command: cmd.to_owned(),
+        exit_code: 0,
+        outcome: StampOutcome::Pass,
+    }
+}
+
+#[test]
+fn cycle_time_appears_in_status_done_log_cycles_and_finish() {
+    let fx = Fixture::new();
+    let todo = EmptyTodo;
+    let dossier = EmptyDossier;
+
+    // Start a cycle in CODE.
+    run_in_with_dossier(
+        &Lifecycle::Start(&StartArgs {
+            only: Vec::new(),
+            exclude: Vec::new(),
+        }),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+
+    // `phase status` in CODE shows `Time:` with `(now)` on CODE and `data.time` in JSON.
+    let status_code = status::run_in_with_dossier(&fx.repo(), &todo, &dossier, false).unwrap();
+    assert!(
+        status_code.human.contains("Time: CODE ")
+            && status_code.human.contains("(now)")
+            && status_code.human.contains(" · TEST ")
+            && status_code.human.contains(" · BUILD ")
+            && status_code.human.contains(" · LIVE_TEST ")
+            && status_code.human.contains(" · total "),
+        "unexpected status output in CODE:\n{}",
+        status_code.human
+    );
+    let status_code_json = json_envelope(&status_code);
+    assert_eq!(status_code_json["data"]["time"]["current"], json!("CODE"));
+
+    // CODE -> TEST
+    run_in_with_dossier(
+        &Lifecycle::Advance(&AdvanceArgs {}),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+
+    // Record a passing test run and stamp.
+    let head = fx.head();
+    fx.store()
+        .mutate_locked_with_journal(
+            JournalEntry::new("orchestrator", "run_test", json!({"outcome": "pass"})),
+            |state| {
+                state.test_stamp = Some(stamp(&head, "echo test"));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    // TEST -> BUILD
+    run_in_with_dossier(
+        &Lifecycle::Advance(&AdvanceArgs {}),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+
+    // Record a passing build run and stamp.
+    fx.store()
+        .mutate_locked_with_journal(
+            JournalEntry::new("orchestrator", "run_build", json!({"outcome": "pass"})),
+            |state| {
+                state.build_stamp = Some(stamp(&head, "echo build"));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    // BUILD -> LIVE_TEST
+    run_in_with_dossier(
+        &Lifecycle::Advance(&AdvanceArgs {}),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+
+    // Record a passing live-check run and stamp.
+    fx.store()
+        .mutate_locked_with_journal(
+            JournalEntry::new("orchestrator", "run_live_check", json!({"outcome": "pass"})),
+            |state| {
+                state.live_stamp = Some(stamp(&head, "echo ok"));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    // LIVE_TEST -> DONE prints `Cycle time:` and puts `data.cycle_time` in JSON.
+    let done_report = run_in_with_dossier(
+        &Lifecycle::Advance(&AdvanceArgs {}),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+    assert!(
+        done_report.human.contains("Cycle time: CODE ")
+            && !done_report.human.contains("(now)")
+            && done_report.human.contains(" · total "),
+        "unexpected DONE report:\n{}",
+        done_report.human
+    );
+    let done_json = json_envelope(&done_report);
+    assert!(done_json["data"]["cycle_time"].is_object());
+    assert_eq!(done_json["data"]["cycle_time"]["test_runs"], json!(1));
+    assert_eq!(done_json["data"]["cycle_time"]["build_runs"], json!(1));
+    assert_eq!(done_json["data"]["cycle_time"]["live_check_runs"], json!(1));
+
+    // `phase status` in DONE shows `Time:` without `(now)`.
+    let status_done = status::run_in_with_dossier(&fx.repo(), &todo, &dossier, false).unwrap();
+    assert!(
+        status_done.human.contains("Time: CODE ") && !status_done.human.contains("(now)"),
+        "unexpected status output in DONE:\n{}",
+        status_done.human
+    );
+    let status_done_json = json_envelope(&status_done);
+    assert!(status_done_json["data"]["time"]["current"].is_null());
+    assert_eq!(status_done_json["data"]["phase"], json!(PhaseKind::Done));
+
+    // `phase log --cycles` lists the cycle with run counts and `data.cycles` in JSON.
+    let log_report = run_in_with_dossier(
+        &Lifecycle::Log(&LogArgs {
+            limit: 20,
+            cycles: true,
+        }),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+    assert!(
+        log_report.human.contains("Cycles: newest 1 of 1 cycles")
+            && log_report.human.contains("UTC")
+            && log_report.human.contains("tests 1, builds 1, live 1"),
+        "unexpected log --cycles output:\n{}",
+        log_report.human
+    );
+    let log_json = json_envelope(&log_report);
+    let cycles = log_json["data"]["cycles"].as_array().unwrap();
+    assert_eq!(cycles.len(), 1);
+    assert_eq!(cycles[0]["test_runs"], json!(1));
+    assert_eq!(cycles[0]["build_runs"], json!(1));
+    assert_eq!(cycles[0]["live_check_runs"], json!(1));
+
+    // `phase finish --dry-run` prints `Cycle time:` and puts `data.cycle_time` in JSON.
+    let ctx = Ctx {
+        dir: fx.root.clone(),
+        json: false,
+        quiet: false,
+    };
+    let finish_report = finish::run_in(&FinishArgs { dry_run: true }, &ctx, None).unwrap();
+    assert!(
+        finish_report.human.contains("Cycle time: CODE ")
+            && !finish_report.human.contains("(now)")
+            && finish_report.human.contains(" · total "),
+        "unexpected finish output:\n{}",
+        finish_report.human
+    );
+    let finish_json = json_envelope(&finish_report);
+    assert!(finish_json["data"]["cycle_time"].is_object());
+}

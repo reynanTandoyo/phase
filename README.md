@@ -100,7 +100,7 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | Command | What it does |
 | --- | --- |
 | `init [--force]` | Write a commented `phase.toml` with the detected presets. |
-| `status [--gates]` | Phase, stamps and their freshness, the Runs block (each target's last run with its duration and steps), the Baseline block, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). |
+| `status [--gates]` | Phase, current cycle's `Time:` line (per-phase and total durations from the journal, with `(now)` on the active phase), stamps and their freshness, the Runs block (each target's last run with its duration and steps), the Baseline block, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). |
 | `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. A milestone ID in `--only` covers every task below it at any depth, through nested milestones. Milestones are never dispatched. |
 | `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. `phase dispatch` refuses a milestone. |
 | `model <id>` | Preview which worker `dispatch` would pick. |
@@ -111,11 +111,11 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
 | `baseline` | Tests the cycle's start commit in a temporary worktree and records the steps that fail there as a proposed baseline (CODE or TEST). |
 | `baseline accept` | Owner only: accepts the proposed baseline (see [Baseline](#baseline)). |
-| `advance` | Move to the next phase when every gate passes. |
+| `advance` | Move to the next phase when every gate passes; reaching DONE prints the `Cycle time:` line. |
 | `back [--reason ..]` | Return to CODE and clear the stamps. |
 | `defer <id> --reason ..` | Move a task that `todo` shows as blocked out of the cycle. |
-| `finish [--dry-run]` | In DONE: remove the merged, clean worktrees started by `phase dispatch` with their branches, then run the clean command. |
-| `log [--limit N]` | Show the audit journal. |
+| `finish [--dry-run]` | In DONE: remove the merged, clean worktrees started by `phase dispatch` with their branches, run the clean command, and print the `Cycle time:` line. |
+| `log [--limit N] [--cycles]` | Show the audit journal. With `--cycles`, list recent cycles with their per-phase times, total, and test/build/live run counts (computed from the journal, so cycles from before this version are included). |
 | `config diff` / `config accept` | Compare `phase.toml` with the accepted copy / accept it (owner). |
 | `hooks install\|uninstall\|status` | Manage the guard and status hooks. |
 | `skill install\|uninstall` | Manage the phase skill. |
@@ -144,7 +144,7 @@ Every dispatched worker gets its own worktree and branch, and with Rust each wor
 - Orca removes the worktrees it manages (`orca worktree rm --delete-branch`); git removes the rest (`git worktree remove`, then `git branch -d`). Nothing is ever forced, and one failure does not stop the others.
 - Then the effective clean command runs, the same one `phase run clean` runs.
 
-The JSON `data` holds `removed`, `failed`, `kept`, `not_phase` and `clean`. The exit code is `0` when every candidate was removed and `1` when a removal or the clean command failed.
+The JSON `data` holds `removed`, `failed`, `kept`, `not_phase`, `clean` and `cycle_time` (computed from the journal, so cycles from before this version are included). The exit code is `0` when every candidate was removed and `1` when a removal or the clean command failed.
 
 A stamp is fresh when the working tree is clean and no file outside `clean_ignore` changed between the stamped SHA and `HEAD`. Committing only `TODO.md`, `TODO-archive.md` or `DOSSIER/` keeps the stamps fresh.
 

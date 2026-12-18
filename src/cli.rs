@@ -513,9 +513,13 @@ pub struct AgentsCheckArgs {}
 /// Arguments of `phase log`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct LogArgs {
-    /// Show at most this many of the newest entries.
+    /// Show at most this many of the newest entries (or cycles with --cycles).
     #[arg(long, value_name = "N", default_value_t = 20)]
     pub limit: usize,
+
+    /// List recent cycles with their time per phase, total and run counts.
+    #[arg(long)]
+    pub cycles: bool,
 }
 
 /// Arguments of `phase help`.

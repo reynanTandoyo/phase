@@ -24,7 +24,9 @@ use serde::{Deserialize, Serialize};
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
 use crate::atomic;
 use crate::cli::StatusArgs;
-use crate::cmd::lifecycle::{config_warnings, cycle_check_ids_among, is_active, scope_text};
+use crate::cmd::lifecycle::{
+    config_warnings, cycle_check_ids_among, format_cycle_times, is_active, scope_text,
+};
 use crate::cmd::{Ctx, Report};
 use crate::config::{
     self, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB, DeferredChecks,
@@ -40,6 +42,7 @@ use crate::state::{
     RunRecords, Stamp, StampOutcome, StateStore,
 };
 use crate::steps::{StepList, StepResult};
+use crate::timing::{self, CycleTimes};
 use crate::todo_cli::{TaskInfo, TodoCli};
 
 /// Everything `phase status` reports.
@@ -51,6 +54,9 @@ pub struct StatusData {
     pub cycle_id: Option<String>,
     /// When the cycle started, if it did.
     pub started_at: Option<String>,
+    /// The current cycle's time per phase from the journal; `None` in OFF or
+    /// when the journal cannot be read.
+    pub time: Option<CycleTimes>,
     /// How the cycle ended, once DONE.
     pub outcome: Option<CycleOutcome>,
     /// The frozen `--only` and `--exclude` scope.
@@ -537,11 +543,20 @@ where
     };
 
     let warnings = config.as_ref().map_or_else(Vec::new, config_warnings);
+    let time = if state.phase == PhaseKind::Off {
+        None
+    } else {
+        store
+            .read_journal()
+            .ok()
+            .and_then(|entries| timing::cycle_times(&entries, Utc::now()).pop())
+    };
 
     let data = StatusData {
         phase: state.phase,
         cycle_id: state.cycle_id.clone(),
         started_at: state.started_at.clone(),
+        time,
         outcome: state.outcome,
         scope: ScopeStatus {
             only: state.scope_only.clone(),
@@ -931,6 +946,9 @@ pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
             "Scope: {}",
             scope_text(&data.scope.only, &data.scope.exclude)
         ));
+    }
+    if let Some(times) = &data.time {
+        lines.push(format!("Time: {}", format_cycle_times(times)));
     }
 
     lines.push("Stamps:".to_owned());

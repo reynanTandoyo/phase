@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -31,6 +31,7 @@ use crate::presets::StackPreset;
 use crate::state::{
     CycleOutcome, CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
 };
+use crate::timing::{self, CycleTimes};
 use crate::todo_cli::TodoCli;
 
 /// Journal actor for the commands the orchestrating agent runs.
@@ -473,7 +474,7 @@ fn whole_suite_test_cmd_reason(config: &CompiledConfig) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// What `phase advance` records and prints.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AdvanceData {
     /// The phase the cycle left.
     pub from: PhaseKind,
@@ -485,6 +486,9 @@ pub struct AdvanceData {
     /// How the cycle ended (set on entering DONE).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<CycleOutcome>,
+    /// The finished cycle's time per phase (set on entering DONE).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_time: Option<CycleTimes>,
 }
 
 fn advance<T, D>(repo: &Repo, todo: &T, dossier: &D) -> Result<Report, PhaseError>
@@ -509,11 +513,12 @@ where
         None
     };
 
-    let data = AdvanceData {
+    let mut data = AdvanceData {
         from: state.phase,
         to,
         live_start_max_task_id,
         outcome,
+        cycle_time: None,
     };
     let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "advance", to_value(&data)?);
     let checked_head = state.journal_head.clone();
@@ -536,6 +541,13 @@ where
         Ok(())
     })?;
 
+    if to == PhaseKind::Done {
+        data.cycle_time = store
+            .read_journal()
+            .ok()
+            .and_then(|entries| timing::cycle_times(&entries, Utc::now()).pop());
+    }
+
     let mut human = format!("Advanced {} -> {}.", data.from, data.to);
     if let Some(max) = data.live_start_max_task_id {
         human.push_str(&format!(
@@ -544,6 +556,9 @@ where
     }
     if let Some(outcome) = data.outcome {
         human.push_str(&format!("\nCycle outcome: {outcome}."));
+    }
+    if let Some(times) = &data.cycle_time {
+        human.push_str(&format!("\nCycle time: {}", format_cycle_times(times)));
     }
     Ok(Report::new("advance", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
 }
@@ -915,10 +930,44 @@ pub struct LogData {
     pub mismatches: Vec<String>,
 }
 
+/// What `phase log --cycles` prints.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LogCyclesData {
+    /// Number of cycles in the journal.
+    pub total: usize,
+    /// The `--limit` that was applied.
+    pub limit: usize,
+    /// The newest cycles, oldest first.
+    pub cycles: Vec<CycleTimes>,
+    /// Whether state and journal verify against the hash chain.
+    pub integrity_ok: bool,
+    /// Every integrity mismatch found.
+    pub mismatches: Vec<String>,
+}
+
 fn log(args: &LogArgs, repo: &Repo) -> Result<Report, PhaseError> {
     let store = StateStore::from_repo(repo);
     let mut entries = store.read_journal()?;
     let mismatches = integrity::diagnose(&store)?;
+    if args.cycles {
+        let mut cycles = timing::cycle_times(&entries, Utc::now());
+        let total = cycles.len();
+        let cycles = cycles.split_off(total.saturating_sub(args.limit));
+        let data = LogCyclesData {
+            total,
+            limit: args.limit,
+            integrity_ok: mismatches.is_empty(),
+            mismatches,
+            cycles,
+        };
+        let human = render_log_cycles(&data, &entries);
+        let mut report = Report::new("log", to_value(&data)?, human);
+        if !data.integrity_ok {
+            report = report.with_next(vec!["phase repair".to_owned()]);
+        }
+        return Ok(report);
+    }
+
     let total = entries.len();
     let entries = entries.split_off(total.saturating_sub(args.limit));
 
@@ -935,6 +984,107 @@ fn log(args: &LogArgs, repo: &Repo) -> Result<Report, PhaseError> {
         report = report.with_next(vec!["phase repair".to_owned()]);
     }
     Ok(report)
+}
+
+/// Formats one cycle's four phase durations and total; marks `current` with
+/// `(now)` while the cycle is still running.
+pub fn format_cycle_times(times: &CycleTimes) -> String {
+    let part = |phase: PhaseKind, seconds: f64| {
+        let dur = timing::format_duration(seconds);
+        if times.current == Some(phase) {
+            format!("{phase} {dur} (now)")
+        } else {
+            format!("{phase} {dur}")
+        }
+    };
+    format!(
+        "{} · {} · {} · {} · total {}",
+        part(PhaseKind::Code, times.code_seconds),
+        part(PhaseKind::Test, times.test_seconds),
+        part(PhaseKind::Build, times.build_seconds),
+        part(PhaseKind::LiveTest, times.live_test_seconds),
+        timing::format_duration(times.total_seconds),
+    )
+}
+
+fn render_log_cycles(data: &LogCyclesData, entries: &[JournalEntry]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if data.cycles.is_empty() {
+        lines.push("No cycles in the journal.".to_owned());
+    } else {
+        lines.push(format!(
+            "Cycles: newest {} of {} cycles",
+            data.cycles.len(),
+            data.total
+        ));
+        for cycle in &data.cycles {
+            let started = format_utc_minutes(&cycle.started_at);
+            let phases = format!(
+                "CODE {} · TEST {} · BUILD {} · LIVE_TEST {} · total {}",
+                timing::format_duration(cycle.code_seconds),
+                timing::format_duration(cycle.test_seconds),
+                timing::format_duration(cycle.build_seconds),
+                timing::format_duration(cycle.live_test_seconds),
+                timing::format_duration(cycle.total_seconds),
+            );
+            let runs = format!(
+                "tests {}, builds {}, live {}",
+                cycle.test_runs, cycle.build_runs, cycle.live_check_runs
+            );
+            let suffix = if let Some(phase) = cycle.current {
+                format!("  (running, in {phase})")
+            } else if cycle
+                .ended_at
+                .as_deref()
+                .is_some_and(|at| ended_by_off(entries, at))
+            {
+                "  (off)".to_owned()
+            } else {
+                String::new()
+            };
+            lines.push(format!("  {started}  {phases}  {runs}{suffix}"));
+        }
+    }
+    if data.integrity_ok {
+        lines.push("Integrity: ok".to_owned());
+    } else {
+        lines.push(format!(
+            "Integrity: {} mismatch(es); the owner runs `phase repair`:",
+            data.mismatches.len()
+        ));
+        for mismatch in &data.mismatches {
+            lines.push(format!("  - {mismatch}"));
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_utc_minutes(rfc3339: &str) -> String {
+    DateTime::parse_from_rfc3339(rfc3339).map_or_else(
+        |_| rfc3339.to_owned(),
+        |time| {
+            time.with_timezone(&Utc)
+                .format("%Y-%m-%d %H:%M UTC")
+                .to_string()
+        },
+    )
+}
+
+fn ended_by_off(entries: &[JournalEntry], ended_at: &str) -> bool {
+    let target = DateTime::parse_from_rfc3339(ended_at)
+        .ok()
+        .map(|time| time.with_timezone(&Utc));
+    entries.iter().any(|entry| {
+        let same_time = match target {
+            Some(at) => DateTime::parse_from_rfc3339(&entry.at)
+                .ok()
+                .is_some_and(|entry_at| entry_at.with_timezone(&Utc) == at),
+            None => entry.at == ended_at,
+        };
+        same_time
+            && (entry.action == "off"
+                || entry.details.get("to").and_then(Value::as_str) == Some("OFF"))
+    })
 }
 
 fn render_log(data: &LogData) -> String {

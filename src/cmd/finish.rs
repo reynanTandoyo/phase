@@ -26,17 +26,19 @@ use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use chrono::Utc;
 use serde::Serialize;
 
 use crate::accepted;
 use crate::cli::FinishArgs;
-use crate::cmd::lifecycle::ORCHESTRATOR_ACTOR;
+use crate::cmd::lifecycle::{ORCHESTRATOR_ACTOR, format_cycle_times};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::{Repo, Worktree, normalize_path};
 use crate::integrity;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
+use crate::timing::{self, CycleTimes};
 use crate::worktree_ops::{find_orca, git, orca_manages, remove};
 
 /// `RemovalMethod` lives in `worktree_ops`; this path stays for existing callers.
@@ -124,7 +126,7 @@ impl CleanData {
 }
 
 /// What `phase finish` prints and journals.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FinishData {
     /// True for `--dry-run`: nothing was changed.
     pub dry_run: bool,
@@ -140,6 +142,9 @@ pub struct FinishData {
     pub not_phase: Vec<NotPhaseEntry>,
     /// The clean command and its outcome.
     pub clean: CleanData,
+    /// The finished cycle's time per phase, when the journal can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_time: Option<CycleTimes>,
 }
 
 /// Runs `phase finish`, looking for `orca` on the process `PATH`.
@@ -180,6 +185,10 @@ pub fn run_in(
         .first()
         .map_or_else(|| repo.root().to_path_buf(), |main| main.path.clone());
     let recorded = recorded_worktrees(&store, &state);
+    let cycle_time = store
+        .read_journal()
+        .ok()
+        .and_then(|entries| timing::cycle_times(&entries, Utc::now()).pop());
 
     let mut data = FinishData {
         dry_run: args.dry_run,
@@ -196,6 +205,7 @@ pub fn run_in(
             error: None,
             failed: false,
         },
+        cycle_time,
     };
 
     // `git worktree list` prints the main checkout first; it is never touched.
@@ -613,6 +623,9 @@ fn render(data: &FinishData) -> String {
         }
     }
     lines.push(render_clean(&data.clean, data.dry_run));
+    if let Some(times) = &data.cycle_time {
+        lines.push(format!("Cycle time: {}", format_cycle_times(times)));
+    }
     lines.join("\n")
 }
 

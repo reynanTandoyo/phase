@@ -329,7 +329,10 @@ fn back(fx: &Fixture, reason: Option<&str>) -> Result<Report, PhaseError> {
 
 fn log(fx: &Fixture, limit: usize) -> Result<Report, PhaseError> {
     run_in(
-        &Lifecycle::Log(&LogArgs { limit }),
+        &Lifecycle::Log(&LogArgs {
+            limit,
+            cycles: false,
+        }),
         &fx.repo(),
         &FakeTodo::default(),
     )
