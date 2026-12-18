@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.7.0 -->
+<!-- todo-tool: 1.8.0 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -5341,3 +5341,121 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-17, claude-opus-5.5): added
 - note (2026-12-17, phase-T-238-claude): done — traced selection applies user ignore/global; ignored folders yield no projects; tests added, not run in CODE
+
+### T-239 · [M31] GitHub issues 17 to 21: first test-changed run, empty and re-dispatched lands, test run order, retried tasks at the gate
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: On a repo without pass history, phase test-changed --dry-run in a cycle selects only units whose import-graph inputs changed since the cycle start; phase land finishes a task with no commits of its own and a re-dispatched task whose target moved meanwhile; phase run test runs test_cmd even when deferred checks fail and reports both; the CODE gate passes a landed task that phase's given-back retry closed again; phase needs todo 1.8.0.
+- why: GitHub issues 17 to 21 from the owner's projects, and todo 1.8.0 (block --release). DEC-054 decides #17.
+- summary: Fix the five new GitHub issues: no full-suite first run, lands that failed for empty or re-dispatched tasks, one test round instead of two, retried tasks no longer stuck at the gate, and the new todo version.
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-240 · test-changed: a unit without pass history runs only when its import-graph inputs changed since the cycle start (DEC-054, GitHub #17)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: select
+- milestone: T-239
+- why: GitHub #17: the first test-changed run selected every unit (2059 of 2059), the whole suite including old known failures.
+- summary: The first run of the changed-tests command no longer runs everything: a test never run before runs only if what it imports changed in this cycle.
+- final: One selection rule across the engine and its caller; splitting leaves decide without its change set.
+- files: src/select/engine.rs,src/cmd/test_changed.rs,README.md,tests/select_engine_tests.rs,tests/test_changed_tests.rs
+- read: src/git.rs,src/state.rs,src/cmd/run.rs,src/select/files.rs
+- steps:
+  1. Read DEC-054, DEC-044 and DEC-043 (dossier show) and GitHub #17 (gh issue view 17).
+  2. src/cmd/test_changed.rs: work out the no-history base: the start_sha of the running cycle (state phase is not OFF or DONE), else the git merge-base of HEAD and the accepted target_branch, else none. The no-history change set is repo.changed_paths(base) plus repo.dirty_paths(), as repository-relative paths with /.
+  3. src/select/engine.rs decide: for a unit with no pass record that is not failed, when a change set is given, select it (Reason::New, shown as 'new, changed since <short sha>') only if a key of static_deps(unit, universe) is in the change set (an unresolvable unit already depends on its whole project); otherwise skip it with a new reason shown as 'no history, unchanged since <short sha>'. Without a change set keep today's behaviour (new, selected). Failed units always run.
+  4. Thread the change set (for example Option<&NoHistoryBase> with the short sha and a BTreeSet of paths) through select, select_traced and select_with_digests; update every caller (grep tests/ too).
+  5. A skipped no-history unit gets no pass record. A selected one gets the normal record (with its trace), so DEC-044 decides from then on.
+  6. Report: the --dry-run text and the run summary add one line 'N without history: X selected (changed since <short>), Y skipped (unchanged)'; the JSON data gets no_history: {base, selected, skipped}.
+  7. README.md, test-changed part: describe the first run (DEC-054) and its known gap: a test without history that reaches files without importing them (like ruff over src) runs only once its own inputs change.
+  8. tests/select_engine_tests.rs: no record and no changed dep -> skipped with the new reason; no record and a changed dep -> selected; a failed unit -> selected; no change set -> selected as new. tests/test_changed_tests.rs: the base falls back to the merge-base with target_branch outside a cycle, if Plan is reachable there.
+  9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: In a cycle, phase test-changed --dry-run on a repo without pass history selects only units whose import-graph inputs changed since the cycle start and lists the rest as 'no history, unchanged since <sha>'; failed units and units with history behave as before.
+- verify: cargo test --test select_engine_tests --test test_changed_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-241 · land: a task with no commits of its own lands as an empty commit, and a re-dispatched task's dry run sees only its own commit (GitHub #18, #21)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: land
+- milestone: T-239
+- why: GitHub #18 and #21: todo done --dry-run refused OUT_OF_SCOPE with other tasks' files, so a no-change probe task and a re-dispatched task could not land and needed owner workarounds.
+- summary: Landing works for a task that changed nothing and for a task that was started a second time while other tasks landed.
+- final: One land change: the empty-commit path and the re-dispatch reproduction share the same land loop and test fixture; splitting would make two workers edit run_land_with_todo.
+- files: src/cmd/land.rs,src/git.rs,tests/land_tests.rs,src/assets/worker.md
+- read: src\state.rs,src\gates.rs,src\cmd\dispatch.rs,C;C:\Program Files\Git\Project\todo\src\ops\commit_files.rs
+- steps:
+  1. Read DEC-037 and DEC-038 (dossier show) and GitHub #18 and #21 (gh issue view 18, gh issue view 21).
+  2. Background: todo done --commit <sha> checks only the files that commit changed against its first parent (todo src/ops/commit_files.rs changed_files). After the rebase, a branch with no commits of its own has HEAD at the target tip, which is another task's commit, so todo refuses OUT_OF_SCOPE (#18).
+  3. src/git.rs: add a Repo helper that counts the commits of HEAD that the target does not have (git rev-list --count <target>..HEAD) and one that makes an empty commit (git commit --allow-empty -m <message>, the configured identity of the worktree).
+  4. src/cmd/land.rs: after rebase_or_refuse, when the branch has no commits of its own, make the empty commit '<task>: no repository change (landed by phase land)' in the worktree, then land as usual (dry run, fast-forward, push, record, todo done under the worker's name, so the CODE gate sees the dispatched agent). The human report says 'no repository change'. A second round of the land loop must not add a second empty commit.
+  5. #21: first write a test in tests/land_tests.rs that reproduces it: dispatch record 1 for the task with branch <task> and its worktree at the target tip still present; dispatch record 2 (dispatch --again) with branch <task>-2 and one commit that changes only the task's file; then two commits of other tasks land on the target, changing other files; phase land <task> run from the second worktree must pass the todo dry run and land. If that test fails, find the cause (the worktree, branch or commit the dry run used, the first worktree still at the target tip, or the folder todo runs in) and fix it. Put the cause in the commit message and file it with dossier found.
+  6. tests/land_tests.rs: also a branch with no commits lands as one empty commit with that message, todo done runs with the worker's agent name, and a land whose target moved between rounds still adds only one empty commit.
+  7. src/assets/worker.md: a task with no repository change (its result is a todo note) still ends with phase land; it lands an empty commit.
+  8. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: phase land finishes a task whose branch has no commits of its own as one empty commit under the worker's name, and a re-dispatched task lands although other tasks landed meanwhile; the todo dry run never sees another task's files.
+- verify: cargo test --test land_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-242 · run test: run test_cmd even when the deferred task checks fail, and report both lists in one run (GitHub #19)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: run
+- milestone: T-239
+- why: GitHub #19: a failed deferred check stopped phase run test before test_cmd, so the test failures showed only in a second round.
+- summary: One test round shows every failure: the task checks and the test suite both run, and the run fails if either failed.
+- final: One flow change in run_test and its report; the parts cannot land apart.
+- files: src/cmd/run.rs,tests/run_tests.rs,src/assets/orchestrator.md
+- read: src/todo_cli.rs,src/steps.rs,README.md
+- steps:
+  1. Read DEC-029, DEC-030, DEC-038 and DEC-040 (dossier show) and GitHub #19 (gh issue view 19).
+  2. src/cmd/run.rs run_deferred_checks: return the failures of the given-back retry and of the deferred wave instead of refusing with deferred_checks_refusal. A todo that cannot run at all (an Err from the verifier) still refuses as now.
+  3. phase run test: run test_cmd also when there were such failures. The run fails when test_cmd failed or any deferred or retry check failed: no pass stamp, the cycle stays in TEST, the run record is a fail with its steps.
+  4. Report both in one run: the human text lists the failed task checks (task id and its fix, as deferred_checks_refusal does today) and then the test_cmd result; the error message names both, for example 'deferred task checks failed for T-1, T-2 and test_cmd failed with exit 1'. The JSON keeps deferred_checks with its failed list next to the test result.
+  5. src/assets/orchestrator.md: one phase run test now lists the failing task checks and the failing tests together; fix all of them, then run it once more.
+  6. tests/run_tests.rs: a failing deferred check plus a passing test_cmd -> test_cmd ran, the run failed, nothing stamped, the report names the task; a failing deferred check plus a failing test_cmd -> both in the one report; passing checks -> as before.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: When deferred task checks fail, phase run test still runs test_cmd and reports both failure lists in the same run; the run fails, the cycle stays in TEST and nothing is stamped.
+- verify: cargo test --test run_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-243 · CODE gate: a landed task that phase's given-back retry closed again passes (GitHub #20)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug · area: gates
+- milestone: T-239
+- why: GitHub #20: after a build bounce, the CODE gate refused six landed tasks because todo verify --retry-given-back had closed them again as agent phase, and its fix (phase dispatch) made no sense.
+- summary: Tasks that a worker landed and phase's own retry closed again no longer block the way back from coding to testing.
+- files: src/gates.rs,tests/gates_tests.rs
+- read: src/state.rs,src/cmd/run.rs
+- steps:
+  1. Read DEC-016 and DEC-038 (dossier show) and GitHub #20 (gh issue view 20).
+  2. src/gates.rs check_dispatched_completions: a done in-scope task whose finisher is not the latest dispatch's agent_name passes when state.lands holds a LandRecord for it whose at is not earlier than that dispatch record's at (the dispatched worker landed it). Compare the RFC 3339 times as parsed times.
+  3. Everything else stays: no dispatch record, a finisher that differs with no land, or a land older than a later re-dispatch still blocks with today's message.
+  4. tests/gates_tests.rs: finished by phase with a land after the dispatch -> no blocker; finished by the orchestrator's name with that land -> no blocker; finished by phase without a land -> blocker; land older than a later dispatch --again -> blocker.
+  5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: The CODE to TEST gate accepts a task that its dispatched worker landed and that phase's given-back retry (or the orchestrator's retry) finished again, and still refuses a task finished by someone else without a land.
+- verify: cargo test --test gates_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-244 · Require todo 1.8.0; phase defer's fix uses todo block --release so a deferred task holds no files
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: chore · area: prereq
+- milestone: T-239
+- why: todo 1.8.0 (todo GitHub issue 11): todo block --release postpones a task and gives its claim back, so a deferred task no longer keeps its files busy for other workers.
+- summary: phase now needs the latest todo, and the command it suggests to park a task frees that task's files.
+- final: The minimum version and every fake todo reply in tests/ must change together, or the suite breaks between two lands.
+- files: src/prereq.rs,src/cmd/defer.rs,README.md,tests/prereq_tests.rs,tests/e2e_lifecycle.rs,tests/hooks_tests.rs,tests/next_wiring_tests.rs,tests/defer_tests.rs
+- read: src/todo_cli.rs,src/assets/orchestrator.md
+- steps:
+  1. Read DEC-038 (dossier show) and the 1.7.0 and 1.8.0 parts of C:/Project/todo/CHANGELOG.md.
+  2. src/prereq.rs: MIN_TODO_VERSION = (1, 8, 0); keep the unit tests consistent (1.8.0 passes, 1.7.0 and 1.6.0 are refused).
+  3. src/cmd/defer.rs: the fix for a task that is not blocked becomes 'todo block <id> --note "<why>" --release --agent <agent>'.
+  4. README.md: the requirement paragraph says todo 1.8.0 or newer and why (block --release); keep DEC-038 named.
+  5. Fake todo replies in tests/ that report running_version 1.6.0 (grep running_version) report 1.8.0; tests/prereq_tests.rs checks that 1.7.0 is refused with a message naming 1.8.0; tests/defer_tests.rs expects --release in the fix if it checks that text.
+  6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: phase refuses todo older than 1.8.0 with prereq_missing naming 1.8.0, and phase defer's fix for a task that is not blocked is todo block --release.
+- verify: cargo test --test prereq_tests --test defer_tests
+- note (2026-12-18, claude-opus-5.5): added
