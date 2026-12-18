@@ -398,12 +398,9 @@ fn run_test_leaves_test_open_on_failure() {
     assert!(state.test_stamp.is_none());
 }
 
-#[test]
-fn run_test_fails_without_stamp_when_deferred_checks_fail() {
-    let env = TestRepo::new();
-    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
-    env.enter_test_with_cycle_task();
-    let wave = FakeWave::new(|_| {
+/// Two failed task checks, as `todo verify --wave` reports them.
+fn two_failing_checks_wave() -> FakeWave {
+    FakeWave::new(|_| {
         Ok(VerifyWaveOutcome::Ran {
             checked: 3,
             passed: vec!["T-001".to_owned()],
@@ -425,7 +422,15 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
             ],
             given_back: vec!["T-002".to_owned(), "T-003".to_owned()],
         })
-    });
+    })
+}
+
+#[test]
+fn run_test_runs_test_cmd_and_fails_without_stamp_when_deferred_checks_fail() {
+    let env = TestRepo::new();
+    env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
+    env.enter_test_with_cycle_task();
+    let wave = two_failing_checks_wave();
 
     let err = run_with_verifier(
         &RunArgs {
@@ -437,15 +442,19 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
     .unwrap_err();
     assert_eq!(wave.call_count(), 1);
     assert!(
-        !env.repo.root().join("marker.txt").exists(),
-        "a failed wave must refuse before test_cmd runs"
+        env.repo.root().join("marker.txt").is_file(),
+        "failed task checks must not stop test_cmd from running (GitHub #19)"
     );
     assert_eq!(err.code(), "command_failed");
     assert_eq!(err.exit_code(), EXIT_REFUSED);
-    assert_eq!(
-        err.to_string(),
-        "deferred task checks failed: T-002 (exit 1, test foo failed, log: .todo/logs/T-002.log), T-003 (exit 2, assertion failed); TEST remains open"
+    let message = err.to_string();
+    assert!(
+        message.starts_with(
+            "deferred task checks failed: T-002 (exit 1, test foo failed, log: .todo/logs/T-002.log), T-003 (exit 2, assertion failed); test command passed (exit 0)"
+        ),
+        "{message}"
     );
+    assert!(message.ends_with("TEST remains open"), "{message}");
     assert_eq!(
         err.hint(),
         Some(
@@ -462,7 +471,94 @@ fn run_test_fails_without_stamp_when_deferred_checks_fail() {
 
     let state = env.store.read_unlocked().unwrap();
     assert_eq!(state.phase, PhaseKind::Test);
+    assert!(state.test_stamp.is_none(), "a failed check stamps nothing");
+    let record = state.runs.test.expect("the failed run is recorded");
+    assert_eq!(record.outcome, StampOutcome::Fail);
+    assert_eq!(record.exit_code, 0, "test_cmd itself exited 0");
+    assert!(integrity::verify(&env.store).is_ok());
+}
+
+#[test]
+fn run_test_reports_failed_task_checks_and_failed_test_cmd_in_one_run() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 1", "exit 0", "exit 0");
+    env.enter_test_with_cycle_task();
+    let wave = two_failing_checks_wave();
+
+    let err = run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap_err();
+    assert_eq!(wave.call_count(), 1);
+    assert_eq!(err.code(), "command_failed");
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    let message = err.to_string();
+    assert!(
+        message.starts_with(
+            "deferred task checks failed for T-002, T-003 and test command failed with exit code 1"
+        ),
+        "{message}"
+    );
+    assert!(message.ends_with("TEST remains open"), "{message}");
+    let hint = err.hint().expect("a hint names each failed check");
+    assert!(
+        hint.contains("T-002 (exit 1, test foo failed, log: .todo/logs/T-002.log)")
+            && hint.contains("T-003 (exit 2, assertion failed)"),
+        "{hint}"
+    );
+    assert_eq!(
+        err.fixes(),
+        &[
+            "todo show T-002 T-003".to_owned(),
+            "phase run test".to_owned(),
+        ]
+    );
+
+    let state = env.store.read_unlocked().unwrap();
+    assert_eq!(state.phase, PhaseKind::Test);
     assert!(state.test_stamp.is_none());
+    let record = state.runs.test.expect("the failed run is recorded");
+    assert_eq!(record.outcome, StampOutcome::Fail);
+    assert_eq!(record.exit_code, 1);
+}
+
+#[test]
+fn run_test_journals_the_failed_task_checks_next_to_the_test_result() {
+    let env = TestRepo::new();
+    env.write_accepted_config("exit 1", "exit 0", "exit 0");
+    env.enter_test_with_cycle_task();
+    let wave = two_failing_checks_wave();
+
+    run_with_verifier(
+        &RunArgs {
+            target: RunTarget::Test,
+        },
+        &env.ctx(),
+        &wave,
+    )
+    .unwrap_err();
+
+    let journal = fs::read_to_string(env.store.journal_path()).unwrap();
+    let entry = journal
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .rfind(|entry| entry["action"] == "run_test")
+        .expect("the run is journaled");
+    let details = &entry["details"];
+    assert_eq!(details["exit_code"], json!(1));
+    assert_eq!(details["outcome"], json!("fail"));
+    let failed = details["deferred_checks"]["failed"]
+        .as_array()
+        .expect("the journal keeps the failed task checks");
+    let tasks: Vec<&str> = failed
+        .iter()
+        .filter_map(|item| item["task"].as_str())
+        .collect();
+    assert_eq!(tasks, ["T-002", "T-003"]);
 }
 
 #[test]
@@ -593,7 +689,7 @@ fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
 }
 
 #[test]
-fn run_test_refuses_when_a_given_back_task_still_fails() {
+fn run_test_fails_after_test_cmd_when_a_given_back_task_still_fails() {
     let env = TestRepo::new();
     env.write_accepted_config(marker_cmd(), "exit 0", "exit 0");
     env.enter_test_with_cycle_task();
@@ -620,18 +716,20 @@ fn run_test_refuses_when_a_given_back_task_still_fails() {
     .unwrap_err();
     assert_eq!(
         wave.call_count(),
-        0,
-        "a failed retry refuses before the deferred wave runs"
+        1,
+        "a failed retry no longer stops the deferred wave (GitHub #19)"
     );
     assert!(
-        !env.repo.root().join("marker.txt").exists(),
-        "a failed retry must refuse before test_cmd runs"
+        env.repo.root().join("marker.txt").is_file(),
+        "a failed retry must not stop test_cmd from running"
     );
     assert_eq!(err.code(), "command_failed");
     assert_eq!(err.exit_code(), EXIT_REFUSED);
-    assert_eq!(
-        err.to_string(),
-        "given-back tasks still fail: T-004 (exit 1, still broken); TEST remains open"
+    assert!(
+        err.to_string().starts_with(
+            "deferred task checks failed: T-004 (exit 1, still broken); test command passed (exit 0)"
+        ),
+        "{err}"
     );
     assert_eq!(
         err.fixes(),

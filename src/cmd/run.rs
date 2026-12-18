@@ -277,23 +277,84 @@ fn format_verify_failure(failure: &VerifyFailure) -> String {
     }
 }
 
-/// Refusal for task checks that failed, in the retry of given-back tasks or in
-/// the deferred wave. `label` names the step; the hint and fixes are the same
-/// for both, and TEST stays open.
-fn deferred_checks_refusal(label: &str, failed: &[VerifyFailure]) -> PhaseError {
-    let summary = failed
+/// Task ids of `failed`, in order and without repeats.
+fn failed_task_ids(failed: &[VerifyFailure]) -> Vec<&str> {
+    let mut ids: Vec<&str> = Vec::new();
+    for item in failed {
+        if !ids.contains(&item.task.as_str()) {
+            ids.push(item.task.as_str());
+        }
+    }
+    ids
+}
+
+/// One line per failed task check: the task id and what its check printed.
+fn failed_checks_summary(failed: &[VerifyFailure]) -> String {
+    failed
         .iter()
         .map(format_verify_failure)
         .collect::<Vec<_>>()
-        .join(", ");
-    let ids = failed
-        .iter()
-        .map(|item| item.task.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    PhaseError::command_failed(format!("{label}: {summary}; TEST remains open"))
-        .with_hint(DEFERRED_FAILURE_HINT)
-        .with_fix(format!("todo show {ids}"))
+        .join(", ")
+}
+
+/// The failed task checks as JSON, for the `deferred_checks` value.
+fn failures_json(failed: &[VerifyFailure]) -> Value {
+    Value::Array(
+        failed
+            .iter()
+            .map(|item| {
+                json!({
+                    "task": item.task,
+                    "exit_code": item.exit_code,
+                    "last_line": item.last_line,
+                    "timed_out": item.timed_out,
+                    "log": item.log,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Adds the failed task checks to the `deferred_checks` value (GitHub #19).
+fn with_failed_checks(checks: Value, failed: &[VerifyFailure]) -> Value {
+    if failed.is_empty() {
+        return checks;
+    }
+    match checks {
+        Value::Object(mut map) => {
+            map.insert("failed".to_owned(), failures_json(failed));
+            Value::Object(map)
+        }
+        other => json!({ "state": other, "failed": failures_json(failed) }),
+    }
+}
+
+/// The error of a `phase run test` that failed because task checks (the retry of
+/// given-back tasks or the deferred wave) failed, `test_cmd` having run as well
+/// (GitHub #19). `test_part` is `Ok(note)` when `test_cmd` passed, or
+/// `Err(message)` with the test failure message when it failed; the error then
+/// names both lists. TEST stays open either way.
+fn deferred_checks_failure(failed: &[VerifyFailure], test_part: Result<&str, &str>) -> PhaseError {
+    let ids = failed_task_ids(failed);
+    let summary = failed_checks_summary(failed);
+    let fixes = ids.join(" ");
+    let error = match test_part {
+        Ok(note) => {
+            PhaseError::command_failed(format!(
+                "deferred task checks failed: {summary}; {note}; TEST remains open"
+            ))
+            .with_hint(DEFERRED_FAILURE_HINT)
+        }
+        Err(test_message) => PhaseError::command_failed(format!(
+            "deferred task checks failed for {} and {test_message}",
+            ids.join(", ")
+        ))
+        .with_hint(format!(
+            "failed task checks: {summary}. Fix them and the failing tests, then run `phase run test` once more; it retries the tasks a failed check gave back"
+        )),
+    };
+    error
+        .with_fix(format!("todo show {fixes}"))
         .with_fix("phase run test")
 }
 
@@ -330,13 +391,15 @@ fn format_deferred_checks_line(
 
 /// Runs the retry of given-back tasks, then the deferred wave, both limited to
 /// `only` (`None` means every task), in that order (DEC-029, DEC-030, DEC-038).
-/// Returns the `deferred_checks` report value and its human line. A failed step
-/// refuses before `test_cmd` runs.
+/// Returns the `deferred_checks` report value, its human line and the task
+/// checks that failed in either step. Failed checks do not stop the run:
+/// `test_cmd` still runs and the run then fails with both lists (GitHub #19). A
+/// todo that cannot run at all is still an error.
 fn run_deferred_checks<W>(
     ctx: &Ctx,
     verifier: &W,
     only: Option<&[String]>,
-) -> Result<(Value, String), PhaseError>
+) -> Result<(Value, String, Vec<VerifyFailure>), PhaseError>
 where
     W: WaveVerifier + ?Sized,
 {
@@ -357,6 +420,7 @@ where
             "Retrying tasks given back by a failed check for {scope} with `todo verify --retry-given-back`..."
         ),
     );
+    let mut failures: Vec<VerifyFailure> = Vec::new();
     let (retried, retry_line) = match verifier.retry_given_back("phase", only)? {
         VerifyWaveOutcome::Ran {
             checked,
@@ -373,12 +437,7 @@ where
                 )
             };
             echo_line(ctx, &line);
-            if !failed.is_empty() {
-                return Err(deferred_checks_refusal(
-                    "given-back tasks still fail",
-                    &failed,
-                ));
-            }
+            failures.extend(failed);
             (passed, line)
         }
         VerifyWaveOutcome::Off => {
@@ -411,12 +470,7 @@ where
             let wave_line =
                 format_deferred_checks_line(checked, passed.len(), given_back.len(), without_check);
             echo_line(ctx, &wave_line);
-            if !failed.is_empty() {
-                return Err(deferred_checks_refusal(
-                    "deferred task checks failed",
-                    &failed,
-                ));
-            }
+            failures.extend(failed);
             (
                 json!({
                     "checked": checked,
@@ -436,7 +490,8 @@ where
             )
         }
     };
-    Ok((deferred_checks, deferred_human))
+    let deferred_checks = with_failed_checks(deferred_checks, &failures);
+    Ok((deferred_checks, deferred_human, failures))
 }
 
 /// Most step names a rerun warning lists before it says `and N more` (T-167).
@@ -697,22 +752,24 @@ where
         }),
         DeferredChecks::All => None,
     };
-    let (deferred_checks, deferred_human) = if matches!(scope.as_deref(), Some([])) {
-        // No task of this cycle to check: neither todo step runs, test_cmd still does.
-        echo_line(ctx, "No cycle tasks to check.");
-        (
-            json!({
-                "checked": 0,
-                "passed": [],
-                "retried": [],
-                "given_back": [],
-                "without_check": 0,
-            }),
-            "No cycle tasks to check.".to_owned(),
-        )
-    } else {
-        run_deferred_checks(ctx, verifier, scope.as_deref())?
-    };
+    let (deferred_checks, deferred_human, deferred_failures) =
+        if matches!(scope.as_deref(), Some([])) {
+            // No task of this cycle to check: neither todo step runs, test_cmd still does.
+            echo_line(ctx, "No cycle tasks to check.");
+            (
+                json!({
+                    "checked": 0,
+                    "passed": [],
+                    "retried": [],
+                    "given_back": [],
+                    "without_check": 0,
+                }),
+                "No cycle tasks to check.".to_owned(),
+                Vec::new(),
+            )
+        } else {
+            run_deferred_checks(ctx, verifier, scope.as_deref())?
+        };
 
     // A phase run inside another phase run (the phase repo's own tests) must
     // not inherit the outer run's variables: only the ones set below apply.
@@ -775,7 +832,9 @@ where
         Vec::new()
     };
 
-    let passed = outcome.success() || !baseline_failures.is_empty();
+    // GitHub #19: failed task checks fail the run, but only after test_cmd ran.
+    let test_passed = outcome.success() || !baseline_failures.is_empty();
+    let passed = test_passed && deferred_failures.is_empty();
     let stamp_outcome = if passed {
         StampOutcome::Pass
     } else {
@@ -821,7 +880,9 @@ where
             echo_line(ctx, warning);
         }
 
-        let message = if let Some(baseline) = accepted_baseline {
+        let test_message = if test_passed {
+            String::new()
+        } else if let Some(baseline) = accepted_baseline {
             let new_failures: Vec<&str> = failed_steps
                 .iter()
                 .filter(|name| !baseline.failed_steps.iter().any(|b| b == *name))
@@ -875,7 +936,20 @@ where
             )
         };
 
-        return Err(PhaseError::command_failed(message)
+        if !deferred_failures.is_empty() {
+            let test_part = if test_passed {
+                Ok(if outcome.success() {
+                    "test command passed (exit 0), but no stamp is written while task checks fail"
+                } else {
+                    "test command passed with its accepted baseline, but no stamp is written while task checks fail"
+                })
+            } else {
+                Err(test_message.as_str())
+            };
+            return Err(deferred_checks_failure(&deferred_failures, test_part));
+        }
+
+        return Err(PhaseError::command_failed(test_message)
             .with_hint("fix the failing tests and re-run `phase run test`")
             .with_fix("phase run test"));
     }
