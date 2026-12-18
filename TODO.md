@@ -5736,8 +5736,8 @@
 - note (2026-12-18, claude-opus-5.5): added
 
 ### T-256 · Dispatch-record gate looks up tasks created after phase start (numbers above start_max_task_id)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-256-claude
 - priority: P1 · difficulty: 2 · type: bug · area: gates
 - milestone: T-255
 - why: M33 live test: a task added during the cycle and closed by hand with todo done --defer-verify, with no dispatch and no adoption, passed the CODE -> TEST gate unseen, because TodoCli does not implement finished_this_cycle and the gate only looks up dispatched, scope_only and open_at_start IDs.
@@ -5752,4 +5752,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase advance from CODE refuses while a task created during the cycle was closed by hand without a dispatch record or adoption, and passes once it is adopted.
 - verify: cargo test --test gates_tests
+- commit: 7d8216eff1fd427a26352e0011f6c62ef96e4dee
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, phase-T-256-claude): done — Gate looks up IDs above start_max_task_id (cap 500); 6 new gates_tests
