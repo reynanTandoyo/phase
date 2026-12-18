@@ -5483,8 +5483,8 @@
 - note (2026-12-18, phase-T-244-antigravity): done — Required todo 1.8.0 in prereq, updated phase defer fix to use --release, updated README and test fixtures
 
 ### T-245 · dispatch --again records the new worker's worktree, and phase land never lands a stale earlier worktree of the task (GitHub #21 cause)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-245-antigravity
 - priority: P0 · difficulty: 3 · type: bug · area: land
 - milestone: T-239
 - why: GitHub #21 cause, found in review of T-241: locate_worktree in src/cmd/dispatch.rs matches only a folder or branch equal to the task id, so after dispatch --again (Orca names the new worktree <task>-2) it records the first worker's worktree, and phase land lands that stale branch. With T-241's empty commit that would close the task as an empty land and drop the real work.
@@ -5502,4 +5502,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: After dispatch --again, phase records the second worker's worktree, and phase land never lands or empty-commits a worktree other than the one it runs in; the #21 scenario lands the second worker's commit.
 - verify: cargo test --test dispatch_tests --test land_tests
+- commit: cf6d66c21c7d275d299ae156939d51834335ffbb
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, phase-T-245-antigravity): done — Updated locate_worktree to match numbered suffixes and skip earlier dispatch worktrees, guarded find_worktree against landing a different worktree when run from a linked worktree, restricted empty commits to in-worktree lands, and added dispatch and land tests
