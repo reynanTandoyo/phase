@@ -5526,8 +5526,8 @@
 - note (2026-12-18, claude-opus-5.5): added
 
 ### T-247 · set --force past TEST says that run build needs a test stamp and how to get one (GitHub #22)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-247-claude
 - priority: P1 · difficulty: 1 · type: feature · area: lifecycle
 - milestone: T-246
 - why: GitHub #22: after phase set build --force, phase run build refused for the missing test stamp, and nothing had said so.
@@ -5541,12 +5541,15 @@
   4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase set build --force without a fresh passing test stamp prints that phase run build needs one and the commands to get it; with a fresh stamp it prints no such note.
 - verify: cargo test --test lifecycle_tests
+- commit: 1051c3d443287ebaf04f5ed29094a49f8bd694c5
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Decided with DEC-060's milestone (GitHub #22); read DEC-060 for context.
+- note (2026-12-18, phase-T-247-claude): done — set --force notes the missing test or build stamp and how to get one (GitHub #22); tests in tests/lifecycle_tests.rs
 
 ### T-248 · runner: share phase's console with configured commands when phase has one; CREATE_NO_WINDOW only without a console (DEC-060, GitHub #22)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-248-claude
 - priority: P1 · difficulty: 2 · type: bug · area: runner
 - milestone: T-246
 - why: GitHub #22: a headless browser test passed from a terminal and failed under phase run test every time; phase started test_cmd with CREATE_NO_WINDOW, so it had no console.
@@ -5563,5 +5566,8 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: Under phase run test, test_cmd runs attached to phase's console (a console query in the command succeeds) when phase has a console, output is still captured, and without a console no window appears (CREATE_NO_WINDOW).
 - verify: cargo test --test runner_tests
+- commit: 57e0e183131d8d26e09ae18a31c0c6d6659a3932
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Cargo.toml is in the files now: add "Win32_System_Console" to the windows-sys features yourself (no todo stuck needed for that). Decided in DEC-060.
+- note (2026-12-18, phase-T-248-claude): done — runner shares phase's console when it has one; CREATE_NO_WINDOW only without; Win32_System_Console feature added; test added (not run in CODE)
