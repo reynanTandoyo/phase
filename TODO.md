@@ -5343,13 +5343,16 @@
 - note (2026-12-17, phase-T-238-claude): done — traced selection applies user ignore/global; ignored folders yield no projects; tests added, not run in CODE
 
 ### T-239 · [M31] GitHub issues 17 to 21: first test-changed run, empty and re-dispatched lands, test run order, retried tasks at the gate
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: On a repo without pass history, phase test-changed --dry-run in a cycle selects only units whose import-graph inputs changed since the cycle start; phase land finishes a task with no commits of its own and a re-dispatched task whose target moved meanwhile; phase run test runs test_cmd even when deferred checks fail and reports both; the CODE gate passes a landed task that phase's given-back retry closed again; phase needs todo 1.8.0.
 - why: GitHub issues 17 to 21 from the owner's projects, and todo 1.8.0 (block --release). DEC-054 decides #17.
 - summary: Fix the five new GitHub issues: no full-suite first run, lands that failed for empty or re-dispatched tasks, one test round instead of two, retried tasks no longer stuck at the gate, and the new todo version.
+- commit: 6e9685e
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): done — GitHub 17 to 21 fixed: no full-suite first run, empty and re-dispatched lands work, one test round shows every failure, retried tasks pass the gate, todo 1.8.0 required.
 
 ### T-240 · test-changed: a unit without pass history runs only when its import-graph inputs changed since the cycle start (DEC-054, GitHub #17)
 - status: done
@@ -5373,6 +5376,7 @@
   9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: In a cycle, phase test-changed --dry-run on a repo without pass history selects only units whose import-graph inputs changed since the cycle start and lists the rest as 'no history, unchanged since <sha>'; failed units and units with history behave as before.
 - verify: cargo test --test select_engine_tests --test test_changed_tests
+- verified: 2026-12-18
 - commit: 8cd9a66a3b603ca529bfc762a1d3076ab30e5469
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5400,6 +5404,7 @@
   8. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase land finishes a task whose branch has no commits of its own as one empty commit under the worker's name, and a re-dispatched task lands although other tasks landed meanwhile; the todo dry run never sees another task's files.
 - verify: cargo test --test land_tests
+- verified: 2026-12-18
 - commit: 65b2fda3ba1569d8a5e260dc0e3e14a3d6704ce0
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5426,6 +5431,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: When deferred task checks fail, phase run test still runs test_cmd and reports both failure lists in the same run; the run fails, the cycle stays in TEST and nothing is stamped.
 - verify: cargo test --test run_tests
+- verified: 2026-12-18
 - commit: bb6cadd5d30f85b29a296a5e0c0989a8c610ae01
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5451,6 +5457,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: The CODE to TEST gate accepts a task that its dispatched worker landed and that phase's given-back retry (or the orchestrator's retry) finished again, and still refuses a task finished by someone else without a land.
 - verify: cargo test --test gates_tests
+- verified: 2026-12-18
 - commit: 6f9bbc64844ae17ca1803de1e7abe47c4cb623d0
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5476,6 +5483,7 @@
   6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase refuses todo older than 1.8.0 with prereq_missing naming 1.8.0, and phase defer's fix for a task that is not blocked is todo block --release.
 - verify: cargo test --test prereq_tests --test defer_tests
+- verified: 2026-12-18
 - commit: d7c016e833149c85e49815223cf8ed5a9da128b2
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
@@ -5502,6 +5510,7 @@
   7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: After dispatch --again, phase records the second worker's worktree, and phase land never lands or empty-commits a worktree other than the one it runs in; the #21 scenario lands the second worker's commit.
 - verify: cargo test --test dispatch_tests --test land_tests
+- verified: 2026-12-18
 - commit: cf6d66c21c7d275d299ae156939d51834335ffbb
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
