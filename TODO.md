@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.8.0 -->
+<!-- todo-tool: 1.8.1 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -5576,3 +5576,120 @@
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, claude-opus-5.5): Cargo.toml is in the files now: add "Win32_System_Console" to the windows-sys features yourself (no todo stuck needed for that). Decided in DEC-060.
 - note (2026-12-18, phase-T-248-claude): done — runner shares phase's console when it has one; CREATE_NO_WINDOW only without; Win32_System_Console feature added; test added (not run in CODE)
+
+### T-249 · [M33] GitHub #23-#27: land keeps a merge resolution, adopt hand-closed tasks, quick checks before land, test stages that stop early
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: A worker that merged the target into its branch lands without the conflict coming back; a task the orchestrator closed by hand can be adopted with a reason instead of reopened; workers run the configured land check (with the changed files) before landing; phase run test runs configured stages in order and stops at the first failing one before the deferred checks and test_cmd; the guard and playbooks point to allowed_in_code for generators. Released as v0.9.0.
+- why: GitHub #23 to #27 from the Zephium orchestrator after batches 30 and 31: repeated land conflicts, a gate the playbook contradicts, broken code reaching a 30 to 45 minute TEST, generator tasks deferred a cycle.
+- summary: Fewer wasted TEST runs and fewer dead ends for workers and the orchestrator.
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-250 · land: a branch that merged the target is squashed onto the merge base first, so the merge resolution is kept (GitHub #23)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug · area: land
+- milestone: T-249
+- why: GitHub #23: a worker resolved a land conflict by merging the target into its branch; phase land rebased commit by commit, dropped the merge and the same conflict came back. Two workers hit it in one batch.
+- summary: A conflict a worker already resolved by merging main stays resolved when it lands.
+- files: src/cmd/land.rs,src/git.rs,tests/land_tests.rs,tests/git_tests.rs
+- read: src/cmd/land.rs,src/git.rs,tests/land_tests.rs
+- steps:
+  1. Read GitHub #23 (gh issue view 23), DEC-037 and the M33 decisions (dossier status; dossier show <id>).
+  2. src/git.rs: add Repo::merge_commits_since(target) -> Vec<String> (git rev-list --merges <target>..HEAD), Repo::merge_base(a, b) if it does not exist yet, and Repo::squash_onto(base, message): create one commit with HEAD's tree and parent <base> (git commit-tree HEAD^{tree} -p <base> -F <message file or stdin>) and move the current branch to it with git reset --soft <new> (the index and working tree already hold that tree). Reject option-like arguments as the other helpers do.
+  3. src/cmd/land.rs, before rebase_or_refuse: when the task branch has a merge commit in <target>..HEAD, squash the branch onto merge-base(HEAD, target) with a message made of the task's own non-merge commits since the merge base, oldest first (first subject as the first line, the others as body lines; keep the task ID prefix of the first subject, or prefix '<task>: ' when it has none). Print one line saying the branch was squashed and why. Then rebase as now: the merged-in target changes are part of the merge base, so only the task's resolved changes are replayed.
+  4. A squash that leaves no change compared with the merge base must end in the existing no-change path (empty commit by phase land, GitHub #18), not in an error.
+  5. In the land-conflict refusal, extend the hint: the orchestrator may have the worker resolve it in the worktree (git rebase <target>, resolve, git add, git rebase --continue, then phase land again); merging the target into the branch works too, because phase land squashes such a branch first. Keep the todo stuck fix line.
+  6. tests/land_tests.rs: a task branch with one commit that conflicts with a later target commit, resolved by merging the target into the branch: phase land lands it with no conflict, the target gets one task commit (not the merge) whose tree has the resolution, and todo done --dry-run sees one commit. Also: a merged branch whose target moved again without touching the same lines lands; a merge that leaves no own change lands as the no-change commit. tests/git_tests.rs: squash_onto and merge_commits_since.
+  7. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: A task branch that merged the target to resolve a conflict lands with phase land as one commit on the target holding the resolution; the conflict does not come back; branches without merge commits land exactly as before.
+- verify: cargo test --test land_tests --test git_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-251 · phase adopt <id> --reason: a task the orchestrator finished by hand passes the dispatch-record gate with a recorded reason (GitHub #24)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: gates
+- milestone: T-249
+- why: GitHub #24: the orchestrator playbook allows closing a task by hand with --defer-verify in CODE, but the gate then refuses it for having no dispatch record, phase dispatch refuses done tasks and phase defer refuses non-blocked tasks; the only way out was reopening and redoing the work.
+- summary: The orchestrator can say why a finished task needed no worker, and the cycle goes on instead of redoing the work.
+- files: src/cmd/adopt.rs,src/cli.rs,src/cmd/mod.rs,src/state.rs,src/gates.rs,src/cmd/status.rs,tests/adopt_tests.rs,tests/gates_tests.rs
+- read: src/cmd/defer.rs,tests/defer_tests.rs,src/gates.rs,src/state.rs
+- steps:
+  1. Read GitHub #24 (gh issue view 24), DEC-015, DEC-016, DEC-057 and the M33 decisions (dossier status; dossier show <id>).
+  2. src/state.rs: add Adoption { task_id, title, phase, reason, at } and CycleState::adopted: Vec<Adoption> with serde default and skip_serializing_if = Vec::is_empty, so existing state files and their integrity hashes still read unchanged.
+  3. src/cmd/adopt.rs, modelled on src/cmd/defer.rs (run and run_in with a TodoInspector): phase adopt <id> --reason <text>. Allowed while the cycle is in CODE or TEST. Refuse unless the task is in scope, todo shows it done, it is not a milestone, the cycle has no dispatch record for it, and it is not adopted yet; refuse an empty reason. Record the adoption and an 'adopt' journal entry through StateStore::mutate_locked_with_journal. Human report and --json envelope as the other commands; next: phase status.
+  4. src/cli.rs and src/cmd/mod.rs: wire the Adopt subcommand (name 'adopt').
+  5. src/gates.rs check_dispatched_completions: an adopted task passes the 'finished without a phase dispatch record' case (only that case; a task with a dispatch record finished by someone else is not helped by an adoption). Change that blocker's fix line to: phase adopt <id> --reason "<why no worker was needed>" (phase dispatch refuses done tasks).
+  6. src/cmd/status.rs: list adoptions (task, reason) next to the deferred tasks, human and JSON.
+  7. tests/adopt_tests.rs: adopt a hand-closed in-scope task and the gate blocker goes away; refusals for an open task, a dispatched task, a milestone, an out-of-scope task, a second adopt, an empty reason, and a cycle in BUILD. tests/gates_tests.rs: the new fix line.
+  8. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: After todo done <id> --commit HEAD --defer-verify by the orchestrator in CODE, phase adopt <id> --reason clears the dispatch-record blocker, the adoption is journaled and shown in phase status, and the blocker's fix names phase adopt.
+- verify: cargo test --test adopt_tests --test gates_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-252 · land check gets the task and its changed files; phase land <id> --check runs it before landing (GitHub #25)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature · area: land
+- milestone: T-249
+- why: GitHub #25: in one batch all 7 TEST failures (clippy, typecheck, unit mistakes) would have been caught in minutes before landing, but workers only had cargo check at land and no way to run the configured check before land.
+- summary: Workers can run the project's quick checks on just what they changed before they land, and land runs the same checks.
+- depends: T-250
+- files: src/cmd/land.rs,src/cli.rs,tests/land_tests.rs,README.md
+- read: src/cmd/run.rs,src/git.rs,src/config.rs
+- steps:
+  1. Read GitHub #25 (gh issue view 25), DEC-037 and the M33 decisions (dossier status; dossier show <id>).
+  2. src/cmd/land.rs run_land_check: run land_check_cmd with PHASE_TASK=<task id> and the files the rebased branch changes against the target (git diff --name-only <target>...HEAD) in PHASE_CHANGED_FILES, PHASE_CHANGED_FILES_PATH (a file under the phase run directory, named for the task) and PHASE_CHANGED_FILES_TRUNCATED, built with run::changed_list_env as phase run test does (make it or a small helper pub(crate) if needed; src/cmd/run.rs is read-only here, report with todo stuck if a change there is unavoidable).
+  3. src/cli.rs LandArgs: add --check. phase land <id> --check runs only the land check in the task worktree on its current state: no rebase, no todo, no fast-forward, no push, no journal entry. Its changed files are the committed changes since merge-base(HEAD, target) plus uncommitted and untracked paths. Exit 0 and 'land check passed' on success; on failure a command_failed error naming the command and exit code, with the hint to fix the task's files and run it again. With no land check configured (and no preset default) say so and exit 0.
+  4. tests/land_tests.rs: the land check sees PHASE_TASK and PHASE_CHANGED_FILES (a check script that writes them to a file); --check runs the check without moving the target or the branch, sees an uncommitted file, fails with exit 1 when the check fails, and passes with no check configured.
+  5. README.md, land_check_cmd row and the phase land section: the variables, phase land <id> --check, and an example that runs fmt, clippy and the unit tests of the changed crates (the land check runs inside phase, so the guard does not judge its inner commands; the owner chooses what it runs).
+  6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: phase land <id> --check runs the configured land check in the worktree with PHASE_TASK and PHASE_CHANGED_FILES and changes nothing else; phase land passes the same variables to the land check after the rebase.
+- verify: cargo test --test land_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-253 · phase run test runs configured test stages in order and stops at the first failing one, before the deferred checks and test_cmd (GitHub #27)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature · area: run
+- milestone: T-249
+- why: GitHub #27: a one-minute typecheck or fmt failure was followed by 30 to 45 minutes of browser suites, and the deferred task checks compiled for 25 minutes first; every fix cost a full run.
+- summary: A test run that fails in its first minute stops there, so a quick mistake costs a minute instead of most of an hour.
+- files: src/config.rs,src/accepted.rs,src/cmd/run.rs,src/cmd/init.rs,tests/run_tests.rs,tests/config_tests.rs,README.md
+- read: src/steps.rs,src/runner.rs,tests/accepted_tests.rs
+- steps:
+  1. Read GitHub #27 (gh issue view 27), DEC-029, DEC-030, DEC-038, DEC-056 and the M33 decisions (dossier status; dossier show <id>).
+  2. src/config.rs: optional [[test_stages]] tables with name and cmd. Validate on load: name non-empty, only letters, digits, '-' and '_', unique; cmd non-empty. test_cmd stays required for phase run test.
+  3. src/accepted.rs: any change to test_stages (added, removed, renamed, command changed) is a loosening change the owner accepts, as a change to test_cmd is.
+  4. src/cmd/run.rs, phase run test: run the stages first, in the configured order, each with the same run options and environment as test_cmd (changed-file variables included) plus PHASE_STAGE=<name>. A failing stage stops the run: the given-back retry, the deferred checks and test_cmd do not run; the run is recorded failed like a failing test_cmd (the stamp, run record and rerun warning behave as now), and the error names the stage, its exit code and that the deferred checks and test_cmd did not run. When every stage passes, go on exactly as today (retry, deferred wave, test_cmd; test_cmd still runs when deferred checks fail, DEC-056). PHASE-STEP lines from stages count as steps of the run.
+  5. Report: a progress line per stage before it starts, and a 'stage <name>: passed|failed in <duration>' line; JSON data gets stages: [{name, cmd, passed, exit_code, seconds}] (empty array with no stages). Without stages the output is unchanged.
+  6. src/cmd/init.rs template: a commented [[test_stages]] example (name = "quick").
+  7. tests: config validation (bad name, duplicate, empty cmd); run order stage -> deferred -> test_cmd; a failing first stage skips the second stage, the deferred wave and test_cmd and records a failed run; PHASE_STAGE is set; accepted: a test_stages change needs the owner's accept.
+  8. README.md: a Test stages section with an example (quick: fmt, clippy, typecheck, lint; then test_cmd runs the long suites), and the config table row. Stages run one after another; there is no parallel mode.
+  9. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: With [[test_stages]] configured, phase run test runs the stages in order before the deferred checks and test_cmd; the first failing stage stops the run and records it failed; without stages nothing changes.
+- verify: cargo test --test run_tests --test config_tests --test accepted_tests
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-254 · Guard hint names allowed_in_code for generators; playbooks: check before land, no lint suppressions, land conflicts, phase adopt, stages (GitHub #24 #25 #26)
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: docs · area: playbooks
+- milestone: T-249
+- why: GitHub #26: allowed_in_code (DEC-048) already lets an exact generator command run in CODE, but nothing pointed the Zephium orchestrator to it. GitHub #25: workers added #[allow(dead_code)] because nothing said checks run. GitHub #24: the orchestrator playbook and the gate disagreed.
+- summary: The refusal and the playbooks tell agents the way that works, instead of leaving them to find it.
+- depends: T-250,T-251,T-252,T-253
+- files: src/guard/rules.rs,tests/guard_rules_tests.rs,src/assets/worker.md,src/assets/orchestrator.md,README.md
+- read: src/cmd/land.rs,src/cmd/adopt.rs,src/cmd/run.rs,README.md
+- steps:
+  1. Read GitHub #24, #25, #26 (gh issue view), DEC-048 and the M33 decisions (dossier status; dossier show <id>), and what T-250 to T-253 landed (git log).
+  2. src/guard/rules.rs, the CODE block refusal: add to the hint that a generator run through a test target (an exact command) can be listed in allowed_in_code in phase.toml, which the owner accepts. tests/guard_rules_tests.rs: assert the hint.
+  3. src/assets/worker.md: before phase land, run phase land <id> --check when the project has a land check, and fix what it reports; never add lint or type suppressions (#[allow(...)], eslint-disable, @ts-ignore, @ts-expect-error, # noqa, # type: ignore, // ignore:) to get a check to pass unless the brief asks for it: fix the cause or report with todo stuck. Land conflict: still report it; when the orchestrator asks you to resolve it: git rebase <target>, resolve, git add, git rebase --continue, phase land again (merging the target into the branch also works: phase land squashes such a branch first).
+  4. src/assets/orchestrator.md: line about closing a task by hand in CODE: follow it with phase adopt <id> --reason "<why no worker was needed>" or the dispatch-record gate refuses; how to have a worker resolve a land conflict (as above); a task that regenerates files through a test-named command needs that exact command in allowed_in_code (owner accepts) or it waits for TEST; test stages and the land check as the places for quick checks.
+  5. README.md: phase adopt (command list and the dispatch-record paragraph), the land squash of merged branches in the phase land section, and a sentence under allowed_in_code that generators are its intended use.
+  6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: The CODE refusal mentions allowed_in_code; phase help worker and phase help orchestrator describe phase land --check, no suppressions, land conflict resolution, phase adopt and test stages, matching the code.
+- verify: cargo test --test guard_rules_tests --test skill_tests
+- note (2026-12-18, claude-opus-5.5): added
