@@ -5762,13 +5762,16 @@
 - note (2026-12-18, phase-T-256-claude): done — Gate looks up IDs above start_max_task_id (cap 500); 6 new gates_tests
 
 ### T-257 · [M35] Cycle time per phase: CODE, TEST, BUILD and LIVE_TEST durations from the journal
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · type: milestone
 - goal: phase status shows the running cycle's time per phase, reaching DONE and phase finish print the cycle's time per phase and total, and phase log --cycles lists recent cycles with their phase times and run counts; all computed from the existing journal, so past cycles are included. Released as v0.10.0.
 - why: The owner wants to see how long each part of a cycle takes (asked 2026-12-18).
 - summary: See where a cycle's time goes: coding, testing, building or live testing.
+- commit: f626b95
+- by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): done — cycle time per phase from the journal in status, DONE, finish and phase log --cycles; checked on this repo's 30 cycles
 
 ### T-258 · timing: compute each cycle's time per phase from the journal
 - status: done
