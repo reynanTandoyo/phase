@@ -5752,6 +5752,7 @@
   5. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
 - accept: phase advance from CODE refuses while a task created during the cycle was closed by hand without a dispatch record or adoption, and passes once it is adopted.
 - verify: cargo test --test gates_tests
+- verified: 2026-12-18
 - commit: 7d8216eff1fd427a26352e0011f6c62ef96e4dee
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
