@@ -5515,3 +5515,53 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-18, claude-opus-5.5): added
 - note (2026-12-18, phase-T-245-antigravity): done — Updated locate_worktree to match numbered suffixes and skip earlier dispatch worktrees, guarded find_worktree against landing a different worktree when run from a linked worktree, restricted empty commits to in-worktree lands, and added dispatch and land tests
+
+### T-246 · [M32] GitHub #22: configured commands run with a console like a terminal; set --force explains the missing test stamp
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase run test starts test_cmd sharing phase's console (no CREATE_NO_WINDOW) when phase has one, and phase set --force past TEST says that run build needs a test stamp and how to get one; released as v0.8.1 for the Zephium agent to check.
+- why: GitHub #22 from Zephium: a Vitest+Playwright browser test fails only under phase. DEC-060.
+- summary: Tests started by phase see a console as they do from a terminal, and a forced phase move explains what is still missing.
+- note (2026-12-18, claude-opus-5.5): added
+
+### T-247 · set --force past TEST says that run build needs a test stamp and how to get one (GitHub #22)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature · area: lifecycle
+- milestone: T-246
+- why: GitHub #22: after phase set build --force, phase run build refused for the missing test stamp, and nothing had said so.
+- summary: A forced move past testing tells the owner that the build step still needs a passing test run.
+- files: src/cmd/lifecycle.rs,tests/lifecycle_tests.rs
+- read: src/gates.rs,src/state.rs
+- steps:
+  1. Read DEC-014 and DEC-019 (dossier show) and GitHub #22 (gh issue view 22).
+  2. src/cmd/lifecycle.rs run_set (phase set <phase> --force): when the target is BUILD, LIVE_TEST or DONE and the state has no fresh passing test stamp (use the same freshness check the gates use; grep check_stamp_gate in src/gates.rs), add lines to the human report: 'note: there is no fresh passing test stamp; phase run build refuses without one.' and 'to get one: phase set test --force --reason "<why>", then phase run test (green), then phase advance'. Likewise for LIVE_TEST and DONE when the build stamp is missing: name phase run build. Put the same notes in the JSON data as a warnings list.
+  3. tests/lifecycle_tests.rs: set --force to BUILD without a test stamp prints the note; with a fresh passing test stamp it does not. Follow how the existing set tests reach the owner check (grep set_force or require_owner in tests).
+  4. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: phase set build --force without a fresh passing test stamp prints that phase run build needs one and the commands to get it; with a fresh stamp it prints no such note.
+- verify: cargo test --test lifecycle_tests
+- note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Decided with DEC-060's milestone (GitHub #22); read DEC-060 for context.
+
+### T-248 · runner: share phase's console with configured commands when phase has one; CREATE_NO_WINDOW only without a console (DEC-060, GitHub #22)
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug · area: runner
+- milestone: T-246
+- why: GitHub #22: a headless browser test passed from a terminal and failed under phase run test every time; phase started test_cmd with CREATE_NO_WINDOW, so it had no console.
+- summary: Commands phase runs see the same console a terminal gives them; no window pops up when phase has none.
+- final: One process-start rule in the runner with its windows-sys feature, probe test and doc line; it cannot be split.
+- files: src/runner.rs,tests/runner_tests.rs,README.md,Cargo.toml
+- read: src/cmd/run.rs,src/select/js_run.rs,Cargo.toml
+- steps:
+  1. Read DEC-060 and DEC-011 (dossier show) and GitHub #22 (gh issue view 22).
+  2. src/runner.rs, Windows shell_command: decide once per process (a std::sync::OnceLock<bool>) whether phase is attached to a console: windows_sys GetConsoleProcessList with a small buffer returns more than 0, or GetConsoleWindow is not null (if the windows_sys Win32_System_Console feature is missing in Cargo.toml, report it with todo stuck; Cargo.toml is not in this task's files). With a console, pass no CREATE_NO_WINDOW flag, so the shell and its children share phase's console as from a terminal. Without one, keep CREATE_NO_WINDOW. stdin stays Stdio::null and the job object stays.
+  3. Update the module doc comment at the top of src/runner.rs (it says every command starts with CREATE_NO_WINDOW) to the new rule.
+  4. tests/runner_tests.rs (#[cfg(windows)]): run a command through run_shell whose exit code is 0 only with a console (for example: powershell -NoProfile -Command "[Console]::WindowWidth | Out-Null", or mode con); assert it succeeds when the test process itself has a console, and skip the assertion with an eprintln when it has none (check with the same helper, made pub, or a local copy). Output capture through the pipes must keep working.
+  5. README.md: where the runner or the test_cmd start is described (grep CREATE_NO_WINDOW or cmd /D /S /C), say commands share phase's console when it has one (DEC-060).
+  6. cargo fmt and cargo clippy --all-targets -- -D warnings; commit with the task ID; finish as the worker rules say. Never run cargo test in CODE.
+- accept: Under phase run test, test_cmd runs attached to phase's console (a console query in the command succeeds) when phase has a console, output is still captured, and without a console no window appears (CREATE_NO_WINDOW).
+- verify: cargo test --test runner_tests
+- note (2026-12-18, claude-opus-5.5): added
+- note (2026-12-18, claude-opus-5.5): Cargo.toml is in the files now: add "Win32_System_Console" to the windows-sys features yourself (no todo stuck needed for that). Decided in DEC-060.
