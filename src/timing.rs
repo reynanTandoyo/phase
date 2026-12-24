@@ -38,11 +38,13 @@ pub struct CycleTimes {
     pub build_seconds: f64,
     /// Seconds spent in LIVE_TEST.
     pub live_test_seconds: f64,
-    /// The sum of the four phase times.
+    /// The sum of the four phase times (leaves out queue waiting).
     pub total_seconds: f64,
+    /// Seconds spent waiting in the machine-wide queue across the cycle.
+    pub waited_seconds: f64,
     /// Number of `run_test` entries inside the cycle.
     pub test_runs: u32,
-    /// Number of `run_build` entries inside the cycle.
+    /// Number of `run_build` and `build_bounce` entries inside the cycle.
     pub build_runs: u32,
     /// Number of `run_live_check` entries inside the cycle.
     pub live_check_runs: u32,
@@ -66,6 +68,10 @@ struct Open {
     times: CycleTimes,
     phase: PhaseKind,
     since: DateTime<Utc>,
+    waited_code: f64,
+    waited_test: f64,
+    waited_build: f64,
+    waited_live_test: f64,
 }
 
 impl Open {
@@ -81,12 +87,17 @@ impl Open {
                 build_seconds: 0.0,
                 live_test_seconds: 0.0,
                 total_seconds: 0.0,
+                waited_seconds: 0.0,
                 test_runs: 0,
                 build_runs: 0,
                 live_check_runs: 0,
             },
             phase: PhaseKind::Code,
             since: at,
+            waited_code: 0.0,
+            waited_test: 0.0,
+            waited_build: 0.0,
+            waited_live_test: 0.0,
         }
     }
 
@@ -105,6 +116,24 @@ impl Open {
         self.since = until;
     }
 
+    /// Records `waited_ms` from a run or baseline entry against the phase the
+    /// cycle is currently in and adds it to `waited_seconds`.
+    fn record_wait(&mut self, details: &Value) {
+        let waited = waited_seconds(details);
+        if waited <= 0.0 {
+            return;
+        }
+        let slot = match self.phase {
+            PhaseKind::Code => &mut self.waited_code,
+            PhaseKind::Test => &mut self.waited_test,
+            PhaseKind::Build => &mut self.waited_build,
+            PhaseKind::LiveTest => &mut self.waited_live_test,
+            PhaseKind::Off | PhaseKind::Done => return,
+        };
+        *slot += waited;
+        self.times.waited_seconds += waited;
+    }
+
     /// Ends the cycle at `at`.
     fn end(mut self, at: DateTime<Utc>) -> CycleTimes {
         self.account(at);
@@ -121,6 +150,10 @@ impl Open {
 
     fn finish(self) -> CycleTimes {
         let mut times = self.times;
+        times.code_seconds = (times.code_seconds - self.waited_code).max(0.0);
+        times.test_seconds = (times.test_seconds - self.waited_test).max(0.0);
+        times.build_seconds = (times.build_seconds - self.waited_build).max(0.0);
+        times.live_test_seconds = (times.live_test_seconds - self.waited_live_test).max(0.0);
         times.total_seconds =
             times.code_seconds + times.test_seconds + times.build_seconds + times.live_test_seconds;
         times
@@ -172,17 +205,34 @@ pub fn cycle_times(entries: &[JournalEntry], now: DateTime<Utc>) -> Vec<CycleTim
             }
             "run_test" => {
                 if let Some(cycle) = open.as_mut() {
+                    cycle.record_wait(&entry.details);
                     cycle.times.test_runs = cycle.times.test_runs.saturating_add(1);
                 }
             }
             "run_build" => {
                 if let Some(cycle) = open.as_mut() {
+                    cycle.record_wait(&entry.details);
                     cycle.times.build_runs = cycle.times.build_runs.saturating_add(1);
+                }
+            }
+            "build_bounce" => {
+                if let Some(mut cycle) = open.take() {
+                    cycle.record_wait(&entry.details);
+                    cycle.times.build_runs = cycle.times.build_runs.saturating_add(1);
+                    cycle.account(at);
+                    cycle.phase = PhaseKind::Code;
+                    open = Some(cycle);
                 }
             }
             "run_live_check" => {
                 if let Some(cycle) = open.as_mut() {
+                    cycle.record_wait(&entry.details);
                     cycle.times.live_check_runs = cycle.times.live_check_runs.saturating_add(1);
+                }
+            }
+            "baseline_record" => {
+                if let Some(cycle) = open.as_mut() {
+                    cycle.record_wait(&entry.details);
                 }
             }
             _ => {}
@@ -203,6 +253,13 @@ fn parse_time(text: &str) -> Option<DateTime<Utc>> {
 
 fn to_phase(details: &Value) -> Option<PhaseKind> {
     serde_json::from_value(details.get("to")?.clone()).ok()
+}
+
+fn waited_seconds(details: &Value) -> f64 {
+    match details.get("waited_ms").and_then(Value::as_f64) {
+        Some(ms) if ms.is_finite() && ms > 0.0 => ms / 1000.0,
+        _ => 0.0,
+    }
 }
 
 /// Formats a duration for humans: `45s` under a minute, `10m40s` under an

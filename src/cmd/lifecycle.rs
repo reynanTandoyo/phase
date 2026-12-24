@@ -989,7 +989,8 @@ fn log(args: &LogArgs, repo: &Repo) -> Result<Report, PhaseError> {
 }
 
 /// Formats one cycle's four phase durations and total; marks `current` with
-/// `(now)` while the cycle is still running.
+/// `(now)` while the cycle is still running, and adds `waited <time>` only
+/// when queue wait time is above 0.
 pub fn format_cycle_times(times: &CycleTimes) -> String {
     let part = |phase: PhaseKind, seconds: f64| {
         let dur = timing::format_duration(seconds);
@@ -999,14 +1000,21 @@ pub fn format_cycle_times(times: &CycleTimes) -> String {
             format!("{phase} {dur}")
         }
     };
-    format!(
+    let mut text = format!(
         "{} · {} · {} · {} · total {}",
         part(PhaseKind::Code, times.code_seconds),
         part(PhaseKind::Test, times.test_seconds),
         part(PhaseKind::Build, times.build_seconds),
         part(PhaseKind::LiveTest, times.live_test_seconds),
         timing::format_duration(times.total_seconds),
-    )
+    );
+    if times.waited_seconds > 0.0 {
+        text.push_str(&format!(
+            " · waited {}",
+            timing::format_duration(times.waited_seconds)
+        ));
+    }
+    text
 }
 
 fn render_log_cycles(data: &LogCyclesData, entries: &[JournalEntry]) -> String {
@@ -1021,7 +1029,7 @@ fn render_log_cycles(data: &LogCyclesData, entries: &[JournalEntry]) -> String {
         ));
         for cycle in &data.cycles {
             let started = format_utc_minutes(&cycle.started_at);
-            let phases = format!(
+            let mut phases = format!(
                 "CODE {} · TEST {} · BUILD {} · LIVE_TEST {} · total {}",
                 timing::format_duration(cycle.code_seconds),
                 timing::format_duration(cycle.test_seconds),
@@ -1029,6 +1037,12 @@ fn render_log_cycles(data: &LogCyclesData, entries: &[JournalEntry]) -> String {
                 timing::format_duration(cycle.live_test_seconds),
                 timing::format_duration(cycle.total_seconds),
             );
+            if cycle.waited_seconds > 0.0 {
+                phases.push_str(&format!(
+                    " · waited {}",
+                    timing::format_duration(cycle.waited_seconds)
+                ));
+            }
             let runs = format!(
                 "tests {}, builds {}, live {}",
                 cycle.test_runs, cycle.build_runs, cycle.live_check_runs

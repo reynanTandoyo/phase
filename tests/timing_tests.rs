@@ -282,7 +282,126 @@ fn cycle_times_serialize_for_json() {
     assert_eq!(value["ended_at"], Value::Null);
     assert_eq!(value["code_seconds"], json!(60.0));
     assert_eq!(value["total_seconds"], json!(60.0));
+    assert_eq!(value["waited_seconds"], json!(0.0));
     assert_eq!(value["test_runs"], json!(0));
+}
+
+#[test]
+fn waited_ms_is_subtracted_from_its_phase_and_summed() {
+    let entries = vec![
+        start("2026-01-01T10:00:00Z", "c1"),
+        entry(
+            "2026-01-01T10:01:00Z",
+            "baseline_record",
+            json!({ "waited_ms": 20_000 }),
+        ),
+        mv("2026-01-01T10:05:00Z", "advance", "CODE", "TEST"),
+        entry(
+            "2026-01-01T10:07:00Z",
+            "run_test",
+            json!({ "waited_ms": 45_000 }),
+        ),
+        mv("2026-01-01T10:08:00Z", "advance", "TEST", "BUILD"),
+        entry(
+            "2026-01-01T10:09:00Z",
+            "run_build",
+            json!({ "waited_ms": 15_000 }),
+        ),
+        mv("2026-01-01T10:10:00Z", "advance", "BUILD", "LIVE_TEST"),
+        entry(
+            "2026-01-01T10:11:00Z",
+            "run_live_check",
+            json!({ "waited_ms": 10_000 }),
+        ),
+        mv("2026-01-01T10:12:00Z", "advance", "LIVE_TEST", "DONE"),
+    ];
+    let cycle = only(cycle_times(&entries, t("2026-01-02T00:00:00Z")));
+    assert_eq!(cycle.code_seconds, 280.0);
+    assert_eq!(cycle.test_seconds, 135.0);
+    assert_eq!(cycle.build_seconds, 105.0);
+    assert_eq!(cycle.live_test_seconds, 110.0);
+    assert_eq!(cycle.total_seconds, 630.0);
+    assert_eq!(cycle.waited_seconds, 90.0);
+    assert_eq!(cycle.test_runs, 1);
+    assert_eq!(cycle.build_runs, 1);
+    assert_eq!(cycle.live_check_runs, 1);
+}
+
+#[test]
+fn waited_ms_never_makes_a_phase_negative() {
+    let entries = vec![
+        start("2026-01-01T10:00:00Z", "c1"),
+        mv("2026-01-01T10:02:00Z", "advance", "CODE", "TEST"),
+        entry(
+            "2026-01-01T10:02:30Z",
+            "run_test",
+            json!({ "waited_ms": 120_000 }),
+        ),
+        mv("2026-01-01T10:02:30Z", "advance", "TEST", "DONE"),
+    ];
+    let cycle = only(cycle_times(&entries, t("2026-01-02T00:00:00Z")));
+    assert_eq!(cycle.code_seconds, 120.0);
+    assert_eq!(cycle.test_seconds, 0.0);
+    assert_eq!(cycle.total_seconds, 120.0);
+    assert_eq!(cycle.waited_seconds, 120.0);
+}
+
+#[test]
+fn missing_or_invalid_waited_ms_counts_as_zero() {
+    let entries = vec![
+        start("2026-01-01T10:00:00Z", "c1"),
+        entry("2026-01-01T10:01:00Z", "baseline_record", json!({})),
+        mv("2026-01-01T10:02:00Z", "advance", "CODE", "TEST"),
+        entry(
+            "2026-01-01T10:03:00Z",
+            "run_test",
+            json!({ "waited_ms": -5000 }),
+        ),
+        entry(
+            "2026-01-01T10:03:30Z",
+            "run_test",
+            json!({ "waited_ms": "bad" }),
+        ),
+        mv("2026-01-01T10:04:00Z", "advance", "TEST", "DONE"),
+    ];
+    let cycle = only(cycle_times(&entries, t("2026-01-02T00:00:00Z")));
+    assert_eq!(cycle.code_seconds, 120.0);
+    assert_eq!(cycle.test_seconds, 120.0);
+    assert_eq!(cycle.total_seconds, 240.0);
+    assert_eq!(cycle.waited_seconds, 0.0);
+    assert_eq!(cycle.test_runs, 2);
+}
+
+#[test]
+fn build_bounce_moves_to_code_counts_build_run_and_subtracts_wait() {
+    let entries = vec![
+        start("2026-01-01T10:00:00Z", "c1"),
+        mv("2026-01-01T10:05:00Z", "advance", "CODE", "TEST"),
+        mv("2026-01-01T10:07:00Z", "advance", "TEST", "BUILD"),
+        entry(
+            "2026-01-01T10:09:00Z",
+            "build_bounce",
+            json!({ "from": "BUILD", "to": "CODE", "waited_ms": 30_000 }),
+        ),
+        // Fixing time after build_bounce must count as CODE, not BUILD.
+        mv("2026-01-01T10:14:00Z", "advance", "CODE", "TEST"),
+        mv("2026-01-01T10:16:00Z", "advance", "TEST", "BUILD"),
+        entry(
+            "2026-01-01T10:17:00Z",
+            "run_build",
+            json!({ "waited_ms": 10_000 }),
+        ),
+        mv("2026-01-01T10:18:00Z", "advance", "BUILD", "LIVE_TEST"),
+        mv("2026-01-01T10:19:00Z", "advance", "LIVE_TEST", "DONE"),
+    ];
+    let cycle = only(cycle_times(&entries, t("2026-01-02T00:00:00Z")));
+    assert_eq!(cycle.code_seconds, 600.0);
+    assert_eq!(cycle.test_seconds, 240.0);
+    assert_eq!(cycle.build_seconds, 200.0);
+    assert_eq!(cycle.live_test_seconds, 60.0);
+    assert_eq!(cycle.total_seconds, 1100.0);
+    assert_eq!(cycle.waited_seconds, 40.0);
+    assert_eq!(cycle.build_runs, 2);
 }
 
 #[test]
