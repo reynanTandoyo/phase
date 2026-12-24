@@ -5935,8 +5935,8 @@
 - note (2026-12-24, phase-T-264-claude): done — run test/build, baseline and test-changed take the compute lane at below-normal priority, live-check the live lane; --no-wait, waited_ms in journal and JSON; take_turn in src/cmd/run.rs, WaitStatus::line and spoken_duration in src/queue.rs; PHASE_QUEUE_TOKEN is set in phase's own environment so todo and the test runners pass it on; check and clippy clean, tests not run yet (CODE)
 
 ### T-265 · phase queue shows what runs and what waits on this PC
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-265-antigravity
 - priority: P2 · difficulty: 2 · type: feature
 - milestone: T-262
 - why: A waiting project must not look like a hanging one
@@ -5951,7 +5951,10 @@
   4. Reading never creates, removes or locks anything that could delay a waiter.
 - accept: phase queue lists holder and waiters of both lanes in order from any folder; phase status shows the queue only when it matters.
 - verify: cargo test --test queue_cmd_tests --test cli_parse_tests
+- commit: fbfe97c117ba71d9c818266dd1dfc4552666fe6a
+- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
+- note (2026-12-24, phase-T-265-antigravity): done — Added read-only phase queue command (human + JSON, skips prereq check) and Queue: line + data.queue in phase status; check and clippy clean, tests deferred to TEST
 
 ### T-266 · Cycle times leave out the waiting and count a failed build correctly
 - status: done
