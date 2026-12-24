@@ -234,6 +234,26 @@ fn run_takes_test_build_or_live_check() -> TestResult {
 }
 
 #[test]
+fn heavy_commands_take_no_wait() -> TestResult {
+    for target in ["test", "build", "live-check"] {
+        let waits = |args: &[&str]| -> Result<bool, Box<dyn Error>> {
+            Ok(matches!(command(args)?, Command::Run(a) if !a.no_wait))
+        };
+        assert!(waits(&["run", target])?);
+        assert!(!waits(&["run", target, "--no-wait"])?);
+        assert!(!waits(&["run", "--no-wait", target])?);
+    }
+    assert!(matches!(command(&["baseline"])?, Command::Baseline(a) if !a.no_wait));
+    assert!(matches!(command(&["baseline", "--no-wait"])?, Command::Baseline(a) if a.no_wait));
+    assert!(parse(&["baseline", "accept", "--no-wait"]).is_err());
+    assert!(matches!(command(&["test-changed"])?, Command::TestChanged(a) if !a.no_wait));
+    assert!(
+        matches!(command(&["test-changed", "--no-wait"])?, Command::TestChanged(a) if a.no_wait)
+    );
+    Ok(())
+}
+
+#[test]
 fn test_changed_takes_all_dry_run_and_explain_paths() -> TestResult {
     let Command::TestChanged(plain) = command(&["test-changed"])? else {
         return Err("not test-changed".into());

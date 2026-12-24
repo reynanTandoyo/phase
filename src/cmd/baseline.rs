@@ -17,10 +17,12 @@ use serde_json::json;
 
 use crate::accepted;
 use crate::cli::{BaselineAction, BaselineArgs};
+use crate::cmd::run::take_turn;
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::owner;
+use crate::queue::Target;
 use crate::runner::{self, RunOptions};
 use crate::state::{Baseline, CycleState, JournalEntry, PhaseKind, StateStore};
 use crate::steps::{self, StepList};
@@ -35,7 +37,7 @@ pub const OWNER_ACCEPT_COMMAND: &str = "phase baseline accept";
 /// Runs `phase baseline` or `phase baseline accept`.
 pub fn run(args: &BaselineArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     match args.action {
-        None => record(ctx),
+        None => record(ctx, args.no_wait),
         Some(BaselineAction::Accept(_)) => accept(ctx),
     }
 }
@@ -98,15 +100,15 @@ fn accept_proposed(cycle: &mut CycleState, accepted_at: &str) -> Result<Baseline
     Ok(baseline.clone())
 }
 
-fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
-    let repo = Repo::discover(&ctx.dir)?;
-    let config = accepted::load_accepted(&repo)?.ok_or_else(|| {
+/// The start commit to test and the `test_cmd` to test it with, or the refusal
+/// of `phase baseline`.
+fn start_sha_and_command(repo: &Repo, store: &StateStore) -> Result<(String, String), PhaseError> {
+    let config = accepted::load_accepted(repo)?.ok_or_else(|| {
         PhaseError::gate_refused("no accepted phase.toml found for the current cycle")
             .with_hint("start a cycle first to freeze phase.toml")
             .with_fix("phase start")
     })?;
 
-    let store = StateStore::from_repo(&repo);
     let state = store.read_unlocked()?;
 
     if !matches!(state.phase, PhaseKind::Code | PhaseKind::Test) {
@@ -148,13 +150,25 @@ fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
                 .with_fix("phase config accept")
         })?;
 
+    Ok((start_sha.to_owned(), cmd.to_owned()))
+}
+
+fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
+    let repo = Repo::discover(&ctx.dir)?;
+    let store = StateStore::from_repo(&repo);
+    // A refused run never waits; after the wait everything is read again,
+    // because it may have changed meanwhile.
+    start_sha_and_command(&repo, &store)?;
+    let turn = take_turn(ctx, &repo, &store, Target::Baseline, no_wait)?;
+    let (start_sha, cmd) = start_sha_and_command(&repo, &store)?;
+
     fs::create_dir_all(store.phase_dir())?;
     let worktree_path = store.phase_dir().join(BASELINE_WORKTREE_NAME);
-    worktree_ops::add_detached(repo.root(), &worktree_path, start_sha)?;
+    worktree_ops::add_detached(repo.root(), &worktree_path, &start_sha)?;
 
     let echo = ctx.echo();
     let options = RunOptions::new().cwd(&worktree_path).echo(echo);
-    let run_result = runner::run_shell(cmd, &options);
+    let run_result = runner::run_shell(&cmd, &options);
     // Always remove the temporary worktree, even when `test_cmd` fails to start.
     let remove_result = worktree_ops::remove_temporary(repo.root(), &worktree_path);
     let outcome = run_result?;
@@ -171,7 +185,7 @@ fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
 
     let failed_steps = parsed.failed_names();
     let baseline = Baseline {
-        sha: start_sha.to_owned(),
+        sha: start_sha,
         at: Utc::now().to_rfc3339(),
         failed_steps,
         step_count: parsed.len(),
@@ -187,6 +201,7 @@ fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
             "failed_steps": baseline.failed_steps,
             "step_count": baseline.step_count,
             "duration_ms": baseline.duration_ms,
+            "waited_ms": turn.waited_ms,
         }),
     );
 
@@ -224,6 +239,7 @@ fn record(ctx: &Ctx) -> Result<Report, PhaseError> {
     let data = json!({
         "baseline": baseline,
         "exit_code": outcome.exit_code,
+        "waited_ms": turn.waited_ms,
     });
 
     Ok(Report::new("baseline", data, human).with_next(next))

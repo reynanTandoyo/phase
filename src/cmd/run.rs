@@ -24,6 +24,7 @@ use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
+use crate::queue::{self, QueueEvent, QueueGuard, Request, Target};
 use crate::runner::{self, RunOptions};
 use crate::state::{
     CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
@@ -120,20 +121,209 @@ fn run_in_repo<W>(
 where
     W: WaveVerifier + ?Sized,
 {
+    let store = StateStore::from_repo(repo);
+    let (config, state) = load_config_and_state(repo, &store)?;
+
+    // The cheap refusals come first, so a refused run never waits.
+    let target = match args.target {
+        RunTarget::Test => {
+            test_command(&config, &state)?;
+            Target::Test
+        }
+        RunTarget::Build => {
+            build_command(repo, &config, &state)?;
+            Target::Build
+        }
+        RunTarget::LiveCheck => {
+            live_check_command(repo, &config, &state)?;
+            Target::LiveCheck
+        }
+        RunTarget::Clean => return run_clean(repo, &config, &store, &state, ctx),
+    };
+    let turn = take_turn(ctx, repo, &store, target, args.no_wait)?;
+
+    // Config, state and HEAD may have changed during the wait: read them again.
+    // Each run function repeats its refusals.
+    let (config, state) = load_config_and_state(repo, &store)?;
+    match args.target {
+        RunTarget::Test => run_test(repo, &config, &store, &state, ctx, verifier, &turn),
+        RunTarget::Build => run_build(repo, &config, &store, &state, ctx, &turn),
+        RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx, turn),
+        RunTarget::Clean => run_clean(repo, &config, &store, &state, ctx),
+    }
+}
+
+fn load_config_and_state(
+    repo: &Repo,
+    store: &StateStore,
+) -> Result<(CompiledConfig, CycleState), PhaseError> {
     let config = accepted::load_accepted(repo)?.ok_or_else(|| {
         PhaseError::gate_refused("no accepted phase.toml found for the current cycle")
             .with_hint("start a cycle first to freeze phase.toml")
             .with_fix("phase start")
     })?;
-    let store = StateStore::from_repo(repo);
-    let state = store.read_unlocked()?;
+    Ok((config, store.read_unlocked()?))
+}
 
-    match args.target {
-        RunTarget::Test => run_test(repo, &config, &store, &state, ctx, verifier),
-        RunTarget::Build => run_build(repo, &config, &store, &state, ctx),
-        RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx),
-        RunTarget::Clean => run_clean(repo, &config, &store, &state, ctx),
+/// A heavy command's turn in its lane of the machine-wide queue (DEC-068).
+/// Dropping it frees the lane.
+#[derive(Debug)]
+pub(crate) struct Turn {
+    /// Time spent waiting; not part of any `duration_ms`.
+    pub(crate) waited_ms: u64,
+    /// `None` for in-process callers, which do not queue.
+    _guard: Option<QueueGuard>,
+}
+
+/// Waits until `target` may run on this PC. A compute run then lowers the
+/// priority of this process, which its child processes inherit.
+///
+/// Never call this while holding the state lock: the wait can take long.
+pub(crate) fn take_turn(
+    ctx: &Ctx,
+    repo: &Repo,
+    store: &StateStore,
+    target: Target,
+    no_wait: bool,
+) -> Result<Turn, PhaseError> {
+    if ctx.quiet {
+        return Ok(Turn {
+            waited_ms: 0,
+            _guard: None,
+        });
     }
+    let request = Request {
+        target,
+        repo_root: repo.root().to_path_buf(),
+        expected_ms: last_duration_ms(store, target),
+    };
+    let mut waited = false;
+    let guard = queue::acquire(&request, !no_wait, |event| match event {
+        QueueEvent::Started(status)
+        | QueueEvent::Moved(status)
+        | QueueEvent::StillWaiting(status) => {
+            waited = true;
+            echo_line(ctx, &status.line(Utc::now()));
+        }
+        QueueEvent::Unavailable(message) => echo_line(ctx, &format!("warning: {message}")),
+    })?;
+    if waited {
+        let time = queue::spoken_duration(guard.waited_ms);
+        echo_line(ctx, &format!("Your turn after {time}."));
+    }
+    pass_token_to_children(&guard);
+    if target.lane() == queue::Lane::Compute
+        && let Some(warning) = queue::lower_priority()
+    {
+        echo_line(ctx, &format!("warning: {warning}"));
+    }
+    Ok(Turn {
+        waited_ms: guard.waited_ms,
+        _guard: Some(guard),
+    })
+}
+
+/// Sets the token in this process's own environment, so that every child gets
+/// it: the configured commands, `todo verify` and the test runners alike.
+fn pass_token_to_children(guard: &QueueGuard) {
+    // SAFETY: only the command line gets here (in-process callers are quiet),
+    // on its main thread and before it starts any other thread.
+    unsafe {
+        match guard.child_token() {
+            Some(token) => std::env::set_var(queue::QUEUE_TOKEN_ENV, token),
+            None => std::env::remove_var(queue::QUEUE_TOKEN_ENV),
+        }
+    }
+}
+
+/// How long the last run of `target` that did not fail took, from the journal.
+/// It only informs other waiters, so an unreadable journal counts as no run.
+fn last_duration_ms(store: &StateStore, target: Target) -> Option<u64> {
+    let action = match target {
+        Target::Test => "run_test",
+        Target::Build => "run_build",
+        Target::LiveCheck => "run_live_check",
+        Target::Baseline => "baseline_record",
+        Target::TestChanged => return None,
+    };
+    let journal = store.read_journal().ok()?;
+    let details = &journal
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.action == action && entry.details["outcome"] != json!(StampOutcome::Fail)
+        })?
+        .details;
+    // The journal keeps the time of the test stages apart from test_cmd's.
+    let stage_seconds: f64 = details["stages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|stage| stage["seconds"].as_f64())
+        .sum();
+    let command_ms = details["duration_ms"].as_u64()?;
+    Some(command_ms.saturating_add((stage_seconds * 1000.0) as u64))
+}
+
+/// The configured `test_cmd`, or the refusal of `phase run test`.
+fn test_command<'a>(config: &'a CompiledConfig, state: &CycleState) -> Result<&'a str, PhaseError> {
+    if state.phase != PhaseKind::Test {
+        return Err(wrong_phase_error("test", PhaseKind::Test, state.phase));
+    }
+    configured_command(config.raw.test_cmd.as_deref(), "test_cmd")
+}
+
+/// The configured `build_cmd`, or the refusal of `phase run build`.
+fn build_command<'a>(
+    repo: &Repo,
+    config: &'a CompiledConfig,
+    state: &CycleState,
+) -> Result<&'a str, PhaseError> {
+    if state.phase != PhaseKind::Build {
+        return Err(wrong_phase_error("build", PhaseKind::Build, state.phase));
+    }
+    require_fresh_passing_stamp(
+        repo,
+        state.test_stamp.as_ref(),
+        "test stamp",
+        "build",
+        &config.raw.clean_ignore,
+    )?;
+    configured_command(config.raw.build_cmd.as_deref(), "build_cmd")
+}
+
+/// The `live_check_cmd`, or the refusal of `phase run live-check`.
+fn live_check_command<'a>(
+    repo: &Repo,
+    config: &'a CompiledConfig,
+    state: &CycleState,
+) -> Result<&'a str, PhaseError> {
+    if state.phase != PhaseKind::LiveTest {
+        return Err(wrong_phase_error(
+            "live-check",
+            PhaseKind::LiveTest,
+            state.phase,
+        ));
+    }
+    require_fresh_passing_stamp(
+        repo,
+        state.build_stamp.as_ref(),
+        "build stamp",
+        "live-check",
+        &config.raw.clean_ignore,
+    )?;
+    Ok(config.raw.live_check_cmd.trim())
+}
+
+fn configured_command<'a>(value: Option<&'a str>, key: &str) -> Result<&'a str, PhaseError> {
+    value
+        .map(str::trim)
+        .filter(|cmd| !cmd.is_empty())
+        .ok_or_else(|| {
+            PhaseError::config_error(format!("{key} is not configured in phase.toml"))
+                .with_hint(format!("set {key} in phase.toml and accept it"))
+                .with_fix("phase config accept")
+        })
 }
 
 fn echo_line(ctx: &Ctx, line: &str) {
@@ -827,6 +1017,7 @@ fn stage_failure(
     test_cmd: &str,
     runs: &[StageRun],
     changed: &[String],
+    turn: &Turn,
 ) -> Result<PhaseError, PhaseError> {
     let Some(failed) = runs.last() else {
         return Ok(PhaseError::command_failed(
@@ -860,6 +1051,7 @@ fn stage_failure(
         "exit_code": failed.exit_code,
         "outcome": StampOutcome::Fail,
         "duration_ms": duration_ms,
+        "waited_ms": turn.waited_ms,
         "stages": runs.iter().map(StageRun::to_json).collect::<Vec<_>>(),
         "failed_stage": failed.name,
         "deferred_checks": "not run",
@@ -907,25 +1099,12 @@ fn run_test<W>(
     state: &CycleState,
     ctx: &Ctx,
     verifier: &W,
+    turn: &Turn,
 ) -> Result<Report, PhaseError>
 where
     W: WaveVerifier + ?Sized,
 {
-    if state.phase != PhaseKind::Test {
-        return Err(wrong_phase_error("test", PhaseKind::Test, state.phase));
-    }
-
-    let cmd = config
-        .raw
-        .test_cmd
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            PhaseError::config_error("test_cmd is not configured in phase.toml")
-                .with_hint("set test_cmd in phase.toml and accept it")
-                .with_fix("phase config accept")
-        })?;
+    let cmd = test_command(config, state)?;
 
     // A phase run inside another phase run (the phase repo's own tests) must
     // not inherit the outer run's variables: only the ones set below apply.
@@ -982,6 +1161,7 @@ where
             cmd,
             &stage_runs,
             &stage_changed,
+            turn,
         )?);
     }
     let stages_json: Vec<Value> = stage_runs.iter().map(StageRun::to_json).collect();
@@ -1101,6 +1281,7 @@ where
                 "exit_code": outcome.exit_code,
                 "outcome": StampOutcome::Fail,
                 "duration_ms": outcome.duration_ms,
+                "waited_ms": turn.waited_ms,
                 "stages": stages_json,
                 "deferred_checks": deferred_checks,
                 "steps": steps,
@@ -1205,6 +1386,7 @@ where
         "exit_code": outcome.exit_code,
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
+        "waited_ms": turn.waited_ms,
         "stages": stages_json,
         "deferred_checks": deferred_checks,
         "steps": steps,
@@ -1260,6 +1442,7 @@ where
         "exit_code": outcome.exit_code,
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
+        "waited_ms": turn.waited_ms,
         "stamp": stamp,
         "stages": stages_json,
         "deferred_checks": deferred_checks,
@@ -1284,30 +1467,9 @@ fn run_build(
     store: &StateStore,
     state: &CycleState,
     ctx: &Ctx,
+    turn: &Turn,
 ) -> Result<Report, PhaseError> {
-    if state.phase != PhaseKind::Build {
-        return Err(wrong_phase_error("build", PhaseKind::Build, state.phase));
-    }
-
-    require_fresh_passing_stamp(
-        repo,
-        state.test_stamp.as_ref(),
-        "test stamp",
-        "build",
-        &config.raw.clean_ignore,
-    )?;
-
-    let cmd = config
-        .raw
-        .build_cmd
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            PhaseError::config_error("build_cmd is not configured in phase.toml")
-                .with_hint("set build_cmd in phase.toml and accept it")
-                .with_fix("phase config accept")
-        })?;
+    let cmd = build_command(repo, config, state)?;
 
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
@@ -1336,6 +1498,7 @@ fn run_build(
                 "command": cmd,
                 "exit_code": outcome.exit_code,
                 "duration_ms": outcome.duration_ms,
+                "waited_ms": turn.waited_ms,
             }),
         );
 
@@ -1381,6 +1544,7 @@ fn run_build(
             "exit_code": outcome.exit_code,
             "outcome": StampOutcome::Pass,
             "duration_ms": outcome.duration_ms,
+            "waited_ms": turn.waited_ms,
         }),
     );
 
@@ -1401,6 +1565,7 @@ fn run_build(
         "exit_code": outcome.exit_code,
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
+        "waited_ms": turn.waited_ms,
         "stamp": stamp,
     });
     let mut next = vec!["phase advance".to_string()];
@@ -1418,26 +1583,15 @@ fn run_live_check(
     store: &StateStore,
     state: &CycleState,
     ctx: &Ctx,
+    turn: Turn,
 ) -> Result<Report, PhaseError> {
-    if state.phase != PhaseKind::LiveTest {
-        return Err(wrong_phase_error(
-            "live-check",
-            PhaseKind::LiveTest,
-            state.phase,
-        ));
-    }
-
-    require_fresh_passing_stamp(
-        repo,
-        state.build_stamp.as_ref(),
-        "build stamp",
-        "live-check",
-        &config.raw.clean_ignore,
-    )?;
-
-    let cmd = config.raw.live_check_cmd.trim();
+    let cmd = live_check_command(repo, config, state)?;
     let before = repo.dirty_paths().unwrap_or_default();
-    let outcome = runner::run_shell(cmd, &run_options(repo, ctx).keep_survivors(true))?;
+    let outcome = runner::run_shell(cmd, &run_options(repo, ctx).keep_survivors(true));
+    // The lane covers only the command: an app it leaves running does not keep it.
+    let waited_ms = turn.waited_ms;
+    drop(turn);
+    let outcome = outcome?;
     // A command that cannot be found is a misconfiguration, not a failed live
     // run: refuse before any stamp or journal entry (DEC-034).
     if outcome.command_not_found() {
@@ -1483,6 +1637,7 @@ fn run_live_check(
             "exit_code": outcome.exit_code,
             "outcome": stamp_outcome,
             "duration_ms": outcome.duration_ms,
+            "waited_ms": waited_ms,
         }),
     );
 
@@ -1528,6 +1683,7 @@ fn run_live_check(
         "exit_code": outcome.exit_code,
         "outcome": stamp_outcome,
         "duration_ms": outcome.duration_ms,
+        "waited_ms": waited_ms,
         "stamp": stamp,
     });
     report_changed_files(&changed, &mut data, &mut human, &mut next);

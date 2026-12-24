@@ -271,6 +271,7 @@ fn run_refuses_without_accepted_config() {
     let err = run_cmd(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -298,6 +299,7 @@ fn run_test_stamps_head_on_success() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -355,6 +357,7 @@ fn run_test_uses_singular_noun_for_one_deferred_check() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -380,6 +383,7 @@ fn run_test_leaves_test_open_on_failure() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -435,6 +439,7 @@ fn run_test_runs_test_cmd_and_fails_without_stamp_when_deferred_checks_fail() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -488,6 +493,7 @@ fn run_test_reports_failed_task_checks_and_failed_test_cmd_in_one_run() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -536,6 +542,7 @@ fn run_test_journals_the_failed_task_checks_next_to_the_test_result() {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -575,6 +582,7 @@ fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -606,6 +614,7 @@ fn run_test_stamps_when_deferred_checks_are_off() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -647,6 +656,7 @@ fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -709,6 +719,7 @@ fn run_test_fails_after_test_cmd_when_a_given_back_task_still_fails() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -752,6 +763,7 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -782,6 +794,7 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -812,6 +825,7 @@ fn run_test_reports_scope_tasks_without_a_check_and_given_back() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -850,6 +864,7 @@ fn run_test_omits_without_check_parenthesis_when_scope_is_all() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -909,6 +924,7 @@ fn run_test_checks_only_the_cycle_tasks_by_default() {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -956,6 +972,7 @@ fn run_test_with(env: &TestRepo, wave: &FakeWave) {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         wave,
@@ -1033,6 +1050,7 @@ fn run_test_checks_every_task_when_deferred_checks_is_all() {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1054,6 +1072,7 @@ fn run_test_skips_both_todo_steps_without_cycle_tasks() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1089,6 +1108,7 @@ fn run_test_reports_the_tracked_file_its_command_changed() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1122,6 +1142,7 @@ fn run_test_reports_no_changed_files_when_its_command_changes_nothing() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1153,6 +1174,7 @@ fn run_test_does_not_report_a_clean_ignored_file() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1186,6 +1208,7 @@ fn run_test_refuses_in_wrong_phase() {
         let err = run_cmd(
             &RunArgs {
                 target: RunTarget::Test,
+                no_wait: false,
             },
             &env.ctx(),
         )
@@ -1211,6 +1234,7 @@ fn run_build_stamps_head_when_test_stamp_is_fresh() {
     let report = run_cmd(
         &RunArgs {
             target: RunTarget::Build,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1240,6 +1264,7 @@ fn todo_commit_does_not_make_test_stamp_stale_for_build() {
     let report = run_cmd(
         &RunArgs {
             target: RunTarget::Build,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1267,6 +1292,7 @@ fn run_build_refuses_when_test_stamp_is_stale() {
     let err = run_cmd(
         &RunArgs {
             target: RunTarget::Build,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1289,6 +1315,7 @@ fn run_build_failure_bounces_to_code_and_clears_stamps() {
     let err = run_cmd(
         &RunArgs {
             target: RunTarget::Build,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1315,6 +1342,7 @@ fn run_build_refuses_in_wrong_phase() {
     let err = run_cmd(
         &RunArgs {
             target: RunTarget::Build,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1338,6 +1366,7 @@ fn run_live_check_records_pass_and_fail_outcomes() {
     let pass_report = run_cmd(
         &RunArgs {
             target: RunTarget::LiveCheck,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1355,6 +1384,7 @@ fn run_live_check_records_pass_and_fail_outcomes() {
     let fail_report = run_cmd(
         &RunArgs {
             target: RunTarget::LiveCheck,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1386,6 +1416,7 @@ fn run_live_check_refuses_when_build_stamp_is_stale_or_wrong_phase() {
     let err = run_cmd(
         &RunArgs {
             target: RunTarget::LiveCheck,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1402,6 +1433,7 @@ fn run_live_check_refuses_when_build_stamp_is_stale_or_wrong_phase() {
     let err = run_cmd(
         &RunArgs {
             target: RunTarget::LiveCheck,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1413,6 +1445,7 @@ fn run_live_check_refuses_when_build_stamp_is_stale_or_wrong_phase() {
 fn live_check_run() -> RunArgs {
     RunArgs {
         target: RunTarget::LiveCheck,
+        no_wait: false,
     }
 }
 
@@ -1549,6 +1582,7 @@ impl TestRepo {
 fn run_clean() -> RunArgs {
     RunArgs {
         target: RunTarget::Clean,
+        no_wait: false,
     }
 }
 
@@ -1689,6 +1723,7 @@ fn run_test_records_and_journals_failed_run_with_steps() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1732,6 +1767,7 @@ fn run_test_records_and_journals_failed_run_with_steps() {
     assert_eq!(last.details["outcome"], json!("fail"));
     assert_eq!(last.details["exit_code"], json!(1));
     assert!(last.details["duration_ms"].is_u64());
+    assert_eq!(last.details["waited_ms"], 0);
     assert_eq!(last.details["steps"], json!(expected_steps));
     assert!(integrity::verify(&env.store).is_ok());
 }
@@ -1746,6 +1782,7 @@ fn run_test_reports_steps_in_data_and_human_output() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1793,6 +1830,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1811,6 +1849,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
     let _ = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1822,6 +1861,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -1860,6 +1900,7 @@ fn run_build_and_live_check_record_run_records() {
     let _ = run_cmd(
         &RunArgs {
             target: RunTarget::Build,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -1883,6 +1924,7 @@ fn run_build_and_live_check_record_run_records() {
     run_cmd(
         &RunArgs {
             target: RunTarget::Build,
+            no_wait: false,
         },
         &env.ctx(),
     )
@@ -2116,6 +2158,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -2133,6 +2176,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -2153,6 +2197,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -2184,6 +2229,7 @@ fn run_test_quiet_still_records_the_steps_the_command_printed() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &ctx,
         &wave,
@@ -2216,6 +2262,7 @@ fn run_test_warns_nothing_after_a_passed_run() {
         let report = run_with_verifier(
             &RunArgs {
                 target: RunTarget::Test,
+                no_wait: false,
             },
             &env.ctx(),
             &wave,
@@ -2246,6 +2293,7 @@ fn run_test_warns_when_the_run_is_longer_than_max_test_minutes() {
     let report = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -2304,6 +2352,7 @@ fn run_test_report(env: &TestRepo, wave: &FakeWave) -> phase::cmd::Report {
     run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         wave,
@@ -2568,6 +2617,7 @@ fn run_test_fails_and_names_new_failure_outside_accepted_baseline() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -2604,6 +2654,7 @@ fn run_test_fails_when_baseline_is_proposed_but_not_accepted() {
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -2640,6 +2691,7 @@ fn run_test_fails_on_nonzero_exit_without_step_lines_even_with_accepted_baseline
     let err = run_with_verifier(
         &RunArgs {
             target: RunTarget::Test,
+            no_wait: false,
         },
         &env.ctx(),
         &wave,
@@ -2744,6 +2796,7 @@ fn ordering_wave(root: &Path) -> FakeWave {
 fn run_test_args() -> RunArgs {
     RunArgs {
         target: RunTarget::Test,
+        no_wait: false,
     }
 }
 

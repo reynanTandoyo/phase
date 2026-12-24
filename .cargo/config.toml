@@ -1,2 +1,4 @@
 [env]
 PHASE_ANTIGRAVITY_USER_HOOKS = { value = "target/test-user-hooks/hooks.json", relative = true }
+# Tests that run the real binary never touch the queue of this PC (DEC-068).
+PHASE_QUEUE_DIR = { value = "target/test-queue", relative = true }

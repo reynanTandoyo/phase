@@ -161,6 +161,53 @@ pub struct WaitStatus {
     pub waited_ms: u64,
 }
 
+impl WaitStatus {
+    /// The line a waiting command prints, such as `Waiting for Zephium (test,
+    /// running 6 min, usually 12 min); 1 ahead of you.`
+    pub fn line(&self, now: DateTime<Utc>) -> String {
+        let who = self.holder.as_ref().map_or_else(
+            || "another phase run".to_owned(),
+            |holder| {
+                let usually = holder.expected_ms.map_or_else(String::new, |ms| {
+                    format!(", usually {}", rough_duration(ms))
+                });
+                format!(
+                    "{} ({}, running {}{usually})",
+                    holder.project,
+                    holder.target.as_str(),
+                    rough_duration(holder.elapsed_ms(now))
+                )
+            },
+        );
+        format!("Waiting for {who}; {} ahead of you.", self.ahead)
+    }
+}
+
+/// `45 s`, `6 min 10 s` or `1 h 5 min`; a zero second part is left out.
+pub fn spoken_duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (big, big_unit, small, small_unit) = match seconds {
+        0..60 => return format!("{seconds} s"),
+        60..3600 => (seconds / 60, "min", seconds % 60, "s"),
+        _ => (seconds / 3600, "h", seconds % 3600 / 60, "min"),
+    };
+    if small == 0 {
+        format!("{big} {big_unit}")
+    } else {
+        format!("{big} {big_unit} {small} {small_unit}")
+    }
+}
+
+/// [`spoken_duration`] in whole minutes from one minute on.
+fn rough_duration(ms: u64) -> String {
+    const MINUTE_MS: u64 = 60_000;
+    if ms < MINUTE_MS {
+        spoken_duration(ms)
+    } else {
+        spoken_duration(ms - ms % MINUTE_MS)
+    }
+}
+
 /// What [`Queue::acquire`] reports while it works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueEvent {

@@ -74,7 +74,10 @@ fn ctx_for(repo: &Repo) -> Ctx {
 }
 
 fn record_args() -> BaselineArgs {
-    BaselineArgs { action: None }
+    BaselineArgs {
+        action: None,
+        no_wait: false,
+    }
 }
 
 #[test]
@@ -110,6 +113,8 @@ fn baseline_records_failing_steps_and_removes_worktree() {
     assert_eq!(last.action, "baseline_record");
     assert_eq!(last.details["sha"], start_sha);
     assert_eq!(last.details["failed_steps"], json!(["api"]));
+    assert_eq!(last.details["waited_ms"], 0);
+    assert_eq!(report.data["waited_ms"], 0);
 
     let worktree = store.phase_dir().join(BASELINE_WORKTREE_NAME);
     assert!(
@@ -219,6 +224,7 @@ fn baseline_accept_is_refused_without_a_terminal_and_keeps_the_proposal() {
 
     let args = BaselineArgs {
         action: Some(BaselineAction::Accept(BaselineAcceptArgs {})),
+        no_wait: false,
     };
     let err = run(&args, &ctx_for(&repo)).expect_err("accept without a terminal must refuse");
     assert!(

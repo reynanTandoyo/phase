@@ -70,10 +70,12 @@ use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cli::TestChangedArgs;
+use crate::cmd::run::take_turn;
 use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
+use crate::queue::Target;
 use crate::runner::{self, Echo, RunOptions, RunOutcome};
 use crate::select::engine::{
     NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
@@ -147,13 +149,27 @@ pub fn run_with_runners(
     untraced: &UntracedRunner,
 ) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
-    let state = StateStore::from_repo(&repo).read_unlocked()?;
+    let store = StateStore::from_repo(&repo);
     let explaining = !args.explain.is_empty();
     let runs_tests = !args.dry_run && !explaining;
-    if runs_tests && state.phase == PhaseKind::Code {
-        return Err(code_refusal());
-    }
-    let config = load_config(&repo, state.phase)?;
+    let load = || {
+        let state = store.read_unlocked()?;
+        if runs_tests && state.phase == PhaseKind::Code {
+            return Err(code_refusal());
+        }
+        let config = load_config(&repo, state.phase)?;
+        Ok((state, config))
+    };
+    let (mut state, mut config) = load()?;
+    // Only a run that starts tests queues (DEC-068). A refused run never waits;
+    // after the wait everything is read again, because it may have changed.
+    let turn = if runs_tests {
+        let turn = take_turn(ctx, &repo, &store, Target::TestChanged, args.no_wait)?;
+        (state, config) = load()?;
+        Some(turn)
+    } else {
+        None
+    };
     let tracing = Tracing::decide(&config, tracers);
     let no_history = if args.all {
         None
@@ -168,18 +184,23 @@ pub fn run_with_runners(
     if args.dry_run {
         return Ok(dry_run_report(&plan, args.all));
     }
-    if args.audit {
-        return run_audit(&repo, ctx, plan, tracers, untraced, config.test_jobs());
+    let mut report = if args.audit {
+        run_audit(&repo, ctx, plan, tracers, untraced, config.test_jobs())?
+    } else {
+        run_selected(
+            &repo,
+            ctx,
+            &plan,
+            args.all,
+            tracers,
+            untraced,
+            config.test_jobs(),
+        )?
+    };
+    if let Some(turn) = &turn {
+        report.data["waited_ms"] = json!(turn.waited_ms);
     }
-    run_selected(
-        &repo,
-        ctx,
-        &plan,
-        args.all,
-        tracers,
-        untraced,
-        config.test_jobs(),
-    )
+    Ok(report)
 }
 
 /// Whether the unit runs are traced.

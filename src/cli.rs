@@ -191,6 +191,11 @@ pub struct RunArgs {
     /// What to run.
     #[command(subcommand)]
     pub target: RunTarget,
+
+    /// Exit with code 3 at once when another run holds the lane on this PC,
+    /// instead of waiting for its turn (`clean` never waits).
+    #[arg(long, global = true)]
+    pub no_wait: bool,
 }
 
 /// Arguments of `phase test-changed`.
@@ -212,6 +217,11 @@ pub struct TestChangedArgs {
     /// have skipped as MISSED.
     #[arg(long, conflicts_with_all = ["dry_run", "explain", "all"])]
     pub audit: bool,
+
+    /// Exit with code 3 at once when another run holds the lane on this PC,
+    /// instead of waiting for its turn.
+    #[arg(long)]
+    pub no_wait: bool,
 }
 
 /// The command `phase run` executes.
@@ -229,10 +239,16 @@ pub enum RunTarget {
 
 /// Arguments of `phase baseline`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct BaselineArgs {
     /// What to do with the baseline (omit to record).
     #[command(subcommand)]
     pub action: Option<BaselineAction>,
+
+    /// Exit with code 3 at once when another run holds the lane on this PC,
+    /// instead of waiting for its turn.
+    #[arg(long)]
+    pub no_wait: bool,
 }
 
 /// The `phase baseline` subcommands.
