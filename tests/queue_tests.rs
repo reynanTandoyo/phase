@@ -138,13 +138,19 @@ fn three_waiters_run_in_order_of_arrival() {
     assert_eq!(first.waited_ms, 0);
 
     let (sender, receiver) = mpsc::channel();
+    let (waits, waiting) = mpsc::channel();
     let mut threads = Vec::new();
     for (index, name) in ["a", "b", "c"].into_iter().enumerate() {
-        let (queue_copy, sender) = (queue.clone(), sender.clone());
+        let (queue_copy, sender, waits) = (queue.clone(), sender.clone(), waits.clone());
         threads.push(thread::spawn(move || {
             let mut events = Vec::new();
             let guard = queue_copy
-                .acquire(&request(name, Target::Build), true, |e| events.push(e))
+                .acquire(&request(name, Target::Build), true, |event| {
+                    if matches!(event, QueueEvent::Started(_)) {
+                        waits.send(()).unwrap();
+                    }
+                    events.push(event);
+                })
                 .unwrap();
             sender.send(name).unwrap();
             assert!(guard.waited_ms > 0);
@@ -154,6 +160,8 @@ fn three_waiters_run_in_order_of_arrival() {
         wait_until(&queue, "the next waiter", |s| {
             s.compute.waiting.len() == index + 1
         });
+        // Its ticket comes first; only this shows that it has seen who is ahead.
+        waiting.recv_timeout(DEADLINE).unwrap();
     }
 
     let snapshot = queue.snapshot();
@@ -225,16 +233,21 @@ fn two_live_runs_take_turns() {
     let dir = TempDir::new().unwrap();
     let queue = Queue::at(dir.path());
     let first = take(&queue, "one", Target::LiveCheck);
+    let (waits, waiting) = mpsc::channel();
     let waiter = {
         let queue = queue.clone();
         thread::spawn(move || {
             let guard = queue
-                .acquire(&request("two", Target::LiveCheck), true, |_| {})
+                .acquire(&request("two", Target::LiveCheck), true, |event| {
+                    waits.send(event).unwrap();
+                })
                 .unwrap();
             (Instant::now(), guard.waited_ms)
         })
     };
-    wait_until(&queue, "the waiter", |s| s.live.waiting.len() == 1);
+    let event = waiting.recv_timeout(DEADLINE).unwrap();
+    assert!(matches!(event, QueueEvent::Started(_)), "{event:?}");
+    assert_eq!(queue.snapshot().live.waiting.len(), 1);
     let released = Instant::now();
     drop(first);
     let (taken, waited_ms) = waiter.join().unwrap();

@@ -5906,8 +5906,8 @@
 - note (2026-12-24, phase-T-263-claude): done — src/queue.rs added: Queue/acquire/snapshot/lower_priority, QueueGuard::child_token() is the PHASE_QUEUE_TOKEN value; lock::is_locked probes a lock without taking it; check and clippy clean, tests not run yet (CODE)
 
 ### T-264 · Tests, builds and live checks wait for their lane
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-262
 - why: The queue only helps when every heavy phase command uses it
@@ -5930,11 +5930,13 @@
 - accept: Tests and builds of two repositories never overlap, nor do two live checks; a live check does not wait for a test or build; compute commands run at below-normal priority; a refused command never waits; the journal carries waited_ms.
 - verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test test_changed_tests
 - attempts: 1
+- verified: 2026-12-24
 - commit: 61a6bd14cefa82653d483d92ced8b38d847b880c
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): From T-263: pass QueueGuard::child_token() to every child as PHASE_QUEUE_TOKEN and unset the variable when it is None; print QueueEvent::Unavailable as the warning for an unusable queue folder.
 - note (2026-12-24, phase-T-264-claude): done — run test/build, baseline and test-changed take the compute lane at below-normal priority, live-check the live lane; --no-wait, waited_ms in journal and JSON; take_turn in src/cmd/run.rs, WaitStatus::line and spoken_duration in src/queue.rs; PHASE_QUEUE_TOKEN is set in phase's own environment so todo and the test runners pass it on; check and clippy clean, tests not run yet (CODE)
 - note (2026-12-24, phase): stuck — verify failed after done: two_live_checks_do_not_overlap | test result: FAILED. 2 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 62.79s | error: test failed, to rerun pass `--test queue_run_tests`
+- note (2026-12-24, phase): done — verify passed again after give-back
 
 ### T-265 · phase queue shows what runs and what waits on this PC
 - status: done
