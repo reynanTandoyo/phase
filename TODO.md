@@ -5846,6 +5846,7 @@
   6. Do not edit phase.toml. Run cargo fmt and cargo clippy --all-targets -- -D warnings, then land it as one commit that starts with T-260.
 - accept: The built-in lists equal DEC-067; repositories with the old copied lists get the new models without an edit; a running cycle keeps its lists; README and the orchestrator playbook list the same models (tests/levels_tests.rs).
 - verify: cargo test --test levels_tests
+- verified: 2026-12-24
 - commit: b403392fe3dc005ff4dbb8ef91c0741ef27daa93
 - by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
