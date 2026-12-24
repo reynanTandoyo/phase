@@ -5977,8 +5977,8 @@
 - note (2026-12-24, phase-T-266-antigravity): done — Subtracted waited_ms per phase into waited_seconds, displayed waited time when above 0 in format_cycle_times and phase log --cycles, and handled build_bounce as a transition to CODE and build run
 
 ### T-267 · Docs, playbooks and guard for the machine queue; version 1.0.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-267-claude
 - priority: P2 · difficulty: 2 · type: docs
 - milestone: T-262
 - why: Agents in every project must know that waiting is normal and must not work around it
@@ -5994,4 +5994,7 @@
   5. CHANGELOG 1.0.0 and the version in Cargo.toml and Cargo.lock.
 - accept: The guides describe the behaviour that was built; the guard refuses the two variables; phase version prints 1.0.0.
 - verify: cargo test --test guard_protect_tests --test next_help_tests --test skill_tests
+- commit: 69db309fa48286c0183a2b7cf5f032dae78b4910
+- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
+- note (2026-12-24, phase-T-267-claude): done — README machine queue section, playbooks and skill, guard refuses setting PHASE_QUEUE_DIR/TOKEN while a cycle runs, version 1.0.0; check and clippy clean, tests deferred to TEST
