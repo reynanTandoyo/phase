@@ -5864,3 +5864,117 @@
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): Orchestrator, after T-260 lands: TEST (55 tests failed on the first draft run because their setups used the old lists or had no Antigravity hook; the fixes are in m36-draft, not run yet), BUILD, LIVE_TEST. In LIVE_TEST run the new phase status in all five projects, read only. Then release v0.11.0 (Windows exe), install it, delete the ignored model lists from this repo's phase.toml after phase finish, and delete the branch m36-draft.
 - note (2026-12-24, claude-opus-5.5): done — worker models per level built into phase.exe; 1557 tests passed; all five projects show the new models with their phase.toml untouched
+
+### T-262 · [M37] phase 1.0: one heavy step at a time across all projects on this PC
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase.exe coordinates all repositories on this PC: phase run test, run build, run live-check, baseline and test-changed take one machine-wide slot, first come first served; the others wait by themselves and start when it is free. CODE is never held up. No background service, no setting in any phase.toml. A crashed or killed run frees the slot at once. phase queue shows what runs and what waits. Released as v1.0.0.
+- why: Tests, builds and live checks of two or more projects at the same time overload the CPU (owner, 2026-12-24).
+- summary: Projects share one waiting line for tests, builds and live checks, so only one of them loads the computer at a time. Coding still runs in parallel everywhere.
+- note (2026-12-24, claude-opus-5.5): added
+- note (2026-12-24, claude-opus-5.5): Orchestrator, after the last task lands: TEST, BUILD, LIVE_TEST. In LIVE_TEST start the new binary's phase run test in two throwaway repositories at the same time and check that they run one after the other, kill the running one and check that the waiting one starts, and run phase queue meanwhile. Then release v1.0.0 (Windows exe), install it, clean up. Every project must use the new phase.exe before the queue covers it; there is only one installed copy, so installing is enough. Open for the owner: whether the slot is held only while live_check_cmd runs (planned) or for the whole LIVE_TEST phase.
+
+### T-263 · Machine-wide queue with one slot, safe after a crash
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-262
+- why: Every heavy command needs one shared place to wait its turn
+- summary: The shared waiting line itself: one place runs, the others wait in order, and a crashed run never blocks it.
+- files: src/queue.rs, src/lib.rs, src/lock.rs, tests/queue_tests.rs
+- read: src/lock.rs, src/atomic.rs, src/error.rs, src/cmd/mod.rs
+- steps:
+  1. Add src/queue.rs. Folder: PHASE_QUEUE_DIR when set, else %LOCALAPPDATA%/phase/queue (never inside a repository). Export it in src/lib.rs.
+  2. The slot is one FileLock (slot.lock) held for the whole run. The OS frees it when the process ends in any way; never decide by age or by pid alone.
+  3. Order: each waiter writes a ticket whose name sorts by arrival time and then pid, and keeps an OS lock on it. Only the lowest live ticket may take the slot. A ticket whose lock can be taken belongs to a dead process: remove it. Remember that a LockFileEx range cannot be read by others, so keep readable data in a sibling file as lock.rs does.
+  4. Holder and ticket data: pid, repository root, project folder name, target (test, build, live-check, baseline, test-changed), since, and expected_ms from the last recorded run when there is one.
+  5. acquire(request, wait, on_event) returns a guard with waited_ms and a random token; dropping it frees the slot. on_event reports the start of a wait, a changed position, and at most one line every 5 minutes after that. wait = false returns lock_busy (exit 3) naming the holder.
+  6. The run gives its children PHASE_QUEUE_TOKEN. A process whose token equals the current holder's token runs inside that slot and does not wait. A stale or unknown token is ignored.
+  7. If the queue folder cannot be used at all, warn once and run without the queue: a broken folder must not stop a delivery.
+  8. Add snapshot() for reading holder and waiters without changing anything.
+  9. Tests with a temp folder: order of three waiters, killed holder, killed waiter, nested token, stale token, no-wait, unusable folder. No sleep longer than needed.
+- accept: Two processes never hold the slot together; waiters start in arrival order; killing a holder or waiter frees its place without any cleanup command; a nested run never deadlocks.
+- verify: cargo test --test queue_tests
+- note (2026-12-24, claude-opus-5.5): added
+
+### T-264 · Tests, builds and live checks wait for the machine slot
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-262
+- why: The queue only helps when every heavy phase command uses it
+- summary: Every heavy command of phase waits its turn by itself and then runs as before.
+- depends: T-263
+- files: src/cmd/run.rs, src/cmd/baseline.rs, src/cmd/test_changed.rs, src/cli.rs, .cargo/config.toml, tests/queue_run_tests.rs, tests/run_tests.rs, tests/baseline_tests.rs, tests/test_changed_tests.rs, tests/cli_parse_tests.rs
+- read: src/queue.rs, src/runner.rs, src/state.rs
+- steps:
+  1. Take the slot in phase run test, run build, run live-check, phase baseline (record only) and phase test-changed (not for --dry-run or --explain). run clean, land_check_cmd and all other commands do not queue.
+  2. First do the cheap refusals (wrong phase, stale stamp, missing command) so a refused run never waits. Then wait. After the wait, read the config, state and HEAD again and repeat those checks, because they may have changed meanwhile. Never wait while holding the state lock.
+  3. run test holds the slot once for everything it runs: test stages, given-back retry, deferred checks and test_cmd.
+  4. run live-check holds the slot until live_check_cmd ends. An app it leaves running does not keep the slot.
+  5. Pass PHASE_QUEUE_TOKEN to the commands that phase starts, so a test_cmd that calls phase test-changed does not wait for itself.
+  6. Print the wait through echo_line, for example: Waiting for Zephium (test, running 6 min, usually 12 min); 1 ahead of you. Then: Slot free after 6 min 10 s.
+  7. Add --no-wait to these commands: exit 3 at once when the slot is taken.
+  8. Add waited_ms to the journal entries run_test, build_bounce, run_build, run_live_check and baseline_record, and to the JSON data. duration_ms stays the pure run time, so the slower-than-last-time warnings do not change.
+  9. In-process callers with Ctx.quiet (the tests) do not queue. Set PHASE_QUEUE_DIR to target/test-queue in .cargo/config.toml, so the tests of this repository never touch the real queue.
+  10. Test with the real binary: two repositories run test at once and their run times do not overlap; a nested phase call finishes; --no-wait gives exit 3; a phase changed during the wait is refused.
+- accept: Heavy commands of two repositories never overlap; a refused command never waits; a nested call does not deadlock; the journal carries waited_ms.
+- verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test test_changed_tests
+- note (2026-12-24, claude-opus-5.5): added
+
+### T-265 · phase queue shows what runs and what waits on this PC
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature
+- milestone: T-262
+- why: A waiting project must not look like a hanging one
+- summary: One command shows which project is testing or building now and who is next.
+- depends: T-263
+- files: src/cli.rs, src/cmd/mod.rs, src/cmd/queue.rs, src/cmd/status.rs, tests/queue_cmd_tests.rs, tests/cli_parse_tests.rs
+- read: src/queue.rs, src/cmd/help.rs
+- steps:
+  1. Add phase queue (read only, --json supported). It works in any folder, also outside a git repository and without todo or dossier, so skip the prerequisite check as version does.
+  2. Show the running project, its target, how long it has run and the usual time, then the waiters in order with their waiting time. When nothing runs, say that the slot is free.
+  3. phase status prints one Queue: line only when this repository runs or waits, or when another project holds the slot; add data.queue to its JSON.
+  4. Reading never creates, removes or locks anything that could delay a waiter.
+- accept: phase queue lists holder and waiters in order from any folder; phase status shows the queue only when it matters.
+- verify: cargo test --test queue_cmd_tests --test cli_parse_tests
+- note (2026-12-24, claude-opus-5.5): added
+
+### T-266 · Cycle times leave out the waiting and count a failed build correctly
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature
+- milestone: T-262
+- why: Waiting for another project would make TEST and BUILD look slower than they are
+- summary: The time per phase shows real work, with the waiting listed on its own. Time after a failed build counts as coding.
+- files: src/timing.rs, src/cmd/lifecycle.rs, tests/timing_tests.rs, tests/cycle_time_tests.rs
+- read: src/cmd/run.rs, src/cmd/status.rs, src/cmd/finish.rs
+- steps:
+  1. In src/timing.rs read waited_ms (a number, missing in old entries) from run_test, build_bounce, run_build, run_live_check and baseline_record. Subtract it from the phase it happened in, never below 0, and sum it in a new field waited_seconds.
+  2. total_seconds stays the sum of the four phases, so it leaves out waiting. format_cycle_times and phase log --cycles add 'waited <time>' only when it is above 0.
+  3. Fix the existing gap: a build_bounce entry moves the cycle to CODE, but cycle_times ignores it, so the fixing time is counted as BUILD. Handle it as a transition to CODE and count it as a build run.
+- accept: Waiting appears on its own and in no phase; old journals give the same times as before except after a failed build, where the time now counts as CODE.
+- verify: cargo test --test timing_tests --test cycle_time_tests
+- note (2026-12-24, claude-opus-5.5): added
+
+### T-267 · Docs, playbooks and guard for the machine queue; version 1.0.0
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: docs
+- milestone: T-262
+- why: Agents in every project must know that waiting is normal and must not work around it
+- summary: The guides explain the waiting line, and agents cannot switch it off.
+- depends: T-264,T-265,T-266
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, src/assets/worker.md, src/assets/SKILL.md, src/guard/protect.rs, tests/guard_protect_tests.rs, tests/next_help_tests.rs, tests/skill_tests.rs
+- read: src/queue.rs, src/cmd/queue.rs, src/cmd/run.rs, src/timing.rs
+- steps:
+  1. README: a section on the machine queue: what queues, what does not, order, --no-wait, phase queue, where the folder is, what happens after a crash.
+  2. Playbooks and skill: start heavy commands in the background, because the wait plus the run can outlast a tool call; a Waiting line is normal; never kill or restart a waiting run, since it then loses its place; never run the test or build command directly to skip the line.
+  3. Guard: while a cycle runs, refuse an agent shell command that sets PHASE_QUEUE_DIR or PHASE_QUEUE_TOKEN, in the cmd, PowerShell and sh forms.
+  4. State the limits plainly in README: commands started outside phase (a direct cargo test, cargo check by workers in CODE, work with no cycle) are not queued.
+  5. CHANGELOG 1.0.0 and the version in Cargo.toml and Cargo.lock.
+- accept: The guides describe the behaviour that was built; the guard refuses the two variables; phase version prints 1.0.0.
+- verify: cargo test --test guard_protect_tests --test next_help_tests --test skill_tests
+- note (2026-12-24, claude-opus-5.5): added
