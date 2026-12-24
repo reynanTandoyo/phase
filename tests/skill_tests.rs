@@ -229,3 +229,9 @@ fn install_outside_a_git_repository_is_refused() {
     assert_eq!(error.code(), "git_error");
     assert!(!dir.path().join(CLAUDE_FILE).exists());
 }
+
+#[test]
+fn skill_text_describes_the_machine_queue() {
+    assert!(SKILL_MD.contains("## The machine queue"));
+    assert!(SKILL_MD.contains("skip the line"));
+}

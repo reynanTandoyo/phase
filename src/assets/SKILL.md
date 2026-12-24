@@ -27,6 +27,14 @@ run, and every refusal lists the fixes in `error.fixes`.
 | LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |
 
+## The machine queue
+
+Tests, builds and live checks of all projects on this PC take turns. Start them in
+the background, because the wait plus the run can outlast a tool call. A
+`Waiting for ...` line is normal: never kill or restart a waiting run (it loses
+its place), and never run the test or build command directly to skip the line.
+`phase queue` shows both lanes.
+
 ## Worker commands
 
 - `phase land <id>`: rebases the task branch onto the target, runs `land_check_cmd`, fast-forwards the target and runs `todo done` (DEC-037).

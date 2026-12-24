@@ -958,3 +958,49 @@ fn owner_only_is_reported_before_a_worker_launch_or_the_state_folder() {
     let reason = reason_of(&env.eval(PhaseKind::Code, &launch_and_state));
     assert!(reason.contains("phase dispatch"), "{reason}");
 }
+
+// ---------------------------------------------------------------------------
+// Machine queue variables
+// ---------------------------------------------------------------------------
+
+#[test]
+fn setting_a_queue_variable_is_denied_only_while_a_cycle_runs() {
+    let env = Env::new();
+    let denied = [
+        "PHASE_QUEUE_DIR=/tmp/q phase run test",
+        "export PHASE_QUEUE_TOKEN=abc",
+        "env PHASE_QUEUE_DIR=q phase run build",
+        "bash -c \"PHASE_QUEUE_DIR=q phase run test\"",
+        "set PHASE_QUEUE_DIR=C:\\q && phase run test",
+        "cmd /c \"set \"PHASE_QUEUE_TOKEN=abc\" && phase run test\"",
+        "setx PHASE_QUEUE_DIR C:\\q",
+        "$env:PHASE_QUEUE_DIR = 'C:\\q'; phase run test",
+        "$Env:phase_queue_token='abc'",
+        "Set-Item env:PHASE_QUEUE_DIR C:\\q",
+        "[Environment]::SetEnvironmentVariable('PHASE_QUEUE_DIR', 'q')",
+    ];
+    let allowed = [
+        "echo $PHASE_QUEUE_DIR",
+        "echo %PHASE_QUEUE_TOKEN%",
+        "Get-Item env:PHASE_QUEUE_DIR",
+        "if ($env:PHASE_QUEUE_DIR -eq 'q') { 1 }",
+        "rg PHASE_QUEUE_DIR src",
+        "MY_PHASE_QUEUE_DIR=q true",
+    ];
+    for command in denied {
+        for phase in ACTIVE_PHASES {
+            let decision = env.eval(phase, &shell(command));
+            assert!(decision.is_block(), "{phase:?} {command:?}");
+        }
+        for phase in [PhaseKind::Off, PhaseKind::Done] {
+            let decision = env.eval(phase, &shell(command));
+            assert!(decision.is_allow(), "{phase:?} {command:?}");
+        }
+    }
+    for command in allowed {
+        for phase in ALL_PHASES {
+            let decision = env.eval(phase, &shell(command));
+            assert!(decision.is_allow(), "{phase:?} {command:?}: {decision:?}");
+        }
+    }
+}

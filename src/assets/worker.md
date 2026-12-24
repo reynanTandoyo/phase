@@ -16,6 +16,12 @@ Follow the rules for the active phase and report back to your orchestrator.
 - After a successful land, report to the orchestrator (with Orca: `worker_done`), then run `phase leave <id>` as your very last command. It removes your worktree and branch and may end your session.
 - Your task's verify check runs in `TEST` (`phase run test` runs `todo verify --wave`): in `CODE` never run `todo done` or `todo verify` yourself; `phase land` finishes the task with the check deferred. If a check fails during `CODE`, report it with `todo stuck` and do not debug it.
 
+## The Machine Queue
+
+- Tests, builds and live checks of all projects on this PC take turns. Start `phase run ...`, `phase baseline` and `phase test-changed` in the background: the wait plus the run can outlast a tool call.
+- A `Waiting for ...` line is normal; `phase queue` shows who is ahead. Never kill or restart a waiting run, since it then loses its place.
+- Never run the test or build command directly to skip the line, and never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
+
 ## Rules Per Phase
 
 ### CODE

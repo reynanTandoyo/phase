@@ -321,3 +321,13 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     assert_eq!(err.code(), "invalid_args");
     assert_eq!(err.fixes(), &["phase help".to_owned()]);
 }
+
+#[test]
+fn playbooks_tell_agents_how_to_wait_in_the_machine_queue() {
+    for text in [ORCHESTRATOR_PLAYBOOK, WORKER_PLAYBOOK] {
+        assert!(text.contains("in the background"));
+        assert!(text.contains("Waiting for"));
+        assert!(text.contains("skip the line"));
+        assert!(text.contains("PHASE_QUEUE_DIR"));
+    }
+}

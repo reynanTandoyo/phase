@@ -4,7 +4,8 @@
 //!
 //! [`evaluate_protect`] runs before the per-phase rules in every phase,
 //! `OFF` and `DONE` included, whenever an accepted config exists. It checks
-//! four things, in this order, and returns the first refusal:
+//! five things and returns the first refusal (the queue variables of item 5 are
+//! checked after item 2):
 //!
 //! 1. Owner-only commands: a shell command that runs `phase off`,
 //!    `phase set ... --force`, `phase repair`, `phase config accept`,
@@ -20,6 +21,8 @@
 //!    shell command that names it.
 //! 4. Frozen rules: an edit of `phase.toml` while a cycle is active, and an edit
 //!    of a harness hook config that would remove the phase guard.
+//! 5. The machine queue: while a cycle runs, a shell command that sets
+//!    `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN` (DEC-068).
 //!
 //! These are text checks and can be bypassed by an agent that obfuscates a
 //! command (DEC-009, DEC-017); the gates do not depend on command text and back
@@ -34,6 +37,7 @@ use crate::git::normalize_path;
 use crate::guard::parse::{EditContent, HookAction};
 use crate::guard::shell::{self, Dialect};
 use crate::hookcheck;
+use crate::queue::{QUEUE_DIR_ENV, QUEUE_TOKEN_ENV};
 use crate::state::PhaseKind;
 
 /// The answer of a guard rule.
@@ -97,6 +101,10 @@ pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decisi
                 return decision;
             }
             let decision = worker_launch_command(command);
+            if decision.is_block() {
+                return decision;
+            }
+            let decision = queue_env_command(command, ctx.phase);
             if decision.is_block() {
                 return decision;
             }
@@ -312,6 +320,76 @@ fn types_into_a_terminal(words: &[String]) -> bool {
         (rest.next().as_deref(), rest.next().as_deref()),
         (Some("terminal" | "agent"), Some("send"))
     )
+}
+
+// ---------------------------------------------------------------------------
+// Machine queue (DEC-068)
+// ---------------------------------------------------------------------------
+
+/// The variables that would let a run leave the machine-wide queue, in
+/// lowercase (Windows ignores the case of variable names).
+const QUEUE_VARIABLES: &[&str] = &[QUEUE_DIR_ENV, QUEUE_TOKEN_ENV];
+
+/// Words that set a variable named by a later word instead of by `=`.
+const VARIABLE_SETTERS: &[&str] = &[
+    "setx",
+    "set-item",
+    "si",
+    "new-item",
+    "ni",
+    "set-content",
+    "setenvironmentvariable",
+];
+
+/// Denies, while a cycle runs, a shell command that sets [`QUEUE_DIR_ENV`] or
+/// [`QUEUE_TOKEN_ENV`]: `NAME=value` (`sh`, also after `export` or `env`),
+/// `set NAME=value` and `setx NAME value` (`cmd`), `$env:NAME = value`,
+/// `Set-Item env:NAME` and `SetEnvironmentVariable` (PowerShell). Reading a
+/// variable or only naming it stays allowed.
+fn queue_env_command(command: &str, phase: PhaseKind) -> Decision {
+    if matches!(phase, PhaseKind::Off | PhaseKind::Done) {
+        return Decision::Allow;
+    }
+    let text = command.to_ascii_lowercase();
+    for variable in QUEUE_VARIABLES {
+        let name = variable.to_ascii_lowercase();
+        for (at, found) in text.match_indices(&name) {
+            if sets_variable(&text[..at], &text[at + found.len()..]) {
+                return Decision::block(
+                    format!(
+                        "setting {variable} is not allowed while a cycle runs; it would take the run out of the machine-wide queue"
+                    ),
+                    "Run the phase command without it, in the background, and wait for your turn; phase queue shows who is ahead",
+                );
+            }
+        }
+    }
+    Decision::Allow
+}
+
+/// Is the variable name between `before` and `after` being set? Both are
+/// lowercase.
+fn sets_variable(before: &str, after: &str) -> bool {
+    let part_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if before.ends_with(part_of_name) || after.starts_with(part_of_name) {
+        return false;
+    }
+    // `$NAME` and `%NAME%` read the variable.
+    if before.ends_with(['$', '%']) || before.ends_with("${") {
+        return false;
+    }
+    let rest =
+        after.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '}'));
+    let rest = rest.strip_prefix('+').unwrap_or(rest);
+    if rest.starts_with('=') && !rest.starts_with("==") {
+        return true;
+    }
+    before
+        .rsplit([';', '|', '&', '\n', '\r'])
+        .next()
+        .unwrap_or_default()
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | '.' | '"' | '\''))
+        .any(|word| VARIABLE_SETTERS.contains(&word))
 }
 
 // ---------------------------------------------------------------------------

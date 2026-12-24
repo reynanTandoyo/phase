@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0 (2026-12-24)
+
+M37: heavy steps of all projects on this PC take turns (DEC-068).
+
+- A machine-wide queue with two lanes: `run test`, `run build`, `baseline` and `test-changed` run one at a time (compute, at below-normal priority), `run live-check` one at a time beside them (live). First come, first served; a crashed or killed run frees its lane at once (T-263, T-264).
+- `--no-wait` exits with code 3 instead of waiting. The wait is recorded as `waited_ms` in the journal and JSON and left out of cycle times; time after a failed build no longer counts as BUILD (T-264, T-266).
+- New `phase queue` shows both lanes; `phase status` has a `Queue:` line (T-265).
+- While a cycle runs, the guard refuses commands that set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`; the playbooks and skill say to start heavy commands in the background and to let a waiting run wait (T-267).
+
 ## 0.11.0 (2026-12-24)
 
 - The worker models per level are built into phase instead of copied into each `phase.toml`, so installing a new phase changes them in every repository. A level set in `phase.toml` still overrides the built-in list. The unchanged defaults an older `phase init` wrote are ignored, so existing repositories need no edit and no `phase config accept` (T-260, DEC-067).

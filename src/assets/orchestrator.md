@@ -7,6 +7,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 
 1. Check state at any time with `phase status --json` (your single source of truth).
 2. Follow the `next` commands in every JSON envelope, and fix every item in `error.fixes` on refusal.
+   - Heavy commands of all projects on this PC take turns (DEC-068): start `phase run`, `phase baseline` and `phase test-changed` in the background (the wait can outlast a tool call). A `Waiting for` line is normal; never kill or restart that run (it loses its place), never run the test or build command directly to skip the line, never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
 3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started). Scope a cycle with `phase start --only <top milestone>`: a milestone ID covers every task below it at any depth, through nested sub-milestones.
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`. Never dispatch a milestone; `phase dispatch` refuses one.
