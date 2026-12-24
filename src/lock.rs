@@ -234,6 +234,40 @@ impl Drop for FileLock {
     }
 }
 
+/// Reports whether another handle holds the exclusive lock on `path`, without
+/// taking the lock or changing the file. A missing file is not locked.
+///
+/// On Windows the file must hold at least one byte: the probe reads it, and a
+/// `LockFileEx` range refuses reads through every other handle.
+pub fn is_locked(path: impl AsRef<Path>) -> io::Result<bool> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    probe_locked(&mut file)
+}
+
+#[cfg(windows)]
+fn probe_locked(file: &mut File) -> io::Result<bool> {
+    use std::io::Read;
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+
+    match file.read(&mut [0u8; 1]) {
+        Ok(_) => Ok(false),
+        Err(err) if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) => Ok(true),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(unix)]
+fn probe_locked(file: &mut File) -> io::Result<bool> {
+    match try_lock_exclusive(file)? {
+        LockAttempt::Acquired => unlock_file(file).map(|()| false),
+        LockAttempt::Busy => Ok(true),
+    }
+}
+
 enum LockAttempt {
     Acquired,
     Busy,

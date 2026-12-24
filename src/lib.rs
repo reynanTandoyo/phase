@@ -21,6 +21,7 @@ pub mod output;
 pub mod owner;
 pub mod prereq;
 pub mod presets;
+pub mod queue;
 pub mod runner;
 pub mod select;
 pub mod state;
