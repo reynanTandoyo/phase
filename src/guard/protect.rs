@@ -326,8 +326,7 @@ fn types_into_a_terminal(words: &[String]) -> bool {
 // Machine queue (DEC-068)
 // ---------------------------------------------------------------------------
 
-/// The variables that would let a run leave the machine-wide queue, in
-/// lowercase (Windows ignores the case of variable names).
+/// The variables that would let a run leave the machine-wide queue.
 const QUEUE_VARIABLES: &[&str] = &[QUEUE_DIR_ENV, QUEUE_TOKEN_ENV];
 
 /// Words that set a variable named by a later word instead of by `=`.

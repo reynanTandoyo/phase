@@ -5899,14 +5899,15 @@
   11. Tests with a temp folder: order of three waiters, compute and live active together, two live runs one after the other, killed holder, killed waiter, nested token in both directions, stale token, no-wait, unusable folder, child process has the lower class. No sleep longer than needed.
 - accept: Two processes never hold the same lane together; a compute run and a live run can; waiters start in arrival order; killing a holder or waiter frees its place without any cleanup command; a nested run never deadlocks.
 - verify: cargo test --test queue_tests
+- verified: 2026-12-24
 - commit: ef19fa2633264e6038b97ffacb83108834c94a83
 - by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, phase-T-263-claude): done — src/queue.rs added: Queue/acquire/snapshot/lower_priority, QueueGuard::child_token() is the PHASE_QUEUE_TOKEN value; lock::is_locked probes a lock without taking it; check and clippy clean, tests not run yet (CODE)
 
 ### T-264 · Tests, builds and live checks wait for their lane
-- status: done
-- owner: phase-T-264-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-262
 - why: The queue only helps when every heavy phase command uses it
@@ -5928,11 +5929,12 @@
   11. Test with the real binary: run test in two repositories does not overlap; live-check in one runs while test runs in the other; two live-checks do not overlap; test_cmd runs at below-normal and live_check_cmd at normal priority; a nested phase call finishes; --no-wait gives exit 3; a phase changed during the wait is refused.
 - accept: Tests and builds of two repositories never overlap, nor do two live checks; a live check does not wait for a test or build; compute commands run at below-normal priority; a refused command never waits; the journal carries waited_ms.
 - verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test test_changed_tests
+- attempts: 1
 - commit: 61a6bd14cefa82653d483d92ced8b38d847b880c
-- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): From T-263: pass QueueGuard::child_token() to every child as PHASE_QUEUE_TOKEN and unset the variable when it is None; print QueueEvent::Unavailable as the warning for an unusable queue folder.
 - note (2026-12-24, phase-T-264-claude): done — run test/build, baseline and test-changed take the compute lane at below-normal priority, live-check the live lane; --no-wait, waited_ms in journal and JSON; take_turn in src/cmd/run.rs, WaitStatus::line and spoken_duration in src/queue.rs; PHASE_QUEUE_TOKEN is set in phase's own environment so todo and the test runners pass it on; check and clippy clean, tests not run yet (CODE)
+- note (2026-12-24, phase): stuck — verify failed after done: two_live_checks_do_not_overlap | test result: FAILED. 2 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 62.79s | error: test failed, to rerun pass `--test queue_run_tests`
 
 ### T-265 · phase queue shows what runs and what waits on this PC
 - status: done
@@ -5951,6 +5953,7 @@
   4. Reading never creates, removes or locks anything that could delay a waiter.
 - accept: phase queue lists holder and waiters of both lanes in order from any folder; phase status shows the queue only when it matters.
 - verify: cargo test --test queue_cmd_tests --test cli_parse_tests
+- verified: 2026-12-24
 - commit: fbfe97c117ba71d9c818266dd1dfc4552666fe6a
 - by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
@@ -5971,6 +5974,7 @@
   3. Fix the existing gap: a build_bounce entry moves the cycle to CODE, but cycle_times ignores it, so the fixing time is counted as BUILD. Handle it as a transition to CODE and count it as a build run.
 - accept: Waiting appears on its own and in no phase; old journals give the same times as before except after a failed build, where the time now counts as CODE.
 - verify: cargo test --test timing_tests --test cycle_time_tests
+- verified: 2026-12-24
 - commit: 797e83a37bf989a8a85d6ca1d9fc786a02cb2a22
 - by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
@@ -5994,6 +5998,7 @@
   5. CHANGELOG 1.0.0 and the version in Cargo.toml and Cargo.lock.
 - accept: The guides describe the behaviour that was built; the guard refuses the two variables; phase version prints 1.0.0.
 - verify: cargo test --test guard_protect_tests --test next_help_tests --test skill_tests
+- verified: 2026-12-24
 - commit: 69db309fa48286c0183a2b7cf5f032dae78b4910
 - by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added

@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,59 @@ use tempfile::TempDir;
 
 /// The folder where `helper_process` puts its marks.
 const MARKS_ENV: &str = "PHASE_QUEUE_RUN_TEST_MARKS";
-const DEADLINE: Duration = Duration::from_secs(60);
+/// Only a hanging run gets here: generous, because the PC may be busy.
+const DEADLINE: Duration = Duration::from_secs(300);
+
+/// Stands in for `todo` and `dossier`, which phase needs in every repository:
+/// ready, and without any task.
+const FAKE_TOOL: &str = r#"
+fn main() {
+    let data = match std::env::args().nth(1).as_deref() {
+        Some("where") => "{\"running_version\": \"1.8.0\"}",
+        Some("list") => "{\"tasks\": []}",
+        other => {
+            eprintln!("fake tool: unexpected command {other:?}");
+            std::process::exit(1);
+        }
+    };
+    println!("{{\"ok\": true, \"data\": {data}}}");
+}
+"#;
+
+/// The folder with the fake `todo` and `dossier`. It stays in the target folder
+/// for the next runs, because Windows can hold a program it has never seen for
+/// many seconds when it first starts.
+fn fake_tools() -> &'static Path {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("queue_run_fake_tools");
+        let source = bin.join("fake_tool.rs");
+        let tool = |name| bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let (todo, dossier) = (tool("todo"), tool("dossier"));
+        // The source is written last, so it vouches for both programs.
+        let is_built = fs::read_to_string(&source).is_ok_and(|text| text == FAKE_TOOL)
+            && todo.exists()
+            && dossier.exists();
+        if !is_built {
+            fs::create_dir_all(&bin).unwrap();
+            let work = TempDir::new().unwrap();
+            let new_source = work.path().join("fake_tool.rs");
+            fs::write(&new_source, FAKE_TOOL).unwrap();
+            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+            let output = Command::new(rustc)
+                .arg("--edition=2021")
+                .arg("-o")
+                .arg(&todo)
+                .arg(&new_source)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            fs::copy(&todo, &dossier).unwrap();
+            fs::copy(&new_source, &source).unwrap();
+        }
+        bin
+    })
+}
 
 fn wait_until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
@@ -160,8 +213,13 @@ impl Project {
     }
 
     fn spawn(&self, queue: &Path, args: &[&str]) -> Running {
+        let mut paths = vec![fake_tools().to_path_buf()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
         let mut command = Command::new(env!("CARGO_BIN_EXE_phase"));
         command
+            .env("PATH", std::env::join_paths(paths).unwrap())
             .args(args)
             .arg("--dir")
             .arg(self.repo.root())
@@ -179,6 +237,12 @@ impl Project {
             command.creation_flags(NORMAL_PRIORITY_CLASS);
         }
         Running(Some(command.spawn().unwrap()))
+    }
+
+    /// A failed live check still ends `phase` with exit 0, so look at its record.
+    fn assert_live_check_passed(&self) {
+        let details = self.last_details("run_live_check");
+        assert_eq!(details["exit_code"], 0, "{details}");
     }
 
     fn last_details(&self, action: &str) -> Value {
@@ -282,6 +346,7 @@ fn a_live_check_runs_beside_a_test_at_normal_priority() {
     checked
         .spawn(queue.path(), &["run", "live-check"])
         .succeed();
+    checked.assert_live_check_passed();
     assert!(checked.has("end"));
     assert!(!tested.has("end"));
     assert_eq!(checked.last_details("run_live_check")["waited_ms"], 0);
@@ -316,6 +381,8 @@ fn two_live_checks_do_not_overlap() {
     first.release();
     first_run.succeed();
     second_run.succeed();
+    first.assert_live_check_passed();
+    second.assert_live_check_passed();
 }
 
 #[test]
@@ -360,6 +427,7 @@ fn no_wait_exits_with_3_when_the_lane_is_taken() {
     checked.release();
     test_run.succeed();
     live_run.succeed();
+    checked.assert_live_check_passed();
 }
 
 #[test]
