@@ -5905,8 +5905,10 @@
 - note (2026-12-24, phase-T-263-claude): done — src/queue.rs added: Queue/acquire/snapshot/lower_priority, QueueGuard::child_token() is the PHASE_QUEUE_TOKEN value; lock::is_locked probes a lock without taking it; check and clippy clean, tests not run yet (CODE)
 
 ### T-264 · Tests, builds and live checks wait for their lane
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-264-claude
+- claimed: 2026-12-24T17:51+01:00
+- session: ddc47a21-8eff-4c81-b33d-0a5fc141e0b2
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-262
 - why: The queue only helps when every heavy phase command uses it
@@ -5951,9 +5953,8 @@
 - note (2026-12-24, claude-opus-5.5): added
 
 ### T-266 · Cycle times leave out the waiting and count a failed build correctly
-- status: claimed
+- status: done
 - owner: phase-T-266-antigravity
-- claimed: 2026-12-24T17:47+01:00
 - priority: P2 · difficulty: 2 · type: feature
 - milestone: T-262
 - why: Waiting for another project would make TEST and BUILD look slower than they are
@@ -5966,7 +5967,10 @@
   3. Fix the existing gap: a build_bounce entry moves the cycle to CODE, but cycle_times ignores it, so the fixing time is counted as BUILD. Handle it as a transition to CODE and count it as a build run.
 - accept: Waiting appears on its own and in no phase; old journals give the same times as before except after a failed build, where the time now counts as CODE.
 - verify: cargo test --test timing_tests --test cycle_time_tests
+- commit: 797e83a37bf989a8a85d6ca1d9fc786a02cb2a22
+- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
+- note (2026-12-24, phase-T-266-antigravity): done — Subtracted waited_ms per phase into waited_seconds, displayed waited time when above 0 in format_cycle_times and phase log --cycles, and handled build_bounce as a transition to CODE and build run
 
 ### T-267 · Docs, playbooks and guard for the machine queue; version 1.0.0
 - status: open
