@@ -5853,11 +5853,14 @@
 - note (2026-12-24, phase-T-260-claude): done — Worker models per level built into src/levels.rs (DEC-067); phase.toml overrides per level, old init defaults ignored and neutral to drop; lists frozen at phase start; status lists models. fmt+clippy clean; tests deferred to TEST.
 
 ### T-261 · [M36] Worker models per level built into phase.exe
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase.exe holds the worker models for levels 1 to 4 (DEC-067). Installing a new phase changes them in every project at once, without editing any phase.toml and without phase config accept. Released as v0.11.0.
 - why: The owner wants new models to reach every project with the next phase update (asked 2026-12-24).
 - summary: One place for the models: update phase.exe and every project uses them.
+- commit: 6222a7e
+- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): Orchestrator, after T-260 lands: TEST (55 tests failed on the first draft run because their setups used the old lists or had no Antigravity hook; the fixes are in m36-draft, not run yet), BUILD, LIVE_TEST. In LIVE_TEST run the new phase status in all five projects, read only. Then release v0.11.0 (Windows exe), install it, delete the ignored model lists from this repo's phase.toml after phase finish, and delete the branch m36-draft.
+- note (2026-12-24, claude-opus-5.5): done — worker models per level built into phase.exe; 1557 tests passed; all five projects show the new models with their phase.toml untouched
