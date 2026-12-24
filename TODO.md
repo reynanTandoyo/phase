@@ -6010,8 +6010,10 @@
 - note (2026-12-24, phase-T-267-claude): done — README machine queue section, playbooks and skill, guard refuses setting PHASE_QUEUE_DIR/TOKEN while a cycle runs, version 1.0.0; check and clippy clean, tests deferred to TEST
 
 ### T-268 · Decimal numbers in the journal break its checksum after reading back
-- status: open
-- owner: —
+- status: claimed
+- owner: claude-opus-5.5
+- claimed: 2026-12-24T18:59+01:00
+- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P0 · difficulty: 2 · type: bug
 - why: An integrity mismatch blocks phase start in any project until the owner runs phase repair
 - summary: After a finished cycle phase could report a damaged journal and refuse the next start, although nothing was damaged.
