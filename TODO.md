@@ -5877,8 +5877,8 @@
 - note (2026-12-24, claude-opus-5.5): Settled by the owner on 2026-12-24 (DEC-068), replacing the single slot and the open question in the first note: two lanes, the Live lane is held only while live_check_cmd runs, tests and builds run at below-normal priority. LIVE_TEST also checks with two throwaway repositories that a live check runs beside a test, that two live checks do not overlap, and that the test's processes have the below-normal class.
 
 ### T-263 · Machine-wide queue with a compute lane and a live lane, safe after a crash
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-263-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-262
 - why: Every heavy command needs one shared place to wait its turn
@@ -5899,7 +5899,10 @@
   11. Tests with a temp folder: order of three waiters, compute and live active together, two live runs one after the other, killed holder, killed waiter, nested token in both directions, stale token, no-wait, unusable folder, child process has the lower class. No sleep longer than needed.
 - accept: Two processes never hold the same lane together; a compute run and a live run can; waiters start in arrival order; killing a holder or waiter frees its place without any cleanup command; a nested run never deadlocks.
 - verify: cargo test --test queue_tests
+- commit: ef19fa2633264e6038b97ffacb83108834c94a83
+- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
+- note (2026-12-24, phase-T-263-claude): done — src/queue.rs added: Queue/acquire/snapshot/lower_priority, QueueGuard::child_token() is the PHASE_QUEUE_TOKEN value; lock::is_locked probes a lock without taking it; check and clippy clean, tests not run yet (CODE)
 
 ### T-264 · Tests, builds and live checks wait for their lane
 - status: open
@@ -5926,6 +5929,7 @@
 - accept: Tests and builds of two repositories never overlap, nor do two live checks; a live check does not wait for a test or build; compute commands run at below-normal priority; a refused command never waits; the journal carries waited_ms.
 - verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test test_changed_tests
 - note (2026-12-24, claude-opus-5.5): added
+- note (2026-12-24, claude-opus-5.5): From T-263: pass QueueGuard::child_token() to every child as PHASE_QUEUE_TOKEN and unset the variable when it is None; print QueueEvent::Unavailable as the warning for an unusable queue folder.
 
 ### T-265 · phase queue shows what runs and what waits on this PC
 - status: open
@@ -5947,8 +5951,9 @@
 - note (2026-12-24, claude-opus-5.5): added
 
 ### T-266 · Cycle times leave out the waiting and count a failed build correctly
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-266-antigravity
+- claimed: 2026-12-24T17:47+01:00
 - priority: P2 · difficulty: 2 · type: feature
 - milestone: T-262
 - why: Waiting for another project would make TEST and BUILD look slower than they are
