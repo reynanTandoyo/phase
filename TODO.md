@@ -5866,15 +5866,18 @@
 - note (2026-12-24, claude-opus-5.5): done — worker models per level built into phase.exe; 1557 tests passed; all five projects show the new models with their phase.toml untouched
 
 ### T-262 · [M37] phase 1.0: heavy steps of all projects on this PC take turns
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase.exe coordinates all repositories on this PC (DEC-068). Compute lane: run test, run build, baseline and test-changed, one at a time, at below-normal Windows priority. Live lane: run live-check, one at a time, only while live_check_cmd runs, and it may run beside one compute job. Each lane is first come first served; waiting runs start by themselves. CODE and hands-on testing in LIVE_TEST never wait. No background service, no setting in any phase.toml. A crashed or killed run frees its lane at once. phase queue shows both lanes. Released as v1.0.0.
 - why: Tests, builds and live checks of two or more projects at the same time overload the CPU (owner, 2026-12-24).
 - summary: Projects take turns: one test or build at a time, and one live check at a time, on the whole computer. Coding and testing by hand never wait.
+- commit: 49f5dae
+- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): Orchestrator, after the last task lands: TEST, BUILD, LIVE_TEST. In LIVE_TEST start the new binary's phase run test in two throwaway repositories at the same time and check that they run one after the other, kill the running one and check that the waiting one starts, and run phase queue meanwhile. Then release v1.0.0 (Windows exe), install it, clean up. Every project must use the new phase.exe before the queue covers it; there is only one installed copy, so installing is enough. Open for the owner: whether the slot is held only while live_check_cmd runs (planned) or for the whole LIVE_TEST phase.
 - note (2026-12-24, claude-opus-5.5): Settled by the owner on 2026-12-24 (DEC-068), replacing the single slot and the open question in the first note: two lanes, the Live lane is held only while live_check_cmd runs, tests and builds run at below-normal priority. LIVE_TEST also checks with two throwaway repositories that a live check runs beside a test, that two live checks do not overlap, and that the test's processes have the below-normal class.
+- note (2026-12-24, claude-opus-5.5): done — Heavy steps of all projects on this PC take turns; checked with two throwaway projects: tests, builds and live checks each run one at a time, a live check runs beside a test, and killing a run lets the next one start; 1598 tests passed
 
 ### T-263 · Machine-wide queue with a compute lane and a live lane, safe after a crash
 - status: done
