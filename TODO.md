@@ -5827,3 +5827,33 @@
 - note (2026-12-18, claude-opus-5.5): Allowed: add only 'cycles: false' to LogArgs literals in tests/*.rs that fail to compile (lifecycle_tests.rs:332 and any other); nothing else in those files.
 - note (2026-12-18, phase-T-259-antigravity): files added: tests/lifecycle_tests.rs — coordinator approved adding cycles: false to LogArgs literal
 - note (2026-12-18, phase-T-259-antigravity): done — Show cycle time per phase in status, DONE, finish and log --cycles; clippy clean, tests deferred to TEST
+
+### T-260 · Build the worker models per level into phase.exe
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-261
+- why: The owner wants one place for the models instead of a copy in every phase.toml
+- summary: The models for levels 1 to 4 live in phase.exe, so installing a new phase changes them in every project at once.
+- files: src/levels.rs, src/lib.rs, src/config.rs, src/state.rs, src/accepted.rs, src/cmd/init.rs, src/cmd/status.rs, src/cmd/dispatch.rs, src/cmd/lifecycle.rs, src/assets/orchestrator.md, README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, tests/
+- read: DOSSIER/decisions/DEC-067-worker-models-per-level-are-built-into-phase-exe-p.md
+- steps:
+  1. Take the draft: run git cherry-pick m36-draft in your worktree (a local branch with one commit). It passes clippy; its last test fixes have not been run yet.
+  2. Review src/levels.rs against DEC-067: level 1 haiku-5-5 xhigh or neon low; level 2 sonnet-5-6 low or neon medium; level 3 opus-5-6 low or gemini-4-neon-xhigh without effort; level 4 opus-5-6 xhigh only; level 5 never dispatched.
+  3. Check the override rules: a level set in phase.toml wins; a level holding exactly the defaults an older phase init wrote counts as not set; dropping those defaults is a neutral change in src/accepted.rs.
+  4. Check that phase start freezes the lists in CycleState.agent_levels, and that dispatch, model, advance and status use the frozen lists while a cycle runs.
+  5. Check that phase status lists the models per level, marks levels set in phase.toml and names old defaults that can be deleted.
+  6. Do not edit phase.toml. Run cargo fmt and cargo clippy --all-targets -- -D warnings, then land it as one commit that starts with T-260.
+- accept: The built-in lists equal DEC-067; repositories with the old copied lists get the new models without an edit; a running cycle keeps its lists; README and the orchestrator playbook list the same models (tests/levels_tests.rs).
+- verify: cargo test --test levels_tests
+- note (2026-12-24, claude-opus-5.5): added
+
+### T-261 · [M36] Worker models per level built into phase.exe
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase.exe holds the worker models for levels 1 to 4 (DEC-067). Installing a new phase changes them in every project at once, without editing any phase.toml and without phase config accept. Released as v0.11.0.
+- why: The owner wants new models to reach every project with the next phase update (asked 2026-12-24).
+- summary: One place for the models: update phase.exe and every project uses them.
+- note (2026-12-24, claude-opus-5.5): added
+- note (2026-12-24, claude-opus-5.5): Orchestrator, after T-260 lands: TEST (55 tests failed on the first draft run because their setups used the old lists or had no Antigravity hook; the fixes are in m36-draft, not run yet), BUILD, LIVE_TEST. In LIVE_TEST run the new phase status in all five projects, read only. Then release v0.11.0 (Windows exe), install it, delete the ignored model lists from this repo's phase.toml after phase finish, and delete the branch m36-draft.

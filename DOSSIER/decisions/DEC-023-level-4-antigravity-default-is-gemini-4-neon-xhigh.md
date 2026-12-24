@@ -2,7 +2,7 @@
 # DEC-023 · Level-4 Antigravity default is gemini-4-neon-xhigh with no effort flag
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-15T08:38:20+01:00
 - author: reyna
 - via: reyna - claude opus 5.5
@@ -11,9 +11,12 @@
 - task: T-047
 - topic: config
 - supersedes: DEC-021
+- valid-until: 2026-12-24T15:21:35+01:00
+- superseded-by: DEC-067
 - history: 2026-12-15T08:38:20+01:00 reyna via reyna - claude opus 5.5: created
 - history: 2026-12-15T08:38:20+01:00 reyna via reyna - claude opus 5.5: approved
 - history: 2026-12-15T08:38:27+01:00 reyna via reyna - claude opus 5.5: changed — supersedes DEC-021
+- history: 2026-12-24T15:21:35+01:00 reyna via reyna - claude: superseded — by DEC-067
 
 ## Decision
 
