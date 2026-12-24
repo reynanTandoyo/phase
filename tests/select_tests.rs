@@ -9,17 +9,17 @@ use phase::dispatch::select::select;
 use phase::error::{EXIT_REFUSED, PhaseError};
 
 /// The DEC-016 defaults that `phase init` writes into `[agents]`.
-const DEC016_AGENTS: &str = r#"
+const OWN_AGENTS: &str = r#"
 live_check_cmd = "cargo run -- --help"
 
 [[agents.levels.1]]
 runner = "claude"
 model = "claude-haiku-5-5"
-effort = "xhigh"
+effort = "high"
 
 [[agents.levels.2]]
 runner = "claude"
-model = "claude-sonnet-5-5"
+model = "claude-sonnet-5-6"
 effort = "high"
 
 [[agents.levels.2]]
@@ -29,7 +29,7 @@ effort = "low"
 
 [[agents.levels.3]]
 runner = "claude"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 effort = "high"
 
 [[agents.levels.3]]
@@ -40,7 +40,7 @@ effort = "medium"
 [[agents.levels.4]]
 runner = "claude"
 model = "claude-fable-5-2"
-effort = "high"
+effort = "max"
 
 [[agents.levels.4]]
 runner = "antigravity"
@@ -48,8 +48,8 @@ model = "gemini-4-neon"
 effort = "xhigh"
 "#;
 
-fn defaults() -> CompiledConfig {
-    CompiledConfig::from_toml(DEC016_AGENTS, "phase.toml").expect("the DEC-016 defaults are valid")
+fn own_lists() -> CompiledConfig {
+    CompiledConfig::from_toml(OWN_AGENTS, "phase.toml").expect("the lists are valid")
 }
 
 /// The allowed workers of `level`, exactly as dispatch reads them from the config.
@@ -87,23 +87,23 @@ fn dispatch_in_a_row(level: u8, candidates: &[AgentSpec], times: usize) -> Vec<R
     picked
 }
 
-// ------------------------------------------------------- DEC-016 defaults
+// ------------------------------------------------------- lists of phase.toml
 
 #[test]
-fn level_one_gives_only_claude_haiku_xhigh() {
-    let config = defaults();
+fn a_level_with_one_worker_gives_only_that_worker() {
+    let config = own_lists();
     let candidates = allowed(&config, 1);
     let order = select("T-100", Some(1), &candidates, &usage(&[]), None).expect("a worker exists");
 
     assert_eq!(order.len(), 1);
     assert_eq!(order[0].runner, Runner::Claude);
     assert_eq!(order[0].model, "claude-haiku-5-5");
-    assert_eq!(order[0].effort, Some(Effort::Xhigh));
+    assert_eq!(order[0].effort, Some(Effort::High));
 }
 
 #[test]
 fn level_one_stays_on_claude_however_often_it_was_used() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 1);
     let heavy = usage(&[(Runner::Claude, 9), (Runner::Antigravity, 0)]);
     let order = select("T-100", Some(1), &candidates, &heavy, None).expect("a worker exists");
@@ -113,7 +113,7 @@ fn level_one_stays_on_claude_however_often_it_was_used() {
 
 #[test]
 fn levels_two_to_four_alternate_as_usage_grows() {
-    let config = defaults();
+    let config = own_lists();
     for level in 2..=4 {
         let candidates = allowed(&config, level);
         let mut counts: BTreeMap<Runner, u32> = BTreeMap::new();
@@ -140,7 +140,7 @@ fn levels_two_to_four_alternate_as_usage_grows() {
 
 #[test]
 fn level_three_second_pick_is_antigravity_gemini_medium() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 3);
     let after_one_claude = usage(&[(Runner::Claude, 1)]);
     let order =
@@ -153,8 +153,8 @@ fn level_three_second_pick_is_antigravity_gemini_medium() {
 }
 
 #[test]
-fn dispatch_in_a_row_alternates_for_the_defaults() {
-    let config = defaults();
+fn dispatch_in_a_row_alternates() {
+    let config = own_lists();
     let picked = dispatch_in_a_row(4, &allowed(&config, 4), 3);
     assert_eq!(
         picked,
@@ -166,7 +166,7 @@ fn dispatch_in_a_row_alternates_for_the_defaults() {
 
 #[test]
 fn least_used_runner_goes_first_and_the_rest_follow_as_fallbacks() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 4);
     let counts = usage(&[(Runner::Claude, 3), (Runner::Antigravity, 1)]);
     let order = select("T-100", Some(4), &candidates, &counts, None).expect("a worker exists");
@@ -196,7 +196,7 @@ fn ties_keep_phase_toml_order_not_runner_order() {
 
 #[test]
 fn order_holds_every_candidate_once() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 3);
     let order = select("T-100", Some(3), &candidates, &usage(&[]), None).expect("a worker exists");
 
@@ -210,7 +210,7 @@ fn order_holds_every_candidate_once() {
 
 #[test]
 fn requested_antigravity_goes_first_even_when_claude_is_less_used() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 2);
     let counts = usage(&[(Runner::Claude, 0), (Runner::Antigravity, 5)]);
     let order = select(
@@ -228,19 +228,19 @@ fn requested_antigravity_goes_first_even_when_claude_is_less_used() {
 
 #[test]
 fn requested_claude_goes_first_even_when_it_is_more_used() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 2);
     let counts = usage(&[(Runner::Claude, 5), (Runner::Antigravity, 0)]);
     let order = select("T-100", Some(2), &candidates, &counts, Some(Runner::Claude))
         .expect("a worker exists");
 
     assert_eq!(runners(&order), [Runner::Claude, Runner::Antigravity]);
-    assert_eq!(order[0].model, "claude-sonnet-5-5");
+    assert_eq!(order[0].model, "claude-sonnet-5-6");
 }
 
 #[test]
 fn requested_runner_outside_the_level_is_refused() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 1);
     let error = refused(select(
         "T-100",
@@ -258,7 +258,7 @@ fn requested_runner_outside_the_level_is_refused() {
 
 #[test]
 fn level_five_is_refused_with_the_split_hint() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 4);
     let error = refused(select("T-100", Some(5), &candidates, &usage(&[]), None));
 
@@ -274,7 +274,7 @@ fn level_five_is_refused_even_without_workers() {
 
 #[test]
 fn missing_level_is_refused() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 1);
     let error = refused(select("T-100", None, &candidates, &usage(&[]), None));
 
@@ -294,7 +294,7 @@ fn level_without_candidates_is_refused() {
 
 #[test]
 fn level_outside_one_to_five_without_candidates_is_refused() {
-    let config = defaults();
+    let config = own_lists();
     let candidates = allowed(&config, 0);
     refused(select("T-100", Some(0), &candidates, &usage(&[]), None));
 }

@@ -1,6 +1,6 @@
 //! `phase init`: detects the project stacks at the repository root and writes
-//! a commented phase.toml (DEC-004). The `[agents]` defaults follow DEC-016
-//! and DEC-023, and `live_check_cmd` is left empty until the owner sets it
+//! a commented phase.toml (DEC-004). It names no worker models: they
+//! are built into phase (DEC-067). `live_check_cmd` is left empty until the owner sets it
 //! (DEC-018).
 
 use std::path::Path;
@@ -80,46 +80,18 @@ live_check_cmd = ""
 # name = "quick"
 # cmd = "<quick checks: fmt, lint, typecheck>"
 
-# Allowed workers per todo difficulty level (DEC-016). phase dispatch picks one of
-# the workers of the task's level. Levels 1 to 4 only; level 5 tasks must be split.
+# Workers per todo difficulty level. The models are built into phase, so a phase update changes
+# them in every repository (DEC-067); `phase status` lists them. Level 5 tasks must be split.
 [agents]
 # When true, finishing a task without a matching dispatch record refuses advance.
 enforce = true
 
-[[agents.levels.1]]
-runner = "claude"
-model = "claude-haiku-5-5"
-effort = "xhigh"
-
-[[agents.levels.2]]
-runner = "claude"
-model = "claude-sonnet-5-5"
-effort = "high"
-
-[[agents.levels.2]]
-runner = "antigravity"
-model = "gemini-4-neon"
-effort = "low"
-
-[[agents.levels.3]]
-runner = "claude"
-model = "claude-opus-5-5"
-effort = "high"
-
-[[agents.levels.3]]
-runner = "antigravity"
-model = "gemini-4-neon"
-effort = "medium"
-
-[[agents.levels.4]]
-runner = "claude"
-model = "claude-fable-5-2"
-effort = "high"
-
-# agy models lists effort tiers as model IDs; Orca refuses --effort with gemini-4-neon-xhigh (DEC-023).
-[[agents.levels.4]]
-runner = "antigravity"
-model = "gemini-4-neon-xhigh"
+# Only to use other models in this repository: list every worker of the level.
+# It replaces the built-in list of that level. The owner accepts the change.
+# [[agents.levels.2]]
+# runner = "claude"
+# model = "<model id>"
+# effort = "high"
 
 # Launch templates default to the Orca worker-start command (DEC-016).
 # Override one per runner with [runners.<name>] and launch = "...".

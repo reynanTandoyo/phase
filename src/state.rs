@@ -6,6 +6,7 @@
 //! - `state.lock`: OS-level exclusive lock serializing state mutations and journal appends
 //! - `journal.jsonl`: append-only JSONL audit log of [`JournalEntry`] records
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::atomic::write_atomic_str;
+use crate::config::AgentSpec;
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::lock::FileLock;
@@ -361,6 +363,11 @@ pub struct CycleState {
     /// written before this field existed does not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_sha: Option<String>,
+    /// The workers per level in force when `phase start` ran (DEC-067), so a phase
+    /// update cannot change the models of a running cycle. Skipped when empty so
+    /// the state hash of a state written before this field existed does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_levels: BTreeMap<u8, Vec<AgentSpec>>,
     /// Tasks deferred out of this cycle while blocked.
     #[serde(default)]
     pub deferred: Vec<Deferral>,
@@ -417,6 +424,7 @@ impl Default for CycleState {
             open_at_start: Vec::new(),
             start_max_task_id: None,
             start_sha: None,
+            agent_levels: BTreeMap::new(),
             deferred: Vec::new(),
             adopted: Vec::new(),
             dispatches: Vec::new(),

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0 (2026-12-24)
+
+- The worker models per level are built into phase instead of copied into each `phase.toml`, so installing a new phase changes them in every repository. A level set in `phase.toml` still overrides the built-in list. The unchanged defaults an older `phase init` wrote are ignored, so existing repositories need no edit and no `phase config accept` (T-260, DEC-067).
+- New models: level 1 `claude-haiku-5-5` xhigh or `gemini-4-neon` low; level 2 `claude-sonnet-5-6` low or `gemini-4-neon` medium; level 3 `claude-opus-5-6` low or `gemini-4-neon` xhigh; level 4 `claude-opus-5-6` xhigh (T-260, DEC-067).
+- A running cycle keeps the models in force at `phase start`. `phase status` lists the models per level (T-260).
+
 ## 0.10.0 (2026-12-18)
 
 M35: cycle time per phase.

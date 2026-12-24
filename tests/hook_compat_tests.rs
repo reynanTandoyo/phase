@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use phase::config::{AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner, load_config};
+use phase::config::{CompiledConfig, PhaseConfig, load_config};
 use phase::guard::parse::{
     EditContent, HookAction, HookInput, parse_hook_action, parse_hook_input,
 };
@@ -14,14 +14,6 @@ fn example_config_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("docs")
         .join("musicdownloader-example.toml")
-}
-
-fn spec(runner: Runner, model: &str, effort: Effort) -> AgentSpec {
-    AgentSpec {
-        runner,
-        model: model.to_owned(),
-        effort: Some(effort),
-    }
 }
 
 // ---- docs/musicdownloader-example.toml ----
@@ -58,32 +50,14 @@ fn musicdownloader_example_parses_with_phase_config_and_compiled_config() {
     assert_eq!(compiled.raw, raw);
     assert_eq!(loaded.raw, raw);
 
-    // DEC-016 [agents] defaults for levels 1 to 4.
-    assert_eq!(
-        compiled.agents_for_level(1),
-        &[spec(Runner::Claude, "claude-haiku-5-5", Effort::Xhigh)]
-    );
-    assert_eq!(
-        compiled.agents_for_level(2),
-        &[
-            spec(Runner::Claude, "claude-sonnet-5-5", Effort::High),
-            spec(Runner::Antigravity, "gemini-4-neon", Effort::Low),
-        ]
-    );
-    assert_eq!(
-        compiled.agents_for_level(3),
-        &[
-            spec(Runner::Claude, "claude-opus-5-5", Effort::High),
-            spec(Runner::Antigravity, "gemini-4-neon", Effort::Medium),
-        ]
-    );
-    assert_eq!(
-        compiled.agents_for_level(4),
-        &[
-            spec(Runner::Claude, "claude-fable-5-2", Effort::High),
-            spec(Runner::Antigravity, "gemini-4-neon", Effort::Xhigh),
-        ]
-    );
+    // The example holds the defaults phase init once wrote, so the built-in
+    // models apply (DEC-067).
+    for level in phase::levels::DISPATCH_LEVELS {
+        assert_eq!(
+            compiled.agents_for_level(level),
+            phase::levels::builtin(level)
+        );
+    }
 }
 
 #[test]

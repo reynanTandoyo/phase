@@ -18,7 +18,7 @@ use phase::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, St
 use phase::cmd::Report;
 use phase::cmd::lifecycle::{Lifecycle, forced_set_notes, run_in_with_dossier};
 use phase::cmd::status;
-use phase::config::{CompiledConfig, PhaseConfig};
+use phase::config::{AgentSpec, CompiledConfig, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::gates::{CustomCommands, DossierInspector, TodoInspector, check_advance};
 use phase::git::Repo;
@@ -37,7 +37,12 @@ use tempfile::TempDir;
 // Fixtures
 // ---------------------------------------------------------------------------
 
-const PHASE_TOML: &str = "live_check_cmd = \"echo ok\"\n";
+/// Only Claude workers, so the gates need no Antigravity hook (DEC-067).
+const PHASE_TOML: &str = r#"live_check_cmd = "echo ok"
+agents.levels.1 = [{ runner = "claude", model = "claude-test" }]
+agents.levels.2 = [{ runner = "claude", model = "claude-test" }]
+agents.levels.3 = [{ runner = "claude", model = "claude-test" }]
+"#;
 
 const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#;
 
@@ -372,10 +377,27 @@ fn assert_refused(err: &PhaseError, code: &str) {
     assert_eq!(err.code(), code, "unexpected error: {err:?}");
 }
 
+/// A configuration whose levels allow only Claude workers, so the gates do not
+/// ask for the Antigravity hook the built-in list needs (DEC-067).
+fn claude_only() -> PhaseConfig {
+    let mut raw = PhaseConfig::default();
+    for level in ["1", "2", "3"] {
+        raw.agents.levels.insert(
+            level.to_owned(),
+            vec![AgentSpec {
+                runner: Runner::Claude,
+                model: "claude-test".to_owned(),
+                effort: None,
+            }],
+        );
+    }
+    raw
+}
+
 fn base_config() -> CompiledConfig {
     CompiledConfig::compile(PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap()
 }
@@ -1411,6 +1433,79 @@ fn status_human_output_names_phase_tasks_and_deferrals() {
     );
     assert!(text.contains("Integrity: ok"), "{text}");
     assert!(text.contains("Next:"), "{text}");
+}
+
+#[test]
+fn start_freezes_the_models_and_status_lists_them_per_level() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    // phase.toml sets levels 1 to 3; level 4 comes from phase (DEC-067).
+    let state = fx.state();
+    let own = vec![AgentSpec {
+        runner: Runner::Claude,
+        model: "claude-test".to_owned(),
+        effort: None,
+    }];
+    for level in [1, 2, 3] {
+        assert_eq!(state.agent_levels.get(&level), Some(&own));
+    }
+    assert_eq!(state.agent_levels.get(&4), Some(&phase::levels::builtin(4)));
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+    let text = human_output(&report);
+    assert!(text.contains("Models:"), "{text}");
+    assert!(
+        text.contains("  level 1: claude claude-test [set in phase.toml]\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  level 4: claude claude-opus-5-6 (xhigh)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("old default models"), "{text}");
+    assert_eq!(
+        report.data["config"]["overridden_levels"],
+        json!([1, 2, 3]),
+        "{}",
+        report.data
+    );
+    assert_eq!(report.data["config"]["ignored_levels"], json!([]));
+}
+
+#[test]
+fn status_shows_the_frozen_models_and_names_old_defaults_in_phase_toml() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+
+    // A newer phase with other built-in models must not change the running cycle.
+    fx.edit_state(|state| {
+        state.agent_levels.insert(
+            4,
+            vec![AgentSpec {
+                runner: Runner::Claude,
+                model: "older-model".to_owned(),
+                effort: None,
+            }],
+        );
+    });
+    // Level 1 holds the list an older phase init wrote: it counts as not set.
+    fx.write(
+        "phase.toml",
+        &PHASE_TOML.replace(
+            r#"agents.levels.1 = [{ runner = "claude", model = "claude-test" }]"#,
+            r#"agents.levels.1 = [{ runner = "claude", model = "claude-haiku-5-5", effort = "xhigh" }]"#,
+        ),
+    );
+
+    let text = human_output(&status_run_in(&fx.repo(), &todo).unwrap());
+    assert!(text.contains("  level 4: claude older-model\n"), "{text}");
+    assert!(
+        text.contains("still lists the old default models of level 1"),
+        "{text}"
+    );
 }
 
 /// Starts a cycle with one blocked and one open task, defers both, and moves

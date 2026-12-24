@@ -381,7 +381,7 @@ where
     let state = store.read_unlocked()?;
     refuse_outside_code_and_test(state.phase)?;
     integrity::verify(&store)?;
-    let config = cycle_config(repo)?;
+    let config = cycle_config(repo)?.with_frozen_levels(&state.agent_levels);
 
     let task = todo.task(args.id.trim())?;
     check_task_id(&task.id)?;
@@ -1056,7 +1056,7 @@ fn render_model(data: &ModelData) -> String {
 /// else the working phase.toml.
 fn preview_config(repo: &Repo, state: &CycleState) -> Result<CompiledConfig, PhaseError> {
     if is_active(state.phase) {
-        return cycle_config(repo);
+        return Ok(cycle_config(repo)?.with_frozen_levels(&state.agent_levels));
     }
     if let Some(accepted) = accepted::load_accepted(repo)? {
         return Ok(accepted);

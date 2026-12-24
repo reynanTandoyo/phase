@@ -19,6 +19,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::PhaseError;
+use crate::levels;
 use crate::presets::{
     ANTIGRAVITY_EDIT_TOOLS, CLAUDE_CODE_EDIT_TOOLS, LIVE_TEST_EDIT_ALLOWLIST, StackPreset,
 };
@@ -260,7 +261,8 @@ pub struct AgentSpec {
 pub struct AgentsConfig {
     /// When true, finishing a task without a matching dispatch record refuses the advance.
     pub enforce: bool,
-    /// The allowed workers per todo difficulty level. The keys are `"1"` to `"4"`.
+    /// The levels whose workers this repository sets itself. The keys are `"1"`
+    /// to `"4"`; a level left out uses the built-in list ([`crate::levels`]).
     pub levels: BTreeMap<String, Vec<AgentSpec>>,
 }
 
@@ -677,7 +679,8 @@ pub struct CompiledConfig {
     /// Preset patterns, then custom patterns, then the pattern of `build_cmd`,
     /// without duplicates.
     pub blocked_in_test: Vec<Regex>,
-    /// The allowed workers keyed by level 1 to 4.
+    /// The workers in force keyed by level 1 to 4: the list of `phase.toml` where
+    /// it sets its own, else the one built into phase (DEC-067).
     pub agent_levels: BTreeMap<u8, Vec<AgentSpec>>,
 }
 
@@ -738,12 +741,7 @@ impl CompiledConfig {
                 .map(|preset| preset.compile_blocked_in_test())
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
-        let mut agent_levels: BTreeMap<u8, Vec<AgentSpec>> = BTreeMap::new();
-        for (level, specs) in &raw.agents.levels {
-            if let Ok(number) = level.parse::<u8>() {
-                agent_levels.insert(number, specs.clone());
-            }
-        }
+        let agent_levels = levels::effective(&raw.agents.levels);
         Ok(Self {
             raw,
             blocked_in_code,
@@ -788,6 +786,16 @@ impl CompiledConfig {
             .get(&level)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// Uses the workers frozen at `phase start` (DEC-067), so installing a phase
+    /// with other built-in models never changes a running cycle. An empty map (no
+    /// cycle, or one started by an older phase) changes nothing.
+    pub fn with_frozen_levels(mut self, frozen: &BTreeMap<u8, Vec<AgentSpec>>) -> Self {
+        if !frozen.is_empty() {
+            self.agent_levels = frozen.clone();
+        }
+        self
     }
 
     /// The launch template of a runner: its `[runners.<name>]` setting, or the DEC-016 default.

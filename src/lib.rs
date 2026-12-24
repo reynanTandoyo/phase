@@ -14,6 +14,7 @@ pub mod git;
 pub mod guard;
 pub mod hookcheck;
 pub mod integrity;
+pub mod levels;
 pub mod lock;
 pub mod next;
 pub mod output;

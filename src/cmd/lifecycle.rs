@@ -247,6 +247,7 @@ where
         warnings,
     };
 
+    let agent_levels = accept.config.agent_levels.clone();
     let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "start", to_value(&data)?);
     let cycle_id = data.cycle_id.clone();
     let started_at = data.started_at.clone();
@@ -262,6 +263,7 @@ where
             open_at_start,
             start_max_task_id,
             start_sha: Some(start_sha),
+            agent_levels,
             baseline: None,
             ..CycleState::default()
         };
@@ -499,7 +501,7 @@ where
     let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
     refuse_without_cycle(state.phase)?;
-    let config = cycle_config(repo)?;
+    let config = cycle_config(repo)?.with_frozen_levels(&state.agent_levels);
 
     let to = gates::validate_advance(&state, &config, repo, todo, dossier)?;
     let live_start_max_task_id = if to == PhaseKind::LiveTest {

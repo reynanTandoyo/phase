@@ -9,9 +9,7 @@ use std::process::Command;
 use phase::cli::InitArgs;
 use phase::cmd::init::{detect_presets, render_config, run};
 use phase::cmd::{Ctx, Report};
-use phase::config::{
-    AgentSpec, CompiledConfig, Effort, PhaseConfig, Runner, TestScope, TracerMode,
-};
+use phase::config::{CompiledConfig, PhaseConfig, TestScope, TracerMode};
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::presets::StackPreset;
 use serde_json::json;
@@ -65,14 +63,6 @@ fn touch(path: &Path) {
 /// The preset names of a config, in order.
 fn names(config: &PhaseConfig) -> Vec<&str> {
     config.presets.iter().map(String::as_str).collect()
-}
-
-fn agent(runner: Runner, model: &str, effort: Option<Effort>) -> AgentSpec {
-    AgentSpec {
-        runner,
-        model: model.to_string(),
-        effort,
-    }
 }
 
 #[test]
@@ -254,48 +244,22 @@ fn commands_are_placeholders_until_the_owner_sets_them() {
 }
 
 #[test]
-fn agents_defaults_follow_dec_016() {
+fn init_leaves_the_worker_models_to_the_built_in_list() {
     let checkout = git_checkout();
     init(checkout.path(), false).expect("init should succeed");
 
-    let text = written(checkout.path());
-    assert!(
-        text.contains("DEC-023"),
-        "expected DEC-023 comment above level-4 antigravity entry:\n{text}"
-    );
-    let config = CompiledConfig::from_toml(&with_live_check(&text), "phase.toml")
-        .expect("written config should compile");
+    let config =
+        CompiledConfig::from_toml(&with_live_check(&written(checkout.path())), "phase.toml")
+            .expect("written config should compile");
 
     assert!(config.agents_enforced());
-    assert_eq!(
-        config.agents_for_level(1).to_vec(),
-        vec![agent(
-            Runner::Claude,
-            "claude-haiku-5-5",
-            Some(Effort::Xhigh)
-        )]
-    );
-    assert_eq!(
-        config.agents_for_level(2).to_vec(),
-        vec![
-            agent(Runner::Claude, "claude-sonnet-5-5", Some(Effort::High)),
-            agent(Runner::Antigravity, "gemini-4-neon", Some(Effort::Low)),
-        ]
-    );
-    assert_eq!(
-        config.agents_for_level(3).to_vec(),
-        vec![
-            agent(Runner::Claude, "claude-opus-5-5", Some(Effort::High)),
-            agent(Runner::Antigravity, "gemini-4-neon", Some(Effort::Medium)),
-        ]
-    );
-    assert_eq!(
-        config.agents_for_level(4).to_vec(),
-        vec![
-            agent(Runner::Claude, "claude-fable-5-2", Some(Effort::High)),
-            agent(Runner::Antigravity, "gemini-4-neon-xhigh", None),
-        ]
-    );
+    assert!(config.raw.agents.levels.is_empty());
+    for level in phase::levels::DISPATCH_LEVELS {
+        assert_eq!(
+            config.agents_for_level(level),
+            phase::levels::builtin(level)
+        );
+    }
     assert!(
         config.agents_for_level(5).is_empty(),
         "level 5 is never dispatched"

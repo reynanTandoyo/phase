@@ -12,7 +12,7 @@ use clap::Parser;
 use phase::cli::{AdoptArgs, Cli, Command as CliCommand};
 use phase::cmd::adopt::run_in;
 use phase::cmd::status;
-use phase::config::{CompiledConfig, PhaseConfig};
+use phase::config::{AgentSpec, CompiledConfig, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::gates::{DossierInspector, GitInspector, TodoInspector, validate_advance};
 use phase::git::{Repo, UnmergedWorktree};
@@ -203,10 +203,27 @@ fn args(id: &str, reason: &str) -> AdoptArgs {
     }
 }
 
+/// A configuration whose levels allow only Claude workers, so the gates do not
+/// ask for the Antigravity hook the built-in list needs (DEC-067).
+fn claude_only() -> PhaseConfig {
+    let mut raw = PhaseConfig::default();
+    for level in ["1", "2", "3"] {
+        raw.agents.levels.insert(
+            level.to_owned(),
+            vec![AgentSpec {
+                runner: Runner::Claude,
+                model: "claude-test".to_owned(),
+                effort: None,
+            }],
+        );
+    }
+    raw
+}
+
 fn base_config() -> CompiledConfig {
     CompiledConfig::compile(PhaseConfig {
         live_check_cmd: "echo ok".to_owned(),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap()
 }

@@ -318,10 +318,27 @@ fn commit_all(dir: &Path, message: &str) -> String {
     run_git(dir, &["rev-parse", "HEAD"])
 }
 
+/// A configuration whose levels allow only Claude workers, so the gates do not
+/// ask for the Antigravity hook the built-in list needs (DEC-067).
+fn claude_only() -> PhaseConfig {
+    let mut raw = PhaseConfig::default();
+    for level in ["1", "2", "3"] {
+        raw.agents.levels.insert(
+            level.to_owned(),
+            vec![AgentSpec {
+                runner: Runner::Claude,
+                model: "claude-test".to_owned(),
+                effort: None,
+            }],
+        );
+    }
+    raw
+}
+
 fn base_config() -> CompiledConfig {
     let raw = PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
-        ..PhaseConfig::default()
+        ..claude_only()
     };
     CompiledConfig::compile(raw).unwrap()
 }
@@ -329,7 +346,7 @@ fn base_config() -> CompiledConfig {
 fn config_with_antigravity() -> CompiledConfig {
     let mut raw = PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
-        ..PhaseConfig::default()
+        ..claude_only()
     };
     raw.agents.levels.insert(
         "3".to_string(),
@@ -961,7 +978,7 @@ fn code_to_test_honors_custom_unmerged_cmd_and_open_tasks_cmd() {
         live_check_cmd: "echo ok".to_string(),
         unmerged_cmd: Some("exit 0".to_string()),
         open_tasks_cmd: Some("exit 0".to_string()),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap();
     assert_eq!(
@@ -973,7 +990,7 @@ fn code_to_test_honors_custom_unmerged_cmd_and_open_tasks_cmd() {
         live_check_cmd: "echo ok".to_string(),
         unmerged_cmd: Some("echo feature/unmerged".to_string()),
         open_tasks_cmd: Some("exit 1".to_string()),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap();
     let blockers =
@@ -1010,7 +1027,7 @@ fn code_to_test_skip_leaves_unmerged_cmd_unrun_and_run_executes_it() {
     let cfg = CompiledConfig::compile(PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
         unmerged_cmd: Some(marker_cmd.to_string()),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap();
     let marker = git.root().join("marker.txt");
@@ -1059,7 +1076,7 @@ fn custom_unmerged_cmd_that_exits_0_with_stdout_refuses_and_gives_the_command_as
     let config = CompiledConfig::compile(PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
         unmerged_cmd: Some("echo hello".to_string()),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap();
 
@@ -1091,7 +1108,7 @@ fn custom_open_tasks_cmd_that_exits_nonzero_names_the_exit_code_and_gives_the_co
     let config = CompiledConfig::compile(PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
         open_tasks_cmd: Some("exit 3".to_string()),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap();
 
@@ -1126,7 +1143,7 @@ fn custom_unmerged_cmd_that_prints_20_lines_and_exits_1_shows_the_last_lines() {
     let config = CompiledConfig::compile(PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
         unmerged_cmd: Some(command.to_string()),
-        ..PhaseConfig::default()
+        ..claude_only()
     })
     .unwrap();
 
@@ -1339,7 +1356,7 @@ fn code_to_test_refuses_undispatched_and_wrongly_finished_tasks() {
     // Turning agents.enforce off skips dispatch enforcement.
     let mut relaxed = PhaseConfig {
         live_check_cmd: "echo ok".to_string(),
-        ..PhaseConfig::default()
+        ..claude_only()
     };
     relaxed.agents.enforce = false;
     let relaxed = CompiledConfig::compile(relaxed).unwrap();

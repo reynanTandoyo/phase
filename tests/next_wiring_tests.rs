@@ -52,7 +52,12 @@ fn main() {
 "#;
 
 /// The phase.toml every sandbox commits (as in `lifecycle_tests.rs`).
-const PHASE_TOML: &str = "live_check_cmd = \"echo ok\"\n";
+/// Only Claude workers, so the gates need no Antigravity hook (DEC-067).
+const PHASE_TOML: &str = r#"live_check_cmd = "echo ok"
+agents.levels.1 = [{ runner = "claude", model = "claude-test" }]
+agents.levels.2 = [{ runner = "claude", model = "claude-test" }]
+agents.levels.3 = [{ runner = "claude", model = "claude-test" }]
+"#;
 
 /// The Claude guard hook the gates require (as in `lifecycle_tests.rs`).
 const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#;

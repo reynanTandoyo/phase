@@ -75,7 +75,12 @@ fn minimal_config_gets_every_default() {
     assert!(raw.runners.is_empty());
     assert!(config.blocked_in_code.is_empty());
     assert!(config.blocked_in_test.is_empty());
-    assert!(config.agent_levels.is_empty());
+    for level in phase::levels::DISPATCH_LEVELS {
+        assert_eq!(
+            config.agents_for_level(level),
+            phase::levels::builtin(level)
+        );
+    }
 }
 
 #[test]
@@ -641,12 +646,12 @@ enforce = false
 [[agents.levels.1]]
 runner = "claude"
 model = "claude-haiku-5-5"
-effort = "xhigh"
+effort = "high"
 
 [[agents.levels.2]]
 runner = "claude"
 model = "claude-sonnet-5-5"
-effort = "high"
+effort = "medium"
 
 [[agents.levels.2]]
 runner = "antigravity"
@@ -666,14 +671,14 @@ fn agents_tables_are_parsed_per_level() {
     assert!(!config.agents_enforced());
     assert_eq!(
         config.agent_levels.keys().copied().collect::<Vec<_>>(),
-        [1, 2, 4]
+        [1, 2, 3, 4]
     );
     assert_eq!(
         config.agents_for_level(1),
         [AgentSpec {
             runner: Runner::Claude,
             model: "claude-haiku-5-5".to_string(),
-            effort: Some(Effort::Xhigh),
+            effort: Some(Effort::High),
         }]
     );
     let level_two = config.agents_for_level(2);
@@ -686,9 +691,9 @@ fn agents_tables_are_parsed_per_level() {
 }
 
 #[test]
-fn levels_without_entries_are_empty() {
+fn levels_without_entries_use_the_built_in_list() {
     let config = ok(AGENTS_TABLES);
-    assert!(config.agents_for_level(3).is_empty());
+    assert_eq!(config.agents_for_level(3), phase::levels::builtin(3));
     assert!(config.agents_for_level(5).is_empty());
     assert!(config.agents_for_level(0).is_empty());
 }
@@ -700,7 +705,7 @@ live_check_cmd = "x"
 
 [agents.levels]
 "3" = [
-  { runner = "claude", model = "claude-opus-5-5", effort = "high" },
+  { runner = "claude", model = "claude-opus-5-6", effort = "high" },
   { runner = "antigravity", model = "gemini-4-neon", effort = "medium" },
 ]
 "#;

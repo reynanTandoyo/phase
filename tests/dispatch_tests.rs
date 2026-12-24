@@ -38,9 +38,30 @@ const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[
 
 const BOTH_INSTALLED: &str = r#"{"ok":true,"result":{"agents":[{"id":"claude","name":"Claude"},{"id":"antigravity","name":"Antigravity"}]}}"#;
 
-/// The DEC-016 defaults from `phase init`, with a live check so start accepts it.
+/// The worker lists of the test repository. They are its own, so these tests do
+/// not change when the built-in models do (DEC-067).
+const OWN_LISTS: &str = r#"
+[agents.levels]
+1 = [{ runner = "claude", model = "claude-haiku-5-5", effort = "high" }]
+2 = [
+  { runner = "claude", model = "claude-sonnet-5-6", effort = "high" },
+  { runner = "antigravity", model = "gemini-4-neon", effort = "low" },
+]
+3 = [
+  { runner = "claude", model = "claude-opus-5-6", effort = "high" },
+  { runner = "antigravity", model = "gemini-4-neon", effort = "medium" },
+]
+4 = [
+  { runner = "claude", model = "claude-fable-5-2", effort = "max" },
+  { runner = "antigravity", model = "gemini-4-neon-xhigh" },
+]
+"#;
+
+/// The phase.toml of `phase init` with a live check, so start accepts it, and
+/// [`OWN_LISTS`].
 fn default_phase_toml() -> String {
-    render_config(&[]).replace("live_check_cmd = \"\"", "live_check_cmd = \"echo ok\"")
+    let init = render_config(&[]).replace("live_check_cmd = \"\"", "live_check_cmd = \"echo ok\"");
+    format!("{init}{OWN_LISTS}")
 }
 
 /// A git checkout on `main` with a committed phase.toml and the Claude guard hook.
@@ -390,20 +411,20 @@ fn journal_actions(fx: &Fixture) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
+fn launch_arguments_follow_the_lists_for_every_level_and_runner() {
     let cases: [(u8, CliRunner, &str, &str, Option<&str>); 7] = [
         (
             1,
             CliRunner::Claude,
             "claude",
             "claude-haiku-5-5",
-            Some("xhigh"),
+            Some("high"),
         ),
         (
             2,
             CliRunner::Claude,
             "claude",
-            "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             Some("high"),
         ),
         (
@@ -417,7 +438,7 @@ fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
             3,
             CliRunner::Claude,
             "claude",
-            "claude-opus-5-5",
+            "claude-opus-5-6",
             Some("high"),
         ),
         (
@@ -432,7 +453,7 @@ fn launch_arguments_follow_the_dec_016_defaults_for_every_level_and_runner() {
             CliRunner::Claude,
             "claude",
             "claude-fable-5-2",
-            Some("high"),
+            Some("max"),
         ),
         (
             4,
@@ -735,7 +756,7 @@ fn two_dispatches_of_one_level_are_balanced_across_runners() {
     let launches = orca.launches();
     assert_eq!(launches.len(), 2, "{launches:?}");
     assert!(
-        launches[0].contains("--agent claude --model claude-opus-5-5 --effort high"),
+        launches[0].contains("--agent claude --model claude-opus-5-6 --effort high"),
         "{launches:?}"
     );
     assert!(
@@ -1374,7 +1395,7 @@ fn a_dispatch_is_recorded_in_state_and_journal() {
     assert_eq!(record.task_id, "T-002");
     assert_eq!(record.level, 2);
     assert_eq!(record.runner, "claude");
-    assert_eq!(record.model, "claude-sonnet-5-5");
+    assert_eq!(record.model, "claude-sonnet-5-6");
     assert_eq!(record.effort, "high");
     assert_eq!(record.agent_name, "phase-T-002-claude");
     assert_eq!(record.agent_name, agent_name("T-002", Runner::Claude));
@@ -1598,7 +1619,7 @@ fn model_previews_the_selection_without_launching_or_recording() {
         report.data["selected"],
         json!({
             "runner": "claude",
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "effort": "high",
             "agent_name": "phase-T-003-claude",
         })
@@ -1608,7 +1629,7 @@ fn model_previews_the_selection_without_launching_or_recording() {
     assert_eq!(fallbacks[0]["runner"], "antigravity");
     assert_eq!(fallbacks[0]["model"], "gemini-4-neon");
     assert_eq!(fallbacks[0]["effort"], "medium");
-    assert!(report.human.contains("claude-opus-5-5"), "{}", report.human);
+    assert!(report.human.contains("claude-opus-5-6"), "{}", report.human);
     assert!(report.human.contains("gemini-4-neon"), "{}", report.human);
     assert_eq!(report.next, vec!["phase dispatch T-003".to_string()]);
 
@@ -1645,7 +1666,7 @@ fn model_works_without_a_cycle_from_the_working_config() {
     let report = model(&fx, &todo, &orca, "T-001").unwrap();
 
     assert_eq!(report.data["selected"]["model"], "claude-haiku-5-5");
-    assert_eq!(report.data["selected"]["effort"], "xhigh");
+    assert_eq!(report.data["selected"]["effort"], "high");
     assert_eq!(report.data["fallbacks"], json!([]));
     assert!(orca.calls().is_empty());
 }

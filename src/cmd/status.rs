@@ -14,7 +14,7 @@
 //! orchestrator always gets an answer. [`collect`] returns the structured
 //! data so next-step logic can build on it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -29,13 +29,15 @@ use crate::cmd::lifecycle::{
 };
 use crate::cmd::{Ctx, Report};
 use crate::config::{
-    self, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB, DeferredChecks,
+    self, AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB,
+    DeferredChecks, PhaseConfig,
 };
 use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
 use crate::gates::{self, CustomCommands, DossierInspector, GateBlocker, TodoInspector};
 use crate::git::Repo;
 use crate::integrity;
+use crate::levels;
 use crate::next;
 use crate::state::{
     Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord,
@@ -322,6 +324,14 @@ pub struct ConfigStatus {
     pub has_loosening: bool,
     /// Every classified change from accepted to working.
     pub changes: Vec<Change>,
+    /// The workers in force per level: the running cycle's, else those the next
+    /// `phase start` would freeze (DEC-067).
+    pub agent_levels: BTreeMap<u8, Vec<AgentSpec>>,
+    /// The levels whose workers phase.toml sets itself.
+    pub overridden_levels: Vec<u8>,
+    /// The levels where phase.toml still holds the defaults an older `phase init`
+    /// wrote; they are ignored.
+    pub ignored_levels: Vec<u8>,
     /// Why a config could not be read, if one could not.
     pub error: Option<String>,
 }
@@ -475,7 +485,7 @@ where
     let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
 
-    let (config_status, config) = config_status(repo);
+    let (config_status, config) = config_status(repo, &state);
     let clean_ignore: Vec<String> = config.as_ref().map_or_else(
         || {
             DEFAULT_CLEAN_IGNORE
@@ -640,7 +650,7 @@ fn baseline_next(baseline: Option<&Baseline>) -> Vec<String> {
 
 /// Loads the accepted and the working config, classifies the differences and
 /// returns the config to use: the accepted copy, else the working file.
-fn config_status(repo: &Repo) -> (ConfigStatus, Option<CompiledConfig>) {
+fn config_status(repo: &Repo, state: &CycleState) -> (ConfigStatus, Option<CompiledConfig>) {
     let mut errors: Vec<String> = Vec::new();
     let accepted = accepted::load_accepted(repo).unwrap_or_else(|err| {
         errors.push(format!("accepted copy: {err}"));
@@ -660,11 +670,36 @@ fn config_status(repo: &Repo) -> (ConfigStatus, Option<CompiledConfig>) {
         .any(|change| change.kind == ChangeKind::Loosening);
     let has_accepted = accepted.is_some();
     let has_working = working.is_some();
+    // The hint to delete old defaults is about the file, not the accepted copy.
+    let ignored_levels: Vec<u8> = working
+        .iter()
+        .flat_map(|config| old_default_levels(&config.raw))
+        .collect();
     let (source, chosen) = match (accepted, working) {
         (Some(acc), _) => (ConfigSource::Accepted, Some(acc)),
         (None, Some(work)) => (ConfigSource::Working, Some(work)),
         (None, None) => (ConfigSource::None, None),
     };
+    let chosen = chosen.map(|config| {
+        if matches!(state.phase, PhaseKind::Off | PhaseKind::Done) {
+            config
+        } else {
+            config.with_frozen_levels(&state.agent_levels)
+        }
+    });
+    let overridden_levels: Vec<u8> = chosen
+        .iter()
+        .flat_map(|config| {
+            let old = old_default_levels(&config.raw);
+            config
+                .raw
+                .agents
+                .levels
+                .keys()
+                .filter_map(|key| key.parse::<u8>().ok())
+                .filter(move |level| !old.contains(level))
+        })
+        .collect();
 
     let status = ConfigStatus {
         source,
@@ -672,6 +707,12 @@ fn config_status(repo: &Repo) -> (ConfigStatus, Option<CompiledConfig>) {
         has_working,
         has_loosening,
         changes,
+        agent_levels: chosen
+            .as_ref()
+            .map(|config| config.agent_levels.clone())
+            .unwrap_or_default(),
+        overridden_levels,
+        ignored_levels,
         error: if errors.is_empty() {
             None
         } else {
@@ -679,6 +720,18 @@ fn config_status(repo: &Repo) -> (ConfigStatus, Option<CompiledConfig>) {
         },
     };
     (status, chosen)
+}
+
+/// The levels where `config` holds the defaults an older `phase init` wrote.
+fn old_default_levels(config: &PhaseConfig) -> Vec<u8> {
+    config
+        .agents
+        .levels
+        .iter()
+        .filter_map(|(key, specs)| Some((key.parse::<u8>().ok()?, specs)))
+        .filter(|(level, specs)| levels::is_old_default(*level, specs))
+        .map(|(level, _)| level)
+        .collect()
 }
 
 /// A stamp and its freshness. Fails closed: an error counts as stale.
@@ -1264,6 +1317,50 @@ fn config_lines(config: &ConfigStatus) -> Vec<String> {
     }
     if let Some(error) = &config.error {
         lines.push(format!("  config error: {error}"));
+    }
+    lines.extend(model_lines(config));
+    lines
+}
+
+/// The worker models in force, one line per level (DEC-067).
+fn model_lines(config: &ConfigStatus) -> Vec<String> {
+    if config.agent_levels.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec!["Models:".to_owned()];
+    for (level, specs) in &config.agent_levels {
+        let workers = if specs.is_empty() {
+            "no worker allowed".to_owned()
+        } else {
+            specs
+                .iter()
+                .map(|spec| {
+                    let effort = spec
+                        .effort
+                        .map(|effort| format!(" ({})", effort.as_str()))
+                        .unwrap_or_default();
+                    format!("{} {}{effort}", spec.runner, spec.model)
+                })
+                .collect::<Vec<_>>()
+                .join(" or ")
+        };
+        let origin = if config.overridden_levels.contains(level) {
+            " [set in phase.toml]"
+        } else {
+            ""
+        };
+        lines.push(format!("  level {level}: {workers}{origin}"));
+    }
+    if !config.ignored_levels.is_empty() {
+        let levels = config
+            .ignored_levels
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "  phase.toml still lists the old default models of level {levels}; they are ignored and can be deleted"
+        ));
     }
     lines
 }

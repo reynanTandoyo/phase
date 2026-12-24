@@ -25,6 +25,7 @@ use crate::config::{
 };
 use crate::error::PhaseError;
 use crate::git::Repo;
+use crate::levels;
 
 /// File name of the frozen accepted configuration inside `<git-common-dir>/phase/`.
 pub const ACCEPTED_CONFIG_FILE: &str = "config.accepted.toml";
@@ -356,7 +357,8 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
     );
 
     // [agents]: enforce turned on = Stricter, turned off = Loosening;
-    // any [agents.levels] entry change = Loosening.
+    // a change of the workers in force for a level = Loosening. Dropping the
+    // defaults an older `phase init` wrote changes nothing in force = Neutral (DEC-067).
     if old.agents.enforce != new.agents.enforce {
         let (kind, summary) = if new.agents.enforce {
             (ChangeKind::Stricter, "turned on".to_string())
@@ -376,14 +378,31 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         .chain(new.agents.levels.keys())
         .map(String::as_str)
         .collect();
+    let old_effective = levels::effective(&old.agents.levels);
+    let new_effective = levels::effective(&new.agents.levels);
     for level in level_keys {
-        if old.agents.levels.get(level) != new.agents.levels.get(level) {
-            changes.push(Change {
-                key: format!("agents.levels.{level}"),
-                kind: ChangeKind::Loosening,
-                summary: format!("changed allowed agents for level {level}"),
-            });
+        if old.agents.levels.get(level) == new.agents.levels.get(level) {
+            continue;
         }
+        let same_workers = level
+            .parse::<u8>()
+            .is_ok_and(|number| old_effective.get(&number) == new_effective.get(&number));
+        let (kind, summary) = if same_workers {
+            (
+                ChangeKind::Neutral,
+                format!("same agents in force for level {level}"),
+            )
+        } else {
+            (
+                ChangeKind::Loosening,
+                format!("changed allowed agents for level {level}"),
+            )
+        };
+        changes.push(Change {
+            key: format!("agents.levels.{level}"),
+            kind,
+            summary,
+        });
     }
 
     // [runners.<name>].launch: Neutral. [runners.<name>].installed_check:

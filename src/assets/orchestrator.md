@@ -37,12 +37,12 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 - Never launch a task worker directly; `phase guard` blocks direct launches that name a task ID, and gates refuse tasks finished without a dispatch record.
 - Dispatch only what `phase status` offers; use `phase dispatch <id> --again` only after the earlier worker stopped.
 - `phase dispatch <id>` reads the task level from `todo`, picks the least-used allowed runner (alternating ties), and starts the worker under `phase-<id>-<runner>`:
-  - Level 1: `claude` (`claude-haiku-5-5`, `xhigh`)
-  - Level 2: `claude` (`claude-sonnet-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `low`)
-  - Level 3: `claude` (`claude-opus-5-5`, `high`) or `antigravity` (`gemini-4-neon`, `medium`)
-  - Level 4: `claude` (`claude-fable-5-2`, `high`) or `antigravity` (`gemini-4-neon-xhigh`, no effort flag)
-  - Level 5: never dispatched; split the task in `todo` first.
-  - Level 4 Antigravity defaults to `gemini-4-neon-xhigh` with no effort flag; Orca maps it to `gemini-4-neon` at `xhigh` (DEC-023).
+  - Level 1: `claude` (`claude-haiku-5-5`, `xhigh`) or `antigravity` (`gemini-4-neon`, `low`)
+  - Level 2: `claude` (`claude-sonnet-5-6`, `low`) or `antigravity` (`gemini-4-neon`, `medium`)
+  - Level 3: `claude` (`claude-opus-5-6`, `low`) or `antigravity` (`gemini-4-neon-xhigh`, no effort flag)
+  - Level 4: `claude` (`claude-opus-5-6`, `xhigh`)
+  - Level 5: never dispatched; it needs the owner's decision, then split the task in `todo`.
+  - These models are built into phase (DEC-067). A level set in `phase.toml` overrides them; `phase status` lists the models in force.
 - Use `phase model <id>` to inspect the model/effort for a task, or `--runner claude|antigravity` to pick an allowed runner.
 
 ## Landing and Leaving (DEC-037)

@@ -774,6 +774,14 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
     assert_eq!(body["data"]["config"]["first_accept"], true, "{body}");
     assert_eq!(body["data"]["config"]["updated"], true, "{body}");
 
+    // The cycle froze the models in force (DEC-067).
+    let repo = phase::git::Repo::discover(&env.root)?;
+    let state = phase::state::StateStore::from_repo(&repo).read_unlocked()?;
+    assert_eq!(
+        state.agent_levels,
+        phase::levels::effective(&Default::default())
+    );
+
     // 3. Dispatch level-1 and two level-3 tasks; verify DEC-016 model/effort and alternation.
     let (code, body) = env.phase_json(&["dispatch", "T-001"])?;
     assert_eq!(code, EXIT_OK, "{body}");
@@ -791,8 +799,11 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
     let (code, body) = env.phase_json(&["dispatch", "T-002"])?;
     assert_eq!(code, EXIT_OK, "{body}");
     assert_eq!(body["data"]["record"]["runner"], "antigravity", "{body}");
-    assert_eq!(body["data"]["record"]["model"], "gemini-4-neon", "{body}");
-    assert_eq!(body["data"]["record"]["effort"], "medium", "{body}");
+    assert_eq!(
+        body["data"]["record"]["model"], "gemini-4-neon-xhigh",
+        "{body}"
+    );
+    assert_eq!(body["data"]["record"]["effort"], "default", "{body}");
     assert_eq!(
         body["data"]["record"]["agent_name"], "phase-T-002-antigravity",
         "{body}"
@@ -801,8 +812,8 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
     let (code, body) = env.phase_json(&["dispatch", "T-003"])?;
     assert_eq!(code, EXIT_OK, "{body}");
     assert_eq!(body["data"]["record"]["runner"], "claude", "{body}");
-    assert_eq!(body["data"]["record"]["model"], "claude-opus-5-5", "{body}");
-    assert_eq!(body["data"]["record"]["effort"], "high", "{body}");
+    assert_eq!(body["data"]["record"]["model"], "claude-opus-5-6", "{body}");
+    assert_eq!(body["data"]["record"]["effort"], "low", "{body}");
     assert_eq!(
         body["data"]["record"]["agent_name"], "phase-T-003-claude",
         "{body}"
@@ -818,15 +829,18 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
     assert_eq!(flag_value(&orca_calls[0], "--effort"), Some("xhigh"));
 
     assert_eq!(flag_value(&orca_calls[1], "--agent"), Some("antigravity"));
-    assert_eq!(flag_value(&orca_calls[1], "--model"), Some("gemini-4-neon"));
-    assert_eq!(flag_value(&orca_calls[1], "--effort"), Some("medium"));
+    assert_eq!(
+        flag_value(&orca_calls[1], "--model"),
+        Some("gemini-4-neon-xhigh")
+    );
+    assert_eq!(flag_value(&orca_calls[1], "--effort"), None);
 
     assert_eq!(flag_value(&orca_calls[2], "--agent"), Some("claude"));
     assert_eq!(
         flag_value(&orca_calls[2], "--model"),
-        Some("claude-opus-5-5")
+        Some("claude-opus-5-6")
     );
-    assert_eq!(flag_value(&orca_calls[2], "--effort"), Some("high"));
+    assert_eq!(flag_value(&orca_calls[2], "--effort"), Some("low"));
 
     // 4. Guard in CODE blocks direct Agent launch naming a task and blocks test runs.
     let agent_payload = json!({

@@ -76,6 +76,7 @@ fn round_trip_full_cycle_state() {
         scope_exclude: vec!["T-099".to_string()],
         open_at_start: vec!["T-010".to_string()],
         start_max_task_id: Some(12),
+        agent_levels: std::collections::BTreeMap::from([(4, phase::levels::builtin(4))]),
         deferred: vec![Deferral {
             task_id: "T-014".to_string(),
             reason: "blocked on external API".to_string(),

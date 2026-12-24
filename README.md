@@ -163,11 +163,6 @@ live_check_cmd = "target/release/myapp --help"
 
 [agents]
 enforce = true
-
-[[agents.levels.2]]
-runner = "claude"
-model = "claude-sonnet-5-5"
-effort = "high"
 ```
 
 | Key | Default | Meaning |
@@ -192,7 +187,7 @@ effort = "high"
 | `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. A generated file that a build or test command rewrites can go here, so its change does not stale the stamp; adding an entry loosens the rules, so the owner accepts it (`phase config accept`). |
 | `[test_select]` | unset | Test selection for `phase test-changed`: `ignore`, `global`, `separate`, `python_roots`, `python_runner`, `js_runner`, `dart_integration_tests`, `tracer` and `jobs` (see [Test selection](#test-selection)). |
 | `[agents] enforce` | `true` | Whether an advance refuses a finished task that has no matching dispatch record. |
-| `[[agents.levels.N]]` | none | The allowed workers of todo difficulty level `N` (1 to 4). |
+| `[[agents.levels.N]]` | built-in list | Replaces the built-in workers of todo difficulty level `N` (1 to 4) in this repository (see [Agent levels](#agent-levels)). |
 | `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |
 | `[runners.<name>] installed_check` | unset | Optional shell command to check whether a custom-launched runner is installed (exit 0 = installed). |
 
@@ -228,19 +223,21 @@ The guard sees only the commands an agent runs. `phase run test` runs `test_cmd`
 
 ### Agent levels
 
-`[agents]` lists, for each todo difficulty level, the workers `phase dispatch` may start. `phase init` writes these defaults:
+For each todo difficulty level, phase has a built-in list of the workers `phase dispatch` may start (DEC-067):
 
 | Level | Runner | Model | Effort |
 | --- | --- | --- | --- |
 | 1 | `claude` | `claude-haiku-5-5` | `xhigh` |
-| 2 | `claude` | `claude-sonnet-5-5` | `high` |
-| 2 | `antigravity` | `gemini-4-neon` | `low` |
-| 3 | `claude` | `claude-opus-5-5` | `high` |
-| 3 | `antigravity` | `gemini-4-neon` | `medium` |
-| 4 | `claude` | `claude-fable-5-2` | `high` |
-| 4 | `antigravity` | `gemini-4-neon-xhigh` | *(no effort flag)* |
+| 1 | `antigravity` | `gemini-4-neon` | `low` |
+| 2 | `claude` | `claude-sonnet-5-6` | `low` |
+| 2 | `antigravity` | `gemini-4-neon` | `medium` |
+| 3 | `claude` | `claude-opus-5-6` | `low` |
+| 3 | `antigravity` | `gemini-4-neon-xhigh` | *(no effort flag)* |
+| 4 | `claude` | `claude-opus-5-6` | `xhigh` |
 
-Level 5 tasks are never dispatched: split them in `todo` first. `effort` is optional and, when set, is one of `low`, `medium`, `high`, `xhigh`, `max`; omitting `effort` launches without `--effort` and records `"default"`. Level 4 Antigravity defaults to `gemini-4-neon-xhigh` with no effort flag; Orca maps it to `gemini-4-neon` at `xhigh` (DEC-023).
+The list is not written into `phase.toml`, so installing a new phase changes the models in every repository at once. A repository that needs other models lists every worker of that level under `[[agents.levels.N]]`; this replaces the built-in list of that level only, and the owner accepts it with `phase config accept`. Up to 0.10.0 `phase init` copied its defaults into `phase.toml`; a level that still holds exactly such a copy counts as not set. A running cycle keeps the workers that were in force at `phase start`. `phase status` lists the models in force and marks the levels `phase.toml` sets.
+
+Level 5 tasks are never dispatched: split them in `todo` first. `effort` is optional and, when set, is one of `low`, `medium`, `high`, `xhigh`, `max`; omitting `effort` launches without `--effort` and records `"default"`. Level 3 Antigravity uses `gemini-4-neon-xhigh` with no effort flag; Orca maps it to `gemini-4-neon` at `xhigh` (DEC-067).
 
 `phase dispatch <id>` reads the task's level from `todo`, picks the least-used runner of that level in the current cycle (ties alternate, so both harnesses get work) or the `--runner` you give if the level allows it, writes the work order, and starts the worker with the launch template. The worker's todo agent name is fixed as `phase-<id>-<runner>`. If a runner is not installed or its launch fails, `phase dispatch` falls back to the level's other worker and journals why. With `enforce = true`, `phase advance` refuses while a task finished in the cycle has no dispatch record, or was finished under a different todo agent name. A task the orchestrator finished by hand needs no worker: `phase adopt <id> --reason "<why no worker was needed>"` records the reason and the gate accepts the task (DEC-062). The guard also denies direct worker launches that name a task ID and points to `phase dispatch`.
 
@@ -271,7 +268,7 @@ launch = "claude --model {model} --print \"Read and follow {brief}\""
 
 ### Changing phase.toml
 
-Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing `[agents]` entries. `phase config diff` shows the difference.
+Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing the workers of a level. `phase config diff` shows the difference.
 
 ## Test runs
 
