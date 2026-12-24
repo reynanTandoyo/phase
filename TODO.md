@@ -5905,10 +5905,8 @@
 - note (2026-12-24, phase-T-263-claude): done — src/queue.rs added: Queue/acquire/snapshot/lower_priority, QueueGuard::child_token() is the PHASE_QUEUE_TOKEN value; lock::is_locked probes a lock without taking it; check and clippy clean, tests not run yet (CODE)
 
 ### T-264 · Tests, builds and live checks wait for their lane
-- status: claimed
+- status: done
 - owner: phase-T-264-claude
-- claimed: 2026-12-24T17:51+01:00
-- session: ddc47a21-8eff-4c81-b33d-0a5fc141e0b2
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-262
 - why: The queue only helps when every heavy phase command uses it
@@ -5930,8 +5928,11 @@
   11. Test with the real binary: run test in two repositories does not overlap; live-check in one runs while test runs in the other; two live-checks do not overlap; test_cmd runs at below-normal and live_check_cmd at normal priority; a nested phase call finishes; --no-wait gives exit 3; a phase changed during the wait is refused.
 - accept: Tests and builds of two repositories never overlap, nor do two live checks; a live check does not wait for a test or build; compute commands run at below-normal priority; a refused command never waits; the journal carries waited_ms.
 - verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test test_changed_tests
+- commit: 61a6bd14cefa82653d483d92ced8b38d847b880c
+- by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): From T-263: pass QueueGuard::child_token() to every child as PHASE_QUEUE_TOKEN and unset the variable when it is None; print QueueEvent::Unavailable as the warning for an unusable queue folder.
+- note (2026-12-24, phase-T-264-claude): done — run test/build, baseline and test-changed take the compute lane at below-normal priority, live-check the live lane; --no-wait, waited_ms in journal and JSON; take_turn in src/cmd/run.rs, WaitStatus::line and spoken_duration in src/queue.rs; PHASE_QUEUE_TOKEN is set in phase's own environment so todo and the test runners pass it on; check and clippy clean, tests not run yet (CODE)
 
 ### T-265 · phase queue shows what runs and what waits on this PC
 - status: open
