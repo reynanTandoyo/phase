@@ -6008,3 +6008,18 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, phase-T-267-claude): done — README machine queue section, playbooks and skill, guard refuses setting PHASE_QUEUE_DIR/TOKEN while a cycle runs, version 1.0.0; check and clippy clean, tests deferred to TEST
+
+### T-268 · Decimal numbers in the journal break its checksum after reading back
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- why: An integrity mismatch blocks phase start in any project until the owner runs phase repair
+- summary: After a finished cycle phase could report a damaged journal and refuse the next start, although nothing was damaged.
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md, tests/integrity_tests.rs
+- steps:
+  1. Add a test: a journal entry with decimal numbers, such as the cycle times of phase finish, still verifies after it is read back. It must fail before the fix.
+  2. Turn on the float_roundtrip feature of serde_json, so a number is read back exactly as it was written. Journals that show the mismatch now verify again without phase repair.
+  3. Release as 1.0.1.
+- accept: Every written number verifies after reading back; this repository's own journal is ok again without phase repair.
+- verify: cargo test --test integrity_tests
+- note (2026-12-24, claude-opus-5.5): added

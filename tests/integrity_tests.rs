@@ -191,3 +191,26 @@ fn repair_requires_owner_terminal() {
     assert!(matches!(err, PhaseError::OwnerRequired { .. }));
     assert_eq!(err.hint(), Some("phase repair"));
 }
+
+/// `phase finish` journals the cycle times as decimal numbers. Read back even
+/// one bit different, they would change the entry's hash (T-268).
+#[test]
+fn decimal_numbers_still_verify_after_reading_back() {
+    let tmp = TempDir::new().expect("temp dir");
+    let store = StateStore::open(tmp.path());
+    // Sums of milliseconds, as in the cycle times.
+    let mut total = 0.0;
+    let seconds: Vec<f64> = (1..2000_u32)
+        .map(|step| {
+            total += f64::from(step * 7919 % 100_003) / 1000.0;
+            total
+        })
+        .collect();
+    let entry = JournalEntry::new("tester", "finish", json!({ "seconds": seconds }));
+    store
+        .mutate_locked_with_journal(entry, |_| Ok(()))
+        .expect("journal the numbers");
+    let journal = store.read_journal().expect("read the journal");
+    assert_eq!(journal[0].details, json!({ "seconds": seconds }));
+    verify(&store).expect("the numbers verify");
+}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 (2026-12-24)
+
+- Fixed a false integrity mismatch: decimal numbers in the journal, such as the cycle times of `phase finish`, could change in the last digit when read back, so `phase status` reported a damaged journal and `phase start` refused. Affected journals verify again without `phase repair` (T-268).
+
 ## 1.0.0 (2026-12-24)
 
 M37: heavy steps of all projects on this PC take turns (DEC-068).
