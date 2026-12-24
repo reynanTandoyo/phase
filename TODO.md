@@ -5865,40 +5865,43 @@
 - note (2026-12-24, claude-opus-5.5): Orchestrator, after T-260 lands: TEST (55 tests failed on the first draft run because their setups used the old lists or had no Antigravity hook; the fixes are in m36-draft, not run yet), BUILD, LIVE_TEST. In LIVE_TEST run the new phase status in all five projects, read only. Then release v0.11.0 (Windows exe), install it, delete the ignored model lists from this repo's phase.toml after phase finish, and delete the branch m36-draft.
 - note (2026-12-24, claude-opus-5.5): done — worker models per level built into phase.exe; 1557 tests passed; all five projects show the new models with their phase.toml untouched
 
-### T-262 · [M37] phase 1.0: one heavy step at a time across all projects on this PC
+### T-262 · [M37] phase 1.0: heavy steps of all projects on this PC take turns
 - status: open
 - owner: —
 - priority: P1 · type: milestone
-- goal: phase.exe coordinates all repositories on this PC: phase run test, run build, run live-check, baseline and test-changed take one machine-wide slot, first come first served; the others wait by themselves and start when it is free. CODE is never held up. No background service, no setting in any phase.toml. A crashed or killed run frees the slot at once. phase queue shows what runs and what waits. Released as v1.0.0.
+- goal: phase.exe coordinates all repositories on this PC (DEC-068). Compute lane: run test, run build, baseline and test-changed, one at a time, at below-normal Windows priority. Live lane: run live-check, one at a time, only while live_check_cmd runs, and it may run beside one compute job. Each lane is first come first served; waiting runs start by themselves. CODE and hands-on testing in LIVE_TEST never wait. No background service, no setting in any phase.toml. A crashed or killed run frees its lane at once. phase queue shows both lanes. Released as v1.0.0.
 - why: Tests, builds and live checks of two or more projects at the same time overload the CPU (owner, 2026-12-24).
-- summary: Projects share one waiting line for tests, builds and live checks, so only one of them loads the computer at a time. Coding still runs in parallel everywhere.
+- summary: Projects take turns: one test or build at a time, and one live check at a time, on the whole computer. Coding and testing by hand never wait.
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): Orchestrator, after the last task lands: TEST, BUILD, LIVE_TEST. In LIVE_TEST start the new binary's phase run test in two throwaway repositories at the same time and check that they run one after the other, kill the running one and check that the waiting one starts, and run phase queue meanwhile. Then release v1.0.0 (Windows exe), install it, clean up. Every project must use the new phase.exe before the queue covers it; there is only one installed copy, so installing is enough. Open for the owner: whether the slot is held only while live_check_cmd runs (planned) or for the whole LIVE_TEST phase.
+- note (2026-12-24, claude-opus-5.5): Settled by the owner on 2026-12-24 (DEC-068), replacing the single slot and the open question in the first note: two lanes, the Live lane is held only while live_check_cmd runs, tests and builds run at below-normal priority. LIVE_TEST also checks with two throwaway repositories that a live check runs beside a test, that two live checks do not overlap, and that the test's processes have the below-normal class.
 
-### T-263 · Machine-wide queue with one slot, safe after a crash
+### T-263 · Machine-wide queue with a compute lane and a live lane, safe after a crash
 - status: open
 - owner: —
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-262
 - why: Every heavy command needs one shared place to wait its turn
-- summary: The shared waiting line itself: one place runs, the others wait in order, and a crashed run never blocks it.
+- summary: The shared waiting lines themselves: one place each for heavy work and for live checks, the others wait in order, and a crashed run never blocks them.
 - files: src/queue.rs, src/lib.rs, src/lock.rs, tests/queue_tests.rs
 - read: src/lock.rs, src/atomic.rs, src/error.rs, src/cmd/mod.rs
 - steps:
-  1. Add src/queue.rs. Folder: PHASE_QUEUE_DIR when set, else %LOCALAPPDATA%/phase/queue (never inside a repository). Export it in src/lib.rs.
-  2. The slot is one FileLock (slot.lock) held for the whole run. The OS frees it when the process ends in any way; never decide by age or by pid alone.
-  3. Order: each waiter writes a ticket whose name sorts by arrival time and then pid, and keeps an OS lock on it. Only the lowest live ticket may take the slot. A ticket whose lock can be taken belongs to a dead process: remove it. Remember that a LockFileEx range cannot be read by others, so keep readable data in a sibling file as lock.rs does.
-  4. Holder and ticket data: pid, repository root, project folder name, target (test, build, live-check, baseline, test-changed), since, and expected_ms from the last recorded run when there is one.
-  5. acquire(request, wait, on_event) returns a guard with waited_ms and a random token; dropping it frees the slot. on_event reports the start of a wait, a changed position, and at most one line every 5 minutes after that. wait = false returns lock_busy (exit 3) naming the holder.
-  6. The run gives its children PHASE_QUEUE_TOKEN. A process whose token equals the current holder's token runs inside that slot and does not wait. A stale or unknown token is ignored.
-  7. If the queue folder cannot be used at all, warn once and run without the queue: a broken folder must not stop a delivery.
-  8. Add snapshot() for reading holder and waiters without changing anything.
-  9. Tests with a temp folder: order of three waiters, killed holder, killed waiter, nested token, stale token, no-wait, unusable folder. No sleep longer than needed.
-- accept: Two processes never hold the slot together; waiters start in arrival order; killing a holder or waiter frees its place without any cleanup command; a nested run never deadlocks.
+  1. Read DEC-068. Add src/queue.rs and export it in src/lib.rs. Folder: PHASE_QUEUE_DIR when set, else %LOCALAPPDATA%/phase/queue (never inside a repository).
+  2. Two lanes, Compute and Live, each with its own lock file and its own tickets. The lanes do not know each other: a compute run and a live run may be active together. The target decides the lane: test, build, baseline and test-changed use Compute; live-check uses Live.
+  3. A lane is one FileLock held for the whole run. The OS frees it when the process ends in any way; never decide by age or by pid alone.
+  4. Order inside a lane: each waiter writes a ticket whose name sorts by arrival time and then pid, and keeps an OS lock on it. Only the lowest live ticket may take the lane. A ticket whose lock can be taken belongs to a dead process: remove it. A LockFileEx range cannot be read by others, so keep readable data in a sibling file as lock.rs does.
+  5. Holder and ticket data: pid, repository root, project folder name, target, since, and expected_ms from the last recorded run when there is one.
+  6. acquire(request, wait, on_event) returns a guard with waited_ms and a random token; dropping it frees the lane. on_event reports the start of a wait, a changed position, and at most one line every 5 minutes after that. wait = false returns lock_busy (exit 3) naming the holder.
+  7. The run gives its children PHASE_QUEUE_TOKEN. A process whose token equals the token of a current Compute holder is already inside a compute run and never waits, for either lane. A process inside a live run does not wait for Live, but does wait for Compute. This cannot deadlock, because a compute run never waits for Live. When a live run hands on a Compute guard, its children carry both tokens. A stale or unknown token is ignored.
+  8. Add lower_priority(): it sets the phase process itself to BELOW_NORMAL_PRIORITY_CLASS, and Windows passes that class on to every child it starts, including todo verify. Never raise a class that is already lower. A failure is only a warning.
+  9. If the queue folder cannot be used at all, warn once and run without the queue: a broken folder must not stop a delivery.
+  10. Add snapshot() for reading both lanes without changing anything.
+  11. Tests with a temp folder: order of three waiters, compute and live active together, two live runs one after the other, killed holder, killed waiter, nested token in both directions, stale token, no-wait, unusable folder, child process has the lower class. No sleep longer than needed.
+- accept: Two processes never hold the same lane together; a compute run and a live run can; waiters start in arrival order; killing a holder or waiter frees its place without any cleanup command; a nested run never deadlocks.
 - verify: cargo test --test queue_tests
 - note (2026-12-24, claude-opus-5.5): added
 
-### T-264 · Tests, builds and live checks wait for the machine slot
+### T-264 · Tests, builds and live checks wait for their lane
 - status: open
 - owner: —
 - priority: P1 · difficulty: 3 · type: feature
@@ -5906,20 +5909,21 @@
 - why: The queue only helps when every heavy phase command uses it
 - summary: Every heavy command of phase waits its turn by itself and then runs as before.
 - depends: T-263
-- files: src/cmd/run.rs, src/cmd/baseline.rs, src/cmd/test_changed.rs, src/cli.rs, .cargo/config.toml, tests/queue_run_tests.rs, tests/run_tests.rs, tests/baseline_tests.rs, tests/test_changed_tests.rs, tests/cli_parse_tests.rs
-- read: src/queue.rs, src/runner.rs, src/state.rs
+- files: src/cmd/run.rs, src/cmd/baseline.rs, src/cmd/test_changed.rs, src/cli.rs, src/queue.rs, .cargo/config.toml, tests/queue_run_tests.rs, tests/run_tests.rs, tests/baseline_tests.rs, tests/test_changed_tests.rs, tests/cli_parse_tests.rs
+- read: src/runner.rs, src/state.rs, src/todo_cli.rs
 - steps:
-  1. Take the slot in phase run test, run build, run live-check, phase baseline (record only) and phase test-changed (not for --dry-run or --explain). run clean, land_check_cmd and all other commands do not queue.
+  1. Take the Compute lane in phase run test, run build, phase baseline (record only) and phase test-changed (not for --dry-run or --explain), and the Live lane in phase run live-check (DEC-068). run clean, land_check_cmd and all other commands do not queue.
   2. First do the cheap refusals (wrong phase, stale stamp, missing command) so a refused run never waits. Then wait. After the wait, read the config, state and HEAD again and repeat those checks, because they may have changed meanwhile. Never wait while holding the state lock.
-  3. run test holds the slot once for everything it runs: test stages, given-back retry, deferred checks and test_cmd.
-  4. run live-check holds the slot until live_check_cmd ends. An app it leaves running does not keep the slot.
-  5. Pass PHASE_QUEUE_TOKEN to the commands that phase starts, so a test_cmd that calls phase test-changed does not wait for itself.
-  6. Print the wait through echo_line, for example: Waiting for Zephium (test, running 6 min, usually 12 min); 1 ahead of you. Then: Slot free after 6 min 10 s.
-  7. Add --no-wait to these commands: exit 3 at once when the slot is taken.
-  8. Add waited_ms to the journal entries run_test, build_bounce, run_build, run_live_check and baseline_record, and to the JSON data. duration_ms stays the pure run time, so the slower-than-last-time warnings do not change.
-  9. In-process callers with Ctx.quiet (the tests) do not queue. Set PHASE_QUEUE_DIR to target/test-queue in .cargo/config.toml, so the tests of this repository never touch the real queue.
-  10. Test with the real binary: two repositories run test at once and their run times do not overlap; a nested phase call finishes; --no-wait gives exit 3; a phase changed during the wait is refused.
-- accept: Heavy commands of two repositories never overlap; a refused command never waits; a nested call does not deadlock; the journal carries waited_ms.
+  3. run test holds the lane once for everything it runs: test stages, given-back retry, deferred checks and test_cmd.
+  4. After it gets the Compute lane, the run calls lower_priority(), so the tests and builds yield to a live check and to the owner's apps. run live-check keeps the normal priority.
+  5. run live-check holds the Live lane only until live_check_cmd ends. An app it leaves running does not keep the lane, and the rest of LIVE_TEST holds nothing.
+  6. Pass PHASE_QUEUE_TOKEN to the commands that phase starts, so a test_cmd that calls phase test-changed does not wait for itself.
+  7. Print the wait through echo_line, for example: Waiting for Zephium (test, running 6 min, usually 12 min); 1 ahead of you. Then: Your turn after 6 min 10 s.
+  8. Add --no-wait to these commands: exit 3 at once when the lane is taken.
+  9. Add waited_ms to the journal entries run_test, build_bounce, run_build, run_live_check and baseline_record, and to the JSON data. duration_ms stays the pure run time, so the slower-than-last-time warnings do not count waiting.
+  10. In-process callers with Ctx.quiet (the tests) do not queue and do not change the priority. Set PHASE_QUEUE_DIR to target/test-queue in .cargo/config.toml, so the tests of this repository never touch the real queue.
+  11. Test with the real binary: run test in two repositories does not overlap; live-check in one runs while test runs in the other; two live-checks do not overlap; test_cmd runs at below-normal and live_check_cmd at normal priority; a nested phase call finishes; --no-wait gives exit 3; a phase changed during the wait is refused.
+- accept: Tests and builds of two repositories never overlap, nor do two live checks; a live check does not wait for a test or build; compute commands run at below-normal priority; a refused command never waits; the journal carries waited_ms.
 - verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test test_changed_tests
 - note (2026-12-24, claude-opus-5.5): added
 
@@ -5929,16 +5933,16 @@
 - priority: P2 · difficulty: 2 · type: feature
 - milestone: T-262
 - why: A waiting project must not look like a hanging one
-- summary: One command shows which project is testing or building now and who is next.
+- summary: One command shows which projects are testing, building or live-checking now and who is next.
 - depends: T-263
 - files: src/cli.rs, src/cmd/mod.rs, src/cmd/queue.rs, src/cmd/status.rs, tests/queue_cmd_tests.rs, tests/cli_parse_tests.rs
 - read: src/queue.rs, src/cmd/help.rs
 - steps:
   1. Add phase queue (read only, --json supported). It works in any folder, also outside a git repository and without todo or dossier, so skip the prerequisite check as version does.
-  2. Show the running project, its target, how long it has run and the usual time, then the waiters in order with their waiting time. When nothing runs, say that the slot is free.
-  3. phase status prints one Queue: line only when this repository runs or waits, or when another project holds the slot; add data.queue to its JSON.
+  2. Show both lanes, Compute and Live. Per lane: the running project, its target, how long it has run and the usual time, then the waiters in order with their waiting time. Say so when a lane is free.
+  3. phase status prints a Queue: line only when this repository runs or waits, or when another project holds the lane this repository needs in its current phase (TEST and BUILD: Compute; LIVE_TEST: Live); add data.queue to its JSON.
   4. Reading never creates, removes or locks anything that could delay a waiter.
-- accept: phase queue lists holder and waiters in order from any folder; phase status shows the queue only when it matters.
+- accept: phase queue lists holder and waiters of both lanes in order from any folder; phase status shows the queue only when it matters.
 - verify: cargo test --test queue_cmd_tests --test cli_parse_tests
 - note (2026-12-24, claude-opus-5.5): added
 
@@ -5970,10 +5974,10 @@
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, src/assets/worker.md, src/assets/SKILL.md, src/guard/protect.rs, tests/guard_protect_tests.rs, tests/next_help_tests.rs, tests/skill_tests.rs
 - read: src/queue.rs, src/cmd/queue.rs, src/cmd/run.rs, src/timing.rs
 - steps:
-  1. README: a section on the machine queue: what queues, what does not, order, --no-wait, phase queue, where the folder is, what happens after a crash.
+  1. README: a section on the machine queue: the two lanes, what uses which, what never waits, order, the lower priority of tests and builds, --no-wait, phase queue, where the folder is, what happens after a crash.
   2. Playbooks and skill: start heavy commands in the background, because the wait plus the run can outlast a tool call; a Waiting line is normal; never kill or restart a waiting run, since it then loses its place; never run the test or build command directly to skip the line.
   3. Guard: while a cycle runs, refuse an agent shell command that sets PHASE_QUEUE_DIR or PHASE_QUEUE_TOKEN, in the cmd, PowerShell and sh forms.
-  4. State the limits plainly in README: commands started outside phase (a direct cargo test, cargo check by workers in CODE, work with no cycle) are not queued.
+  4. State the limits plainly in README: commands started outside phase (a direct cargo test, cargo check by workers in CODE, work with no cycle) are not queued, and the lower priority does not reduce disk load.
   5. CHANGELOG 1.0.0 and the version in Cargo.toml and Cargo.lock.
 - accept: The guides describe the behaviour that was built; the guard refuses the two variables; phase version prints 1.0.0.
 - verify: cargo test --test guard_protect_tests --test next_help_tests --test skill_tests
