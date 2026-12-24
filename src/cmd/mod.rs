@@ -23,6 +23,7 @@ pub mod hooks;
 pub mod init;
 pub mod land;
 pub mod lifecycle;
+pub mod queue;
 pub mod repair;
 pub mod run;
 pub mod skill;
@@ -184,13 +185,15 @@ fn execute(cli: &Cli) -> Result<(), PhaseError> {
 }
 
 /// Refuses the command unless `todo` and `dossier` are ready in the repository
-/// (DEC-012). Version, help, completions and guard skip the check: guard must
-/// stay fast, and the others answer without touching the repository.
+/// (DEC-012). Version, help, completions, guard and queue skip the check: guard
+/// must stay fast, and the others answer without touching the repository.
 fn check_prerequisites_for(command: &Command, ctx: &Ctx) -> Result<(), PhaseError> {
     match command {
-        Command::Version(_) | Command::Help(_) | Command::Completions(_) | Command::Guard(_) => {
-            Ok(())
-        }
+        Command::Version(_)
+        | Command::Help(_)
+        | Command::Completions(_)
+        | Command::Guard(_)
+        | Command::Queue(_) => Ok(()),
         _ => prereq::check_prerequisites(&ctx.dir),
     }
 }
@@ -236,6 +239,7 @@ fn route(command: &Command, ctx: &Ctx) -> Result<Report, PhaseError> {
         Command::Skill(args) => skill::run(args, ctx),
         Command::Agents(args) => agents::run(args, ctx),
         Command::Log(args) => lifecycle::run(&lifecycle::Lifecycle::Log(args), ctx),
+        Command::Queue(args) => queue::run(args, ctx),
         Command::Help(args) => help::run(args, ctx),
         Command::Completions(args) => completions::run(args, ctx),
         Command::Version(args) => version::run(args, ctx),

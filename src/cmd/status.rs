@@ -27,6 +27,7 @@ use crate::cli::StatusArgs;
 use crate::cmd::lifecycle::{
     config_warnings, cycle_check_ids_among, format_cycle_times, is_active, scope_text,
 };
+use crate::cmd::queue::{self as queue_cmd, LaneView, QueueData};
 use crate::cmd::{Ctx, Report};
 use crate::config::{
     self, AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB,
@@ -39,6 +40,7 @@ use crate::git::Repo;
 use crate::integrity;
 use crate::levels;
 use crate::next;
+use crate::queue::{self, Lane, Snapshot, spoken_duration};
 use crate::state::{
     Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord,
     RunRecords, Stamp, StampOutcome, StateStore,
@@ -96,8 +98,27 @@ pub struct StatusData {
     pub warnings: Vec<String>,
     /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
     pub build_cache: BuildCacheStatus,
+    /// Machine-wide queue state (DEC-068).
+    pub queue: StatusQueueData,
     /// Whether state and journal verify against the hash chain.
     pub integrity: IntegrityStatus,
+}
+
+/// Machine-wide queue state included in `phase status` (DEC-068).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatusQueueData {
+    /// The lane this repository needs in its current phase (`compute` in TEST
+    /// and BUILD, `live` in LIVE_TEST, `None` otherwise).
+    pub needed_lane: Option<Lane>,
+    /// True when this repository runs or waits, or when another project holds
+    /// `needed_lane`.
+    pub relevant: bool,
+    /// One-line summary printed after `Queue: ` when `relevant` is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Snapshot of both lanes.
+    #[serde(flatten)]
+    pub lanes: QueueData,
 }
 
 /// One task deferred out of the cycle, as `phase status` shows it.
@@ -553,14 +574,16 @@ where
     };
 
     let warnings = config.as_ref().map_or_else(Vec::new, config_warnings);
+    let now = Utc::now();
     let time = if state.phase == PhaseKind::Off {
         None
     } else {
         store
             .read_journal()
             .ok()
-            .and_then(|entries| timing::cycle_times(&entries, Utc::now()).pop())
+            .and_then(|entries| timing::cycle_times(&entries, now).pop())
     };
+    let queue = queue_status_from_snapshot(&queue::snapshot(), repo.root(), state.phase, now);
 
     let data = StatusData {
         phase: state.phase,
@@ -586,6 +609,7 @@ where
         config: config_status,
         warnings,
         build_cache,
+        queue,
         integrity,
     };
     Ok(Gathered {
@@ -1002,6 +1026,9 @@ pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
     }
     if let Some(times) = &data.time {
         lines.push(format!("Time: {}", format_cycle_times(times)));
+    }
+    if let Some(summary) = &data.queue.summary {
+        lines.push(format!("Queue: {summary}"));
     }
 
     lines.push("Stamps:".to_owned());
@@ -1598,4 +1625,131 @@ fn format_gb(gb: f64) -> String {
     } else {
         format!("{gb}")
     }
+}
+
+/// The lane a repository needs in `phase`, if any (DEC-068).
+fn needed_lane(phase: PhaseKind) -> Option<Lane> {
+    match phase {
+        PhaseKind::Test | PhaseKind::Build => Some(Lane::Compute),
+        PhaseKind::LiveTest => Some(Lane::Live),
+        PhaseKind::Code | PhaseKind::Done | PhaseKind::Off => None,
+    }
+}
+
+/// Builds [`StatusQueueData`] for `repo_root` in `phase` from `snapshot` at `now`.
+pub fn queue_status_from_snapshot(
+    snapshot: &Snapshot,
+    repo_root: &Path,
+    phase: PhaseKind,
+    now: DateTime<Utc>,
+) -> StatusQueueData {
+    let lanes = QueueData::from_snapshot(snapshot, now);
+    let needed = needed_lane(phase);
+    let mut parts = Vec::new();
+    for (lane, view) in [(Lane::Compute, &lanes.compute), (Lane::Live, &lanes.live)] {
+        if let Some(part) = lane_summary_for_repo(lane, view, repo_root, needed) {
+            parts.push(part);
+        }
+    }
+    let relevant = !parts.is_empty();
+    let summary = relevant.then(|| parts.join("; "));
+    StatusQueueData {
+        needed_lane: needed,
+        relevant,
+        summary,
+        lanes,
+    }
+}
+
+fn lane_summary_for_repo(
+    lane: Lane,
+    view: &LaneView,
+    repo_root: &Path,
+    needed: Option<Lane>,
+) -> Option<String> {
+    if let Some(holder) = view
+        .holder
+        .as_ref()
+        .filter(|entry| same_repo(&entry.entry.repo_root, repo_root))
+    {
+        let running = spoken_duration(holder.elapsed_ms);
+        let usually = holder.entry.expected_ms.map_or_else(String::new, |ms| {
+            format!(", usually {}", spoken_duration(ms))
+        });
+        return Some(format!(
+            "running {} on {} lane ({running}{usually})",
+            holder.entry.target.as_str(),
+            lane.as_str()
+        ));
+    }
+
+    if let Some((index, waiter)) = view
+        .waiting
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| same_repo(&entry.entry.repo_root, repo_root))
+    {
+        let waited = spoken_duration(waiter.elapsed_ms);
+        let ahead = index + usize::from(view.busy);
+        let position = if ahead == 0 {
+            "next in line".to_owned()
+        } else {
+            format!("{ahead} ahead")
+        };
+        let held_by = match &view.holder {
+            Some(holder) => format!(", held by {}", queue_cmd::format_holder(holder)),
+            None if view.busy => ", held by another phase run".to_owned(),
+            None => String::new(),
+        };
+        return Some(format!(
+            "waiting for {} on {} lane ({waited}; {position}{held_by})",
+            waiter.entry.target.as_str(),
+            lane.as_str()
+        ));
+    }
+
+    if needed == Some(lane) && view.busy {
+        let holder_text = view
+            .holder
+            .as_ref()
+            .map_or_else(|| "another phase run".to_owned(), queue_cmd::format_holder);
+        let waiters = if view.waiting.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} waiting)", view.waiting.len())
+        };
+        return Some(format!(
+            "{} lane held by {holder_text}{waiters}",
+            lane.as_str()
+        ));
+    }
+
+    None
+}
+
+fn same_repo(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        normalize_windows_path(a) == normalize_windows_path(b)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn normalize_windows_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let stripped = text
+        .strip_prefix(r"\\?\")
+        .or_else(|| text.strip_prefix("//?/"))
+        .unwrap_or(&text);
+    stripped
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
 }

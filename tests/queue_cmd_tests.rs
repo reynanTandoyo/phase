@@ -1,0 +1,564 @@
+//! Tests for `phase queue` and the `Queue:` section of `phase status` (DEC-068).
+
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use phase::cmd::queue::{self as queue_cmd, QueueData};
+use phase::cmd::status::{self as status_cmd, StatusData};
+use phase::gates::TodoInspector;
+use phase::git::Repo;
+use phase::queue::{Entry, Lane, LaneSnapshot, QUEUE_DIR_ENV, Queue, Request, Snapshot, Target};
+use phase::state::{JournalEntry, PhaseKind, StateStore};
+use phase::todo_cli::TaskInfo;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const DEADLINE: Duration = Duration::from_secs(30);
+
+fn phase_bin(args: &[&str], dir: &Path, queue_dir: &Path) -> Result<Output, Box<dyn Error>> {
+    Ok(Process::new(env!("CARGO_BIN_EXE_phase"))
+        .args(args)
+        .current_dir(dir)
+        .env(QUEUE_DIR_ENV, queue_dir)
+        .stdin(Stdio::null())
+        .output()?)
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn wait_until(queue: &Queue, what: &str, done: impl Fn(&Snapshot) -> bool) {
+    let start = Instant::now();
+    while !done(&queue.snapshot()) {
+        assert!(start.elapsed() < DEADLINE, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn entry(
+    project: &str,
+    repo_root: &str,
+    target: Target,
+    since: DateTime<Utc>,
+    expected_ms: Option<u64>,
+) -> Entry {
+    Entry {
+        pid: 4242,
+        repo_root: PathBuf::from(repo_root),
+        project: project.to_owned(),
+        target,
+        since: since.to_rfc3339(),
+        expected_ms,
+    }
+}
+
+struct EmptyTodo;
+
+impl TodoInspector for EmptyTodo {
+    fn open_tasks(&self) -> Result<Vec<TaskInfo>, phase::error::PhaseError> {
+        Ok(Vec::new())
+    }
+
+    fn task(&self, id: &str) -> Result<TaskInfo, phase::error::PhaseError> {
+        Err(phase::error::PhaseError::gate_refused(format!(
+            "no task {id}"
+        )))
+    }
+
+    fn max_task_id(&self) -> Result<u32, phase::error::PhaseError> {
+        Ok(0)
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult {
+    let output = Process::new("git").arg("-C").arg(dir).args(args).output()?;
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    Ok(())
+}
+
+fn temp_repo() -> Result<(TempDir, Repo), Box<dyn Error>> {
+    let dir = TempDir::new()?;
+    let root = dir.path().join("my-app");
+    fs::create_dir(&root)?;
+    git(&root, &["init", "-b", "main"])?;
+    git(&root, &["config", "user.email", "test@example.com"])?;
+    git(&root, &["config", "user.name", "Test User"])?;
+    fs::write(root.join("README.md"), "hello\n")?;
+    git(&root, &["add", "."])?;
+    git(&root, &["commit", "-m", "init"])?;
+    let repo = Repo::discover(&root)?;
+    Ok((dir, repo))
+}
+
+// ---------------------------------------------------------------- phase queue
+
+#[test]
+fn queue_works_outside_git_without_todo_or_dossier_and_creates_nothing() -> TestResult {
+    let plain_dir = TempDir::new()?;
+    let queue_parent = TempDir::new()?;
+    let missing_queue_dir = queue_parent.path().join("queue-does-not-exist");
+
+    let output = Process::new(env!("CARGO_BIN_EXE_phase"))
+        .args(["queue"])
+        .current_dir(plain_dir.path())
+        .env(QUEUE_DIR_ENV, &missing_queue_dir)
+        .env("PATH", "")
+        .stdin(Stdio::null())
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("Compute: free"), "{out}");
+    assert!(out.contains("Live: free"), "{out}");
+    assert!(
+        !missing_queue_dir.exists(),
+        "phase queue must not create the queue directory"
+    );
+    Ok(())
+}
+
+#[test]
+fn queue_json_reports_both_lanes_when_free() -> TestResult {
+    let plain_dir = TempDir::new()?;
+    let queue_parent = TempDir::new()?;
+    let missing_queue_dir = queue_parent.path().join("no-queue");
+
+    let output = phase_bin(&["queue", "--json"], plain_dir.path(), &missing_queue_dir)?;
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(stderr(&output).is_empty());
+
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let value: Value = serde_json::from_str(&text)?;
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["command"], "queue");
+    assert_eq!(value["data"]["compute"]["busy"], false);
+    assert_eq!(value["data"]["compute"]["holder"], Value::Null);
+    assert_eq!(value["data"]["compute"]["waiting"], Value::Array(vec![]));
+    assert_eq!(value["data"]["live"]["busy"], false);
+    assert_eq!(value["data"]["live"]["holder"], Value::Null);
+    assert_eq!(value["data"]["live"]["waiting"], Value::Array(vec![]));
+    assert!(!missing_queue_dir.exists());
+    Ok(())
+}
+
+#[test]
+fn queue_shows_running_holders_and_waiters_in_order() -> TestResult {
+    let work_dir = TempDir::new()?;
+    let queue_dir = TempDir::new()?;
+    let queue = Queue::at(queue_dir.path());
+
+    let compute_holder = queue.acquire(
+        &Request {
+            target: Target::Test,
+            repo_root: PathBuf::from("C:/repos/Zephium"),
+            expected_ms: Some(12 * 60 * 1000),
+        },
+        false,
+        |_| {},
+    )?;
+    let live_holder = queue.acquire(
+        &Request {
+            target: Target::LiveCheck,
+            repo_root: PathBuf::from("C:/repos/Dashboard"),
+            expected_ms: Some(45 * 1000),
+        },
+        false,
+        |_| {},
+    )?;
+
+    let mut threads = Vec::new();
+    for (idx, (name, target)) in [("Alpha", Target::Build), ("Beta", Target::Baseline)]
+        .into_iter()
+        .enumerate()
+    {
+        let q = queue.clone();
+        threads.push(thread::spawn(move || {
+            let guard = q
+                .acquire(
+                    &Request {
+                        target,
+                        repo_root: PathBuf::from(format!("C:/repos/{name}")),
+                        expected_ms: None,
+                    },
+                    true,
+                    |_| {},
+                )
+                .unwrap();
+            drop(guard);
+        }));
+        wait_until(&queue, "waiter to join", |snap| {
+            snap.compute.waiting.len() == idx + 1
+        });
+    }
+
+    // Human output
+    let output = phase_bin(&["queue"], work_dir.path(), queue_dir.path())?;
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Compute: Zephium (test, running ")
+                && l.contains("usually 12 min)")),
+        "{out}"
+    );
+    let alpha_pos = lines
+        .iter()
+        .position(|l| l.contains("1. Alpha (build, waiting "))
+        .ok_or_else(|| format!("missing Alpha waiter in:\n{out}"))?;
+    let beta_pos = lines
+        .iter()
+        .position(|l| l.contains("2. Beta (baseline, waiting "))
+        .ok_or_else(|| format!("missing Beta waiter in:\n{out}"))?;
+    assert!(alpha_pos < beta_pos, "waiters out of order:\n{out}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Live: Dashboard (live-check, running ")
+                && l.contains("usually 45 s)")),
+        "{out}"
+    );
+
+    // JSON output
+    let json_out = phase_bin(&["queue", "--json"], work_dir.path(), queue_dir.path())?;
+    assert_eq!(json_out.status.code(), Some(0));
+    let value: Value = serde_json::from_str(&stdout(&json_out))?;
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["data"]["compute"]["busy"], true);
+    assert_eq!(value["data"]["compute"]["holder"]["project"], "Zephium");
+    assert_eq!(value["data"]["compute"]["holder"]["target"], "test");
+    assert_eq!(
+        value["data"]["compute"]["holder"]["expected_ms"],
+        12 * 60 * 1000
+    );
+    assert!(value["data"]["compute"]["holder"]["elapsed_ms"].is_u64());
+    let waiting = value["data"]["compute"]["waiting"]
+        .as_array()
+        .ok_or("waiting is not an array")?;
+    assert_eq!(waiting.len(), 2);
+    assert_eq!(waiting[0]["project"], "Alpha");
+    assert_eq!(waiting[0]["target"], "build");
+    assert_eq!(waiting[1]["project"], "Beta");
+    assert_eq!(waiting[1]["target"], "baseline");
+    assert_eq!(value["data"]["live"]["busy"], true);
+    assert_eq!(value["data"]["live"]["holder"]["project"], "Dashboard");
+    assert_eq!(value["data"]["live"]["holder"]["target"], "live-check");
+
+    drop(compute_holder);
+    drop(live_holder);
+    for handle in threads {
+        handle.join().unwrap();
+    }
+    Ok(())
+}
+
+#[test]
+fn queue_reading_never_removes_stale_files_or_creates_locks() -> TestResult {
+    let work_dir = TempDir::new()?;
+    let queue_dir = TempDir::new()?;
+    let compute_dir = queue_dir.path().join("compute");
+    fs::create_dir_all(&compute_dir)?;
+    let stale_ticket = compute_dir.join("00000000000000000001-0000000001.ticket");
+    let stale_json = compute_dir.join("00000000000000000001-0000000001.ticket.json");
+    fs::write(&stale_ticket, b"1")?;
+    fs::write(&stale_json, b"{}")?;
+
+    let output = phase_bin(&["queue"], work_dir.path(), queue_dir.path())?;
+    assert_eq!(output.status.code(), Some(0));
+    let out = stdout(&output);
+    assert!(out.contains("Compute: free"), "{out}");
+    assert!(out.contains("Live: free"), "{out}");
+    // Stale files are untouched and no lock/gate files were created.
+    assert!(stale_ticket.exists());
+    assert!(stale_json.exists());
+    assert!(!queue_dir.path().join("compute.lock").exists());
+    assert!(!queue_dir.path().join("compute.gate").exists());
+    assert!(!queue_dir.path().join("live.lock").exists());
+    assert!(!queue_dir.path().join("live.gate").exists());
+    Ok(())
+}
+
+#[test]
+fn render_human_formats_durations_and_unknown_holder() -> TestResult {
+    let now = Utc::now();
+    let snapshot = Snapshot {
+        compute: LaneSnapshot {
+            busy: true,
+            holder: Some(entry(
+                "Zephium",
+                "C:/repos/Zephium",
+                Target::Test,
+                now - TimeDelta::seconds(6 * 60 + 10),
+                Some(12 * 60 * 1000),
+            )),
+            waiting: vec![
+                entry(
+                    "phase",
+                    "C:/repos/phase",
+                    Target::Build,
+                    now - TimeDelta::seconds(2 * 60 + 5),
+                    None,
+                ),
+                entry(
+                    "todo",
+                    "C:/repos/todo",
+                    Target::TestChanged,
+                    now - TimeDelta::seconds(15),
+                    None,
+                ),
+            ],
+        },
+        live: LaneSnapshot {
+            busy: true,
+            holder: None,
+            waiting: Vec::new(),
+        },
+    };
+    let report = queue_cmd::run_with_snapshot(&snapshot, now)?;
+    assert_eq!(
+        report.human,
+        "Compute: Zephium (test, running 6 min 10 s, usually 12 min)\n  1. phase (build, waiting 2 min 5 s)\n  2. todo (test-changed, waiting 15 s)\nLive: busy (another phase run)"
+    );
+    Ok(())
+}
+
+// --------------------------------------------------------------- phase status
+
+#[test]
+fn status_queue_visibility_follows_phase_and_repo_rules() {
+    let now = Utc::now();
+    let this_repo = Path::new("C:/repos/phase");
+
+    let other_compute = Snapshot {
+        compute: LaneSnapshot {
+            busy: true,
+            holder: Some(entry(
+                "Zephium",
+                "C:/repos/Zephium",
+                Target::Test,
+                now - TimeDelta::seconds(90),
+                Some(300_000),
+            )),
+            waiting: Vec::new(),
+        },
+        live: LaneSnapshot::default(),
+    };
+
+    // Another project holds Compute: shown in TEST and BUILD only.
+    for (phase, expected_relevant) in [
+        (PhaseKind::Off, false),
+        (PhaseKind::Code, false),
+        (PhaseKind::Test, true),
+        (PhaseKind::Build, true),
+        (PhaseKind::LiveTest, false),
+        (PhaseKind::Done, false),
+    ] {
+        let q = status_cmd::queue_status_from_snapshot(&other_compute, this_repo, phase, now);
+        assert_eq!(q.relevant, expected_relevant, "compute busy in {phase}");
+        assert_eq!(q.summary.is_some(), expected_relevant);
+        if expected_relevant {
+            assert_eq!(q.needed_lane, Some(Lane::Compute));
+            let text = q.summary.unwrap();
+            assert!(
+                text.contains(
+                    "compute lane held by Zephium (test, running 1 min 30 s, usually 5 min)"
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    let other_live = Snapshot {
+        compute: LaneSnapshot::default(),
+        live: LaneSnapshot {
+            busy: true,
+            holder: Some(entry(
+                "Zephium",
+                "C:/repos/Zephium",
+                Target::LiveCheck,
+                now - TimeDelta::seconds(20),
+                None,
+            )),
+            waiting: Vec::new(),
+        },
+    };
+
+    // Another project holds Live: shown in LIVE_TEST only.
+    for (phase, expected_relevant) in [
+        (PhaseKind::Off, false),
+        (PhaseKind::Code, false),
+        (PhaseKind::Test, false),
+        (PhaseKind::Build, false),
+        (PhaseKind::LiveTest, true),
+        (PhaseKind::Done, false),
+    ] {
+        let q = status_cmd::queue_status_from_snapshot(&other_live, this_repo, phase, now);
+        assert_eq!(q.relevant, expected_relevant, "live busy in {phase}");
+        assert_eq!(q.summary.is_some(), expected_relevant);
+        if expected_relevant {
+            assert_eq!(q.needed_lane, Some(Lane::Live));
+            let text = q.summary.unwrap();
+            assert!(
+                text.contains("live lane held by Zephium (live-check, running 20 s)"),
+                "{text}"
+            );
+        }
+    }
+
+    // Both lanes free: never shown in any phase.
+    let free = Snapshot::default();
+    for phase in [
+        PhaseKind::Off,
+        PhaseKind::Code,
+        PhaseKind::Test,
+        PhaseKind::Build,
+        PhaseKind::LiveTest,
+        PhaseKind::Done,
+    ] {
+        let q = status_cmd::queue_status_from_snapshot(&free, this_repo, phase, now);
+        assert!(!q.relevant, "free queue in {phase}");
+        assert!(q.summary.is_none());
+    }
+}
+
+#[test]
+fn status_queue_shows_when_this_repo_runs_or_waits_in_any_phase() {
+    let now = Utc::now();
+    let this_repo = Path::new("C:/repos/phase");
+
+    // This repo is running on Compute (even while phase is CODE).
+    let running_self = Snapshot {
+        compute: LaneSnapshot {
+            busy: true,
+            holder: Some(entry(
+                "phase",
+                "C:/repos/phase",
+                Target::Baseline,
+                now - TimeDelta::seconds(40),
+                Some(120_000),
+            )),
+            waiting: Vec::new(),
+        },
+        live: LaneSnapshot::default(),
+    };
+    let q = status_cmd::queue_status_from_snapshot(&running_self, this_repo, PhaseKind::Code, now);
+    assert!(q.relevant);
+    assert_eq!(
+        q.summary.as_deref(),
+        Some("running baseline on compute lane (40 s, usually 2 min)")
+    );
+
+    // This repo is waiting on Compute behind another project and one earlier waiter.
+    let waiting_self = Snapshot {
+        compute: LaneSnapshot {
+            busy: true,
+            holder: Some(entry(
+                "Zephium",
+                "C:/repos/Zephium",
+                Target::Test,
+                now - TimeDelta::seconds(180),
+                Some(360_000),
+            )),
+            waiting: vec![
+                entry(
+                    "todo",
+                    "C:/repos/todo",
+                    Target::Build,
+                    now - TimeDelta::seconds(50),
+                    None,
+                ),
+                entry(
+                    "phase",
+                    "C:/repos/phase",
+                    Target::Test,
+                    now - TimeDelta::seconds(12),
+                    None,
+                ),
+            ],
+        },
+        live: LaneSnapshot::default(),
+    };
+    let q = status_cmd::queue_status_from_snapshot(&waiting_self, this_repo, PhaseKind::Code, now);
+    assert!(q.relevant);
+    assert_eq!(
+        q.summary.as_deref(),
+        Some(
+            "waiting for test on compute lane (12 s; 2 ahead, held by Zephium (test, running 3 min, usually 6 min))"
+        )
+    );
+}
+
+#[test]
+fn status_render_human_and_json_include_queue_correctly() -> TestResult {
+    let (_dir, repo) = temp_repo()?;
+    let store = StateStore::from_repo(&repo);
+    let journal = JournalEntry::new("test", "setup", json!({ "phase": PhaseKind::Test }));
+    store.mutate_locked_with_journal(journal, |state| {
+        state.phase = PhaseKind::Test;
+        Ok(())
+    })?;
+
+    let report = status_cmd::run_in(&repo, &EmptyTodo)?;
+    // JSON always includes data.queue with compute and live lanes.
+    assert!(report.data.get("queue").is_some(), "{}", report.data);
+    assert!(report.data["queue"]["compute"].is_object());
+    assert!(report.data["queue"]["live"].is_object());
+    assert_eq!(report.data["queue"]["needed_lane"], "compute");
+
+    // Verify render_human omits Queue: when irrelevant and prints Queue: when relevant.
+    let mut data: StatusData = status_cmd::collect(&repo, &EmptyTodo)?;
+    let now = Utc::now();
+    data.queue = status_cmd::queue_status_from_snapshot(
+        &Snapshot::default(),
+        repo.root(),
+        PhaseKind::Test,
+        now,
+    );
+    let human_free = status_cmd::render_human(&data);
+    assert!(
+        !human_free.lines().any(|l| l.starts_with("Queue:")),
+        "{human_free}"
+    );
+
+    let busy_snap = Snapshot {
+        compute: LaneSnapshot {
+            busy: true,
+            holder: Some(entry(
+                "Zephium",
+                "C:/repos/Zephium",
+                Target::Test,
+                now - TimeDelta::seconds(30),
+                None,
+            )),
+            waiting: Vec::new(),
+        },
+        live: LaneSnapshot::default(),
+    };
+    data.queue =
+        status_cmd::queue_status_from_snapshot(&busy_snap, repo.root(), PhaseKind::Test, now);
+    let human_busy = status_cmd::render_human(&data);
+    assert!(
+        human_busy
+            .lines()
+            .any(|l| l == "Queue: compute lane held by Zephium (test, running 30 s)"),
+        "{human_busy}"
+    );
+
+    let _unused: QueueData = data.queue.lanes;
+    Ok(())
+}

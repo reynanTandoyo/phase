@@ -83,6 +83,8 @@ pub enum Command {
     Agents(AgentsArgs),
     /// Show the audit journal.
     Log(LogArgs),
+    /// Show what runs and what waits in the machine-wide queue.
+    Queue(QueueArgs),
     /// Print a playbook, such as `orchestrator` or `worker`.
     Help(HelpArgs),
     /// Print a shell completion script.
@@ -141,6 +143,7 @@ impl Command {
                 AgentsAction::Check(_) => "agents check",
             },
             Self::Log(_) => "log",
+            Self::Queue(_) => "queue",
             Self::Help(_) => "help",
             Self::Completions(_) => "completions",
             Self::Version(_) => "version",
@@ -537,6 +540,10 @@ pub struct LogArgs {
     #[arg(long)]
     pub cycles: bool,
 }
+
+/// Arguments of `phase queue`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Args)]
+pub struct QueueArgs {}
 
 /// Arguments of `phase help`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
