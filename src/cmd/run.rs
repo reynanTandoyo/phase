@@ -165,14 +165,42 @@ fn load_config_and_state(
     Ok((config, store.read_unlocked()?))
 }
 
-/// A heavy command's turn in its lane of the machine-wide queue (DEC-068).
+/// Hint printed once after the first `Waiting` line caused by a screen claim.
+const FREE_SCREEN_HINT: &str = "The owner can free the screen with: phase queue free-screen";
+
+/// A heavy command's turn in its lane of the machine-wide queue (DEC-069).
 /// Dropping it frees the lane.
 #[derive(Debug)]
 pub(crate) struct Turn {
     /// Time spent waiting; not part of any `duration_ms`.
     pub(crate) waited_ms: u64,
     /// `None` for in-process callers, which do not queue.
-    _guard: Option<QueueGuard>,
+    guard: Option<QueueGuard>,
+}
+
+impl Turn {
+    /// Claims the screen for `cycle_id` in `common_dir` while this turn holds
+    /// the Live lane. Returns false without writing when this turn holds no
+    /// Live lane (quiet caller, nested run, or unavailable queue).
+    pub(crate) fn claim_screen(
+        &self,
+        common_dir: &Path,
+        cycle_id: &str,
+    ) -> Result<bool, PhaseError> {
+        match &self.guard {
+            Some(guard) => guard.claim_screen(common_dir, cycle_id),
+            None => Ok(false),
+        }
+    }
+
+    /// Takes back a screen claim made by [`Self::claim_screen`] when the state
+    /// change that would activate it was refused.
+    pub(crate) fn unclaim_screen(&self) -> Result<(), PhaseError> {
+        match &self.guard {
+            Some(guard) => guard.unclaim_screen(),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Waits until `target` may run on this PC. A compute run then lowers the
@@ -189,7 +217,7 @@ pub(crate) fn take_turn(
     if ctx.quiet {
         return Ok(Turn {
             waited_ms: 0,
-            _guard: None,
+            guard: None,
         });
     }
     let request = Request {
@@ -198,12 +226,22 @@ pub(crate) fn take_turn(
         expected_ms: last_duration_ms(store, target),
     };
     let mut waited = false;
+    let mut screen_hint_printed = false;
     let guard = queue::acquire(&request, !no_wait, |event| match event {
         QueueEvent::Started(status)
         | QueueEvent::Moved(status)
         | QueueEvent::StillWaiting(status) => {
             waited = true;
             echo_line(ctx, &status.line(Utc::now()));
+            if !screen_hint_printed
+                && status
+                    .holder
+                    .as_ref()
+                    .is_some_and(|holder| holder.target == Target::LiveTest)
+            {
+                screen_hint_printed = true;
+                echo_line(ctx, FREE_SCREEN_HINT);
+            }
         }
         QueueEvent::Unavailable(message) => echo_line(ctx, &format!("warning: {message}")),
     })?;
@@ -219,7 +257,7 @@ pub(crate) fn take_turn(
     }
     Ok(Turn {
         waited_ms: guard.waited_ms,
-        _guard: Some(guard),
+        guard: Some(guard),
     })
 }
 
@@ -1586,9 +1624,12 @@ fn run_live_check(
     turn: Turn,
 ) -> Result<Report, PhaseError> {
     let cmd = live_check_command(repo, config, state)?;
+    if let Some(cycle_id) = state.cycle_id.as_deref() {
+        turn.claim_screen(repo.common_dir(), cycle_id)?;
+    }
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx).keep_survivors(true));
-    // The lane covers only the command: an app it leaves running does not keep it.
+    // The command lock covers only live_check_cmd; the screen claim stays until LIVE_TEST ends.
     let waited_ms = turn.waited_ms;
     drop(turn);
     let outcome = outcome?;

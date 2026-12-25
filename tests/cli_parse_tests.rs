@@ -246,6 +246,8 @@ fn heavy_commands_take_no_wait() -> TestResult {
         assert!(!waits(&["run", target, "--no-wait"])?);
         assert!(!waits(&["run", "--no-wait", target])?);
     }
+    assert!(matches!(command(&["advance"])?, Command::Advance(a) if !a.no_wait));
+    assert!(matches!(command(&["advance", "--no-wait"])?, Command::Advance(a) if a.no_wait));
     assert!(matches!(command(&["baseline"])?, Command::Baseline(a) if !a.no_wait));
     assert!(matches!(command(&["baseline", "--no-wait"])?, Command::Baseline(a) if a.no_wait));
     assert!(parse(&["baseline", "accept", "--no-wait"]).is_err());

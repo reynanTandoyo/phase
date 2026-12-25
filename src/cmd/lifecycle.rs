@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::accepted::{self, AcceptOutcome, Change};
 use crate::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
+use crate::cmd::run::take_turn;
 use crate::cmd::{Ctx, Report};
 use crate::config::{CompiledConfig, DEFAULT_CLEAN_IGNORE, TestScope};
 use crate::dossier_cli::DossierCli;
@@ -28,6 +29,7 @@ use crate::guard::{shell, whole_suite};
 use crate::integrity;
 use crate::owner;
 use crate::presets::StackPreset;
+use crate::queue::{Queue, QueueGuard, Request, Target};
 use crate::state::{
     CycleOutcome, CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
 };
@@ -66,7 +68,7 @@ pub fn run(command: &Lifecycle<'_>, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let todo = TodoCli::default().with_cwd(repo.root());
     let dossier = DossierCli::default().with_cwd(repo.root());
-    run_in_with_dossier(command, &repo, &todo, &dossier)
+    run_in_with_ctx(command, &repo, &todo, &dossier, Some(ctx))
 }
 
 /// Runs one lifecycle command in `repo`, reading tasks from `todo` and
@@ -81,6 +83,9 @@ where
 
 /// Runs one lifecycle command in `repo`, reading tasks from `todo` and the
 /// findings the `LIVE_TEST -> DONE` gate needs from `dossier` (DEC-027).
+///
+/// In-process callers have no [`Ctx`], so `advance` and `set` do not queue and
+/// claim nothing.
 pub fn run_in_with_dossier<T, D>(
     command: &Lifecycle<'_>,
     repo: &Repo,
@@ -91,11 +96,28 @@ where
     T: TodoInspector + ?Sized,
     D: DossierInspector + ?Sized,
 {
+    run_in_with_ctx(command, repo, todo, dossier, None)
+}
+
+/// Runs one lifecycle command in `repo` with an optional [`Ctx`]. Without a
+/// `Ctx`, or when `ctx.quiet` is true, `advance` and `set` do not queue and
+/// claim nothing.
+pub fn run_in_with_ctx<T, D>(
+    command: &Lifecycle<'_>,
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+    ctx: Option<&Ctx>,
+) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
     match command {
         Lifecycle::Start(args) => start(args, repo, todo),
-        Lifecycle::Advance(_) => advance(repo, todo, dossier),
+        Lifecycle::Advance(args) => advance(args, repo, todo, dossier, ctx),
         Lifecycle::Back(args) => back(args, repo),
-        Lifecycle::Set(args) => set(args, repo, todo),
+        Lifecycle::Set(args) => set(args, repo, todo, ctx),
         Lifecycle::Off(_) => off(repo),
         Lifecycle::Log(args) => log(args, repo),
     }
@@ -491,19 +513,51 @@ pub struct AdvanceData {
     /// The finished cycle's time per phase (set on entering DONE).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cycle_time: Option<CycleTimes>,
+    /// Milliseconds spent waiting for the screen in the machine-wide queue.
+    pub waited_ms: u64,
 }
 
-fn advance<T, D>(repo: &Repo, todo: &T, dossier: &D) -> Result<Report, PhaseError>
+fn advance<T, D>(
+    args: &AdvanceArgs,
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+    ctx: Option<&Ctx>,
+) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
     D: DossierInspector + ?Sized,
 {
     let store = StateStore::from_repo(repo);
-    let state = store.read_unlocked()?;
+    let mut state = store.read_unlocked()?;
     refuse_without_cycle(state.phase)?;
-    let config = cycle_config(repo)?.with_frozen_levels(&state.agent_levels);
+    let mut config = cycle_config(repo)?.with_frozen_levels(&state.agent_levels);
 
-    let to = gates::validate_advance(&state, &config, repo, todo, dossier)?;
+    let mut to = gates::validate_advance(&state, &config, repo, todo, dossier)?;
+
+    // Only BUILD -> LIVE_TEST waits for the screen (DEC-069). Never hold the
+    // state lock while waiting, and check the gates again afterwards because
+    // the repository or state may have changed during the wait.
+    let turn = if to == PhaseKind::LiveTest
+        && let Some(ctx) = ctx.filter(|ctx| !ctx.quiet)
+    {
+        let turn = take_turn(ctx, repo, &store, Target::LiveTest, args.no_wait)?;
+        state = store.read_unlocked()?;
+        refuse_without_cycle(state.phase)?;
+        if state.phase != PhaseKind::Build {
+            return Err(PhaseError::gate_refused(format!(
+                "the phase state changed while waiting for the screen (now {}); nothing was advanced",
+                state.phase
+            ))
+            .with_fix("phase status"));
+        }
+        config = cycle_config(repo)?.with_frozen_levels(&state.agent_levels);
+        to = gates::validate_advance(&state, &config, repo, todo, dossier)?;
+        Some(turn)
+    } else {
+        None
+    };
+
     let live_start_max_task_id = if to == PhaseKind::LiveTest {
         Some(todo.max_task_id()?)
     } else {
@@ -514,6 +568,7 @@ where
     } else {
         None
     };
+    let waited_ms = turn.as_ref().map_or(0, |turn| turn.waited_ms);
 
     let mut data = AdvanceData {
         from: state.phase,
@@ -521,10 +576,24 @@ where
         live_start_max_task_id,
         outcome,
         cycle_time: None,
+        waited_ms,
     };
     let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "advance", to_value(&data)?);
     let checked_head = state.journal_head.clone();
-    store.mutate_locked_with_journal(entry, |current| {
+
+    // Write the screen claim while holding the Live lane lock, before the
+    // state becomes LIVE_TEST, then release the lane lock only after the state
+    // change succeeds (DEC-069).
+    let claimed = if to == PhaseKind::LiveTest
+        && let Some(turn) = turn.as_ref()
+        && let Some(cycle_id) = state.cycle_id.as_deref()
+    {
+        turn.claim_screen(repo.common_dir(), cycle_id)?
+    } else {
+        false
+    };
+
+    let mutated = store.mutate_locked_with_journal(entry, |current| {
         // The gates ran without the lock; refuse if anything moved since.
         if current.phase != data.from || current.journal_head != checked_head {
             return Err(PhaseError::gate_refused(format!(
@@ -541,7 +610,15 @@ where
             current.outcome = Some(outcome);
         }
         Ok(())
-    })?;
+    });
+    if mutated.is_err()
+        && claimed
+        && let Some(turn) = turn.as_ref()
+    {
+        let _ = turn.unclaim_screen();
+    }
+    mutated?;
+    drop(turn);
 
     if to == PhaseKind::Done {
         data.cycle_time = store
@@ -712,8 +789,9 @@ pub struct SetData {
     pub reason: String,
     /// Always true: the gates were skipped.
     pub forced: bool,
-    /// The stamps the forced phase still needs (GitHub #22), one report line
-    /// each; empty when every stamp it needs is already fresh.
+    /// Notes for the owner — missing stamps the forced phase still needs
+    /// (GitHub #22) and whether another project already has the screen
+    /// (DEC-069) — one report line each.
     pub warnings: Vec<String>,
     /// The highest todo task ID recorded on entering LIVE_TEST.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -721,6 +799,97 @@ pub struct SetData {
     /// The outcome recorded on entering DONE, when a live stamp exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<CycleOutcome>,
+}
+
+/// Result of trying to claim the screen without waiting for
+/// `phase set live-test --force` (DEC-069).
+#[derive(Debug)]
+pub struct ForcedScreenClaim {
+    /// Held Live lane guard when the lane was free; drop after the state change.
+    guard: Option<QueueGuard>,
+    /// True when this call wrote or confirmed a screen claim.
+    claimed: bool,
+    /// One-line note naming the project that has the screen when it was not free.
+    pub note: Option<String>,
+}
+
+impl ForcedScreenClaim {
+    /// True when this call wrote or confirmed a screen claim.
+    pub fn claimed(&self) -> bool {
+        self.claimed
+    }
+
+    /// Takes back a newly written claim if the state change failed.
+    fn unclaim(&self) {
+        if self.claimed
+            && let Some(guard) = &self.guard
+        {
+            let _ = guard.unclaim_screen();
+        }
+    }
+}
+
+/// Tries to claim the screen on `queue` without waiting, for
+/// `phase set live-test --force` (DEC-069). When the Live lane is free, it
+/// claims the screen for `cycle_id` (if any) and returns the held guard so the
+/// caller can update the state before releasing the lane. Otherwise it returns
+/// one note naming the project that holds the screen.
+pub fn claim_screen_for_forced_live_test(
+    queue: &Queue,
+    repo: &Repo,
+    cycle_id: Option<&str>,
+) -> Result<ForcedScreenClaim, PhaseError> {
+    let request = Request {
+        target: Target::LiveTest,
+        repo_root: repo.root().to_path_buf(),
+        expected_ms: None,
+    };
+    match queue.acquire(&request, false, |_| {}) {
+        Ok(guard) => {
+            let claimed = match cycle_id {
+                Some(cycle_id) => guard.claim_screen(repo.common_dir(), cycle_id)?,
+                None => false,
+            };
+            Ok(ForcedScreenClaim {
+                guard: Some(guard),
+                claimed,
+                note: None,
+            })
+        }
+        Err(PhaseError::LockBusy { .. }) => {
+            let live = queue.snapshot().live;
+            if live
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.repo_root == repo.root())
+            {
+                return Ok(ForcedScreenClaim {
+                    guard: None,
+                    claimed: false,
+                    note: None,
+                });
+            }
+            let holder = live
+                .claim
+                .as_ref()
+                .or(live.holder.as_ref())
+                .or(live.waiting.first());
+            let note = match holder {
+                Some(entry) => format!(
+                    "note: {} has the screen; this project did not claim it.",
+                    entry.project
+                ),
+                None => "note: another project has the screen; this project did not claim it."
+                    .to_owned(),
+            };
+            Ok(ForcedScreenClaim {
+                guard: None,
+                claimed: false,
+                note: Some(note),
+            })
+        }
+        Err(other) => Err(other),
+    }
 }
 
 /// The exact command the owner runs for `args`.
@@ -737,7 +906,7 @@ pub fn set_owner_command(args: &SetArgs) -> String {
     format!("phase set {phase} --force --reason \"{reason}\"")
 }
 
-fn set<T>(args: &SetArgs, repo: &Repo, todo: &T) -> Result<Report, PhaseError>
+fn set<T>(args: &SetArgs, repo: &Repo, todo: &T, ctx: Option<&Ctx>) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
 {
@@ -756,7 +925,25 @@ where
     };
     owner::require_owner("set", &owner_command)?;
 
-    let to = phase_kind(args.phase);
+    apply_set(
+        phase_kind(args.phase),
+        reason,
+        repo,
+        todo,
+        ctx.filter(|ctx| !ctx.quiet).map(|_| Queue::from_env()),
+    )
+}
+
+fn apply_set<T>(
+    to: PhaseKind,
+    reason: String,
+    repo: &Repo,
+    todo: &T,
+    queue: Option<Queue>,
+) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
     let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
     let live_start_max_task_id = if to == PhaseKind::LiveTest && state.phase != PhaseKind::LiveTest
@@ -771,17 +958,31 @@ where
         None
     };
 
+    let screen = match (to == PhaseKind::LiveTest, queue.as_ref()) {
+        (true, Some(queue)) => Some(claim_screen_for_forced_live_test(
+            queue,
+            repo,
+            state.cycle_id.as_deref(),
+        )?),
+        _ => None,
+    };
+
+    let mut warnings = forced_set_notes(repo, &state, to);
+    if let Some(note) = screen.as_ref().and_then(|claim| claim.note.clone()) {
+        warnings.push(note);
+    }
+
     let data = SetData {
         from: state.phase,
         to,
         reason,
         forced: true,
-        warnings: forced_set_notes(repo, &state, to),
+        warnings,
         live_start_max_task_id,
         outcome,
     };
     let entry = JournalEntry::new(OWNER_ACTOR, "set", to_value(&data)?);
-    store.mutate_locked_with_journal(entry, |current| {
+    let mutated = store.mutate_locked_with_journal(entry, |current| {
         current.phase = to;
         if to == PhaseKind::Code {
             clear_stamps(current);
@@ -793,7 +994,15 @@ where
             current.outcome = outcome;
         }
         Ok(())
-    })?;
+    });
+    if mutated.is_err()
+        && state.phase != PhaseKind::LiveTest
+        && let Some(claim) = &screen
+    {
+        claim.unclaim();
+    }
+    mutated?;
+    drop(screen);
 
     let mut human = format!(
         "Forced {} -> {} (owner override).\nReason: {}",
@@ -1235,5 +1444,137 @@ mod tests {
     fn unique_keeps_first_occurrence_order() {
         let out = unique(vec!["b".to_owned(), "a".to_owned(), "b".to_owned()]);
         assert_eq!(out, vec!["b".to_owned(), "a".to_owned()]);
+    }
+
+    struct EmptyTodo;
+
+    impl TodoInspector for EmptyTodo {
+        fn task(&self, id: &str) -> Result<crate::todo_cli::TaskInfo, PhaseError> {
+            Err(PhaseError::gate_refused(format!("unknown {id}")))
+        }
+
+        fn open_tasks(&self) -> Result<Vec<crate::todo_cli::TaskInfo>, PhaseError> {
+            Ok(Vec::new())
+        }
+
+        fn max_task_id(&self) -> Result<u32, PhaseError> {
+            Ok(4)
+        }
+    }
+
+    fn init_temp_repo(dir: &std::path::Path, name: &str) -> Repo {
+        let root = dir.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("phase.toml"), "live_check_cmd = \"echo ok\"\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        Repo::discover(&root).unwrap()
+    }
+
+    #[test]
+    fn apply_set_live_test_claims_free_screen_and_notes_taken_screen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let queue = Queue::at(tmp.path().join("queue"));
+        let alpha = init_temp_repo(tmp.path(), "alpha");
+        let beta = init_temp_repo(tmp.path(), "beta");
+
+        for (repo, cycle_id) in [(&alpha, "c-alpha"), (&beta, "c-beta")] {
+            let store = StateStore::from_repo(repo);
+            let head = repo.head_sha().unwrap();
+            let pass = Stamp {
+                sha: head,
+                at: Utc::now().to_rfc3339(),
+                command: "ok".to_owned(),
+                exit_code: 0,
+                outcome: StampOutcome::Pass,
+            };
+            store
+                .mutate_locked_with_journal(JournalEntry::new("test", "setup", json!({})), |s| {
+                    s.phase = PhaseKind::Build;
+                    s.cycle_id = Some(cycle_id.to_owned());
+                    s.test_stamp = Some(pass.clone());
+                    s.build_stamp = Some(pass);
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        // Free screen: alpha claims it and prints no screen note.
+        let alpha_report = apply_set(
+            PhaseKind::LiveTest,
+            "manual live check".to_owned(),
+            &alpha,
+            &EmptyTodo,
+            Some(queue.clone()),
+        )
+        .unwrap();
+        assert_eq!(alpha_report.data["warnings"], json!([]));
+        assert!(!alpha_report.human.contains("has the screen"));
+        let claim = queue.snapshot().live.claim.unwrap();
+        assert_eq!(claim.project, "alpha");
+
+        // Taken screen: beta never waits, prints one note naming alpha, keeps alpha's claim.
+        let beta_report = apply_set(
+            PhaseKind::LiveTest,
+            "check alongside".to_owned(),
+            &beta,
+            &EmptyTodo,
+            Some(queue.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            beta_report.data["warnings"],
+            json!(["note: alpha has the screen; this project did not claim it."])
+        );
+        assert!(
+            beta_report
+                .human
+                .contains("note: alpha has the screen; this project did not claim it."),
+            "{}",
+            beta_report.human
+        );
+        assert_eq!(
+            StateStore::from_repo(&beta).read_unlocked().unwrap().phase,
+            PhaseKind::LiveTest
+        );
+        assert_eq!(queue.snapshot().live.claim.unwrap().project, "alpha");
+
+        // Quiet / no-queue caller claims nothing even when the screen is free.
+        queue.remove_screen_claim().unwrap();
+        let gamma = init_temp_repo(tmp.path(), "gamma");
+        StateStore::from_repo(&gamma)
+            .mutate_locked_with_journal(JournalEntry::new("test", "setup", json!({})), |s| {
+                s.phase = PhaseKind::Build;
+                s.cycle_id = Some("c-gamma".to_owned());
+                Ok(())
+            })
+            .unwrap();
+        apply_set(
+            PhaseKind::LiveTest,
+            "quiet override".to_owned(),
+            &gamma,
+            &EmptyTodo,
+            None,
+        )
+        .unwrap();
+        assert_eq!(queue.snapshot().live.claim, None);
     }
 }

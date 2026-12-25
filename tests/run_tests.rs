@@ -17,6 +17,7 @@ use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::gates::TodoInspector;
 use phase::git::Repo;
 use phase::integrity;
+use phase::queue::{Queue, Request, Target};
 use phase::state::{
     Baseline, DispatchRecord, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
@@ -3011,4 +3012,98 @@ fn without_stages_the_report_has_an_empty_stages_list_and_no_stage_lines() {
         report.human
     );
     assert!(!report.human.contains("stage "), "{}", report.human);
+}
+
+const QUIET_LIVE_PROBE_ENV: &str = "PHASE_RUN_QUIET_LIVE_PROBE";
+
+/// Runs only in the child process so `PHASE_QUEUE_DIR` is isolated from other tests.
+#[test]
+fn quiet_live_check_probe_child() {
+    if std::env::var_os(QUIET_LIVE_PROBE_ENV).is_none() {
+        return;
+    }
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.cycle_id = Some("c-quiet".to_owned());
+        s.build_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+
+    let report = run_cmd(
+        &RunArgs {
+            target: RunTarget::LiveCheck,
+            no_wait: true,
+        },
+        &env.ctx(),
+    )
+    .unwrap();
+    assert_eq!(report.data["waited_ms"], 0);
+    let queue_dir = std::path::PathBuf::from(std::env::var_os("PHASE_QUEUE_DIR").unwrap());
+    if let Some(claim) = Queue::at(&queue_dir).snapshot().live.claim {
+        assert_ne!(claim.repo_root, env.repo.root());
+    }
+}
+
+#[test]
+fn quiet_live_check_does_not_queue_and_claims_nothing() {
+    let exe = std::env::current_exe().unwrap();
+    let run_probe = |queue_dir: &Path| {
+        let output = Command::new(&exe)
+            .args([
+                "--exact",
+                "quiet_live_check_probe_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(QUIET_LIVE_PROBE_ENV, "1")
+            .env("PHASE_QUEUE_DIR", queue_dir)
+            .env_remove("PHASE_QUEUE_TOKEN")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "quiet live-check probe failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Free queue: quiet live-check writes no screen claim.
+    let free_queue = TempDir::new().unwrap();
+    run_probe(free_queue.path());
+    assert_eq!(Queue::at(free_queue.path()).snapshot().live.claim, None);
+
+    // Busy queue: another project holds the screen; quiet live-check does not queue.
+    let busy_queue = TempDir::new().unwrap();
+    let holder = TestRepo::new();
+    holder.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.cycle_id = Some("c-holder".to_owned());
+    });
+    let queue = Queue::at(busy_queue.path());
+    let guard = queue
+        .acquire(
+            &Request {
+                target: Target::LiveTest,
+                repo_root: holder.repo.root().to_path_buf(),
+                expected_ms: None,
+            },
+            false,
+            |_| {},
+        )
+        .unwrap();
+    assert!(
+        guard
+            .claim_screen(holder.repo.common_dir(), "c-holder")
+            .unwrap()
+    );
+    drop(guard);
+
+    run_probe(busy_queue.path());
+    assert_eq!(
+        queue.snapshot().live.claim.unwrap().repo_root,
+        holder.repo.root()
+    );
 }

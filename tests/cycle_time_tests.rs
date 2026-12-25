@@ -13,7 +13,7 @@ use phase::gates::{DossierInspector, TodoInspector};
 use phase::git::Repo;
 use phase::output;
 use phase::state::{JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
-use phase::timing::CycleTimes;
+use phase::timing::{CycleTimes, cycle_times};
 use phase::todo_cli::TaskInfo;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -186,7 +186,7 @@ fn cycle_time_appears_in_status_done_log_cycles_and_finish() {
 
     // CODE -> TEST
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -207,7 +207,7 @@ fn cycle_time_appears_in_status_done_log_cycles_and_finish() {
 
     // TEST -> BUILD
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -227,7 +227,7 @@ fn cycle_time_appears_in_status_done_log_cycles_and_finish() {
 
     // BUILD -> LIVE_TEST
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -247,7 +247,7 @@ fn cycle_time_appears_in_status_done_log_cycles_and_finish() {
 
     // LIVE_TEST -> DONE prints `Cycle time:` and puts `data.cycle_time` in JSON.
     let done_report = run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -372,7 +372,7 @@ fn waited_time_appears_in_format_and_log_cycles_only_when_above_zero() {
     )
     .unwrap();
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -394,7 +394,7 @@ fn waited_time_appears_in_format_and_log_cycles_only_when_above_zero() {
         )
         .unwrap();
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -421,7 +421,7 @@ fn waited_time_appears_in_format_and_log_cycles_only_when_above_zero() {
 
     // Advance back through TEST, BUILD, LIVE_TEST and DONE.
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -437,7 +437,7 @@ fn waited_time_appears_in_format_and_log_cycles_only_when_above_zero() {
         )
         .unwrap();
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -453,7 +453,7 @@ fn waited_time_appears_in_format_and_log_cycles_only_when_above_zero() {
         )
         .unwrap();
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -470,7 +470,7 @@ fn waited_time_appears_in_format_and_log_cycles_only_when_above_zero() {
         .unwrap();
 
     let done_report = run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         &todo,
         &dossier,
@@ -502,6 +502,147 @@ fn waited_time_appears_in_format_and_log_cycles_only_when_above_zero() {
         log_report.human.contains(" · waited 2m00s")
             && log_report.human.contains("tests 2, builds 2, live 1"),
         "expected waited time and build count in log --cycles:\n{}",
+        log_report.human
+    );
+}
+
+#[test]
+fn advance_wait_before_live_test_does_not_count_as_build_time() {
+    let entry = |at: &str, action: &str, details: Value| JournalEntry {
+        at: at.to_owned(),
+        agent: "orchestrator".to_owned(),
+        action: action.to_owned(),
+        details,
+        prev_hash: None,
+        state_hash: None,
+        hash: None,
+    };
+    let now = chrono::DateTime::parse_from_rfc3339("2026-01-02T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    // BUILD spans 10:04..10:09 (300 s): 10 s waiting in run_build and 180 s
+    // waiting for the screen in advance -> 110 s of BUILD time; LIVE_TEST keeps
+    // its full 120 s. Advance entries without waited_ms keep working as before.
+    let entries = vec![
+        entry(
+            "2026-01-01T10:00:00Z",
+            "start",
+            json!({ "phase": "CODE", "cycle_id": "c1" }),
+        ),
+        entry(
+            "2026-01-01T10:02:00Z",
+            "advance",
+            json!({ "from": "CODE", "to": "TEST" }),
+        ),
+        entry(
+            "2026-01-01T10:04:00Z",
+            "advance",
+            json!({ "from": "TEST", "to": "BUILD", "waited_ms": 0 }),
+        ),
+        entry(
+            "2026-01-01T10:05:00Z",
+            "run_build",
+            json!({ "waited_ms": 10_000 }),
+        ),
+        entry(
+            "2026-01-01T10:09:00Z",
+            "advance",
+            json!({ "from": "BUILD", "to": "LIVE_TEST", "waited_ms": 180_000 }),
+        ),
+        entry(
+            "2026-01-01T10:11:00Z",
+            "advance",
+            json!({ "from": "LIVE_TEST", "to": "DONE", "waited_ms": 0 }),
+        ),
+    ];
+    let cycles = cycle_times(&entries, now);
+    assert_eq!(cycles.len(), 1);
+    let cycle = &cycles[0];
+    assert_eq!(cycle.code_seconds, 120.0);
+    assert_eq!(cycle.test_seconds, 120.0);
+    assert_eq!(cycle.build_seconds, 110.0);
+    assert_eq!(cycle.live_test_seconds, 120.0);
+    assert_eq!(cycle.total_seconds, 470.0);
+    assert_eq!(cycle.waited_seconds, 190.0);
+
+    // Also verify the DONE report and `phase log --cycles` surface the advance wait.
+    let fx = Fixture::new();
+    let todo = EmptyTodo;
+    let dossier = EmptyDossier;
+    run_in_with_dossier(
+        &Lifecycle::Start(&StartArgs {
+            only: Vec::new(),
+            exclude: Vec::new(),
+        }),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+    let head = fx.head();
+    fx.store()
+        .mutate_locked_with_journal(
+            JournalEntry::new(
+                "orchestrator",
+                "advance",
+                json!({ "from": "CODE", "to": "BUILD", "waited_ms": 0 }),
+            ),
+            |state| {
+                state.phase = PhaseKind::Build;
+                state.test_stamp = Some(stamp(&head, "echo test"));
+                state.build_stamp = Some(stamp(&head, "echo build"));
+                Ok(())
+            },
+        )
+        .unwrap();
+    fx.store()
+        .mutate_locked_with_journal(
+            JournalEntry::new(
+                "orchestrator",
+                "advance",
+                json!({ "from": "BUILD", "to": "LIVE_TEST", "waited_ms": 180_000 }),
+            ),
+            |state| {
+                state.phase = PhaseKind::LiveTest;
+                state.live_stamp = Some(stamp(&head, "echo ok"));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    let done_report = run_in_with_dossier(
+        &Lifecycle::Advance(&AdvanceArgs::default()),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+    assert!(
+        done_report.human.contains(" · waited 3m00s"),
+        "expected advance wait in DONE report:\n{}",
+        done_report.human
+    );
+    let done_json = json_envelope(&done_report);
+    assert_eq!(
+        done_json["data"]["cycle_time"]["waited_seconds"],
+        json!(180.0)
+    );
+    assert_eq!(done_json["data"]["cycle_time"]["build_seconds"], json!(0.0));
+
+    let log_report = run_in_with_dossier(
+        &Lifecycle::Log(&LogArgs {
+            limit: 20,
+            cycles: true,
+        }),
+        &fx.repo(),
+        &todo,
+        &dossier,
+    )
+    .unwrap();
+    assert!(
+        log_report.human.contains(" · waited 3m00s"),
+        "expected advance wait in log --cycles:\n{}",
         log_report.human
     );
 }

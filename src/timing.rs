@@ -116,8 +116,8 @@ impl Open {
         self.since = until;
     }
 
-    /// Records `waited_ms` from a run or baseline entry against the phase the
-    /// cycle is currently in and adds it to `waited_seconds`.
+    /// Records `waited_ms` from a run, baseline or advance entry against the
+    /// phase the cycle is currently in and adds it to `waited_seconds`.
     fn record_wait(&mut self, details: &Value) {
         let waited = waited_seconds(details);
         if waited <= 0.0 {
@@ -195,6 +195,9 @@ pub fn cycle_times(entries: &[JournalEntry], now: DateTime<Utc>) -> Vec<CycleTim
                 let Some(mut cycle) = open.take() else {
                     continue;
                 };
+                if entry.action == "advance" {
+                    cycle.record_wait(&entry.details);
+                }
                 if matches!(to, PhaseKind::Done | PhaseKind::Off) {
                     cycles.push(cycle.end(at));
                 } else {

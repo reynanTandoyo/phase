@@ -15,15 +15,18 @@ use std::process::{Command, Stdio};
 
 use phase::accepted;
 use phase::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
-use phase::cmd::Report;
-use phase::cmd::lifecycle::{Lifecycle, forced_set_notes, run_in_with_dossier};
-use phase::cmd::status;
+use phase::cmd::lifecycle::{
+    Lifecycle, claim_screen_for_forced_live_test, forced_set_notes, run_in_with_ctx,
+    run_in_with_dossier,
+};
+use phase::cmd::{Ctx, Report, status};
 use phase::config::{AgentSpec, CompiledConfig, PhaseConfig, Runner};
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::gates::{CustomCommands, DossierInspector, TodoInspector, check_advance};
 use phase::git::Repo;
 use phase::integrity;
 use phase::output;
+use phase::queue::{Queue, Request, Target};
 use phase::state::{
     Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord,
     PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
@@ -309,7 +312,11 @@ fn start(
 }
 
 fn advance(fx: &Fixture, todo: &FakeTodo) -> Result<Report, PhaseError> {
-    run_in(&Lifecycle::Advance(&AdvanceArgs {}), &fx.repo(), todo)
+    run_in(
+        &Lifecycle::Advance(&AdvanceArgs::default()),
+        &fx.repo(),
+        todo,
+    )
 }
 
 fn advance_with(
@@ -318,7 +325,7 @@ fn advance_with(
     dossier: &FakeDossier,
 ) -> Result<Report, PhaseError> {
     run_in_with_dossier(
-        &Lifecycle::Advance(&AdvanceArgs {}),
+        &Lifecycle::Advance(&AdvanceArgs::default()),
         &fx.repo(),
         todo,
         dossier,
@@ -749,6 +756,8 @@ fn entering_live_test_records_the_highest_task_id() {
 
     assert_eq!(report.data["to"], "LIVE_TEST");
     assert_eq!(report.data["live_start_max_task_id"], 12);
+    assert_eq!(report.data["waited_ms"], 0);
+    assert_eq!(fx.journal().last().unwrap().details["waited_ms"], 0);
     let state = fx.state();
     assert_eq!(state.phase, PhaseKind::LiveTest);
     assert_eq!(state.live_start_max_task_id, Some(12));
@@ -2432,4 +2441,182 @@ fn set_and_off_refuse_with_owner_required_under_piped_stdin() {
 
     assert_eq!(fx.state(), before);
     assert_eq!(fx.journal().len(), journal_len);
+}
+
+#[test]
+fn forced_live_test_claims_free_screen_and_notes_busy_screen() {
+    let queue_dir = TempDir::new().unwrap();
+    let queue = Queue::at(queue_dir.path());
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+    let cycle_id = fx.state().cycle_id.unwrap();
+
+    // Free screen: claims it, and once the state is LIVE_TEST the claim counts.
+    let claim =
+        claim_screen_for_forced_live_test(&queue, &fx.repo(), Some(cycle_id.as_str())).unwrap();
+    assert!(claim.claimed());
+    assert_eq!(claim.note, None);
+    fx.edit_state(|state| state.phase = PhaseKind::LiveTest);
+    drop(claim);
+    assert_eq!(queue.snapshot().live.claim.unwrap().project, "repo");
+
+    // Busy screen: another project holds the claim; forcing never waits, leaves
+    // the holder's claim intact and produces one note naming the holder.
+    let other_dir = TempDir::new().unwrap();
+    let other_root = other_dir.path().join("Zephium");
+    fs::create_dir_all(&other_root).unwrap();
+    git(&other_root, &["init", "-q", "-b", "main"]);
+    write_file(&other_root, "phase.toml", PHASE_TOML);
+    commit_all(&other_root, "initial");
+    let other_repo = Repo::discover(&other_root).unwrap();
+    let other_store = StateStore::from_repo(&other_repo);
+    other_store
+        .mutate_locked_with_journal(JournalEntry::new("test", "setup", json!({})), |state| {
+            state.phase = PhaseKind::LiveTest;
+            state.cycle_id = Some("c-other".to_owned());
+            Ok(())
+        })
+        .unwrap();
+    queue.remove_screen_claim().unwrap();
+    let guard = queue
+        .acquire(
+            &Request {
+                target: Target::LiveTest,
+                repo_root: other_repo.root().to_path_buf(),
+                expected_ms: None,
+            },
+            false,
+            |_| {},
+        )
+        .unwrap();
+    assert!(
+        guard
+            .claim_screen(other_repo.common_dir(), "c-other")
+            .unwrap()
+    );
+    drop(guard);
+
+    let busy =
+        claim_screen_for_forced_live_test(&queue, &fx.repo(), Some(cycle_id.as_str())).unwrap();
+    assert!(!busy.claimed());
+    assert_eq!(
+        busy.note.as_deref(),
+        Some("note: Zephium has the screen; this project did not claim it.")
+    );
+    assert_eq!(queue.snapshot().live.claim.unwrap().project, "Zephium");
+}
+
+const QUIET_ADVANCE_PROBE_ENV: &str = "PHASE_LIFECYCLE_QUIET_ADVANCE_PROBE";
+
+/// Runs only in the child process so `PHASE_QUEUE_DIR` is isolated from other tests.
+#[test]
+fn quiet_advance_probe_child() {
+    let Some(mode) = std::env::var_os(QUIET_ADVANCE_PROBE_ENV) else {
+        return;
+    };
+    let queue_dir = PathBuf::from(std::env::var_os("PHASE_QUEUE_DIR").unwrap());
+    let queue = Queue::at(&queue_dir);
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    let dossier = FakeDossier::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    let head = fx.head();
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Build;
+        state.test_stamp = Some(stamp(&head, StampOutcome::Pass));
+        state.build_stamp = Some(stamp(&head, StampOutcome::Pass));
+    });
+
+    let args = AdvanceArgs { no_wait: true };
+    let report = match mode.to_str().unwrap() {
+        "no_ctx" => run_in_with_dossier(&Lifecycle::Advance(&args), &fx.repo(), &todo, &dossier),
+        "quiet_ctx" => {
+            let ctx = Ctx {
+                json: false,
+                dir: fx.root.clone(),
+                quiet: true,
+            };
+            run_in_with_ctx(
+                &Lifecycle::Advance(&args),
+                &fx.repo(),
+                &todo,
+                &dossier,
+                Some(&ctx),
+            )
+        }
+        other => panic!("unknown quiet advance probe mode {other}"),
+    }
+    .unwrap();
+    assert_eq!(report.data["to"], "LIVE_TEST");
+    assert_eq!(report.data["waited_ms"], 0);
+    assert_eq!(fx.state().phase, PhaseKind::LiveTest);
+    // Neither mode may overwrite or create a screen claim.
+    if let Some(claim) = queue.snapshot().live.claim {
+        assert_ne!(claim.repo_root, fx.repo().root());
+    }
+}
+
+#[test]
+fn in_process_and_quiet_advance_do_not_queue_and_claim_nothing() {
+    let exe = std::env::current_exe().unwrap();
+    let run_probe = |mode: &str, queue_dir: &Path| {
+        let output = Command::new(&exe)
+            .args([
+                "--exact",
+                "quiet_advance_probe_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(QUIET_ADVANCE_PROBE_ENV, mode)
+            .env("PHASE_QUEUE_DIR", queue_dir)
+            .env_remove("PHASE_QUEUE_TOKEN")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "probe {mode} failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // Empty queue: neither no-Ctx nor quiet-Ctx claims the screen.
+    let free_queue = TempDir::new().unwrap();
+    for mode in ["no_ctx", "quiet_ctx"] {
+        run_probe(mode, free_queue.path());
+        assert_eq!(Queue::at(free_queue.path()).snapshot().live.claim, None);
+    }
+
+    // Busy queue: another project holds the screen; neither mode waits or fails with --no-wait.
+    let busy_queue = TempDir::new().unwrap();
+    let holder = Fixture::new();
+    start(&holder, &FakeTodo::default(), &[], &[]).unwrap();
+    let cycle_id = holder.state().cycle_id.unwrap();
+    holder.edit_state(|state| state.phase = PhaseKind::LiveTest);
+    let queue = Queue::at(busy_queue.path());
+    let guard = queue
+        .acquire(
+            &Request {
+                target: Target::LiveTest,
+                repo_root: holder.repo().root().to_path_buf(),
+                expected_ms: None,
+            },
+            false,
+            |_| {},
+        )
+        .unwrap();
+    assert!(
+        guard
+            .claim_screen(holder.repo().common_dir(), &cycle_id)
+            .unwrap()
+    );
+    drop(guard);
+
+    for mode in ["no_ctx", "quiet_ctx"] {
+        run_probe(mode, busy_queue.path());
+        assert_eq!(
+            queue.snapshot().live.claim.unwrap().repo_root,
+            holder.repo().root()
+        );
+    }
 }

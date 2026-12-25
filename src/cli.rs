@@ -269,8 +269,13 @@ pub enum BaselineAction {
 pub struct BaselineAcceptArgs {}
 
 /// Arguments of `phase advance`.
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct AdvanceArgs {}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct AdvanceArgs {
+    /// Exit with code 3 at once when another project has the screen on this PC,
+    /// instead of waiting for its turn (only BUILD -> LIVE_TEST waits).
+    #[arg(long)]
+    pub no_wait: bool,
+}
 
 /// Arguments of `phase back`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
