@@ -6593,13 +6593,16 @@
 - note (2026-12-25, phase-T-292-antigravity): done — Docs, playbook, skill and version 1.4.0 for phase history; cargo fmt, check and clippy pass
 
 ### T-293 · [M43] Two projects share the CPU: a second test or build starts when the PC has room
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: The compute lane of the machine-wide queue lets two projects run at once when the PC really has room: the measured CPU use is at most half and enough memory is free. Both runs keep the same below-normal priority, so Windows shares the cores by itself and an idle core is never reserved. When the PC is busy, the next run waits as today. phase run test --alone runs a test without a neighbour. Every run records how many cores and how much memory it used and which run was beside it. Released as v1.5.0.
 - why: On 2026-12-25 the projects waited about 165 minutes for the compute lane, against 10 for the screen. In that time a Zephium build held the lane while it used 1 of 16 logical processors, with 14 GB of memory free, because its main crate compiles as one unit.
 - summary: Tests and builds of two projects run at the same time when the computer has free processor cores and memory. When it is busy, the second one waits as before.
+- commit: 59bcaee
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): done — Two projects can run their tests or builds at the same time when the computer has room; when it is busy, the next one waits and says why. 1761 tests passed and the live test passed, also beside a real project.
 
 ### T-294 · Every run records its CPU time and peak memory
 - status: done
