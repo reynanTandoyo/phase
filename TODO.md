@@ -6425,10 +6425,8 @@
 - note (2026-12-25, phase-T-285-antigravity): done — OutputLog uses write(true), silent live-check failures warn in human and JSON output, and tests added
 
 ### T-286 · test-changed gives integration tests the variables cargo gives them
-- status: claimed
+- status: done
 - owner: phase-T-286-claude
-- claimed: 2026-12-25T11:20+01:00
-- session: d68ac651-54af-41f7-ba3d-ba30dec264c9
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-283
 - why: phase starts the test programs itself and sets only CARGO_MANIFEST_DIR, so every test that looks for the package's own program fails (GitHub #30)
@@ -6445,8 +6443,11 @@
   5. Tests: an integration test that reads CARGO_BIN_EXE_<name> with std::env::var and starts the program passes through unit_command, with a name that holds a -; compare the CARGO_* variables that a unit sees under phase with those under cargo test for the same package; the second run without a change skips the unit.
 - accept: An integration test that finds its program through CARGO_BIN_EXE_<name> at run time, as assert_cmd does, passes in phase test-changed as it does in cargo test.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- commit: 0b536f469dbe61828de8c51e4a01d2ee5682e0ed
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, phase-T-286-claude): files added: src/select/dart_run.rs, src/select/js_run.rs, src/select/python_run.rs, tests/select_dart_run_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs — UnitCommand gets an env field
+- note (2026-12-25, phase-T-286-claude): done — UnitCommand has an env field; traced Rust units get CARGO, CARGO_MANIFEST_*, CARGO_PKG_* and, for integration tests, CARGO_BIN_EXE_<name>. Tests written, not run (CODE).
 
 ### T-287 · Changelog, README and version 1.3.1
 - status: open
