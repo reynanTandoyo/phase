@@ -6226,13 +6226,16 @@
 - note (2026-12-25, phase-T-276-antigravity): done — Land check runs before the land lock, skips built-in Rust check when no Cargo package or workspace file changed, repeats under lock only when target moved in relevant files, logs reason in output/JSON/journal, formats status Land line as 'for <dur>', bumps version to 1.2.0, and updates CHANGELOG, README and playbooks. Tests written and fmt/check/clippy clean; tests deferred to TEST.
 
 ### T-277 · [M40] GitHub #29 and three follow-ups: no test runs twice in phase run test
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase run test no longer repeats tests. test_cmd runs first and can report which task checks it covered; when it passes, phase marks those as verified and runs only the rest. The time of the task checks is shown and recorded apart from test_cmd. A check that times out is called that and is tried once more before its task stays given back. Also fixed, all from the M38 and M39 work: land checks run at below-normal priority, because since 1.2.0 several can run at once; phase status says when a project in LIVE_TEST does not have the screen. Released as v1.3.0.
 - why: One project lost 12 minutes and more per cycle to task checks that partly repeat test_cmd, and a check that only timed out while compiling cost a finished task (GitHub #29). The two follow-ups are side effects of 1.1.0 and 1.2.0.
 - summary: Testing gets faster because the same tests are not run twice. Two small side effects of the last versions are fixed too.
+- commit: 3df3763
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): done — The full tests run first and tell which task checks they already did, so nothing is tested twice; a check that ran out of time gets a second try. Two side effects of the last versions are fixed. 1667 tests passed and the live test passed.
 
 ### T-278 · test_cmd runs first and can report the task checks it covered
 - status: done
