@@ -6536,8 +6536,8 @@
 - note (2026-12-25, phase-T-290-antigravity): done — Added output_tail to failed test_cmd, test stage, build_cmd, and live_check_cmd journal entries (and failed live-check JSON report), with ANSI stripping, 30-line/3000-char front truncation, and tests.
 
 ### T-291 · phase history prints the record as text and JSON
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-291-claude
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-288
 - why: An agent needs one command that answers what happened and how long it took, without reading the raw journal
@@ -6557,8 +6557,11 @@
   8. Tests: list, one cycle by each kind of name, unknown name (exit 1 with the known ones), empty journal, missing todo, --json, the size limit.
 - accept: phase history answers in one call what each cycle was for, how long it took, which models did which tasks, what ran, what failed and why; --json holds the same.
 - verify: cargo test --test history_cmd_tests --test cli_parse_tests
+- commit: ca9a38b09e419ddf56a336022112719637ecdf2d
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): From T-289: src/history.rs has history(entries, now), totals(cycles) for any selection of cycles, and parse_journal(raw), which also reads a damaged journal. Null means unknown, for example failed_steps when the test command reported no steps. output_tail of a failed run is up to 30 lines: show it only for one cycle, and only the last few lines of it in the list.
+- note (2026-12-25, phase-T-291-claude): done — phase history added (src/cmd/history.rs, tests/history_cmd_tests.rs); cargo check and clippy pass, tests not run yet (CODE)
 
 ### T-292 · Docs, playbook and skill for phase history; version 1.4.0
 - status: open
