@@ -16,6 +16,7 @@ pub mod history;
 pub mod hookcheck;
 pub mod integrity;
 pub mod levels;
+pub mod load;
 pub mod lock;
 pub mod next;
 pub mod output;
