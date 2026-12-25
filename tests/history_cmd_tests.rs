@@ -234,3 +234,13 @@ fn a_missing_todo_shows_only_the_ids() -> TestResult {
     assert_eq!(shown.data["skipped_entries"], 1);
     Ok(())
 }
+
+#[test]
+fn a_running_cycle_says_that_it_still_runs() {
+    let mut entries = cycles(1);
+    entries.pop();
+    let shown = report(&which("last"), &record(&entries), &[], &titles()).unwrap();
+    let text = &shown.human;
+    assert!(text.contains("outcome running in CODE"), "{text}");
+    assert!(text.contains("ended not yet, still running"), "{text}");
+}

@@ -579,25 +579,34 @@ phase history T-288            # full detail of every cycle that worked on a tas
 phase history --json           # full structured record
 ```
 
-Example output:
+Output in the repository of phase itself, shortened to one cycle:
 
 ```text
-History: 2 cycles
-Outcomes: clean 2, bugs filed 0, switched off 0, replaced 0, running 0, unknown 0
-Median / longest time: total 18m 10s / 24m 40s; code 11m 0s / 15m 20s; test 4m 10s / 6m 0s; build 1m 30s / 2m 0s; live test 1m 30s / 1m 40s
-Waited 45s; first test run passed in 1 of 2 cycles; failed runs: test 1, build 0, live check 0
-Model claude claude-sonnet-5-6: 3 tasks, median 4m 20s, repeated dispatches 0
-Model antigravity gemini-4-neon: 2 tasks, median 5m 10s, repeated dispatches 0
+History: 37 cycles
+Outcomes: clean 36, bugs filed 0, switched off 0, replaced 0, running 1, unknown 0
+Median / longest time: total 23m 10s / 11h 45m 42s; code 7m 0s / 11h 38m 17s; test 6m 25s / 33m 14s; build 1m 54s / 47m 10s; live test 1m 8s / 1h 9m 21s
+Waited 26m 44s; first test run passed in 32 of 36 cycles; failed runs: test 6, build 0, live check 0
+Model claude claude-haiku-5-5: 95 tasks, median 1m 47s, repeated dispatches 1
+Model antigravity gemini-4-neon: 46 tasks, median 3m 24s, repeated dispatches 1
+Model claude claude-opus-5-5: 17 tasks, median 6m 28s, repeated dispatches 0
+Model claude claude-sonnet-5-5: 26 tasks, median 2m 16s, repeated dispatches 0
+Model claude claude-opus-5-6: 7 tasks, median 4m 16s, repeated dispatches 0
+Model claude claude-sonnet-5-6: 6 tasks, median 2m 9s, repeated dispatches 0
+1 more models: phase history --json
 
-Cycle cycle-20261225T113249Z | 2026-12-25 11:32 UTC | outcome clean
-  For: T-288 [M42] phase history: a record of all cycles that an agent can read
-  Time: total 24m 40s; code 15m 20s, test 6m 0s, build 2m 0s, live test 1m 20s; waited 45s
-  Runs: test 2 (1 failed), build 1, live check 1
-  Failed test: exit 101, steps history_cmd_tests
-    output: test list_shows_totals_then_newest_cycles ... FAILED
-    output: test result: FAILED. 14 passed; 1 failed
-  Task T-289 Build the full record of each cycle from the journal: claude claude-opus-5-6 low, 6m 10s
-  Task T-290 Keep the end of the output of a failed run in the journal: antigravity gemini-4-neon medium, 4m 30s
+Cycle cycle-20261225T085738Z | 2026-12-25 08:57 UTC | outcome clean
+  For: T-277 [M40] GitHub #29 and three follow-ups: no test run...
+  Time: total 54m 18s; code 13m 23s, test 27m 16s, build 2m 35s, live test 11m 2s; waited 20m 31s
+  Runs: test 3 (2 failed), build 1, live check 1
+  Failed test: exit 101, steps unknown, task checks T-278, T-279, T-280, T-281
+  Failed test: exit 101, steps unknown
+  Task T-278 test_cmd runs first and can report the task checks...: claude claude-opus-5-6 low, 5m 9s
+  Task T-279 Land checks run at below-normal priority: antigravity gemini-4-neon medium, 4m 18s
+  Task T-280 phase status says when a project in LIVE_TEST does...: claude claude-sonnet-5-6 low, 2m 16s
+  Task T-281 Time of the task checks, and a second try after a ...: antigravity gemini-4-neon medium, 4m 44s
+  Task T-282 Docs, playbooks and version 1.3.0: claude claude-sonnet-5-6 low, 1m 57s
+
+(more cycles)
 
 Everything about one cycle: phase history last|<cycle id>|<task or milestone id>
 ```
