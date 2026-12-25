@@ -390,6 +390,51 @@ fn rust_land_check_dependency_for_root_and_nested_packages() {
 }
 
 #[test]
+fn rust_land_check_depends_on_files_that_packages_read_from_outside() {
+    let ignore = default_clean_ignore();
+    let judge = |source: &str, changed: &str| {
+        let dir = TempDir::new().unwrap();
+        write_file(
+            dir.path(),
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        write_file(
+            dir.path(),
+            "crates/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write_file(dir.path(), "crates/app/src/lib.rs", source);
+        // The changed file is not on disk, as after a delete or a rename.
+        StackPreset::Rust.land_check_dependency(dir.path(), &strings(&[changed]), &ignore)
+    };
+    let affected = |path: &str| LandCheckDependency::Affected(strings(&[path]));
+    let independent = |path: &str| {
+        LandCheckDependency::Independent(SkipReason::OutsideRustPackages(strings(&[path])))
+    };
+
+    let include = "#![doc = include_str!(\"../../../README.md\")]\n";
+    assert_eq!(judge(include, "README.md"), affected("README.md"));
+    assert_eq!(
+        judge(include, "docs/guide.md"),
+        independent("docs/guide.md")
+    );
+
+    let module = "#[path = \"../../../shared/mod.rs\"]\nmod shared;\n";
+    assert_eq!(judge(module, "shared/sub.rs"), affected("shared/sub.rs"));
+
+    let climbs = "fn f(d: &std::path::Path) { d.parent().unwrap().join(\"proto\"); }\n";
+    assert_eq!(
+        judge(climbs, "proto/api.proto"),
+        affected("proto/api.proto")
+    );
+
+    // Naming a file without a way out of the package is no dependency.
+    let mention = "//! See README.md.\n";
+    assert_eq!(judge(mention, "README.md"), independent("README.md"));
+}
+
+#[test]
 fn rust_land_check_dependency_returns_unsure_when_manifests_missing_or_invalid() {
     let ignore = default_clean_ignore();
 

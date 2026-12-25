@@ -141,7 +141,8 @@ impl StackPreset {
     /// preset's built-in land check in `root`, ignoring `clean_ignore` (DEC-070).
     ///
     /// For Rust, a file does not matter only when it matches `clean_ignore` or
-    /// lies outside every Cargo package and workspace file set; whenever the
+    /// lies outside every Cargo package and workspace file set and no Rust file
+    /// of the packages may read it from there; whenever the
     /// manifests or layout cannot be proven safe, [`LandCheckDependency::Unsure`]
     /// is returned so the caller runs the check.
     pub fn land_check_dependency(
@@ -365,11 +366,91 @@ fn rust_land_check_dependency(root: &Path, non_ignored: &[String]) -> LandCheckD
         .filter(|path| file_set.affects(root, path))
         .cloned()
         .collect();
-    if affected.is_empty() {
-        LandCheckDependency::Independent(SkipReason::OutsideRustPackages(non_ignored.to_vec()))
-    } else {
-        LandCheckDependency::Affected(affected)
+    if !affected.is_empty() {
+        return LandCheckDependency::Affected(affected);
     }
+    match referenced_from_packages(root, &file_set, non_ignored) {
+        Err(detail) => LandCheckDependency::Unsure(detail),
+        Ok(referenced) if referenced.is_empty() => {
+            LandCheckDependency::Independent(SkipReason::OutsideRustPackages(non_ignored.to_vec()))
+        }
+        Ok(referenced) => LandCheckDependency::Affected(referenced),
+    }
+}
+
+/// How Rust code reaches files outside its own package, for example
+/// `include_str!("../../README.md")`, `#[path = "../../shared/mod.rs"]` or a
+/// build script that climbs with `.parent()`.
+const ESCAPE_MARKERS: [&str; 4] = ["../", "..\\", ".parent()", ".ancestors()"];
+
+/// The `outside` paths that some Rust file of the packages may read: a file
+/// that can leave its package (see [`ESCAPE_MARKERS`]) and names the path's file
+/// or one of its folders. A match may be a coincidence; the check then runs
+/// once more than needed.
+fn referenced_from_packages(
+    root: &Path,
+    file_set: &CargoFileSet,
+    outside: &[String],
+) -> Result<Vec<String>, String> {
+    let mut sources = Vec::new();
+    for dir in &file_set.package_dirs {
+        // A deleted package is caught by its manifest or workspace pattern.
+        if join_path(root, dir).is_dir() {
+            read_escaping_sources(root, dir, &mut sources)?;
+        }
+    }
+    for file in &file_set.exact_files {
+        if file.ends_with(".rs") && join_path(root, file).is_file() {
+            read_escaping_source(root, file, &mut sources)?;
+        }
+    }
+    Ok(outside
+        .iter()
+        .filter(|path| {
+            normalize_rel(path)
+                .to_lowercase()
+                .split('/')
+                .any(|name| sources.iter().any(|source| source.contains(name)))
+        })
+        .cloned()
+        .collect())
+}
+
+/// Adds the lowercase text of every Rust file below `root/rel` that can leave
+/// its package.
+fn read_escaping_sources(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
+    let unreadable = |err| format!("cannot read directory {}: {err}", display_rel(rel));
+    for entry in fs::read_dir(join_path(root, rel)).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let child = join_rel(rel, name);
+        let meta = fs::symlink_metadata(entry.path())
+            .map_err(|err| format!("cannot read {child}: {err}"))?;
+        if is_link_or_junction(&meta) {
+            return Err(format!("{child} is a link"));
+        }
+        if meta.is_dir() {
+            if !WALK_SKIP_DIRS.contains(&name) {
+                read_escaping_sources(root, &child, out)?;
+            }
+        } else if name.ends_with(".rs") {
+            read_escaping_source(root, &child, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_escaping_source(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
+    let bytes =
+        fs::read(join_path(root, rel)).map_err(|err| format!("cannot read {rel}: {err}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    if ESCAPE_MARKERS.iter().any(|marker| text.contains(marker)) {
+        out.push(text.to_lowercase());
+    }
+    Ok(())
 }
 
 /// Builds the [`CargoFileSet`] for `root` by inspecting the Cargo manifests.
