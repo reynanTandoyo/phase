@@ -252,6 +252,22 @@ pub struct Run {
     /// The end of the output of a failed run. It can hold private data and must
     /// not be copied out of the git common dir.
     pub output_tail: Option<String>,
+    /// Average logical cores used (`cpu_ms` divided by total wall-clock
+    /// duration). `None` for older entries or when duration is 0.
+    pub average_cores: Option<f64>,
+    /// Peak committed memory of the process tree in bytes. `None` for older
+    /// entries or when unavailable.
+    pub peak_memory_bytes: Option<u64>,
+    /// Other projects' runs that were active beside this one (DEC-073). `None`
+    /// for older entries; `Some([])` when the run was alone.
+    pub shared_with: Option<Vec<SharedWith>>,
+}
+
+/// Another project's run that was active beside this one (DEC-073).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SharedWith {
+    pub project: Option<String>,
+    pub target: Option<String>,
 }
 
 /// A task check that failed in a test run.
@@ -316,6 +332,9 @@ pub struct Totals {
     /// Those of them whose first test run passed.
     pub first_try_test_passes: usize,
     pub failed_runs: FailedRuns,
+    /// Runs that shared the PC with another project, and test failure counts
+    /// for shared vs unshared runs.
+    pub shared_runs: SharedRuns,
     /// Dispatched tasks per runner and model, in the order they first appear.
     pub models: Vec<ModelStats>,
 }
@@ -358,6 +377,23 @@ pub struct FailedRuns {
     pub test: usize,
     pub build: usize,
     pub live_check: usize,
+}
+
+/// Shared-run counts across the selected cycles (DEC-073). Older entries
+/// without `shared_with` are unknown and counted in neither shared nor
+/// unshared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SharedRuns {
+    /// Runs (of any target) that ran beside another project.
+    pub shared: usize,
+    /// Shared test runs with a known outcome.
+    pub shared_tests: usize,
+    /// Shared test runs that failed.
+    pub shared_test_failures: usize,
+    /// Unshared test runs (known `shared_with: []`) with a known outcome.
+    pub unshared_tests: usize,
+    /// Unshared test runs that failed.
+    pub unshared_test_failures: usize,
 }
 
 /// What one model did.
@@ -694,13 +730,16 @@ impl Parts {
             failed_steps: read_failed_steps(details),
             warnings: read(details, "warnings"),
             output_tail: read(details, "output_tail"),
+            average_cores: average_cores(target, details),
+            peak_memory_bytes: read::<u64>(details, "peak_memory_bytes").filter(|&b| b > 0),
+            shared_with: read_shared_with(details),
         });
     }
 }
 
-/// When the commands of a run started: its end minus every part that ran. The
-/// entry is written at the end of the run.
-fn run_start(target: RunTarget, end: DateTime<Utc>, details: &Value) -> Option<DateTime<Utc>> {
+/// Total wall-clock seconds of all commands in a run: `duration_ms`, plus the
+/// stages and task checks for a test run that was not stopped by a stage.
+fn run_total_seconds(target: RunTarget, details: &Value) -> Option<f64> {
     let mut seconds = millis(details, "duration_ms")?;
     // For a run stopped by a stage, duration_ms already is the time of the stages.
     if target == RunTarget::Test && details.get("failed_stage").is_none() {
@@ -714,8 +753,43 @@ fn run_start(target: RunTarget, end: DateTime<Utc>, details: &Value) -> Option<D
             seconds += checks_time(details)?;
         }
     }
+    Some(seconds)
+}
+
+/// When the commands of a run started: its end minus every part that ran. The
+/// entry is written at the end of the run.
+fn run_start(target: RunTarget, end: DateTime<Utc>, details: &Value) -> Option<DateTime<Utc>> {
+    let seconds = run_total_seconds(target, details)?;
     let elapsed = TimeDelta::try_milliseconds((seconds * 1000.0).round() as i64)?;
     end.checked_sub_signed(elapsed)
+}
+
+/// Average logical cores used during the run (`cpu_ms` divided by total
+/// wall-clock duration). `None` when either is unknown or duration is 0.
+fn average_cores(target: RunTarget, details: &Value) -> Option<f64> {
+    let cpu_seconds = millis(details, "cpu_ms")?;
+    let total_seconds = run_total_seconds(target, details)?;
+    if total_seconds <= 0.0 {
+        return None;
+    }
+    let cores = cpu_seconds / total_seconds;
+    cores.is_finite().then_some(cores)
+}
+
+fn read_shared_with(details: &Value) -> Option<Vec<SharedWith>> {
+    let items = details.get("shared_with")?.as_array()?;
+    if !items.iter().all(Value::is_object) {
+        return None;
+    }
+    Some(
+        items
+            .iter()
+            .map(|item| SharedWith {
+                project: read(item, "project"),
+                target: read(item, "target"),
+            })
+            .collect(),
+    )
 }
 
 /// Seconds of the task checks: as recorded, 0 when no check ran, else unknown.
@@ -818,6 +892,7 @@ pub fn totals(cycles: &[CycleRecord]) -> Totals {
     let mut outcomes = OutcomeCounts::default();
     let mut waited = WaitedSeconds::default();
     let mut failed_runs = FailedRuns::default();
+    let mut shared_runs = SharedRuns::default();
     let mut tested_cycles = 0;
     let mut first_try_test_passes = 0;
 
@@ -851,6 +926,27 @@ pub fn totals(cycles: &[CycleRecord]) -> Totals {
                     RunTarget::LiveCheck => failed_runs.live_check += 1,
                 }
             }
+            if let Some(shared_with) = &run.shared_with {
+                let is_shared = !shared_with.is_empty();
+                if is_shared {
+                    shared_runs.shared += 1;
+                }
+                if run.target == RunTarget::Test
+                    && let Some(result) = run.result
+                {
+                    if is_shared {
+                        shared_runs.shared_tests += 1;
+                        if result == StampOutcome::Fail {
+                            shared_runs.shared_test_failures += 1;
+                        }
+                    } else {
+                        shared_runs.unshared_tests += 1;
+                        if result == StampOutcome::Fail {
+                            shared_runs.unshared_test_failures += 1;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -868,6 +964,7 @@ pub fn totals(cycles: &[CycleRecord]) -> Totals {
         tested_cycles,
         first_try_test_passes,
         failed_runs,
+        shared_runs,
         models: model_stats(cycles),
     }
 }

@@ -3,7 +3,10 @@
 use std::fs;
 
 use chrono::{DateTime, Utc};
-use phase::history::{History, Outcome, ReturnCause, RunTarget, history, parse_journal, totals};
+use phase::history::{
+    History, Outcome, ReturnCause, RunTarget, SharedRuns, SharedWith, history, parse_journal,
+    totals,
+};
 use phase::state::{JournalEntry, PhaseKind, StampOutcome};
 use phase::timing::cycle_times;
 use serde_json::{Value, json};
@@ -412,6 +415,9 @@ fn entries_of_phase_0_2_give_null_for_what_they_do_not_say() {
         "failed_steps",
         "warnings",
         "output_tail",
+        "average_cores",
+        "peak_memory_bytes",
+        "shared_with",
     ] {
         assert_eq!(test.get(key), Some(&Value::Null), "{key}");
     }
@@ -475,4 +481,179 @@ fn damaged_journal_lines_are_skipped_and_counted() {
     let (entries, skipped) = parse_journal(&fs::read_to_string(&path).unwrap());
     assert_eq!(entries, full_cycle());
     assert_eq!(skipped, full_cycle().len());
+}
+
+#[test]
+fn cores_memory_and_shared_runs_for_new_old_and_mixed_entries() {
+    let entries = vec![
+        // Old cycle: no cpu_ms, peak_memory_bytes or shared_with.
+        start("10:00:00", "old"),
+        advance("10:01:00", "CODE", "TEST"),
+        entry(
+            "10:05:00",
+            "run_test",
+            json!({
+                "sha": "aaa", "outcome": "fail", "exit_code": 1, "duration_ms": 60_000
+            }),
+        ),
+        entry("10:06:00", "off", json!({"from": "TEST", "to": "OFF"})),
+        // New cycle: shared build, shared failing test, unshared passing test,
+        // unshared failing test, and a shared passing test with stages + checks.
+        start("11:00:00", "new"),
+        advance("11:01:00", "CODE", "TEST"),
+        // Unshared passing test: 60s cmd + 10s stage + 30s checks = 100s total;
+        // cpu_ms = 250_000 -> 2.5 cores.
+        entry(
+            "11:05:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 60_000, "checks_ms": 30_000, "waited_ms": 0,
+                "stages": [{"name": "quick", "passed": true, "seconds": 10.0}],
+                "deferred_checks": {"checked": 1, "given_back": [], "retried": []},
+                "cpu_ms": 250_000, "peak_memory_bytes": 536_870_912_u64,
+                "shared_with": [],
+            }),
+        ),
+        // Shared failing test: duration 100s, cpu 180s -> 1.8 cores.
+        entry(
+            "11:10:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "fail", "exit_code": 101,
+                "duration_ms": 100_000, "waited_ms": 5_000,
+                "cpu_ms": 180_000, "peak_memory_bytes": 2_147_483_648_u64,
+                "shared_with": [{"project": "MusicDownloader", "target": "build"}],
+            }),
+        ),
+        // Unshared failing test: duration 0 -> average_cores None; peak 0 -> None.
+        entry(
+            "11:12:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "fail", "exit_code": 1,
+                "duration_ms": 0, "cpu_ms": 100, "peak_memory_bytes": 0,
+                "shared_with": [],
+            }),
+        ),
+        // Shared passing test.
+        entry(
+            "11:15:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 50_000, "cpu_ms": 50_000,
+                "peak_memory_bytes": 1_073_741_824_u64,
+                "shared_with": [{"project": "Alpha", "target": "test"}],
+            }),
+        ),
+        advance("11:16:00", "TEST", "BUILD"),
+        // Shared passing build: 15m 10s = 910_000 ms, 1.4 cores = 1_274_000 ms.
+        entry(
+            "11:32:00",
+            "run_build",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 910_000, "waited_ms": 0,
+                "cpu_ms": 1_274_000, "peak_memory_bytes": 3_650_722_202_u64,
+                "shared_with": [{"project": "MusicDownloader", "target": "test"}],
+            }),
+        ),
+        // Malformed shared_with and negative cpu_ms are treated as unknown.
+        entry(
+            "11:33:00",
+            "build_bounce",
+            json!({
+                "from": "BUILD", "to": "CODE", "exit_code": 1, "duration_ms": 10_000,
+                "cpu_ms": -5, "peak_memory_bytes": "bad", "shared_with": [1],
+            }),
+        ),
+        entry("11:35:00", "off", json!({"from": "CODE", "to": "OFF"})),
+    ];
+
+    let result = build(&entries, "12:00:00");
+    // Old cycle: all three are unknown (None), never 0 or empty.
+    let old_run = &result.cycles[0].runs[0];
+    assert_eq!(old_run.average_cores, None);
+    assert_eq!(old_run.peak_memory_bytes, None);
+    assert_eq!(old_run.shared_with, None);
+
+    // New cycle runs.
+    let new_runs = &result.cycles[1].runs;
+    assert_eq!(new_runs[0].average_cores, Some(2.5));
+    assert_eq!(new_runs[0].peak_memory_bytes, Some(536_870_912));
+    assert_eq!(new_runs[0].shared_with, Some(Vec::new()));
+
+    assert_eq!(new_runs[1].average_cores, Some(1.8));
+    assert_eq!(new_runs[1].peak_memory_bytes, Some(2_147_483_648));
+    assert_eq!(
+        new_runs[1].shared_with,
+        Some(vec![SharedWith {
+            project: Some("MusicDownloader".to_owned()),
+            target: Some("build".to_owned()),
+        }])
+    );
+
+    // Zero duration and zero peak memory stay unknown (None).
+    assert_eq!(new_runs[2].average_cores, None);
+    assert_eq!(new_runs[2].peak_memory_bytes, None);
+    assert_eq!(new_runs[2].shared_with, Some(Vec::new()));
+
+    assert_eq!(new_runs[3].average_cores, Some(1.0));
+    assert_eq!(new_runs[4].average_cores, Some(1.4));
+    assert_eq!(new_runs[4].peak_memory_bytes, Some(3_650_722_202));
+    assert_eq!(
+        new_runs[4].shared_with,
+        Some(vec![SharedWith {
+            project: Some("MusicDownloader".to_owned()),
+            target: Some("test".to_owned()),
+        }])
+    );
+
+    // Malformed fields stay unknown (None).
+    assert_eq!(new_runs[5].average_cores, None);
+    assert_eq!(new_runs[5].peak_memory_bytes, None);
+    assert_eq!(new_runs[5].shared_with, None);
+
+    // Totals: old failed test is NOT counted as shared or unshared.
+    assert_eq!(
+        result.totals.shared_runs,
+        SharedRuns {
+            shared: 3,
+            shared_tests: 2,
+            shared_test_failures: 1,
+            unshared_tests: 2,
+            unshared_test_failures: 1,
+        }
+    );
+    // Selection of only the old cycle has all zeros in shared_runs.
+    assert_eq!(
+        totals(&result.cycles[..1]).shared_runs,
+        SharedRuns::default()
+    );
+
+    // JSON carries the same values (and nulls for the old cycle).
+    let value = serde_json::to_value(&result).unwrap();
+    assert!(value["cycles"][0]["runs"][0]["average_cores"].is_null());
+    assert!(value["cycles"][0]["runs"][0]["peak_memory_bytes"].is_null());
+    assert!(value["cycles"][0]["runs"][0]["shared_with"].is_null());
+    assert_eq!(value["cycles"][1]["runs"][4]["average_cores"], json!(1.4));
+    assert_eq!(
+        value["cycles"][1]["runs"][4]["peak_memory_bytes"],
+        json!(3_650_722_202_u64)
+    );
+    assert_eq!(
+        value["cycles"][1]["runs"][4]["shared_with"],
+        json!([{"project": "MusicDownloader", "target": "test"}])
+    );
+    assert_eq!(
+        value["totals"]["shared_runs"],
+        json!({
+            "shared": 3,
+            "shared_tests": 2,
+            "shared_test_failures": 1,
+            "unshared_tests": 2,
+            "unshared_test_failures": 1,
+        })
+    );
 }

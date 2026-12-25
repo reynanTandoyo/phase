@@ -244,3 +244,139 @@ fn a_running_cycle_says_that_it_still_runs() {
     assert!(text.contains("outcome running in CODE"), "{text}");
     assert!(text.contains("ended not yet, still running"), "{text}");
 }
+
+#[test]
+fn detail_and_totals_show_cores_memory_and_neighbours_for_mixed_entries() {
+    let entries = vec![
+        // Old cycle: no resource or sharing fields.
+        entry(
+            "2026-01-01T10:00:00Z",
+            "start",
+            json!({"cycle_id": "old", "scope": {"only": ["T-10"], "exclude": []}}),
+        ),
+        entry(
+            "2026-01-01T10:10:00Z",
+            "run_test",
+            json!({"sha": "aaa", "outcome": "fail", "exit_code": 1, "duration_ms": 60_000}),
+        ),
+        entry(
+            "2026-01-01T10:15:00Z",
+            "off",
+            json!({"from": "TEST", "to": "OFF"}),
+        ),
+        // New cycle: shared build, shared failing test, unshared passing test.
+        entry(
+            "2026-01-02T10:00:00Z",
+            "start",
+            json!({"cycle_id": "new", "scope": {"only": ["T-11"], "exclude": []}}),
+        ),
+        entry(
+            "2026-01-02T10:05:00Z",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 60_000, "waited_ms": 0,
+                "cpu_ms": 120_000, "peak_memory_bytes": 536_870_912_u64,
+                "shared_with": [],
+            }),
+        ),
+        entry(
+            "2026-01-02T10:10:00Z",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "fail", "exit_code": 101,
+                "duration_ms": 120_000, "waited_ms": 5_000,
+                "cpu_ms": 216_000, "peak_memory_bytes": 2_147_483_648_u64,
+                "shared_with": [
+                    {"project": "MusicDownloader", "target": "build"},
+                    {"project": "MusicDownloader", "target": "build"},
+                ],
+            }),
+        ),
+        entry(
+            "2026-01-02T10:30:00Z",
+            "run_build",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 910_000, "waited_ms": 0,
+                "cpu_ms": 1_274_000, "peak_memory_bytes": 3_650_722_202_u64,
+                "shared_with": [{"project": "MusicDownloader", "target": "test"}],
+            }),
+        ),
+        entry(
+            "2026-01-02T10:35:00Z",
+            "off",
+            json!({"from": "BUILD", "to": "OFF"}),
+        ),
+    ];
+
+    let rec = record(&entries);
+
+    // List view shows the totals line (old failed test is not counted as shared or unshared).
+    let list = report(&HistoryArgs::default(), &rec, &[], &titles()).unwrap();
+    assert!(
+        list.human
+            .contains("Shared runs: 2; test failures: 1 of 1 shared, 0 of 1 unshared"),
+        "{}",
+        list.human
+    );
+    assert_eq!(
+        list.data["totals"]["shared_runs"],
+        json!({
+            "shared": 2,
+            "shared_tests": 1,
+            "shared_test_failures": 1,
+            "unshared_tests": 1,
+            "unshared_test_failures": 0,
+        })
+    );
+
+    // Detail view of the new cycle shows cores, memory and neighbour (or alone).
+    let new_detail = report(&which("new"), &rec, &[], &titles()).unwrap();
+    assert!(
+        new_detail
+            .human
+            .contains("time 15m 10s, waited 0s, 1.4 cores, 3.4 GB, beside MusicDownloader (test)"),
+        "{}",
+        new_detail.human
+    );
+    assert!(
+        new_detail.human.contains("2.0 cores, 512 MB, alone"),
+        "{}",
+        new_detail.human
+    );
+    // Repeated neighbours are deduplicated.
+    assert!(
+        new_detail
+            .human
+            .contains("1.8 cores, 2.0 GB, beside MusicDownloader (build), commit bbb"),
+        "{}",
+        new_detail.human
+    );
+    assert_eq!(
+        new_detail.data["cycles"][0]["runs"][2]["average_cores"],
+        json!(1.4)
+    );
+    assert_eq!(
+        new_detail.data["cycles"][0]["runs"][2]["peak_memory_bytes"],
+        json!(3_650_722_202_u64)
+    );
+    assert_eq!(
+        new_detail.data["cycles"][0]["runs"][2]["shared_with"],
+        json!([{"project": "MusicDownloader", "target": "test"}])
+    );
+
+    // Detail view of the old cycle shows unknown for all three, and JSON has nulls.
+    let old_detail = report(&which("old"), &rec, &[], &titles()).unwrap();
+    assert!(
+        old_detail
+            .human
+            .contains("cores unknown, memory unknown, shared unknown"),
+        "{}",
+        old_detail.human
+    );
+    let old_run = &old_detail.data["cycles"][0]["runs"][0];
+    assert!(old_run["average_cores"].is_null());
+    assert!(old_run["peak_memory_bytes"].is_null());
+    assert!(old_run["shared_with"].is_null());
+}

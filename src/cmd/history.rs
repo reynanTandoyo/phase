@@ -20,8 +20,8 @@ use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::history::{
-    CycleRecord, History, Outcome, Run, RunTarget, TaskRecord, Totals, history, parse_journal,
-    totals,
+    CycleRecord, History, Outcome, Run, RunTarget, SharedWith, TaskRecord, Totals, history,
+    parse_journal, totals,
 };
 use crate::integrity;
 use crate::state::{StampOutcome, StateStore};
@@ -380,6 +380,53 @@ fn known_duration(seconds: Option<f64>) -> String {
     seconds.map_or_else(|| "unknown".to_owned(), duration)
 }
 
+/// Formats a memory size in bytes using binary units (GiB shown as GB, matching
+/// Windows and `src/queue.rs`), e.g. `3.4 GB`, `512 MB`.
+fn memory(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1} GB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.0} MB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.0} KB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn known_cores(cores: Option<f64>) -> String {
+    cores.map_or_else(|| "cores unknown".to_owned(), |c| format!("{c:.1} cores"))
+}
+
+fn known_memory(bytes: Option<u64>) -> String {
+    bytes.map_or_else(|| "memory unknown".to_owned(), memory)
+}
+
+fn known_shared_with(shared_with: Option<&[SharedWith]>) -> String {
+    let Some(items) = shared_with else {
+        return "shared unknown".to_owned();
+    };
+    if items.is_empty() {
+        return "alone".to_owned();
+    }
+    let mut labels: Vec<String> = Vec::new();
+    for item in items {
+        let label = format!(
+            "{} ({})",
+            or_unknown(item.project.as_deref()),
+            or_unknown(item.target.as_deref())
+        );
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    format!("beside {}", labels.join(", "))
+}
+
 fn or_unknown(value: Option<&str>) -> &str {
     value.unwrap_or("unknown")
 }
@@ -551,6 +598,7 @@ fn render_totals(totals: &Totals) -> Vec<String> {
         )
     };
     let failed = &totals.failed_runs;
+    let shared = &totals.shared_runs;
     let mut lines = vec![
         format!(
             "Outcomes: clean {}, bugs filed {}, switched off {}, replaced {}, running {}, unknown {}",
@@ -572,6 +620,14 @@ fn render_totals(totals: &Totals) -> Vec<String> {
             failed.test,
             failed.build,
             failed.live_check
+        ),
+        format!(
+            "Shared runs: {}; test failures: {} of {} shared, {} of {} unshared",
+            shared.shared,
+            shared.shared_test_failures,
+            shared.shared_tests,
+            shared.unshared_test_failures,
+            shared.unshared_tests
         ),
     ];
     for model in totals.models.iter().take(6) {
@@ -731,12 +787,15 @@ fn render_detail(cycle: &CycleRecord, titles: &Titles) -> String {
     }
     for run in &cycle.runs {
         lines.push(format!(
-            "  Run {}: {} at {}, time {}, waited {}, commit {}",
+            "  Run {}: {} at {}, time {}, waited {}, {}, {}, {}, commit {}",
             target_name(run.target),
             result_name(run.result),
             date(&run.ended_at),
             known_duration(run.seconds),
             known_duration(run.waited_seconds),
+            known_cores(run.average_cores),
+            known_memory(run.peak_memory_bytes),
+            known_shared_with(run.shared_with.as_deref()),
             or_unknown(run.commit.as_deref())
         ));
         if let Some(command) = &run.command {
