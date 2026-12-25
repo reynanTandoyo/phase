@@ -7,7 +7,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 
 1. Check state at any time with `phase status --json` (your single source of truth).
 2. Follow the `next` commands in every JSON envelope, and fix every item in `error.fixes` on refusal.
-   - Heavy commands of all projects on this PC take turns (DEC-068): start `phase run`, `phase baseline` and `phase test-changed` in the background (the wait can outlast a tool call). A `Waiting for` line is normal; never kill or restart that run (it loses its place), never run the test or build command directly to skip the line, never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
+   - Heavy commands and `LIVE_TEST` phases of all projects on this PC take turns (DEC-069): start `phase run`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background (waiting for another project's live test can take hours and outlast a tool call). A `Waiting for` line is normal; never kill or restart a waiting run or `phase advance` (it loses its place), never run the test or build command directly to skip the line, never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
 3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started). Scope a cycle with `phase start --only <top milestone>`: a milestone ID covers every task below it at any depth, through nested sub-milestones.
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`. Never dispatch a milestone; `phase dispatch` refuses one.
@@ -24,9 +24,9 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
    - Quick checks (format, lint, typecheck) belong in two places so they fail early: `land_check_cmd` runs when a worker lands (workers run it first with `phase land <id> --check`), and `[[test_stages]]` in `phase.toml` run at the start of `phase run test`, in order, and stop at the first failing stage before the deferred task checks and `test_cmd`. Both changes need the owner's `phase config accept`.
    - Read the Runs and Baseline blocks of `phase status`. Runs shows each target's last run with its outcome, duration, steps and slowest step. Baseline shows whether the start-commit failures are accepted and which steps they are. A warning about a repeated or slow rerun never changes the outcome; it is a hint to rerun less.
 6. In `BUILD`:
-   - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, run `phase advance`.
+   - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, start `phase advance` in the background: it waits for the screen when another project is in `LIVE_TEST` (which can take hours). Never kill a waiting `phase advance` (it loses its place), and do not start the app or test by hand before `LIVE_TEST` has begun.
 7. In `LIVE_TEST`:
-   - Run `phase run live-check` without editing source code.
+   - This project holds the screen for the whole `LIVE_TEST` phase (until `DONE`, `phase back` or `phase off`). Run `phase run live-check` without editing source code, and finish `LIVE_TEST` without pauses; when a question to the owner would keep the screen for long, tell the owner that other projects wait (they can check `phase queue` or free the screen with `phase queue free-screen`).
    - If it fails, or you find a bug by hand while checking, file each bug with `todo add`, then record the same bug with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The `LIVE_TEST -> DONE` gate refuses until every task filed during `LIVE_TEST` has a linked finding (DEC-027). Then run `phase advance` to reach `DONE`.
    - A task deferred out of the cycle (`phase defer`) is closed after its hand check. `phase status` prints the exact command under each deferred task and in `next`: `todo done <id> --from-blocked --no-verify --force --commit HEAD --note "<what the hand check showed>" --agent <agent>`. It is one step: `--from-blocked` lets `todo done` take a blocked task (the status drops it for a task that is only open), and `--no-verify --force` skips the manual verify that would otherwise stop it. Run it only after you did the hand check, and put the result in `--note`.
 8. In `DONE`:
@@ -77,3 +77,4 @@ These commands require an interactive owner terminal; print the exact command fo
 - `phase config accept` (accept a loosening change in `phase.toml`; inspect with `phase config diff`)
 - `phase baseline accept` (accept the proposed baseline of failures on the start commit)
 - `phase hooks uninstall` (remove guard hooks)
+- `phase queue free-screen` (free the screen in the machine queue, whatever project has it)

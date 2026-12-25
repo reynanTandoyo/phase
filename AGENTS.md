@@ -23,7 +23,7 @@ When a cycle runs in a repository with a `phase.toml`, run tests, builds and the
 - **TEST**: run the tests through `phase run test`, fix failures and run it again until it is green.
 - **BUILD**: build through `phase run build`. A failed build returns the cycle to `CODE`.
 - **LIVE_TEST**: run `phase run live-check`. Do not edit source code; file every bug with `todo add`.
-- **Owner-only** (run only from an interactive terminal; an agent prints the command for the owner): `phase off`, `phase set <phase> --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`.
+- **Owner-only** (run only from an interactive terminal; an agent prints the command for the owner): `phase off`, `phase set <phase> --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`.
 
 ## House style
 

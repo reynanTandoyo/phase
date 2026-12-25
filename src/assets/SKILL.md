@@ -23,17 +23,22 @@ run, and every refusal lists the fixes in `error.fixes`.
 | --- | --- | --- |
 | CODE | Write production code and tests. No test runners or builds. | `phase advance` once dispatched tasks are merged |
 | TEST | `phase run test` (runs tests and `todo verify --wave`). Fix failures and re-run. | `phase advance` when green |
-| BUILD | `phase run build`. A build failure returns the cycle to CODE. | `phase advance` when it passes |
-| LIVE_TEST | `phase run live-check` without editing source. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
+| BUILD | `phase run build`. A build failure returns the cycle to CODE. | Start `phase advance` in the background when it passes (waits for the screen if another project is in LIVE_TEST) |
+| LIVE_TEST | This project holds the screen until DONE, `phase back` or `phase off`. Run `phase run live-check` without editing source and finish without pauses. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |
 
 ## The machine queue
 
-Tests, builds and live checks of all projects on this PC take turns. Start them in
-the background, because the wait plus the run can outlast a tool call. A
-`Waiting for ...` line is normal: never kill or restart a waiting run (it loses
-its place), and never run the test or build command directly to skip the line.
-`phase queue` shows both lanes.
+Tests, builds and `LIVE_TEST` phases of all projects on this PC take turns (DEC-069).
+Start compute runs (`phase run`, `phase baseline`, `phase test-changed`) and
+`phase advance` from `BUILD` in the background, because waiting for another project's
+live test can take hours and outlast a tool call. A `Waiting for ...` line is normal:
+never kill or restart a waiting run or `phase advance` (it loses its place), never run
+the test or build command directly to skip the line, and do not start the app or test
+by hand before `LIVE_TEST` has begun. Finish `LIVE_TEST` without pauses; when a question
+to the owner would keep the screen for long, tell the owner that other projects wait.
+`phase queue` shows who has the screen and both lanes; the owner can free the screen
+with `phase queue free-screen`.
 
 ## Worker commands
 

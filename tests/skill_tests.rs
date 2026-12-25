@@ -234,4 +234,9 @@ fn install_outside_a_git_repository_is_refused() {
 fn skill_text_describes_the_machine_queue() {
     assert!(SKILL_MD.contains("## The machine queue"));
     assert!(SKILL_MD.contains("skip the line"));
+    assert!(SKILL_MD.contains("phase advance"));
+    assert!(SKILL_MD.contains("phase queue free-screen"));
+    assert!(SKILL_MD.contains("do not start the app or test"));
+    assert!(SKILL_MD.contains("without pauses"));
+    assert!(SKILL_MD.contains("other projects wait"));
 }

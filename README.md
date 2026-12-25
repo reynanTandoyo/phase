@@ -109,10 +109,11 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
 | `run test\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
 | `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
-| `queue` | Show what runs and what waits in the [machine queue](#machine-queue). Read-only, works in any folder. |
+| `queue` | Show who has the screen, what runs and what waits in the [machine queue](#machine-queue). Read-only, works in any folder. |
+| `queue free-screen` | Owner only: free the screen in the machine queue, whatever project has it (see [Machine queue](#machine-queue)). |
 | `baseline` | Tests the cycle's start commit in a temporary worktree and records the steps that fail there as a proposed baseline (CODE or TEST). |
 | `baseline accept` | Owner only: accepts the proposed baseline (see [Baseline](#baseline)). |
-| `advance` | Move to the next phase when every gate passes; reaching DONE prints the `Cycle time:` line. |
+| `advance [--no-wait]` | Move to the next phase when every gate passes. `BUILD -> LIVE_TEST` waits for the screen in the [machine queue](#machine-queue) (use `--no-wait` to exit with code 3 instead); reaching DONE prints the `Cycle time:` line. |
 | `back [--reason ..]` | Return to CODE and clear the stamps. |
 | `defer <id> --reason ..` | Move a task that `todo` shows as blocked out of the cycle. |
 | `finish [--dry-run]` | In DONE: remove the merged, clean worktrees started by `phase dispatch` with their branches, run the clean command, and print the `Cycle time:` line. |
@@ -349,29 +350,31 @@ A baseline belongs to one cycle (DEC-042). Recording again makes a new proposal,
 
 ## Machine queue
 
-Heavy commands of all repositories on one PC take turns, so that two projects never overload the CPU together. There are two lanes, each runs one command at a time:
+Heavy commands and `LIVE_TEST` phases of all repositories on one PC take turns, so two projects never overload the CPU together and only one project uses the monitor, mouse and keyboard at a time (DEC-069). There are two lanes:
 
-| Lane | Commands |
+| Lane | What takes turns |
 | --- | --- |
-| Compute | `phase run test`, `phase run build`, `phase baseline`, `phase test-changed` |
-| Live | `phase run live-check`, only while `live_check_cmd` runs |
+| Compute | `phase run test`, `phase run build`, `phase baseline`, `phase test-changed` (one command at a time) |
+| Live | The whole `LIVE_TEST` phase of one project: `phase advance` from `BUILD` into `LIVE_TEST`, `phase run live-check`, and hands-on testing |
 
-The lanes are independent: a live check may run beside one test or build. CODE work and testing by hand in LIVE_TEST never wait. There is no background service and nothing to set in `phase.toml`.
+A project takes the screen when `phase advance` enters `LIVE_TEST` and keeps it through `phase run live-check` and hands-on testing, until it reaches `DONE`, goes back to `CODE` (`phase back`) or is switched `OFF` (`phase off`). Waiting projects stay in `BUILD` and advance by themselves when the screen is free, first come, first served. The project that has the screen never waits behind others for its own `phase run live-check`.
 
-- **Order**: first come, first served in each lane. A waiting run starts by itself and prints `Waiting for <project> (<command>, running ...); N ahead of you.`
+The lanes are independent: one project in `LIVE_TEST` may run beside one test or build of another project. `CODE` work never waits. There is no background service and nothing to set in `phase.toml`.
+
+- **Order**: first come, first served in each lane. A waiting run or `phase advance` starts by itself and prints `Waiting for <project> ...; N ahead of you.`
+- **No time limit**: holding the screen has no time limit. `phase queue` shows who has the screen, for how long, and who waits in both lanes (`--json` too; works in any folder). The owner can free the screen at any time with the owner-only command `phase queue free-screen`.
 - **Priority**: compute runs and their child processes run at below-normal Windows priority.
-- **`--no-wait`**: on `run`, `baseline` and `test-changed`, exit with code 3 (lock busy) instead of waiting.
-- **`phase queue`** shows what runs and what waits in both lanes (`--json` too). It works in any folder.
+- **`--no-wait`**: on `advance`, `run`, `baseline` and `test-changed`, exit with code 3 (lock busy) instead of waiting (on `advance`, only `BUILD -> LIVE_TEST` waits).
 - **Where**: the queue folder is `%LOCALAPPDATA%\phase\queue`.
-- **Crashes**: a lane is an OS file lock, so a crashed or killed run frees it at once. If the queue folder cannot be used, the command runs without the queue and prints a warning.
+- **Crashes**: running commands hold their lane by OS file lock, so a crashed or killed command frees it at once. The screen claim is a small record checked against the holder's own phase state, so it never stays stale after the holder reaches `DONE`, goes back to `CODE`, or switches `OFF`. If the queue folder cannot be used, the command runs without the queue and prints a warning.
 
-Agents start these commands in the background, because the wait plus the run can outlast a tool call. A waiting run that is killed and restarted loses its place. While a cycle runs, `phase guard` refuses a shell command that sets `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
+Agents start compute runs and `phase advance` from `BUILD` in the background, because waiting for another project's live test can take hours and outlast a tool call. A waiting run or `phase advance` that is killed and restarted loses its place. While a cycle runs, `phase guard` refuses a shell command that sets `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
 
 ### Limits
 
 - Only commands started through phase are queued. A direct `cargo test` or `cargo build`, the `cargo check` that workers run in CODE, and any work outside a cycle that does not go through these commands are not queued.
 - The lower priority helps the CPU only. It does not reduce disk load.
-- Every project on the PC must use a phase 1.0.0 or newer binary to take part.
+- Every project on the PC must use a phase 1.1.0 or newer binary to share the screen (1.0.0 or newer for the compute lane).
 
 ## Test selection
 
@@ -531,6 +534,7 @@ These commands run only from an interactive terminal (a console on stdin, and th
 | `phase config accept` | Accepts a `phase.toml` that loosens the rules. |
 | `phase baseline accept` | Accepts the proposed baseline of failures on the start commit, so those failures no longer block TEST. |
 | `phase hooks uninstall` | Removes the guard hooks. |
+| `phase queue free-screen` | Frees the screen in the machine queue, whatever project has it. |
 
 Everything else, including `init`, `start --only/--exclude`, `hooks install`, `skill install`, `agents install`, `dispatch`, `run`, `advance`, `back` and `defer`, is open to agents.
 

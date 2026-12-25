@@ -22,7 +22,7 @@
 //! 4. Frozen rules: an edit of `phase.toml` while a cycle is active, and an edit
 //!    of a harness hook config that would remove the phase guard.
 //! 5. The machine queue: while a cycle runs, a shell command that sets
-//!    `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN` (DEC-068).
+//!    `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN` (DEC-069).
 //!
 //! These are text checks and can be bypassed by an agent that obfuscates a
 //! command (DEC-009, DEC-017); the gates do not depend on command text and back
@@ -325,7 +325,7 @@ fn types_into_a_terminal(words: &[String]) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Machine queue (DEC-068)
+// Machine queue (DEC-069)
 // ---------------------------------------------------------------------------
 
 /// The variables that would let a run leave the machine-wide queue.

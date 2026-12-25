@@ -282,7 +282,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     .unwrap();
     assert_eq!(orch.human, ORCHESTRATOR_PLAYBOOK);
     assert_eq!(orch.data["topic"], "orchestrator");
-    assert!(ORCHESTRATOR_PLAYBOOK.lines().count() < 80);
+    assert!(ORCHESTRATOR_PLAYBOOK.lines().count() < 90);
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase dispatch"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase defer"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase repair"));
@@ -329,5 +329,12 @@ fn playbooks_tell_agents_how_to_wait_in_the_machine_queue() {
         assert!(text.contains("Waiting for"));
         assert!(text.contains("skip the line"));
         assert!(text.contains("PHASE_QUEUE_DIR"));
+        assert!(text.contains("phase advance"));
+        assert!(text.contains("phase queue free-screen"));
+        assert!(text.contains("DEC-069"));
+        assert!(!text.contains("DEC-068"));
     }
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("do not start the app or test by hand"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("without pauses"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("other projects wait"));
 }

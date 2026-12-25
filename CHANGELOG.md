@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 (2026-12-25)
+
+M38: only one project at a time is in LIVE_TEST (DEC-069).
+
+- The Live lane of the machine-wide queue covers the whole `LIVE_TEST` phase of one project: `phase advance` from `BUILD` waits for the screen and claims it before entering `LIVE_TEST`, keeping it through `phase run live-check` and hands-on testing until the project reaches `DONE`, goes back to `CODE`, or is switched `OFF`. Waiting projects stay in `BUILD` and advance by themselves, first come, first served; `phase advance --no-wait` exits with code 3 instead of waiting, and the wait time (`waited_ms`) is excluded from BUILD time (T-270, T-271).
+- `phase queue` and `phase status` show who has the screen, for how long, and who waits for it. There is no time limit; the owner can free the screen with the new owner-only command `phase queue free-screen`, which `phase guard` blocks for agents (T-272).
+- Updated README, playbooks, skill and owner-only command lists for `phase advance` waiting in the background, finishing `LIVE_TEST` promptly, and `phase queue free-screen` (T-273).
+
 ## 1.0.1 (2026-12-24)
 
 - Fixed a false integrity mismatch: decimal numbers in the journal, such as the cycle times of `phase finish`, could change in the last digit when read back, so `phase status` reported a damaged journal and `phase start` refused. Affected journals verify again without `phase repair` (T-268).
