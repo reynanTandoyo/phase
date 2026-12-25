@@ -6307,8 +6307,8 @@
 - note (2026-12-25, phase-T-280-claude): done — phase status says when LIVE_TEST lacks the screen; data.queue.has_screen added; tests written, run in TEST
 
 ### T-281 · Time of the task checks, and a second try after a timeout
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-281-antigravity
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-277
 - why: The time of the checks shows only as a gap between two journal entries, and a check that timed out while compiling gave back a finished task (GitHub #29)
@@ -6325,7 +6325,10 @@
   5. Tests: time in output and journal; timeout then pass; timeout twice; a plain failure is not retried.
 - accept: The report and the journal show the time of the task checks apart from test_cmd; a single timeout no longer gives a task back.
 - verify: cargo test --test run_tests
+- commit: d8432bbe10f7a1c2d3cb440f22fad92aaa62e919
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-281-antigravity): done — measured task-check duration in output, JSON and journal (checks_ms), and added a single retry after timed-out wave checks; tests written, not run yet (CODE)
 
 ### T-282 · Docs, playbooks and version 1.3.0
 - status: open
@@ -6345,3 +6348,4 @@
 - accept: The documents describe the new order and how a test script reports covered checks; phase --version prints 1.3.0.
 - verify: cargo test --test next_help_tests --test skill_tests --test init_tests
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): From T-278: the playbooks still say that the task checks run before test_cmd; correct that. PowerShell 5.1 may append UTF-16 with >>; phase reads that too. When test_cmd fails, the checks it reported stay pending and do not run.
