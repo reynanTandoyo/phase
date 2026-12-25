@@ -666,6 +666,25 @@ impl PhaseConfig {
     }
 }
 
+/// Where the effective land check came from (DEC-037, DEC-063, DEC-070).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandCheckSource {
+    /// Explicitly set in `phase.toml` as `land_check_cmd`.
+    Configured,
+    /// Built-in default of a stack preset.
+    Preset(StackPreset),
+}
+
+/// The effective land check of a configuration: its command and whether it came
+/// from `phase.toml` or a built-in preset default (DEC-037, DEC-063, DEC-070).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveLandCheck<'a> {
+    /// The shell command to run in the task worktree.
+    pub command: &'a str,
+    /// Whether the owner configured `land_check_cmd` or a preset supplied it.
+    pub source: LandCheckSource,
+}
+
 /// A validated configuration with the preset and custom regexes merged and
 /// compiled. Guard rules, gates, the accepted-config diff and dispatch consume
 /// this type.
@@ -861,23 +880,41 @@ impl CompiledConfig {
             .find_map(|preset| preset_clean_cmd_in(preset, root))
     }
 
-    /// The command `phase land` runs in the worktree (DEC-037): `land_check_cmd`
-    /// when it is set and not empty, else the default of the first preset in
-    /// `presets` that has one, else `None`.
-    pub fn effective_land_check_cmd(&self) -> Option<&str> {
+    /// The effective land check of this configuration with its source (DEC-037,
+    /// DEC-063, DEC-070): `land_check_cmd` when it is set and not empty, else
+    /// the default of the first preset in `presets` that has one, else `None`.
+    pub fn effective_land_check(&self) -> Option<EffectiveLandCheck<'_>> {
         let configured = self
             .raw
             .land_check_cmd
             .as_deref()
             .map(str::trim)
             .filter(|cmd| !cmd.is_empty());
-        configured.or_else(|| {
-            self.raw
-                .presets
-                .iter()
-                .filter_map(|name| StackPreset::from_name(name))
-                .find_map(StackPreset::default_land_check_cmd)
-        })
+        if let Some(command) = configured {
+            return Some(EffectiveLandCheck {
+                command,
+                source: LandCheckSource::Configured,
+            });
+        }
+        self.raw
+            .presets
+            .iter()
+            .filter_map(|name| StackPreset::from_name(name))
+            .find_map(|preset| {
+                preset
+                    .default_land_check_cmd()
+                    .map(|command| EffectiveLandCheck {
+                        command,
+                        source: LandCheckSource::Preset(preset),
+                    })
+            })
+    }
+
+    /// The command `phase land` runs in the worktree (DEC-037): `land_check_cmd`
+    /// when it is set and not empty, else the default of the first preset in
+    /// `presets` that has one, else `None`.
+    pub fn effective_land_check_cmd(&self) -> Option<&str> {
+        self.effective_land_check().map(|check| check.command)
     }
 
     /// The `[[test_stages]]` that `phase run test` runs first, in order (DEC-064).

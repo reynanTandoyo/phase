@@ -44,9 +44,6 @@ const DRY_RUN_OUT_OF_SCOPE: &str = r#"{"schema":"todo.done.v1","ok":false,"error
 /// and the relative path reaches the main checkout from the task worktree.
 const MOVE_MAIN_ONCE: &str = "git -C ../../repo rev-parse -q --verify refs/heads/moved || (git -C ../../repo branch moved && git -C ../../repo commit --allow-empty -q -m main-moved)";
 
-/// A land check that commits an empty commit to main every time it runs.
-const MOVE_MAIN_EACH_TIME: &str = "git -C ../../repo commit --allow-empty -q -m main-moved";
-
 struct TestRepo {
     tmp: TempDir,
     repo: Repo,
@@ -142,6 +139,13 @@ impl TestRepo {
     /// Rewrites the accepted phase.toml with no `land_check_cmd` and no presets.
     fn clear_land_check(&self) {
         let toml = "target_branch = \"main\"\ntest_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"echo clean\"\n";
+        accepted::write_accepted_bytes(&self.repo, toml.as_bytes()).unwrap();
+    }
+
+    /// Rewrites the accepted phase.toml with `presets = ["rust"]` and no
+    /// owner-configured `land_check_cmd`, so the built-in Rust check applies.
+    fn use_builtin_rust_land_check(&self) {
+        let toml = "presets = [\"rust\"]\ntarget_branch = \"main\"\ntest_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"echo clean\"\n";
         accepted::write_accepted_bytes(&self.repo, toml.as_bytes()).unwrap();
     }
 
@@ -785,7 +789,11 @@ fn a_land_gives_up_after_three_rounds_when_the_target_keeps_moving() {
     let env = TestRepo::new();
     let path = env.add_worktree("t-001");
     env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
-    env.set_land_check(MOVE_MAIN_EACH_TIME);
+    // Commits a non-ignored file to main on every check run (once before the
+    // lock and once on each of the three under-lock rounds), so every fast-forward
+    // sees a moved target and triggers another round until phase land gives up.
+    let cmd = install_move_main_script(env.tmp.path(), env.root());
+    env.set_land_check(&cmd);
     let main_before = env.main_sha();
 
     let err = env.land("T-001", &path).unwrap_err();
@@ -796,13 +804,14 @@ fn a_land_gives_up_after_three_rounds_when_the_target_keeps_moving() {
             .contains("the target branch kept moving; run phase land again"),
         "{err}"
     );
-    // One commit per round, three rounds, and the task commit is not on main.
+    // One commit during the pre-lock check plus one per round under the lock (4),
+    // and the task commit is not on main.
     assert_eq!(
         git_stdout(
             env.root(),
             &["rev-list", "--count", &format!("{main_before}..main")]
         ),
-        "3"
+        "4"
     );
     assert_ne!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
 }
@@ -1868,7 +1877,12 @@ fn three_waiting_lands_land_in_order_of_arrival_and_status_shows_them() {
         }
         let report = status();
         assert!(
-            report.human.contains("Land: T-009 since "),
+            report.human.contains("Land: T-009 for "),
+            "{}",
+            report.human
+        );
+        assert!(
+            !report.human.contains("Land: T-009 since "),
             "{}",
             report.human
         );
@@ -1878,6 +1892,7 @@ fn three_waiting_lands_land_in_order_of_arrival_and_status_shows_them() {
             report.human
         );
         assert_eq!(report.data["land"]["holder"]["task"], "T-009");
+        assert!(report.data["land"]["holder"]["since"].is_string());
         assert_eq!(report.data["land"]["waiting"][0]["task"], "T-003");
 
         drop(holder);
@@ -1917,4 +1932,521 @@ fn a_land_that_waited_checks_the_cycle_again() {
 
     assert!(err.to_string().contains("phase land runs in CODE"), "{err}");
     assert_eq!(env.main_sha(), before);
+}
+
+/// Formats a script path for a TOML double-quoted `land_check_cmd` string.
+fn toml_cmd_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        path.display().to_string().replace('\\', "\\\\")
+    }
+    #[cfg(not(windows))]
+    {
+        path.display().to_string()
+    }
+}
+
+/// Writes a check script that appends to `main-moved.txt` in `main` and commits
+/// it on every run.
+fn install_move_main_script(dir: &Path, main: &Path) -> String {
+    let file = main.join("main-moved.txt");
+    #[cfg(windows)]
+    {
+        let script = dir.join("move_main.cmd");
+        let content = format!(
+            "@echo off\r\n>> \"{file}\" echo tick\r\ngit -C \"{main}\" add main-moved.txt\r\ngit -C \"{main}\" commit -q -m main-moved\r\nexit /b %errorlevel%\r\n",
+            file = file.display(),
+            main = main.display(),
+        );
+        fs::write(&script, content).unwrap();
+        toml_cmd_path(&script)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("move_main.sh");
+        let content = format!(
+            "#!/bin/sh\nprintf 'tick\\n' >> \"{file}\"\ngit -C \"{main}\" add main-moved.txt\ngit -C \"{main}\" commit -q -m main-moved\n",
+            file = file.display(),
+            main = main.display(),
+        );
+        fs::write(&script, content).unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+        toml_cmd_path(&script)
+    }
+}
+
+/// Writes a check script that appends one line to `log` on every run and exits 0.
+fn install_count_script(dir: &Path, log: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let script = dir.join("count_check.cmd");
+        let content = format!(
+            "@echo off\r\n>> \"{log}\" echo run\r\nexit /b 0\r\n",
+            log = log.display()
+        );
+        fs::write(&script, content).unwrap();
+        toml_cmd_path(&script)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("count_check.sh");
+        let content = format!(
+            "#!/bin/sh\nprintf 'run\\n' >> \"{log}\"\nexit 0\n",
+            log = log.display()
+        );
+        fs::write(&script, content).unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+        toml_cmd_path(&script)
+    }
+}
+
+/// Writes a check script that succeeds on its first run (creating `log`) and
+/// fails with exit 1 on every later run.
+fn install_pass_once_then_fail_script(dir: &Path, log: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let script = dir.join("pass_once.cmd");
+        let content = format!(
+            "@echo off\r\nif exist \"{log}\" (\r\n  >> \"{log}\" echo fail\r\n  exit /b 1\r\n)\r\n>> \"{log}\" echo pass\r\nexit /b 0\r\n",
+            log = log.display()
+        );
+        fs::write(&script, content).unwrap();
+        toml_cmd_path(&script)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("pass_once.sh");
+        let content = format!(
+            "#!/bin/sh\nif [ -f \"{log}\" ]; then\n  printf 'fail\\n' >> \"{log}\"\n  exit 1\nfi\nprintf 'pass\\n' >> \"{log}\"\nexit 0\n",
+            log = log.display()
+        );
+        fs::write(&script, content).unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+        toml_cmd_path(&script)
+    }
+}
+
+/// Writes a check script that creates `started` and waits until `go` appears.
+fn install_barrier_script(dir: &Path, started: &Path, go: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let script = dir.join("barrier_check.cmd");
+        let content = format!(
+            "@echo off\r\n> \"{started}\" echo started\r\n:wait\r\nif exist \"{go}\" exit /b 0\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
+            started = started.display(),
+            go = go.display(),
+        );
+        fs::write(&script, content).unwrap();
+        toml_cmd_path(&script)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("barrier_check.sh");
+        let content = format!(
+            "#!/bin/sh\nprintf 'started\\n' > \"{started}\"\nwhile [ ! -f \"{go}\" ]; do\n  sleep 0.05\ndone\nexit 0\n",
+            started = started.display(),
+            go = go.display(),
+        );
+        fs::write(&script, content).unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+        toml_cmd_path(&script)
+    }
+}
+
+fn count_lines(path: &Path) -> usize {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+}
+
+fn last_land_journal_entry(store: &StateStore) -> serde_json::Value {
+    fs::read_to_string(store.journal_path())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .rfind(|entry| entry["action"] == "land")
+        .expect("a land journal entry")
+}
+
+/// Commits a minimal virtual Cargo workspace with one zero-dependency crate
+/// `crates/app` on `main`.
+fn setup_virtual_rust_workspace(env: &TestRepo, lib_rs: &str) {
+    let root = env.root();
+    fs::write(root.join(".gitignore"), "/target/\nCargo.lock\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/app\"]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("crates/app/src")).unwrap();
+    fs::write(
+        root.join("crates/app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("crates/app/src/lib.rs"), lib_rs).unwrap();
+    git(root, &["add", ".gitignore", "Cargo.toml", "crates/app"]);
+    git(root, &["commit", "-m", "setup rust workspace"]);
+}
+
+#[test]
+fn the_land_lock_is_free_while_the_first_check_runs() {
+    let env = TestRepo::new();
+    let started = env.tmp.path().join("check-started");
+    let go = env.tmp.path().join("check-go");
+    let cmd = install_barrier_script(env.tmp.path(), &started, &go);
+    env.set_land_check(&cmd);
+
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let line = LandLine::at(env.repo.phase_dir());
+
+    let landed = thread::scope(|scope| {
+        let land = scope.spawn(|| env.land("T-001", &path));
+        let deadline = Instant::now();
+        while !started.is_file() {
+            assert!(
+                deadline.elapsed() < Duration::from_secs(30),
+                "first land check never started"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // While T-001's first land check is running, the land lock is completely free.
+        assert!(
+            !line.snapshot().busy,
+            "lock must be free during first check"
+        );
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        assert!(!holder.waited, "acquiring the lock must not wait");
+        drop(holder);
+
+        fs::write(&go, "go\n").unwrap();
+        land.join().unwrap().unwrap()
+    });
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert_eq!(landed.data["land_check"]["status"], "passed");
+    assert_eq!(landed.data["land_check"]["runs"], 1);
+    assert!(landed.data["land_check"]["reason"].is_null());
+}
+
+#[test]
+fn a_target_that_moved_only_in_todo_md_causes_no_second_check() {
+    let env = TestRepo::new();
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let line = LandLine::at(env.repo.phase_dir());
+
+    let landed = thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let land = scope.spawn(|| env.land("T-001", &path));
+        let deadline = Instant::now();
+        while line.snapshot().waiting.is_empty() {
+            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(count_lines(&log), 1, "first check ran before joining line");
+
+        env.commit_on_main("TODO.md", "- T-009 done\n", "T-009: update TODO");
+        drop(holder);
+        land.join().unwrap().unwrap()
+    });
+
+    assert_eq!(count_lines(&log), 1, "TODO.md move must not repeat check");
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert!(env.root().join("TODO.md").is_file());
+    assert!(env.root().join("t-001.txt").is_file());
+
+    assert_eq!(landed.data["land_check"]["status"], "reused");
+    assert_eq!(landed.data["land_check"]["runs"], 1);
+    let reason = landed.data["land_check"]["reason"]
+        .as_str()
+        .expect("skip reason in JSON");
+    assert!(reason.contains("TODO.md"), "{reason}");
+    assert!(reason.contains("clean_ignore"), "{reason}");
+
+    let entry = last_land_journal_entry(&env.store);
+    assert_eq!(entry["details"]["land_check"]["status"], "reused");
+    assert_eq!(entry["details"]["land_check"]["runs"], 1);
+    assert_eq!(entry["details"]["land_check"]["reason"], reason);
+}
+
+#[test]
+fn a_target_that_moved_in_a_rs_file_repeats_the_check() {
+    let env = TestRepo::new();
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let line = LandLine::at(env.repo.phase_dir());
+
+    let landed = thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let land = scope.spawn(|| env.land("T-001", &path));
+        let deadline = Instant::now();
+        while line.snapshot().waiting.is_empty() {
+            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(count_lines(&log), 1);
+
+        fs::create_dir_all(env.root().join("src")).unwrap();
+        env.commit_on_main("src/other.rs", "pub fn other() {}\n", "T-009: add other");
+        drop(holder);
+        land.join().unwrap().unwrap()
+    });
+
+    assert_eq!(count_lines(&log), 2, "a .rs move must repeat the check");
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+
+    assert_eq!(landed.data["land_check"]["status"], "repeated");
+    assert_eq!(landed.data["land_check"]["runs"], 2);
+    let reason = landed.data["land_check"]["reason"]
+        .as_str()
+        .expect("repeat reason in JSON");
+    assert!(reason.contains("src/other.rs"), "{reason}");
+
+    let entry = last_land_journal_entry(&env.store);
+    assert_eq!(entry["details"]["land_check"]["status"], "repeated");
+    assert_eq!(entry["details"]["land_check"]["runs"], 2);
+    assert_eq!(entry["details"]["land_check"]["reason"], reason);
+}
+
+#[test]
+fn a_docs_only_branch_outside_the_packages_skips_the_builtin_rust_check() {
+    let env = TestRepo::new();
+    // Broken Rust source proves `cargo check --all-targets` would fail if it ran.
+    setup_virtual_rust_workspace(&env, "this is intentionally broken rust syntax;\n");
+    env.use_builtin_rust_land_check();
+
+    let path = env.add_empty_worktree("t-001");
+    fs::create_dir_all(path.join("docs")).unwrap();
+    fs::write(path.join("docs/guide.md"), "# Guide\n").unwrap();
+    git(&path, &["add", "docs/guide.md"]);
+    git(&path, &["commit", "-m", "T-001: docs only"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert!(env.root().join("docs/guide.md").is_file());
+    assert_eq!(landed.data["land_check"]["status"], "skipped");
+    assert_eq!(landed.data["land_check"]["runs"], 0);
+    let reason = landed.data["land_check"]["reason"]
+        .as_str()
+        .expect("skip reason in JSON");
+    assert!(reason.contains("docs/guide.md"), "{reason}");
+    assert!(reason.contains("Cargo package"), "{reason}");
+
+    let entry = last_land_journal_entry(&env.store);
+    assert_eq!(entry["details"]["land_check"]["status"], "skipped");
+    assert_eq!(entry["details"]["land_check"]["runs"], 0);
+    assert_eq!(entry["details"]["land_check"]["reason"], reason);
+}
+
+#[test]
+fn owner_configured_land_check_never_skips_docs_branch_and_repeats_outside_clean_ignore() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    // Explicitly configured land_check_cmd (DEC-063) even with a Rust workspace.
+    let toml = format!(
+        "presets = [\"rust\"]\ntarget_branch = \"main\"\nland_check_cmd = \"{cmd}\"\ntest_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"echo clean\"\n"
+    );
+    accepted::write_accepted_bytes(&env.repo, toml.as_bytes()).unwrap();
+
+    let path = env.add_empty_worktree("t-001");
+    fs::create_dir_all(path.join("docs")).unwrap();
+    fs::write(path.join("docs/guide.md"), "# Guide\n").unwrap();
+    git(&path, &["add", "docs/guide.md"]);
+    git(&path, &["commit", "-m", "T-001: docs only"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let line = LandLine::at(env.repo.phase_dir());
+
+    let landed = thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let land = scope.spawn(|| env.land("T-001", &path));
+        let deadline = Instant::now();
+        while line.snapshot().waiting.is_empty() {
+            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            count_lines(&log),
+            1,
+            "configured land_check_cmd must run on the branch itself"
+        );
+
+        fs::create_dir_all(env.root().join("docs")).unwrap();
+        env.commit_on_main("docs/other.md", "other\n", "T-009: other doc");
+        drop(holder);
+        land.join().unwrap().unwrap()
+    });
+
+    assert_eq!(
+        count_lines(&log),
+        2,
+        "configured land_check_cmd must repeat whenever target moves outside clean_ignore"
+    );
+    assert_eq!(landed.data["land_check"]["status"], "repeated");
+    assert_eq!(landed.data["land_check"]["runs"], 2);
+}
+
+#[test]
+fn a_failing_second_check_lands_nothing() {
+    let env = TestRepo::new();
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_pass_once_then_fail_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let line = LandLine::at(env.repo.phase_dir());
+
+    let (err, main_after_move) = thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let land = scope.spawn(|| env.land("T-001", &path));
+        let deadline = Instant::now();
+        while line.snapshot().waiting.is_empty() {
+            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(count_lines(&log), 1, "first check passed before lock");
+
+        fs::create_dir_all(env.root().join("src")).unwrap();
+        env.commit_on_main("src/break.rs", "pub fn broken() {}\n", "T-009: move main");
+        let moved_sha = env.main_sha();
+        drop(holder);
+        (land.join().unwrap().unwrap_err(), moved_sha)
+    });
+
+    assert_eq!(count_lines(&log), 2, "second check ran under lock");
+    assert_eq!(err.code(), "command_failed");
+    assert!(err.to_string().contains("nothing was merged"), "{err}");
+    assert_eq!(
+        env.main_sha(),
+        main_after_move,
+        "target must not move on failing second check"
+    );
+    assert!(
+        env.store
+            .read_unlocked()
+            .unwrap()
+            .land_for("T-001")
+            .is_none(),
+        "no land may be recorded"
+    );
+    assert!(env.todo_calls().is_empty(), "{:?}", env.todo_calls());
+}
+
+#[test]
+fn builtin_rust_check_reuses_outside_packages_and_catches_breaking_rs_move() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn helper() -> i32 { 1 }\n");
+    env.use_builtin_rust_land_check();
+
+    // T-001 edits Rust code; main moves only in docs/notes.md -> built-in check is reused.
+    let wt1 = env.add_empty_worktree("t-001");
+    fs::create_dir_all(wt1.join("crates/app/tests")).unwrap();
+    fs::write(
+        wt1.join("crates/app/tests/use_helper.rs"),
+        "#[test]\nfn calls_helper() { assert_eq!(app::helper(), 1); }\n",
+    )
+    .unwrap();
+    git(&wt1, &["add", "crates/app/tests/use_helper.rs"]);
+    git(&wt1, &["commit", "-m", "T-001: test helper"]);
+
+    // T-002 also calls helper(); main will rename helper() in crates/app/src/lib.rs
+    // while T-002 waits, so the repeated built-in cargo check fails and lands nothing.
+    let wt2 = env.add_empty_worktree("t-002");
+    fs::create_dir_all(wt2.join("crates/app/tests")).unwrap();
+    fs::write(
+        wt2.join("crates/app/tests/use_helper_two.rs"),
+        "#[test]\nfn calls_helper_two() { assert_eq!(app::helper(), 1); }\n",
+    )
+    .unwrap();
+    git(&wt2, &["add", "crates/app/tests/use_helper_two.rs"]);
+    git(&wt2, &["commit", "-m", "T-002: second helper caller"]);
+
+    env.set_state(
+        PhaseKind::Code,
+        vec![
+            record("T-001", &wt1, "t-001"),
+            record("T-002", &wt2, "t-002"),
+        ],
+    );
+    let line = LandLine::at(env.repo.phase_dir());
+
+    let landed = thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let land = scope.spawn(|| env.land("T-001", &wt1));
+        let deadline = Instant::now();
+        while line.snapshot().waiting.is_empty() {
+            assert!(deadline.elapsed() < Duration::from_secs(60), "T-001 waits");
+            thread::sleep(Duration::from_millis(20));
+        }
+        fs::create_dir_all(env.root().join("docs")).unwrap();
+        env.commit_on_main("docs/notes.md", "notes\n", "T-009: docs only");
+        drop(holder);
+        land.join().unwrap().unwrap()
+    });
+    assert_eq!(landed.data["land_check"]["status"], "reused");
+    assert_eq!(landed.data["land_check"]["runs"], 1);
+    assert!(
+        landed.data["land_check"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("docs/notes.md")
+    );
+
+    let (err, main_after_break) = thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let land = scope.spawn(|| env.land("T-002", &wt2));
+        let deadline = Instant::now();
+        while line.snapshot().waiting.is_empty() {
+            assert!(deadline.elapsed() < Duration::from_secs(60), "T-002 waits");
+            thread::sleep(Duration::from_millis(20));
+        }
+        env.commit_on_main(
+            "crates/app/src/lib.rs",
+            "pub fn helper_v2() -> i32 { 2 }\n",
+            "T-009: rename helper",
+        );
+        let sha = env.main_sha();
+        drop(holder);
+        (land.join().unwrap().unwrap_err(), sha)
+    });
+
+    assert_eq!(err.code(), "command_failed");
+    assert!(err.to_string().contains("nothing was merged"), "{err}");
+    assert_eq!(env.main_sha(), main_after_break);
+    assert!(
+        env.store
+            .read_unlocked()
+            .unwrap()
+            .land_for("T-002")
+            .is_none()
+    );
 }

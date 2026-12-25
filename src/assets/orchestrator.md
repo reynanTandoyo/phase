@@ -46,9 +46,9 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
   - These models are built into phase (DEC-067). A level set in `phase.toml` overrides them; `phase status` lists the models in force.
 - Use `phase model <id>` to inspect the model/effort for a task, or `--runner claude|antigravity` to pick an allowed runner.
 
-## Landing and Leaving (DEC-037)
+## Landing and Leaving (DEC-037, DEC-070)
 
-- A worker ends its task with `phase land <id>`: it rebases the task branch onto the target, runs `land_check_cmd`, fast-forwards the target in the main checkout, pushes it when it has an upstream, and runs `todo done` for the task. On a rebase conflict it changes nothing and reports the conflict to you with `todo stuck`.
+- A worker ends its task with `phase land <id>`: before joining the land line it rebases onto the target and runs the land check (skipping the built-in Rust check when no Cargo package or workspace file changed), then waits in order of arrival without a time limit, rebases again under the lock and repeats the check only when the target moved in files the check depends on, fast-forwards and pushes the target, and runs `todo done` for the task. `phase status` shows who lands and who waits (`Land:` line). On a rebase conflict it changes nothing and reports the conflict to you with `todo stuck`.
 - `phase land` runs `todo done`, which writes `TODO.md` (and sometimes `DOSSIER/`) in the main checkout and leaves it modified there. Workers never commit `TODO.md`, so you do: once the lands are in, stage the changed `TODO.md` and `DOSSIER/` files, commit them as `<milestone id>: TODO.md after lands`, push when the target has an upstream, and only then run `phase advance`.
 - After it reports to you, the worker runs `phase leave <id>` as its last command. With Orca managing the worktree, `phase leave` runs `orca worktree rm --delete-branch`, which also ends the worker's session.
 - Without Orca, `phase leave` runs `git worktree remove` and `git branch -d` from the main checkout. If the folder is still in use (Windows keeps a shell in it), a detached `phase leave <id> --wait` retries every 10 seconds for up to 30 minutes, then journals `leave_failed` and gives up.

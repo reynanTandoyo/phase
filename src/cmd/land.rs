@@ -1,15 +1,17 @@
 //! `phase land` and `phase leave` (DEC-037): the worker's own finish.
 //!
-//! `phase land <id>` (DEC-037) runs in the worker's worktree. It rebases the
-//! task branch onto the target branch, runs `land_check_cmd` in the worktree,
-//! runs `todo done --dry-run` for the rebased commit (T-138), fast-forwards the
-//! target branch in the main checkout (rebasing and checking again when the
-//! target moved, up to three rounds), and pushes the target when the main
-//! checkout tracks it on an upstream. It records the landed commit in the cycle
-//! state and the journal, then runs `todo done` for the task from the worktree
-//! under the worker's agent name. A task branch that merged the target into
-//! itself is first squashed into one commit on its merge base with the target
-//! (DEC-061), so the rebase keeps the merge resolution (GitHub #23).
+//! `phase land <id>` (DEC-037, DEC-070) runs in the worker's worktree. Before
+//! joining the land line it squashes any merge commits (DEC-061), rebases the
+//! task branch onto the target branch, and runs `land_check_cmd` in the
+//! worktree (skipping the built-in Rust check when no Cargo package or
+//! workspace file changed). Under the land lock it rebases again when the
+//! target moved, repeating the check only when the incoming commits changed a
+//! file the check depends on, runs `todo done --dry-run` for the rebased commit
+//! (T-138), fast-forwards the target branch in the main checkout (retrying up
+//! to three rounds when the target keeps moving), and pushes the target when
+//! the main checkout tracks it on an upstream. It records the landed commit in
+//! the cycle state and the journal, then runs `todo done` for the task from the
+//! worktree under the worker's agent name.
 //!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
 //! reported to its orchestrator. When Orca manages the worktree it does the
@@ -30,6 +32,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::accepted;
@@ -38,9 +41,10 @@ use crate::cli::{LandArgs, LeaveArgs};
 use crate::cmd::finish::same_path;
 use crate::cmd::run::changed_list_env;
 use crate::cmd::{Ctx, Report};
-use crate::config::CompiledConfig;
+use crate::config::{CompiledConfig, LandCheckSource};
 use crate::error::PhaseError;
-use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, normalize_path};
+use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, is_clean_ignored, normalize_path};
+use crate::presets::{LandCheckDependency, SkipReason};
 use crate::queue::LandLine;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
@@ -103,18 +107,24 @@ pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     run_land_with_todo(args, ctx, OsStr::new("todo"))
 }
 
-/// Runs `phase land <id>` (DEC-037), with `todo_program` as the program that runs
-/// `todo` (`todo done` and its `--dry-run` check, T-138).
+/// Runs `phase land <id>` (DEC-037, DEC-070), with `todo_program` as the
+/// program that runs `todo` (`todo done` and its `--dry-run` check, T-138).
 ///
-/// It waits in line for the land lock (DEC-070) and holds it while it checks that the main checkout is on the
-/// target branch, then rebases the task branch, runs the land check in the
-/// worktree and runs `todo done --dry-run` for the rebased commit. A refusal
-/// there stops the land before anything moves. Then it fast-forwards the target
-/// in the main checkout. When the target moved in between, it rebases and checks
-/// again, up to [`MAX_LAND_ATTEMPTS`] rounds. Then it pushes the target when the
-/// main checkout tracks an upstream of that branch, records the landed commit in
-/// the cycle state and the journal, and runs `todo done` from the task worktree
-/// under the worker's agent name.
+/// Before joining the land line, it checks that the main checkout is on the
+/// target branch, rebases the task branch onto the current target commit, and
+/// runs the land check (skipping the built-in check when the branch changed no
+/// file it depends on). A rebase conflict or failing check is refused without
+/// taking the land lock.
+///
+/// Under the land lock (served in arrival order, DEC-070), it re-checks the
+/// cycle and worktree, rebases again when the target moved, and repeats the
+/// land check only when the incoming commits changed a file the check depends
+/// on. Then it runs `todo done --dry-run` for the rebased commit, fast-forwards
+/// the target in the main checkout (retrying up to [`MAX_LAND_ATTEMPTS`] rounds
+/// when the target moves in between), pushes the target when the main checkout
+/// tracks an upstream of that branch, records the landed commit in the cycle
+/// state and the journal, and runs `todo done` from the task worktree under the
+/// worker's agent name.
 ///
 /// A rebase conflict, a failing land check and a refused dry run are refused and
 /// nothing is changed: the orchestrator resolves a conflict, so the worker only
@@ -129,26 +139,57 @@ pub fn run_land_with_todo(
         return run_land_check_only(args, ctx);
     }
     let mut land = resolve(&args.task, &ctx.dir)?;
-    // Held until this function returns, so lands never overlap (DEC-037).
-    let land_guard = LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, |wait| {
-        let mut err = io::stderr().lock();
-        let _ = writeln!(err, "{}", wait.line()).and_then(|()| err.flush());
-    })?;
-    if land_guard.waited {
-        // The wait has no time limit, so the cycle or the worktree may have changed.
-        land = resolve(&args.task, &ctx.dir)?;
-    }
     ensure_target_checked_out(&land)?;
     let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
     let todo = TodoCli::new(todo_program);
 
+    // Before joining the line (DEC-070): rebase onto the current target commit
+    // and run (or skip) the land check so other workers never wait for it.
     squash_merged_branch(ctx, &land)?;
+    refuse_empty_from_main(&land)?;
+    let pre_target = land.worktree.merge_base(&land.target, &land.target)?;
+    rebase_onto_or_refuse(&land, &pre_target)?;
+    refuse_empty_from_main(&land)?;
+    let pre_head = land.worktree.head_sha()?;
+
+    let mut check_report = LandCheckReport::none();
+    let mut check_state =
+        pre_lock_land_check(ctx, &land, &pre_target, &pre_head, &mut check_report)?;
+
+    // Held until this function returns, so lands never overlap (DEC-037, DEC-070).
+    let land_guard = LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, |wait| {
+        let mut err = io::stderr().lock();
+        let _ = writeln!(err, "{}", wait.line()).and_then(|()| err.flush());
+    })?;
+    // Always check the cycle and worktree again after acquiring the lock: the
+    // pre-lock check or wait has no time limit, so either may have changed.
+    let _ = land_guard.waited;
+    land = resolve(&args.task, &ctx.dir)?;
+    ensure_target_checked_out(&land)?;
+    squash_merged_branch(ctx, &land)?;
+
     let mut attempt = 1;
     let mut no_repo_change = false;
     loop {
         refuse_empty_from_main(&land)?;
-        rebase_or_refuse(&land)?;
-        if land.worktree.commits_ahead(&land.target)? == 0 {
+        let target_now = land.main.head_sha()?;
+        let base = land.worktree.merge_base("HEAD", &target_now)?;
+        if base != target_now {
+            rebase_onto_or_refuse(&land, &target_now)?;
+        }
+        if land.worktree.commits_ahead(&target_now)? == 0 {
+            refuse_empty_from_main(&land)?;
+        }
+        let current_head = land.worktree.head_sha()?;
+        under_lock_land_check(
+            ctx,
+            &land,
+            &target_now,
+            &current_head,
+            &mut check_state,
+            &mut check_report,
+        )?;
+        if land.worktree.commits_ahead(&target_now)? == 0 {
             refuse_empty_from_main(&land)?;
             let message = format!(
                 "{}: no repository change (landed by phase land)",
@@ -157,7 +198,6 @@ pub fn run_land_with_todo(
             land.worktree.commit_empty(&message)?;
             no_repo_change = true;
         }
-        run_land_check(ctx, &land)?;
         check_todo_done(&land, todo_program, note)?;
         match fast_forward(ctx, &land)? {
             FfOutcome::Merged => break,
@@ -188,7 +228,7 @@ pub fn run_land_with_todo(
 
     let sha = land.worktree.head_sha()?;
     let push = push_target(&land);
-    record_land(&land, &sha, &push)?;
+    record_land(&land, &sha, &push, &check_report)?;
     finish_task(&land, &sha, note, &todo)?;
 
     let task = land.record.task_id.as_str();
@@ -214,14 +254,20 @@ pub fn run_land_with_todo(
         "sha": sha,
         "pushed": matches!(push, Push::Pushed { .. }),
         "push_warning": push_warning,
+        "land_check": check_report,
     });
     Ok(Report::new("land", data, human).with_next(vec![format!("phase leave {task}")]))
 }
 
 /// Appends the landed commit to the cycle state as a [`LandRecord`] and writes a
-/// `land` journal entry under the worker's agent name (DEC-037). `phase leave`
-/// sets `left_at` on the record later.
-fn record_land(land: &LandContext, sha: &str, push: &Push) -> Result<(), PhaseError> {
+/// `land` journal entry under the worker's agent name (DEC-037, DEC-070).
+/// `phase leave` sets `left_at` on the record later.
+fn record_land(
+    land: &LandContext,
+    sha: &str,
+    push: &Push,
+    check_report: &LandCheckReport,
+) -> Result<(), PhaseError> {
     let entry = JournalEntry::new(
         land.record.agent_name.clone(),
         "land",
@@ -231,6 +277,7 @@ fn record_land(land: &LandContext, sha: &str, push: &Push) -> Result<(), PhaseEr
             "target": land.target,
             "sha": sha,
             "pushed": matches!(push, Push::Pushed { .. }),
+            "land_check": check_report,
         }),
     );
     land.store.mutate_locked_with_journal(entry, |state| {
@@ -381,10 +428,10 @@ fn has_task_prefix(subject: &str, task: &str) -> bool {
     })
 }
 
-/// Rebases the task branch onto the target branch. A conflict is refused and
-/// nothing is changed (DEC-037).
-fn rebase_or_refuse(land: &LandContext) -> Result<(), PhaseError> {
-    if let RebaseOutcome::Conflict(files) = land.worktree.rebase_onto(&land.target)? {
+/// Rebases the task branch onto `onto_rev` (an exact SHA of the target branch).
+/// A conflict is refused and nothing is changed (DEC-037).
+fn rebase_onto_or_refuse(land: &LandContext, onto_rev: &str) -> Result<(), PhaseError> {
+    if let RebaseOutcome::Conflict(files) = land.worktree.rebase_onto(onto_rev)? {
         let files = files.join(", ");
         let target = &land.target;
         let task = &land.record.task_id;
@@ -448,14 +495,301 @@ fn run_land_check_only(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError>
     Ok(Report::new("land", data, human))
 }
 
-/// Runs `land_check_cmd` in the task worktree, when one is configured. A failing
-/// check is refused and the target branch is not moved.
-fn run_land_check(ctx: &Ctx, land: &LandContext) -> Result<(), PhaseError> {
-    let Some(check) = land.config.effective_land_check_cmd() else {
+/// Summary of what `phase land` did with the land check (DEC-070), included in
+/// the JSON report and in the `land` journal entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct LandCheckReport {
+    /// `"none"`, `"skipped"`, `"passed"`, `"reused"`, or `"repeated"`.
+    status: &'static str,
+    /// Number of times the check command ran during this land.
+    runs: u32,
+    /// Why a check was skipped or repeated, when one was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl LandCheckReport {
+    fn none() -> Self {
+        Self {
+            status: "none",
+            runs: 0,
+            reason: None,
+        }
+    }
+
+    fn skipped(reason: String) -> Self {
+        Self {
+            status: "skipped",
+            runs: 0,
+            reason: Some(reason),
+        }
+    }
+
+    fn passed() -> Self {
+        Self {
+            status: "passed",
+            runs: 1,
+            reason: None,
+        }
+    }
+
+    fn note_reused(&mut self, reason: String) {
+        if self.status != "repeated" {
+            self.status = "reused";
+            self.reason = Some(reason);
+        }
+    }
+
+    fn note_repeated(&mut self, reason: String) {
+        self.status = "repeated";
+        self.runs = self.runs.saturating_add(1);
+        self.reason = Some(reason);
+    }
+
+    fn note_ran_under_lock(&mut self, reason: String) {
+        self.status = if self.runs > 0 { "repeated" } else { "passed" };
+        self.runs = self.runs.saturating_add(1);
+        self.reason = Some(reason);
+    }
+}
+
+/// Outcome of the land check tracked between the pre-lock check and the
+/// under-lock merge attempts (DEC-070).
+enum CheckState {
+    /// No land check is configured.
+    None,
+    /// The built-in check was skipped on the branch because no changed file mattered.
+    SkippedBranch,
+    /// The check passed on `head_sha` sitting on top of `target_sha`.
+    Passed {
+        command: String,
+        source: LandCheckSource,
+        target_sha: String,
+        head_sha: String,
+    },
+}
+
+/// Runs (or skips) the land check before joining the land line (DEC-070).
+///
+/// An owner-configured `land_check_cmd` (DEC-063) always runs on the branch
+/// itself. A built-in preset check is skipped when the branch changed no file
+/// that the check depends on. A failing check is refused without taking the lock.
+fn pre_lock_land_check(
+    ctx: &Ctx,
+    land: &LandContext,
+    pre_target: &str,
+    pre_head: &str,
+    report: &mut LandCheckReport,
+) -> Result<CheckState, PhaseError> {
+    let Some(check) = land.config.effective_land_check() else {
+        return Ok(CheckState::None);
+    };
+    let branch_changed = land.worktree.changed_paths(pre_target)?;
+    if let LandCheckSource::Preset(preset) = check.source
+        && let LandCheckDependency::Independent(skip_reason) = preset.land_check_dependency(
+            land.worktree.root(),
+            &branch_changed,
+            land.config.clean_ignore(),
+        )
+    {
+        let reason = branch_skip_reason(&skip_reason);
+        echo_line(ctx, &format!("Land check skipped: {reason}."));
+        *report = LandCheckReport::skipped(reason);
+        return Ok(CheckState::SkippedBranch);
+    }
+    execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+    *report = LandCheckReport::passed();
+    Ok(CheckState::Passed {
+        command: check.command.to_owned(),
+        source: check.source,
+        target_sha: pre_target.to_owned(),
+        head_sha: pre_head.to_owned(),
+    })
+}
+
+/// Verifies under the land lock that `current_head` (rebased onto `target_now`)
+/// either already passed the check, differs from a passing commit only in files
+/// the check does not depend on, or passes a repeated check now (DEC-070).
+fn under_lock_land_check(
+    ctx: &Ctx,
+    land: &LandContext,
+    target_now: &str,
+    current_head: &str,
+    state: &mut CheckState,
+    report: &mut LandCheckReport,
+) -> Result<(), PhaseError> {
+    let Some(check) = land.config.effective_land_check() else {
         return Ok(());
     };
-    let changed = land_check_changed_files(land, false)?;
-    let outcome = execute_land_check(ctx, land, check, &changed)?;
+    let branch_changed = land.worktree.changed_paths(target_now)?;
+    if let LandCheckSource::Preset(preset) = check.source
+        && let LandCheckDependency::Independent(skip_reason) = preset.land_check_dependency(
+            land.worktree.root(),
+            &branch_changed,
+            land.config.clean_ignore(),
+        )
+    {
+        if !matches!(state, CheckState::SkippedBranch) {
+            let reason = branch_skip_reason(&skip_reason);
+            echo_line(ctx, &format!("Land check skipped: {reason}."));
+            if report.runs == 0 {
+                *report = LandCheckReport::skipped(reason);
+            }
+        }
+        return Ok(());
+    }
+
+    if let CheckState::Passed {
+        command,
+        source,
+        target_sha,
+        head_sha,
+    } = state
+        && command == check.command
+        && *source == check.source
+    {
+        let target_moved = target_now != target_sha;
+        let head_moved = current_head != head_sha;
+        if !target_moved && !head_moved {
+            return Ok(());
+        }
+        let mut delta_set = BTreeSet::new();
+        if target_moved {
+            delta_set.extend(land.main.changed_paths(target_sha)?);
+        }
+        if head_moved {
+            delta_set.extend(land.worktree.changed_paths(head_sha)?);
+        }
+        let delta: Vec<String> = delta_set.into_iter().collect();
+        let subject = if target_moved {
+            land.target.as_str()
+        } else {
+            land.branch.as_str()
+        };
+        if delta.is_empty() {
+            let reason = format!("{subject} moved with no file changes");
+            echo_line(
+                ctx,
+                &format!("Land check not repeated: {reason}; keeping the previous pass."),
+            );
+            report.note_reused(reason);
+            return Ok(());
+        }
+
+        match check.source {
+            LandCheckSource::Configured => {
+                let non_ignored: Vec<String> = delta
+                    .iter()
+                    .filter(|path| !is_clean_ignored(path, land.config.clean_ignore()))
+                    .cloned()
+                    .collect();
+                if non_ignored.is_empty() {
+                    let reason = format!(
+                        "{subject} moved only in clean_ignore paths ({})",
+                        format_path_sample(&delta)
+                    );
+                    echo_line(
+                        ctx,
+                        &format!("Land check not repeated: {reason}; keeping the previous pass."),
+                    );
+                    report.note_reused(reason);
+                    return Ok(());
+                }
+                let reason = format!(
+                    "{subject} moved outside clean_ignore ({})",
+                    format_path_sample(&non_ignored)
+                );
+                echo_line(ctx, &format!("Repeating land check: {reason}."));
+                execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+                report.note_repeated(reason);
+                *state = CheckState::Passed {
+                    command: check.command.to_owned(),
+                    source: check.source,
+                    target_sha: target_now.to_owned(),
+                    head_sha: current_head.to_owned(),
+                };
+                return Ok(());
+            }
+            LandCheckSource::Preset(preset) => {
+                match preset.land_check_dependency(
+                    land.worktree.root(),
+                    &delta,
+                    land.config.clean_ignore(),
+                ) {
+                    LandCheckDependency::Independent(skip_reason) => {
+                        let reason = target_skip_reason(subject, &skip_reason);
+                        echo_line(
+                            ctx,
+                            &format!(
+                                "Land check not repeated: {reason}; keeping the previous pass."
+                            ),
+                        );
+                        report.note_reused(reason);
+                        return Ok(());
+                    }
+                    LandCheckDependency::Affected(affected) => {
+                        let reason = format!(
+                            "{subject} moved in files the check depends on ({})",
+                            format_path_sample(&affected)
+                        );
+                        echo_line(ctx, &format!("Repeating land check: {reason}."));
+                        execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+                        report.note_repeated(reason);
+                        *state = CheckState::Passed {
+                            command: check.command.to_owned(),
+                            source: check.source,
+                            target_sha: target_now.to_owned(),
+                            head_sha: current_head.to_owned(),
+                        };
+                        return Ok(());
+                    }
+                    LandCheckDependency::Unsure(detail) => {
+                        let reason = format!(
+                            "{subject} moved and check dependencies could not be determined ({detail})"
+                        );
+                        echo_line(ctx, &format!("Repeating land check: {reason}."));
+                        execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+                        report.note_repeated(reason);
+                        *state = CheckState::Passed {
+                            command: check.command.to_owned(),
+                            source: check.source,
+                            target_sha: target_now.to_owned(),
+                            head_sha: current_head.to_owned(),
+                        };
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    // Either the branch was skipped before the lock and now affects the check
+    // after rebasing, or no pre-lock pass matches the active check.
+    let reason = format!(
+        "{} moved so branch changes now affect the check",
+        land.target
+    );
+    echo_line(ctx, &format!("Running land check under lock: {reason}."));
+    execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+    report.note_ran_under_lock(reason);
+    *state = CheckState::Passed {
+        command: check.command.to_owned(),
+        source: check.source,
+        target_sha: target_now.to_owned(),
+        head_sha: current_head.to_owned(),
+    };
+    Ok(())
+}
+
+/// Runs `check` in `land.worktree` and returns the standard land-check failure
+/// error when it exits non-zero.
+fn execute_land_check_or_fail(
+    ctx: &Ctx,
+    land: &LandContext,
+    check: &str,
+    changed: &[String],
+) -> Result<(), PhaseError> {
+    let outcome = execute_land_check(ctx, land, check, changed)?;
     if !outcome.success() {
         return Err(PhaseError::command_failed(format!(
             "land check `{check}` failed with exit {} after rebasing onto {}; nothing was merged",
@@ -465,6 +799,48 @@ fn run_land_check(ctx: &Ctx, land: &LandContext) -> Result<(), PhaseError> {
         .with_fix(format!("phase land {}", land.record.task_id)));
     }
     Ok(())
+}
+
+fn branch_skip_reason(reason: &SkipReason) -> String {
+    match reason {
+        SkipReason::NoFiles => "no files changed on the branch".to_owned(),
+        SkipReason::CleanIgnoreOnly(paths) => format!(
+            "branch changed only clean_ignore paths ({})",
+            format_path_sample(paths)
+        ),
+        SkipReason::OutsideRustPackages(paths) => format!(
+            "branch changes lie outside every Cargo package and workspace file set ({})",
+            format_path_sample(paths)
+        ),
+    }
+}
+
+fn target_skip_reason(subject: &str, reason: &SkipReason) -> String {
+    match reason {
+        SkipReason::NoFiles => format!("{subject} moved with no file changes"),
+        SkipReason::CleanIgnoreOnly(paths) => format!(
+            "{subject} moved only in clean_ignore paths ({})",
+            format_path_sample(paths)
+        ),
+        SkipReason::OutsideRustPackages(paths) => format!(
+            "{subject} moved only outside every Cargo package and workspace file set ({})",
+            format_path_sample(paths)
+        ),
+    }
+}
+
+/// Formats up to three paths for one-line skip/repeat explanations.
+fn format_path_sample(paths: &[String]) -> String {
+    const LIMIT: usize = 3;
+    if paths.len() <= LIMIT {
+        paths.join(", ")
+    } else {
+        format!(
+            "{}, and {} more",
+            paths[..LIMIT].join(", "),
+            paths.len() - LIMIT
+        )
+    }
 }
 
 /// Returns the files changed by the task branch against `land.target`:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 (2026-12-25)
+
+M39: workers land in order of arrival and hold the land lock only briefly (GitHub #28, DEC-070).
+
+- `phase land` serves waiting workers of one repository in order of arrival (`LandLine`) and waits as long as the holder is alive, without a 600 s time limit. `land.lock` remains the held lock so older `phase` binaries still exclude it; after a wait, the cycle and worktree are checked again, and `phase status` shows a `Land:` line (`Land: T-012 for 40 s; waiting: T-013, T-014`) and `data.land` in JSON (T-275, T-276).
+- The land check runs before the worker joins the land line, so other workers never wait for another worker's first check. Under the lock, `phase land` rebases again when the target branch moved and repeats the check only when the incoming commits changed a file the check depends on (outside `clean_ignore` for an owner-configured `land_check_cmd`; inside a Cargo package or workspace file set for the built-in Rust check). The built-in Rust check is skipped completely when the task branch changed no file it depends on; an owner-configured `land_check_cmd` still always runs on the branch itself. `phase land` prints one line saying why a check was skipped or repeated and adds `land_check` to JSON and to the `land` journal entry (T-276).
+
 ## 1.1.0 (2026-12-25)
 
 M38: only one project at a time is in LIVE_TEST (DEC-069).

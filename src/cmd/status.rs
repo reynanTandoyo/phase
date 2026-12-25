@@ -1115,9 +1115,8 @@ fn land_line(land: &LandSnapshot, now: DateTime<Utc>) -> Option<String> {
     }
     let mut line = match &land.holder {
         Some(holder) => format!(
-            "Land: {} since {} ({})",
+            "Land: {} for {}",
             holder.task,
-            holder.since,
             spoken_duration(holder.elapsed_ms(now))
         ),
         None if land.busy => "Land: another phase process".to_owned(),

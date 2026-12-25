@@ -1,7 +1,13 @@
+use std::fs;
+use std::path::Path;
+
+use phase::config::{CompiledConfig, EffectiveLandCheck, LandCheckSource, PhaseConfig};
 use phase::presets::{
-    ANTIGRAVITY_EDIT_TOOLS, CLAUDE_CODE_EDIT_TOOLS, LIVE_TEST_EDIT_ALLOWLIST, StackPreset,
+    ANTIGRAVITY_EDIT_TOOLS, CLAUDE_CODE_EDIT_TOOLS, LIVE_TEST_EDIT_ALLOWLIST, LandCheckDependency,
+    SkipReason, StackPreset,
 };
 use regex::Regex;
+use tempfile::TempDir;
 
 /// True when any compiled pattern matches the command text.
 fn any_match(patterns: &[Regex], command: &str) -> bool {
@@ -188,4 +194,266 @@ fn live_test_allowlist_names_todo_files_and_dossier() {
         LIVE_TEST_EDIT_ALLOWLIST,
         ["TODO.md", "TODO-archive.md", "DOSSIER/"]
     );
+}
+
+fn default_clean_ignore() -> Vec<String> {
+    vec![
+        "TODO.md".to_owned(),
+        "TODO-archive.md".to_owned(),
+        "DOSSIER/".to_owned(),
+    ]
+}
+
+fn strings(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn write_file(root: &Path, rel: &str, content: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+#[test]
+fn land_check_dependency_skips_empty_and_clean_ignore_paths() {
+    let tmp = TempDir::new().unwrap();
+    let ignore = default_clean_ignore();
+
+    for preset in [StackPreset::Rust, StackPreset::Flutter] {
+        assert_eq!(
+            preset.land_check_dependency(tmp.path(), &[], &ignore),
+            LandCheckDependency::Independent(SkipReason::NoFiles)
+        );
+        assert_eq!(
+            preset.land_check_dependency(
+                tmp.path(),
+                &strings(&["TODO.md", "DOSSIER/decisions/DEC-070.md"]),
+                &ignore
+            ),
+            LandCheckDependency::Independent(SkipReason::CleanIgnoreOnly(strings(&[
+                "TODO.md",
+                "DOSSIER/decisions/DEC-070.md"
+            ])))
+        );
+    }
+    assert_eq!(
+        StackPreset::Flutter.land_check_dependency(
+            tmp.path(),
+            &strings(&["lib/main.dart"]),
+            &ignore
+        ),
+        LandCheckDependency::Affected(strings(&["lib/main.dart"]))
+    );
+}
+
+#[test]
+fn rust_land_check_dependency_for_virtual_workspace() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_file(
+        root,
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\nexclude = [\"crates/docs\"]\n\n[workspace.dependencies]\nshared = { path = \"libs/shared\" }\n\n[patch.crates-io]\npatched = { path = \"vendor/patched\" }\n",
+    );
+    write_file(
+        root,
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\nbuild = \"../../scripts/custom_build.rs\"\n\n[lib]\npath = \"../../extra_lib/lib.rs\"\n\n[dependencies]\nlocal_dep = { path = \"../../deps/local_dep\" }\n",
+    );
+    write_file(
+        root,
+        "libs/shared/Cargo.toml",
+        "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        root,
+        "vendor/patched/Cargo.toml",
+        "[package]\nname = \"patched\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(
+        root,
+        "deps/local_dep/Cargo.toml",
+        "[package]\nname = \"local_dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(root, "crates/docs/guide.md", "docs\n");
+    write_file(root, "docs/guide.md", "docs\n");
+
+    let ignore = default_clean_ignore();
+
+    // Docs and files outside every Cargo package and workspace file set do not matter.
+    assert_eq!(
+        StackPreset::Rust.land_check_dependency(
+            root,
+            &strings(&["docs/guide.md", "README.md", "crates/docs/guide.md"]),
+            &ignore
+        ),
+        LandCheckDependency::Independent(SkipReason::OutsideRustPackages(strings(&[
+            "docs/guide.md",
+            "README.md",
+            "crates/docs/guide.md"
+        ])))
+    );
+    assert_eq!(
+        StackPreset::Rust.land_check_dependency(
+            root,
+            &strings(&["TODO.md", "docs/guide.md"]),
+            &ignore
+        ),
+        LandCheckDependency::Independent(SkipReason::OutsideRustPackages(strings(&[
+            "docs/guide.md"
+        ])))
+    );
+
+    // Files inside a package, workspace file set, path dep, patch, external target/build, or deleted member matter.
+    for path in [
+        "crates/app/src/lib.rs",
+        "crates/app/assets/prompt.md",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/config.toml",
+        "rust-toolchain.toml",
+        "libs/shared/src/lib.rs",
+        "vendor/patched/src/lib.rs",
+        "deps/local_dep/src/lib.rs",
+        "scripts/custom_build.rs",
+        "extra_lib/helper.rs",
+        "crates/deleted/src/lib.rs",
+    ] {
+        assert_eq!(
+            StackPreset::Rust.land_check_dependency(root, &strings(&[path]), &ignore),
+            LandCheckDependency::Affected(strings(&[path])),
+            "{path} must affect the built-in Rust land check"
+        );
+    }
+}
+
+#[test]
+fn rust_land_check_dependency_for_root_and_nested_packages() {
+    let ignore = default_clean_ignore();
+
+    // Root package: clean_ignore does not matter; files inside root package do.
+    let root_pkg = TempDir::new().unwrap();
+    write_file(
+        root_pkg.path(),
+        "Cargo.toml",
+        "[package]\nname = \"root\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    assert_eq!(
+        StackPreset::Rust.land_check_dependency(root_pkg.path(), &strings(&["TODO.md"]), &ignore),
+        LandCheckDependency::Independent(SkipReason::CleanIgnoreOnly(strings(&["TODO.md"])))
+    );
+    assert_eq!(
+        StackPreset::Rust.land_check_dependency(
+            root_pkg.path(),
+            &strings(&["src/lib.rs"]),
+            &ignore
+        ),
+        LandCheckDependency::Affected(strings(&["src/lib.rs"]))
+    );
+    assert_eq!(
+        StackPreset::Rust.land_check_dependency(root_pkg.path(), &strings(&["README.md"]), &ignore),
+        LandCheckDependency::Affected(strings(&["README.md"]))
+    );
+
+    // Nested package (no root Cargo.toml): docs outside backend/ do not matter; backend/ and root cargo config do.
+    let nested = TempDir::new().unwrap();
+    write_file(
+        nested.path(),
+        "backend/Cargo.toml",
+        "[package]\nname = \"backend\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    assert_eq!(
+        StackPreset::Rust.land_check_dependency(
+            nested.path(),
+            &strings(&["docs/guide.md", "web/app.ts"]),
+            &ignore
+        ),
+        LandCheckDependency::Independent(SkipReason::OutsideRustPackages(strings(&[
+            "docs/guide.md",
+            "web/app.ts"
+        ])))
+    );
+    for path in [
+        "backend/src/main.rs",
+        "backend/Cargo.toml",
+        ".cargo/config.toml",
+        "rust-toolchain.toml",
+    ] {
+        assert_eq!(
+            StackPreset::Rust.land_check_dependency(nested.path(), &strings(&[path]), &ignore),
+            LandCheckDependency::Affected(strings(&[path])),
+            "{path} must affect nested Rust package"
+        );
+    }
+}
+
+#[test]
+fn rust_land_check_dependency_returns_unsure_when_manifests_missing_or_invalid() {
+    let ignore = default_clean_ignore();
+
+    let empty = TempDir::new().unwrap();
+    assert!(matches!(
+        StackPreset::Rust.land_check_dependency(empty.path(), &strings(&["docs/a.md"]), &ignore),
+        LandCheckDependency::Unsure(_)
+    ));
+
+    let broken = TempDir::new().unwrap();
+    write_file(broken.path(), "Cargo.toml", "[workspace\nbroken = true");
+    assert!(matches!(
+        StackPreset::Rust.land_check_dependency(broken.path(), &strings(&["docs/a.md"]), &ignore),
+        LandCheckDependency::Unsure(_)
+    ));
+
+    let no_members = TempDir::new().unwrap();
+    write_file(
+        no_members.path(),
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\n",
+    );
+    assert!(matches!(
+        StackPreset::Rust.land_check_dependency(
+            no_members.path(),
+            &strings(&["docs/a.md"]),
+            &ignore
+        ),
+        LandCheckDependency::Unsure(_)
+    ));
+}
+
+#[test]
+fn effective_land_check_distinguishes_configured_and_preset_sources() {
+    let compile = |presets: &[&str], land_check_cmd: Option<&str>| {
+        CompiledConfig::compile(PhaseConfig {
+            presets: strings(presets),
+            land_check_cmd: land_check_cmd.map(str::to_owned),
+            live_check_cmd: "echo live".to_owned(),
+            ..PhaseConfig::default()
+        })
+        .unwrap()
+    };
+
+    assert_eq!(
+        compile(&["rust"], None).effective_land_check(),
+        Some(EffectiveLandCheck {
+            command: "cargo check --all-targets",
+            source: LandCheckSource::Preset(StackPreset::Rust),
+        })
+    );
+    assert_eq!(
+        compile(&["rust"], Some("cargo check --all-targets")).effective_land_check(),
+        Some(EffectiveLandCheck {
+            command: "cargo check --all-targets",
+            source: LandCheckSource::Configured,
+        })
+    );
+    assert_eq!(
+        compile(&["flutter"], None).effective_land_check(),
+        Some(EffectiveLandCheck {
+            command: "flutter analyze",
+            source: LandCheckSource::Preset(StackPreset::Flutter),
+        })
+    );
+    assert_eq!(compile(&["python"], None).effective_land_check(), None);
 }

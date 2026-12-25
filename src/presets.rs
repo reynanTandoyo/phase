@@ -6,9 +6,14 @@
 //! patterns match command text, so they guard against accidental test and build
 //! runs; they do not sandbox the shell.
 
-use regex::Regex;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use regex::{Regex, RegexBuilder};
 
 use crate::error::PhaseError;
+use crate::git::is_clean_ignored;
 
 /// Edit tools of Claude Code that the guard blocks in LIVE_TEST.
 pub const CLAUDE_CODE_EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
@@ -25,6 +30,30 @@ const SHARED_BLOCKED_IN_CODE: &[&str] = &[
     r"\bdev\s+check(?:[\s;&|):]|$)",
     r"\bdev\s+build(?:[\s;&|):]|$)",
 ];
+
+/// Whether a set of changed repository-relative paths can affect a preset's
+/// built-in land check (DEC-070).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LandCheckDependency {
+    /// None of the changed paths can affect the built-in check.
+    Independent(SkipReason),
+    /// At least one changed path can affect the built-in check.
+    Affected(Vec<String>),
+    /// The manifests or layout could not be proven safe, so the check must run.
+    Unsure(String),
+}
+
+/// Why a set of changed paths does not affect the built-in land check (DEC-070).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipReason {
+    /// No files changed.
+    NoFiles,
+    /// Every changed file matched `clean_ignore`.
+    CleanIgnoreOnly(Vec<String>),
+    /// Every non-ignored changed file lies outside every Cargo package and
+    /// workspace file set.
+    OutsideRustPackages(Vec<String>),
+}
 
 /// A stack whose default command patterns ship with phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +137,40 @@ impl StackPreset {
         }
     }
 
+    /// Checks whether `changed` (repository-relative `/` paths) can affect this
+    /// preset's built-in land check in `root`, ignoring `clean_ignore` (DEC-070).
+    ///
+    /// For Rust, a file does not matter only when it matches `clean_ignore` or
+    /// lies outside every Cargo package and workspace file set; whenever the
+    /// manifests or layout cannot be proven safe, [`LandCheckDependency::Unsure`]
+    /// is returned so the caller runs the check.
+    pub fn land_check_dependency(
+        self,
+        root: &Path,
+        changed: &[String],
+        clean_ignore: &[String],
+    ) -> LandCheckDependency {
+        if changed.is_empty() {
+            return LandCheckDependency::Independent(SkipReason::NoFiles);
+        }
+        let mut non_ignored = Vec::new();
+        let mut ignored = Vec::new();
+        for path in changed {
+            if is_clean_ignored(path, clean_ignore) {
+                ignored.push(path.clone());
+            } else {
+                non_ignored.push(path.clone());
+            }
+        }
+        if non_ignored.is_empty() {
+            return LandCheckDependency::Independent(SkipReason::CleanIgnoreOnly(ignored));
+        }
+        match self {
+            Self::Rust => rust_land_check_dependency(root, &non_ignored),
+            Self::Flutter | Self::Python | Self::Node => LandCheckDependency::Affected(non_ignored),
+        }
+    }
+
     /// Build-cache folders of this stack (DEC-024), relative to a checkout root.
     /// `phase status` sums their sizes across the repository and its linked
     /// worktrees.
@@ -174,4 +237,795 @@ fn compile(preset: StackPreset, patterns: &[&str]) -> Result<Vec<Regex>, PhaseEr
             })
         })
         .collect()
+}
+
+/// Workspace-level files that affect `cargo check --all-targets` alongside
+/// `Cargo.toml` and `Cargo.lock`. Cargo walks ancestor directories for these.
+const CARGO_ANCESTOR_FILES: [&str; 4] = [
+    ".cargo/config",
+    ".cargo/config.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+];
+
+/// Folders skipped while walking for Cargo manifests.
+const WALK_SKIP_DIRS: [&str; 3] = [".git", "target", "node_modules"];
+
+/// Compiled member/exclude rules of one Cargo `[workspace]`.
+struct WorkspaceSpec {
+    /// Workspace root directory relative to the repository root (`""` for root).
+    dir: String,
+    members: Vec<Regex>,
+    excludes: Vec<Regex>,
+}
+
+impl WorkspaceSpec {
+    /// True when `rel` (relative to `self.dir`) or any of its ancestor
+    /// directories matches an `[workspace] exclude` pattern.
+    fn is_excluded(&self, rel: &str) -> bool {
+        if self.excludes.is_empty() {
+            return false;
+        }
+        let mut current = rel;
+        loop {
+            if self.excludes.iter().any(|re| re.is_match(current)) {
+                return true;
+            }
+            match current.rfind('/') {
+                Some(idx) => current = &current[..idx],
+                None => return false,
+            }
+        }
+    }
+}
+
+/// The packages, workspace files and member globs that the built-in Rust check
+/// (`cargo check --all-targets`) depends on (DEC-070).
+#[derive(Default)]
+struct CargoFileSet {
+    /// Package root directories relative to the repository root (`""` covers
+    /// the whole repository).
+    package_dirs: BTreeSet<String>,
+    /// Exact repository-relative files outside `package_dirs` that affect
+    /// `cargo check` (workspace manifests, lockfiles, `.cargo/config.toml`,
+    /// `rust-toolchain.toml`, external build scripts).
+    exact_files: BTreeSet<String>,
+    /// Workspace member and exclude patterns, used to catch deleted or newly
+    /// added member crates whose `Cargo.toml` may no longer be on disk.
+    workspaces: Vec<WorkspaceSpec>,
+}
+
+impl CargoFileSet {
+    /// True when `path` (repository-relative) lies inside any Cargo package or
+    /// workspace file set.
+    fn affects(&self, root: &Path, path: &str) -> bool {
+        let path = normalize_rel(path);
+        if path.is_empty() {
+            return true;
+        }
+        if self
+            .package_dirs
+            .iter()
+            .any(|dir| path_under_dir(&path, dir))
+        {
+            return true;
+        }
+        if self.exact_files.iter().any(|file| paths_equal(&path, file)) {
+            return true;
+        }
+        for ws in &self.workspaces {
+            if let Some(rel) = strip_dir(&path, &ws.dir) {
+                let mut current = parent_dir(rel);
+                loop {
+                    if !current.is_empty()
+                        && !ws.is_excluded(current)
+                        && ws.members.iter().any(|re| re.is_match(current))
+                    {
+                        let abs = join_path(root, &join_rel(&ws.dir, current));
+                        // Cargo expands member globs against `<glob>/Cargo.toml`: an
+                        // existing folder without a Cargo.toml is not a package, while
+                        // a folder that disappeared (deleted crate) must still run the check.
+                        if !abs.is_dir() || abs.join("Cargo.toml").is_file() {
+                            return true;
+                        }
+                    }
+                    if current.is_empty() {
+                        break;
+                    }
+                    current = parent_dir(current);
+                }
+            }
+        }
+        is_cargo_special_file(&path) && !self.is_excluded_by_all_containing_workspaces(&path)
+    }
+
+    fn is_excluded_by_all_containing_workspaces(&self, path: &str) -> bool {
+        let mut found_workspace = false;
+        for ws in &self.workspaces {
+            if let Some(rel) = strip_dir(path, &ws.dir) {
+                found_workspace = true;
+                if !ws.is_excluded(rel) {
+                    return false;
+                }
+            }
+        }
+        found_workspace
+    }
+}
+
+/// Evaluates whether `non_ignored` paths (already filtered by `clean_ignore`)
+/// can affect `cargo check --all-targets` in `root` (DEC-070).
+fn rust_land_check_dependency(root: &Path, non_ignored: &[String]) -> LandCheckDependency {
+    let file_set = match build_cargo_file_set(root) {
+        Ok(set) => set,
+        Err(detail) => return LandCheckDependency::Unsure(detail),
+    };
+    let affected: Vec<String> = non_ignored
+        .iter()
+        .filter(|path| file_set.affects(root, path))
+        .cloned()
+        .collect();
+    if affected.is_empty() {
+        LandCheckDependency::Independent(SkipReason::OutsideRustPackages(non_ignored.to_vec()))
+    } else {
+        LandCheckDependency::Affected(affected)
+    }
+}
+
+/// Builds the [`CargoFileSet`] for `root` by inspecting the Cargo manifests.
+/// Returns `Err(reason)` whenever a manifest cannot be read, parsed or proven
+/// complete, so the caller falls back to running the check.
+fn build_cargo_file_set(root: &Path) -> Result<CargoFileSet, String> {
+    let mut set = CargoFileSet::default();
+    let mut visited = BTreeSet::new();
+    let mut pending = Vec::new();
+
+    if root.join("Cargo.toml").is_file() {
+        pending.push(String::new());
+    } else {
+        find_top_level_manifests(root, "", &mut pending)?;
+        if pending.is_empty() {
+            return Err("no Cargo.toml found in repository".to_owned());
+        }
+    }
+
+    while let Some(dir) = pending.pop() {
+        inspect_cargo_manifest(root, &dir, &mut set, &mut visited, &mut pending)?;
+        if set.package_dirs.contains("") {
+            return Ok(set);
+        }
+    }
+
+    if set.package_dirs.is_empty() {
+        return Err("no Cargo packages found in workspace".to_owned());
+    }
+    Ok(set)
+}
+
+/// Walks `root/rel` to find top-level directories containing `Cargo.toml` when
+/// there is no `Cargo.toml` at the repository root. Stops descending into a
+/// directory that holds a `Cargo.toml` (manifest inspection follows its members).
+fn find_top_level_manifests(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
+    let dir = join_path(root, rel);
+    let entries = fs::read_dir(&dir)
+        .map_err(|err| format!("cannot read directory {}: {err}", display_rel(rel)))?;
+    let mut subdirs = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("cannot read entry in {}: {err}", display_rel(rel)))?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if WALK_SKIP_DIRS.contains(&name_str) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_link_or_junction(&meta) || !meta.is_dir() {
+            continue;
+        }
+        let child_rel = join_rel(rel, name_str);
+        if path.join("Cargo.toml").is_file() {
+            out.push(child_rel);
+        } else {
+            subdirs.push(child_rel);
+        }
+    }
+    subdirs.sort();
+    for sub in subdirs {
+        find_top_level_manifests(root, &sub, out)?;
+    }
+    Ok(())
+}
+
+/// Inspects `<dir>/Cargo.toml` and queues any workspace members and path
+/// dependencies it references.
+fn inspect_cargo_manifest(
+    root: &Path,
+    dir: &str,
+    set: &mut CargoFileSet,
+    visited: &mut BTreeSet<String>,
+    pending: &mut Vec<String>,
+) -> Result<(), String> {
+    let key = if cfg!(windows) {
+        dir.to_ascii_lowercase()
+    } else {
+        dir.to_owned()
+    };
+    if !visited.insert(key) {
+        return Ok(());
+    }
+    let manifest_rel = join_rel(dir, "Cargo.toml");
+    let manifest_abs = join_path(root, &manifest_rel);
+    let text = fs::read_to_string(&manifest_abs)
+        .map_err(|err| format!("cannot read {manifest_rel}: {err}"))?;
+    let table = toml::from_str::<toml::Table>(&text)
+        .map_err(|err| format!("cannot parse {manifest_rel}: {err}"))?;
+
+    if table.contains_key("replace") {
+        return Err(format!("{manifest_rel} uses [replace]"));
+    }
+
+    let pkg_table = table.get("package").and_then(toml::Value::as_table);
+    let ws_table = table.get("workspace").and_then(toml::Value::as_table);
+    if pkg_table.is_none() && ws_table.is_none() {
+        return Err(format!(
+            "{manifest_rel} has neither [package] nor [workspace]"
+        ));
+    }
+
+    add_workspace_files(set, dir);
+    collect_patch_paths(&table, dir, &manifest_rel, pending)?;
+
+    if let Some(pkg) = pkg_table {
+        set.package_dirs.insert(dir.to_owned());
+        if dir.is_empty() {
+            // The repository root is a Cargo package: every non-ignored file
+            // sits inside it.
+            return Ok(());
+        }
+        if let Some(build_val) = pkg.get("build")
+            && let Some(build_str) = build_val.as_str()
+        {
+            let resolved = resolve_rel(dir, build_str).ok_or_else(|| {
+                format!("{manifest_rel} sets package.build outside repository: {build_str}")
+            })?;
+            set.exact_files.insert(resolved);
+        }
+        if let Some(ws_val) = pkg.get("workspace") {
+            let ws_str = ws_val
+                .as_str()
+                .ok_or_else(|| format!("{manifest_rel} has non-string package.workspace"))?;
+            let resolved = resolve_rel(dir, ws_str).ok_or_else(|| {
+                format!("{manifest_rel} sets package.workspace outside repository: {ws_str}")
+            })?;
+            pending.push(resolved);
+        }
+        collect_external_targets(&table, dir, &manifest_rel, set)?;
+        collect_package_dep_paths(&table, dir, &manifest_rel, pending)?;
+    }
+
+    if let Some(ws) = ws_table {
+        if let Some(deps) = ws.get("dependencies") {
+            collect_dep_table_paths(deps, dir, &manifest_rel, "workspace.dependencies", pending)?;
+        }
+        let excludes = read_glob_list(ws.get("exclude"), &manifest_rel, "workspace.exclude")?;
+        let raw_members = match ws.get("members") {
+            Some(value) => read_string_list(value, &manifest_rel, "workspace.members")?,
+            None if pkg_table.is_some() => Vec::new(),
+            None => {
+                return Err(format!(
+                    "{manifest_rel} has [workspace] without a members list"
+                ));
+            }
+        };
+        if pkg_table.is_none() && raw_members.is_empty() {
+            return Err(format!(
+                "{manifest_rel} has an empty [workspace] members list"
+            ));
+        }
+
+        let mut compiled_members = Vec::with_capacity(raw_members.len());
+        let mut has_glob_member = false;
+        for entry in &raw_members {
+            let re = compile_cargo_glob(entry).ok_or_else(|| {
+                format!("{manifest_rel} has unsupported workspace.members pattern `{entry}`")
+            })?;
+            if is_glob_pattern(entry) {
+                has_glob_member = true;
+            } else {
+                let resolved = resolve_rel(dir, entry).ok_or_else(|| {
+                    format!("{manifest_rel} has workspace member outside repository: `{entry}`")
+                })?;
+                pending.push(resolved);
+            }
+            compiled_members.push(re);
+        }
+
+        let spec = WorkspaceSpec {
+            dir: dir.to_owned(),
+            members: compiled_members,
+            excludes,
+        };
+        if has_glob_member {
+            expand_workspace_globs(root, &spec, "", pending)?;
+        }
+        set.workspaces.push(spec);
+    }
+
+    Ok(())
+}
+
+/// Adds `Cargo.toml`, `Cargo.lock` and ancestor `.cargo/config(.toml)` and
+/// `rust-toolchain(.toml)` files for `dir`.
+fn add_workspace_files(set: &mut CargoFileSet, dir: &str) {
+    set.exact_files.insert(join_rel(dir, "Cargo.toml"));
+    set.exact_files.insert(join_rel(dir, "Cargo.lock"));
+    let mut anc = dir;
+    loop {
+        for name in CARGO_ANCESTOR_FILES {
+            set.exact_files.insert(join_rel(anc, name));
+        }
+        if anc.is_empty() {
+            break;
+        }
+        anc = parent_dir(anc);
+    }
+}
+
+/// Collects `[patch.<registry>.<dep>] path = "..."` entries.
+fn collect_patch_paths(
+    table: &toml::Table,
+    dir: &str,
+    manifest_rel: &str,
+    pending: &mut Vec<String>,
+) -> Result<(), String> {
+    let Some(patch_val) = table.get("patch") else {
+        return Ok(());
+    };
+    let patch_table = patch_val
+        .as_table()
+        .ok_or_else(|| format!("{manifest_rel} has non-table [patch]"))?;
+    for (registry, entries) in patch_table {
+        collect_dep_table_paths(
+            entries,
+            dir,
+            manifest_rel,
+            &format!("patch.{registry}"),
+            pending,
+        )?;
+    }
+    Ok(())
+}
+
+/// Collects path dependencies from `[dependencies]`, `[dev-dependencies]`,
+/// `[build-dependencies]` and `[target.<cfg>.*dependencies]`.
+fn collect_package_dep_paths(
+    table: &toml::Table,
+    dir: &str,
+    manifest_rel: &str,
+    pending: &mut Vec<String>,
+) -> Result<(), String> {
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(deps) = table.get(section) {
+            collect_dep_table_paths(deps, dir, manifest_rel, section, pending)?;
+        }
+    }
+    if let Some(target_val) = table.get("target")
+        && let Some(target_table) = target_val.as_table()
+    {
+        for (cfg_name, cfg_val) in target_table {
+            let Some(cfg_table) = cfg_val.as_table() else {
+                continue;
+            };
+            for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if let Some(deps) = cfg_table.get(section) {
+                    collect_dep_table_paths(
+                        deps,
+                        dir,
+                        manifest_rel,
+                        &format!("target.{cfg_name}.{section}"),
+                        pending,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_dep_table_paths(
+    value: &toml::Value,
+    dir: &str,
+    manifest_rel: &str,
+    section: &str,
+    pending: &mut Vec<String>,
+) -> Result<(), String> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| format!("{manifest_rel} has non-table [{section}]"))?;
+    for (name, spec) in table {
+        let Some(spec_table) = spec.as_table() else {
+            continue;
+        };
+        let Some(path_val) = spec_table.get("path") else {
+            continue;
+        };
+        let path_str = path_val
+            .as_str()
+            .ok_or_else(|| format!("{manifest_rel} [{section}].{name} has non-string path"))?;
+        let resolved = resolve_rel(dir, path_str).ok_or_else(|| {
+            format!("{manifest_rel} [{section}].{name} points outside repository: `{path_str}`")
+        })?;
+        pending.push(resolved);
+    }
+    Ok(())
+}
+
+/// Checks `[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`, `[[example]]` for `path`
+/// attributes pointing outside `dir`.
+fn collect_external_targets(
+    table: &toml::Table,
+    dir: &str,
+    manifest_rel: &str,
+    set: &mut CargoFileSet,
+) -> Result<(), String> {
+    if let Some(lib_val) = table.get("lib")
+        && let Some(lib_table) = lib_val.as_table()
+    {
+        register_target_path(lib_table, dir, manifest_rel, set)?;
+    }
+    for key in ["bin", "test", "bench", "example"] {
+        if let Some(arr) = table.get(key).and_then(toml::Value::as_array) {
+            for item in arr {
+                if let Some(item_table) = item.as_table() {
+                    register_target_path(item_table, dir, manifest_rel, set)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn register_target_path(
+    target_table: &toml::Table,
+    dir: &str,
+    manifest_rel: &str,
+    set: &mut CargoFileSet,
+) -> Result<(), String> {
+    let Some(path_val) = target_table.get("path") else {
+        return Ok(());
+    };
+    let path_str = path_val
+        .as_str()
+        .ok_or_else(|| format!("{manifest_rel} has non-string target path"))?;
+    let resolved = resolve_rel(dir, path_str).ok_or_else(|| {
+        format!("{manifest_rel} has target path outside repository: `{path_str}`")
+    })?;
+    if !path_under_dir(&resolved, dir) {
+        let parent = parent_dir(&resolved);
+        if parent.is_empty() {
+            return Err(format!(
+                "{manifest_rel} has target path `{resolved}` at repository root"
+            ));
+        }
+        set.package_dirs.insert(parent.to_owned());
+    }
+    Ok(())
+}
+
+/// Walks `root/<spec.dir>/<rel>` to find every subdirectory holding a
+/// `Cargo.toml` that matches `spec.members` and is not excluded by `spec.excludes`.
+fn expand_workspace_globs(
+    root: &Path,
+    spec: &WorkspaceSpec,
+    rel: &str,
+    pending: &mut Vec<String>,
+) -> Result<(), String> {
+    let ws_abs = join_path(root, &spec.dir);
+    let current_abs = join_path(&ws_abs, rel);
+    let entries = fs::read_dir(&current_abs).map_err(|err| {
+        format!(
+            "cannot read directory {}: {err}",
+            display_rel(&join_rel(&spec.dir, rel))
+        )
+    })?;
+    let mut subdirs = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            format!(
+                "cannot read entry in {}: {err}",
+                display_rel(&join_rel(&spec.dir, rel))
+            )
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if WALK_SKIP_DIRS.contains(&name_str) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_link_or_junction(&meta) || !meta.is_dir() {
+            continue;
+        }
+        let child_rel = join_rel(rel, name_str);
+        if spec.is_excluded(&child_rel) {
+            continue;
+        }
+        if path.join("Cargo.toml").is_file()
+            && spec.members.iter().any(|re| re.is_match(&child_rel))
+        {
+            pending.push(join_rel(&spec.dir, &child_rel));
+        }
+        subdirs.push(child_rel);
+    }
+    subdirs.sort();
+    for sub in subdirs {
+        expand_workspace_globs(root, spec, &sub, pending)?;
+    }
+    Ok(())
+}
+
+fn read_string_list(
+    value: &toml::Value,
+    manifest_rel: &str,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    let arr = value
+        .as_array()
+        .ok_or_else(|| format!("{manifest_rel} has non-array {key}"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let text = item
+            .as_str()
+            .ok_or_else(|| format!("{manifest_rel} has non-string entry in {key}"))?;
+        out.push(text.to_owned());
+    }
+    Ok(out)
+}
+
+fn read_glob_list(
+    value: Option<&toml::Value>,
+    manifest_rel: &str,
+    key: &str,
+) -> Result<Vec<Regex>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let entries = read_string_list(value, manifest_rel, key)?;
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let re = compile_cargo_glob(&entry)
+            .ok_or_else(|| format!("{manifest_rel} has unsupported {key} pattern `{entry}`"))?;
+        out.push(re);
+    }
+    Ok(out)
+}
+
+fn is_glob_pattern(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '['])
+}
+
+/// Compiles a Cargo `[workspace]` glob pattern (`*`, `**`, `?`, `[...]`) into a
+/// full-match regex on normalized `/`-separated paths. Returns `None` for
+/// patterns that use `..`, absolute paths, or malformed character classes.
+fn compile_cargo_glob(pattern: &str) -> Option<Regex> {
+    let replaced = pattern.replace('\\', "/");
+    if replaced.starts_with('/') || has_windows_drive(&replaced) {
+        return None;
+    }
+    let mut trimmed = replaced.as_str();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    trimmed = trimmed.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        return RegexBuilder::new("^$")
+            .case_insensitive(cfg!(windows))
+            .build()
+            .ok();
+    }
+    if trimmed.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut regex = String::from("^");
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                if i + 1 < chars.len() && chars[i + 1] == '*' {
+                    i += 2;
+                    if i < chars.len() && chars[i] == '/' {
+                        i += 1;
+                        regex.push_str("(?:.*/)?");
+                    } else {
+                        regex.push_str(".*");
+                    }
+                } else {
+                    i += 1;
+                    regex.push_str("[^/]*");
+                }
+            }
+            '?' => {
+                i += 1;
+                regex.push_str("[^/]");
+            }
+            '[' => {
+                i += 1;
+                if i >= chars.len() {
+                    return None;
+                }
+                let mut class = String::from("[");
+                if chars[i] == '!' {
+                    class.push('^');
+                    i += 1;
+                }
+                let start = i;
+                while i < chars.len() && chars[i] != ']' {
+                    if chars[i] == '/' || chars[i] == '\\' {
+                        return None;
+                    }
+                    class.push(chars[i]);
+                    i += 1;
+                }
+                if i >= chars.len() || i == start {
+                    return None;
+                }
+                i += 1; // skip ']'
+                class.push(']');
+                regex.push_str(&class);
+            }
+            c => {
+                i += 1;
+                regex.push_str(&regex::escape(&c.to_string()));
+            }
+        }
+    }
+    regex.push('$');
+    RegexBuilder::new(&regex)
+        .case_insensitive(cfg!(windows))
+        .build()
+        .ok()
+}
+
+/// True when `path` is a Cargo manifest, lockfile, toolchain file, or `.cargo`
+/// config file anywhere in the repository.
+fn is_cargo_special_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    matches!(
+        name,
+        "cargo.toml" | "cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+    ) || lower == ".cargo/config"
+        || lower == ".cargo/config.toml"
+        || lower.ends_with("/.cargo/config")
+        || lower.ends_with("/.cargo/config.toml")
+}
+
+fn normalize_rel(path: &str) -> String {
+    let replaced = path.replace('\\', "/");
+    replaced
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Resolves a relative path `rel` from repository-relative directory `base_dir`.
+/// Returns `None` for absolute paths or paths that escape the repository root.
+fn resolve_rel(base_dir: &str, rel: &str) -> Option<String> {
+    let replaced = rel.replace('\\', "/");
+    if replaced.starts_with('/') || has_windows_drive(&replaced) {
+        return None;
+    }
+    let mut parts: Vec<&str> = base_dir
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn has_windows_drive(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn join_rel(base: &str, child: &str) -> String {
+    if base.is_empty() {
+        child.to_owned()
+    } else if child.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}/{child}")
+    }
+}
+
+fn join_path(root: &Path, rel: &str) -> std::path::PathBuf {
+    if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    }
+}
+
+fn display_rel(rel: &str) -> &str {
+    if rel.is_empty() { "." } else { rel }
+}
+
+fn parent_dir(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(idx) => &path[..idx],
+        None => "",
+    }
+}
+
+fn paths_equal(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn path_under_dir(path: &str, dir: &str) -> bool {
+    if dir.is_empty() || paths_equal(path, dir) {
+        return true;
+    }
+    if cfg!(windows) {
+        let p = path.to_ascii_lowercase();
+        let d = dir.to_ascii_lowercase();
+        p.strip_prefix(&d).is_some_and(|rest| rest.starts_with('/'))
+    } else {
+        path.strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+/// Strips directory prefix `dir` from `path`, returning the relative remainder
+/// (or `None` when `path` does not lie below `dir`).
+fn strip_dir<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    if dir.is_empty() {
+        return Some(path);
+    }
+    let head = path.get(..dir.len())?;
+    let tail = path.get(dir.len()..)?;
+    if paths_equal(head, dir) {
+        tail.strip_prefix('/')
+    } else {
+        None
+    }
+}
+
+fn is_link_or_junction(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
