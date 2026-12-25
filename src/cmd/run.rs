@@ -1321,6 +1321,167 @@ const PHASE_RUN_VARS: [&str; 11] = [
     "PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED",
 ];
 
+/// Most non-empty lines kept in `output_tail` for a failed run (T-290).
+const MAX_OUTPUT_TAIL_LINES: usize = 30;
+
+/// Most characters kept in `output_tail` for a failed run (T-290).
+const MAX_OUTPUT_TAIL_CHARS: usize = 3000;
+
+/// Builds the `output_tail` stored in the journal for a failed run (T-290):
+/// the last 30 non-empty lines, at most 3000 characters cut at the front, with
+/// ANSI colour and escape codes stripped.
+///
+/// When only one stream has output (including `live_check_cmd`, whose stdout
+/// and stderr are captured together in order into `stdout`), that stream is
+/// tailed directly. When both `stdout` and `stderr` were captured apart and
+/// both have output, the end of each is kept under a line that names it
+/// (`stdout:` and `stderr:`). Returns `None` when there is no non-empty
+/// output.
+///
+/// The journal lies in the git common dir and is never pushed. Command output
+/// can hold private data (secrets, tokens, local paths) and must not be copied
+/// elsewhere.
+pub fn output_tail(stdout: &str, stderr: &str) -> Option<String> {
+    let out_lines = clean_non_empty_lines(stdout);
+    let err_lines = clean_non_empty_lines(stderr);
+
+    match (out_lines.is_empty(), err_lines.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(tail_single(
+            &out_lines,
+            MAX_OUTPUT_TAIL_LINES,
+            MAX_OUTPUT_TAIL_CHARS,
+        )),
+        (true, false) => Some(tail_single(
+            &err_lines,
+            MAX_OUTPUT_TAIL_LINES,
+            MAX_OUTPUT_TAIL_CHARS,
+        )),
+        (false, false) => Some(tail_both(&out_lines, &err_lines)),
+    }
+}
+
+/// Strips ANSI escape sequences and returns the non-empty lines.
+fn clean_non_empty_lines(text: &str) -> Vec<String> {
+    let stripped = strip_ansi(text);
+    stripped
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Strips ANSI escape sequences (CSI, OSC and two-byte ESC sequences) from
+/// `text`, leaving plain text behind.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek().copied() {
+            // CSI: ESC [ <params/intermediates>* <final 0x40..=0x7e>
+            Some('[') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if matches!(next, '\x40'..='\x7e') {
+                        break;
+                    }
+                }
+            }
+            // OSC: ESC ] ... (BEL | ESC \)
+            Some(']') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\x07' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            // Character set designation: ESC ( X, ESC ) X, etc.
+            Some('(' | ')' | '*' | '+') => {
+                chars.next();
+                chars.next();
+            }
+            // Other two-byte ESC sequence.
+            Some('\x20'..='\x7e') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Keeps the last `max_lines` of `lines`, joined with `\n`, cut at the front
+/// to at most `max_chars` characters.
+fn tail_single(lines: &[String], max_lines: usize, max_chars: usize) -> String {
+    let start = lines.len().saturating_sub(max_lines);
+    let joined = lines.get(start..).unwrap_or_default().join("\n");
+    tail_chars(&joined, max_chars).to_owned()
+}
+
+/// Keeps the end of both `out_lines` and `err_lines`, each under a header line
+/// (`stdout:` / `stderr:`), staying within [`MAX_OUTPUT_TAIL_LINES`] lines and
+/// [`MAX_OUTPUT_TAIL_CHARS`] characters total.
+fn tail_both(out_lines: &[String], err_lines: &[String]) -> String {
+    const OUT_HEADER: &str = "stdout:\n";
+    const ERR_HEADER: &str = "\nstderr:\n";
+    const HEADER_LINES: usize = 2;
+
+    let line_budget = MAX_OUTPUT_TAIL_LINES.saturating_sub(HEADER_LINES);
+    let half_lines = line_budget / 2;
+    let other_half_lines = line_budget - half_lines;
+    let take_out = out_lines
+        .len()
+        .min(half_lines + other_half_lines.saturating_sub(err_lines.len()));
+    let take_err = err_lines.len().min(line_budget.saturating_sub(take_out));
+
+    let out_start = out_lines.len().saturating_sub(take_out);
+    let err_start = err_lines.len().saturating_sub(take_err);
+    let out_joined = out_lines.get(out_start..).unwrap_or_default().join("\n");
+    let err_joined = err_lines.get(err_start..).unwrap_or_default().join("\n");
+
+    let char_budget = MAX_OUTPUT_TAIL_CHARS.saturating_sub(OUT_HEADER.len() + ERR_HEADER.len());
+    let out_chars = out_joined.chars().count();
+    let err_chars = err_joined.chars().count();
+    let (out_slice, err_slice) = if out_chars + err_chars <= char_budget {
+        (out_joined.as_str(), err_joined.as_str())
+    } else {
+        let half_chars = char_budget / 2;
+        let other_half_chars = char_budget - half_chars;
+        let out_budget = out_chars.min(half_chars + other_half_chars.saturating_sub(err_chars));
+        let err_budget = err_chars.min(char_budget.saturating_sub(out_budget));
+        (
+            tail_chars(&out_joined, out_budget),
+            tail_chars(&err_joined, err_budget),
+        )
+    };
+
+    format!("{OUT_HEADER}{out_slice}{ERR_HEADER}{err_slice}")
+}
+
+/// Returns the suffix of `text` containing at most `max_chars` characters,
+/// cutting at the front on a UTF-8 character boundary.
+fn tail_chars(text: &str, max_chars: usize) -> &str {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text;
+    }
+    let skip = total - max_chars;
+    match text.char_indices().nth(skip) {
+        Some((idx, _)) => text.get(idx..).unwrap_or_default(),
+        None => "",
+    }
+}
+
 /// The result of one `[[test_stages]]` command (DEC-064).
 struct StageRun {
     /// The stage's name.
@@ -1333,6 +1494,8 @@ struct StageRun {
     duration_ms: u64,
     /// The PHASE-STEP lines the command printed.
     steps: Vec<StepResult>,
+    /// Tail of the output when the stage failed (T-290).
+    output_tail: Option<String>,
 }
 
 impl StageRun {
@@ -1406,6 +1569,9 @@ fn run_stages(
             exit_code: outcome.exit_code,
             duration_ms: outcome.duration_ms,
             steps: steps::parse_steps(&outcome.stdout, &outcome.stderr),
+            output_tail: (!outcome.success())
+                .then(|| output_tail(&outcome.stdout, &outcome.stderr))
+                .flatten(),
         };
         echo_line(ctx, &run.line());
         let passed = run.passed();
@@ -1474,6 +1640,9 @@ fn stage_failure(
     });
     if !changed.is_empty() {
         details["changed_by_command"] = json!(changed);
+    }
+    if let Some(tail) = &failed.output_tail {
+        details["output_tail"] = json!(tail);
     }
     let entry = JournalEntry::new("orchestrator", "run_test", details);
     store.mutate_locked_with_journal(entry, |cycle| {
@@ -1746,23 +1915,23 @@ where
     warnings.extend(coverage.warnings);
 
     if !passed {
-        let entry = JournalEntry::new(
-            "orchestrator",
-            "run_test",
-            json!({
-                "sha": sha,
-                "command": cmd,
-                "exit_code": outcome.exit_code,
-                "outcome": StampOutcome::Fail,
-                "duration_ms": outcome.duration_ms,
-                "checks_ms": checks_ms,
-                "waited_ms": turn.waited_ms,
-                "stages": stages_json,
-                "deferred_checks": deferred_checks,
-                "steps": steps,
-                "warnings": warnings,
-            }),
-        );
+        let mut details = json!({
+            "sha": sha,
+            "command": cmd,
+            "exit_code": outcome.exit_code,
+            "outcome": StampOutcome::Fail,
+            "duration_ms": outcome.duration_ms,
+            "checks_ms": checks_ms,
+            "waited_ms": turn.waited_ms,
+            "stages": stages_json,
+            "deferred_checks": deferred_checks,
+            "steps": steps,
+            "warnings": warnings,
+        });
+        if !test_passed && let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
+            details["output_tail"] = json!(tail);
+        }
+        let entry = JournalEntry::new("orchestrator", "run_test", details);
         store.mutate_locked_with_journal(entry, |cycle| {
             cycle.runs.record_test(record);
             Ok(())
@@ -1985,19 +2154,19 @@ fn run_build(
             outcome: StampOutcome::Fail,
             steps: Vec::new(),
         };
-        let entry = JournalEntry::new(
-            "orchestrator",
-            "build_bounce",
-            json!({
-                "from": PhaseKind::Build,
-                "to": PhaseKind::Code,
-                "sha": sha,
-                "command": cmd,
-                "exit_code": outcome.exit_code,
-                "duration_ms": outcome.duration_ms,
-                "waited_ms": turn.waited_ms,
-            }),
-        );
+        let mut details = json!({
+            "from": PhaseKind::Build,
+            "to": PhaseKind::Code,
+            "sha": sha,
+            "command": cmd,
+            "exit_code": outcome.exit_code,
+            "duration_ms": outcome.duration_ms,
+            "waited_ms": turn.waited_ms,
+        });
+        if let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
+            details["output_tail"] = json!(tail);
+        }
+        let entry = JournalEntry::new("orchestrator", "build_bounce", details);
 
         store.mutate_locked_with_journal(entry, |cycle| {
             cycle.runs.record_build(record);
@@ -2139,19 +2308,23 @@ fn run_live_check(
         ));
     }
 
-    let entry = JournalEntry::new(
-        "orchestrator",
-        "run_live_check",
-        json!({
-            "sha": sha,
-            "command": cmd,
-            "exit_code": outcome.exit_code,
-            "outcome": stamp_outcome,
-            "duration_ms": outcome.duration_ms,
-            "waited_ms": waited_ms,
-            "warnings": warnings,
-        }),
-    );
+    let tail = (stamp_outcome == StampOutcome::Fail)
+        .then(|| output_tail(&outcome.stdout, &outcome.stderr))
+        .flatten();
+
+    let mut journal_details = json!({
+        "sha": sha,
+        "command": cmd,
+        "exit_code": outcome.exit_code,
+        "outcome": stamp_outcome,
+        "duration_ms": outcome.duration_ms,
+        "waited_ms": waited_ms,
+        "warnings": warnings,
+    });
+    if let Some(tail) = &tail {
+        journal_details["output_tail"] = json!(tail);
+    }
+    let entry = JournalEntry::new("orchestrator", "run_live_check", journal_details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.live_stamp = Some(stamp.clone());
@@ -2203,6 +2376,9 @@ fn run_live_check(
         "stamp": stamp,
         "warnings": warnings,
     });
+    if let Some(tail) = &tail {
+        data["output_tail"] = json!(tail);
+    }
     report_changed_files(&changed, &mut data, &mut human, &mut next);
 
     Ok(Report::new("run live-check", data, human).with_next(next))
