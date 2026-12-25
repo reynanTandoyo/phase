@@ -6564,8 +6564,8 @@
 - note (2026-12-25, phase-T-291-claude): done — phase history added (src/cmd/history.rs, tests/history_cmd_tests.rs); cargo check and clippy pass, tests not run yet (CODE)
 
 ### T-292 · Docs, playbook and skill for phase history; version 1.4.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-292-antigravity
 - priority: P2 · difficulty: 2 · type: docs
 - milestone: T-288
 - why: Agents use a command only when their instructions name it
@@ -6580,4 +6580,7 @@
   3. CHANGELOG 1.4.0 (M42) and version 1.4.0 in Cargo.toml and Cargo.lock.
 - accept: The playbook, skill and README name phase history and what it is for; phase --version prints 1.4.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- commit: 294858e8329cd39ecb0522ac8d2c3feafee0eaf5
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-292-antigravity): done — Docs, playbook, skill and version 1.4.0 for phase history; cargo fmt, check and clippy pass

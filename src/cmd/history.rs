@@ -671,7 +671,7 @@ fn render_detail(cycle: &CycleRecord, titles: &Titles) -> String {
             cycle
                 .ended_at
                 .as_deref()
-                .map_or_else(|| "unknown".to_owned(), date)
+                .map_or_else(|| "not yet, still running".to_owned(), date)
         ),
         format!("  {}", times_line(cycle)),
         format!(
