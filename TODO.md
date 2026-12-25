@@ -6477,3 +6477,97 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, phase-T-287-antigravity): done — Added 1.3.1 changelog entries for #30 and #31, bumped version to 1.3.1 in Cargo.toml and Cargo.lock, and documented Rust CARGO_* variables in README.md
+
+### T-288 · [M42] phase history: a record of all cycles that an agent can read
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase history shows, for one project, every cycle done so far as compact text and as JSON: what it was for, its tasks with level, model and duration, each test, build and live run with result and time, why a run failed, waiting time and outcome, plus totals over all cycles. It is computed from the journal, so all earlier cycles are included and no second record exists. No web page, no view over several projects, no file in the repository. Released as v1.4.0.
+- why: The owner wants a record of all cycles, how long they took and what ran, that an LLM can read (owner, 2026-12-25). The journal holds most of it, but only the times are easy to get.
+- summary: One command gives an agent the full story of all finished cycles of a project: what was done, how long it took and what went wrong.
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-289 · Build the full record of each cycle from the journal
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-288
+- why: Everything phase history prints comes from one place that reads old and new journal entries alike
+- summary: phase puts together what happened in each cycle from the log it already keeps.
+- final: One model of a cycle; its parts only make sense together
+- files: src/history.rs, src/lib.rs, tests/history_tests.rs
+- read: src/timing.rs, src/state.rs, src/cmd/run.rs, src/cmd/land.rs, src/cmd/dispatch.rs, tests/cycle_time_tests.rs
+- steps:
+  1. New module src/history.rs: a pure function from the journal entries and now to one record per cycle. Reuse timing::cycle_times for the times and use the same borders of a cycle; do not compute the times a second time.
+  2. Per cycle: id, start, end, outcome (clean, bugs filed, switched off, replaced, still running), scope, tasks, runs, returns to CODE with reason, forced phase changes, waiting time per lane.
+  3. Per task: level, runner, model, effort, number of dispatches, dispatched at, landed at, the time between them, land commit, and what the land check did. Also adopted and deferred tasks. A task dispatched again or landed twice is one task with all its attempts.
+  4. Per run (test, build, build that went back to CODE, live check): start, duration, waited time, result, commit, time of the task checks, checks given back, failed steps, warnings, and the end of the output of a failed run (output_tail, from the sibling task).
+  5. An older entry lacks many fields: waited_ms, checks_ms, stages, steps, land_check, output_tail. A missing value is null in the record, never 0 or an empty list, so nobody mistakes unknown for none.
+  6. Totals over the given cycles: count, outcomes, median and longest time per phase and in total, waiting time, first-try test passes, failed runs per target, tasks per model with median duration and number of repeated dispatches.
+  7. Entries that cannot be parsed are skipped and counted. No panic on any journal.
+  8. Tests: a full cycle; a cycle with a failed test and a return to CODE; two dispatches of one task; off and a new start in between; a running cycle; entries as phase 0.2 wrote them; the times equal those of phase log --cycles.
+- accept: One function returns the complete record of every cycle and the totals from the journal alone; unknown values are null; the times agree with phase log --cycles.
+- verify: cargo test --test history_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-290 · Keep the end of the output of a failed run in the journal
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-288
+- why: A failed run is stored only as exit code 101 when the test script reports no steps, so nobody can tell later why it failed
+- summary: When a test, build or live check fails, phase remembers the last lines it printed.
+- final: Small and clear inside one part
+- files: src/cmd/run.rs, tests/run_tests.rs
+- read: src/runner.rs, src/steps.rs, src/integrity.rs
+- steps:
+  1. When test_cmd, a test stage, build_cmd or live_check_cmd fails, add output_tail to its journal entry: the last 30 non-empty lines of its output, at most 3000 characters, cut at the front, without colour codes. Take stderr and stdout in the order that is known; when both are captured apart, the end of each, with a line that names it.
+  2. Do not add it to a run that passed. Add it to the JSON of the failed command only when it is not there already.
+  3. The journal lies in the git common dir and is never pushed. Say in the doc comment that output can hold private data and must not be copied elsewhere.
+  4. Tests: a failed test run, stage, build and live check have it; a passed run does not; long output is cut; colour codes are gone; text that is not UTF-8 does no harm; the integrity check still passes after reading the journal back.
+- accept: The journal entry of every failed run holds the end of its output; passed runs are unchanged.
+- verify: cargo test --test run_tests --test integrity_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-291 · phase history prints the record as text and JSON
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-288
+- why: An agent needs one command that answers what happened and how long it took, without reading the raw journal
+- summary: One command lists all cycles of the project, or everything about one of them.
+- final: Small and clear inside one part
+- depends: T-289, T-290
+- files: src/cmd/history.rs, src/cmd/mod.rs, src/cli.rs, src/main.rs, tests/history_cmd_tests.rs, tests/cli_parse_tests.rs
+- read: src/history.rs, src/cmd/lifecycle.rs, src/cmd/queue.rs, src/todo_cli.rs
+- steps:
+  1. phase history: first the totals, then the newest cycles, newest first, 10 by default (--limit N, --all). Per cycle a few short lines: date, what it was for, outcome, times, waited time, runs with failures, tasks with model and duration.
+  2. phase history <which>: everything about one cycle. <which> is last, a cycle ID, or a task or milestone ID, which picks every cycle that worked on it.
+  3. Titles of tasks and milestones come from todo when it can be read, archived ones too; otherwise only the IDs are shown. A failing todo never fails the command.
+  4. The text is for an LLM: plain lines with fixed words, no tables, no colours, times as 12m 30s, unknown values as unknown. The default output for 40 cycles stays below about 8000 characters; say how to see more when something was left out.
+  5. --json gives the same record with seconds as numbers, null for unknown, and the times in RFC 3339.
+  6. Read only: it changes no state, takes no lane and works in every phase. A journal that does not verify is still shown, with a warning at the top.
+  7. phase log --cycles stays as it is.
+  8. Tests: list, one cycle by each kind of name, unknown name (exit 1 with the known ones), empty journal, missing todo, --json, the size limit.
+- accept: phase history answers in one call what each cycle was for, how long it took, which models did which tasks, what ran, what failed and why; --json holds the same.
+- verify: cargo test --test history_cmd_tests --test cli_parse_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-292 · Docs, playbook and skill for phase history; version 1.4.0
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: docs
+- milestone: T-288
+- why: Agents use a command only when their instructions name it
+- summary: The instructions tell agents where to find the history, and the version becomes 1.4.0.
+- final: Small and clear inside one part
+- depends: T-291
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, AGENTS.md, src/assets/orchestrator.md, src/assets/SKILL.md, tests/next_help_tests.rs, tests/skill_tests.rs
+- read: src/cmd/history.rs, src/history.rs, src/cli.rs
+- steps:
+  1. README: a section on phase history with a short real example, the JSON fields, what is unknown in cycles of older versions, and that output_tail can hold private data; the command table; AGENTS.md source layout (outside the managed blocks).
+  2. Orchestrator playbook and skill: use phase history when the owner asks how long things take or what was done, and before planning a cycle whose tasks failed before. One or two sentences, no more.
+  3. CHANGELOG 1.4.0 (M42) and version 1.4.0 in Cargo.toml and Cargo.lock.
+- accept: The playbook, skill and README name phase history and what it is for; phase --version prints 1.4.0.
+- verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-25, claude-opus-5.5): added
