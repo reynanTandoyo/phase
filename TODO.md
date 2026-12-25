@@ -6224,3 +6224,115 @@
 - note (2026-12-25, claude-opus-5.5): files added: Cargo.toml, Cargo.lock, src/assets/orchestrator.md — Needed for version 1.2.0 and the playbook sentences on phase land
 - note (2026-12-25, phase-T-276-antigravity): files added: src/cmd/status.rs — Readable Land line, asked by the orchestrator
 - note (2026-12-25, phase-T-276-antigravity): done — Land check runs before the land lock, skips built-in Rust check when no Cargo package or workspace file changed, repeats under lock only when target moved in relevant files, logs reason in output/JSON/journal, formats status Land line as 'for <dur>', bumps version to 1.2.0, and updates CHANGELOG, README and playbooks. Tests written and fmt/check/clippy clean; tests deferred to TEST.
+
+### T-277 · [M40] GitHub #29 and three follow-ups: no test runs twice in phase run test
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase run test no longer repeats tests. test_cmd runs first and can report which task checks it covered; when it passes, phase marks those as verified and runs only the rest. The time of the task checks is shown and recorded apart from test_cmd. A check that times out is called that and is tried once more before its task stays given back. Also fixed, all from the M38 and M39 work: land checks run at below-normal priority, because since 1.2.0 several can run at once; phase status says when a project in LIVE_TEST does not have the screen. Released as v1.3.0.
+- why: One project lost 12 minutes and more per cycle to task checks that partly repeat test_cmd, and a check that only timed out while compiling cost a finished task (GitHub #29). The two follow-ups are side effects of 1.1.0 and 1.2.0.
+- summary: Testing gets faster because the same tests are not run twice. Two small side effects of the last versions are fixed too.
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-278 · test_cmd runs first and can report the task checks it covered
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-277
+- why: The deferred task checks run before test_cmd and mostly run the same tests that test_cmd runs again (GitHub #29)
+- summary: The full tests run first and tell which task checks they already did, so only the missing ones run afterwards.
+- final: One change of the test run; order, report and marking only make sense together
+- files: src/cmd/run.rs, src/todo_cli.rs, tests/run_tests.rs, tests/todo_cli_tests.rs
+- read: src/runner.rs, src/steps.rs, src/config.rs, src/cmd/lifecycle.rs, src/gates.rs
+- steps:
+  1. New order in phase run test: test stages, test_cmd, then the retry of given-back tasks, then the deferred wave. This changes the order of DEC-038 and DEC-056; read the newest dossier decision on phase run test first. Everything else of both stays: test_cmd failing does not stop the checks, one report lists both, and TEST passes only when all passed.
+  2. Before the stages, write the pending checks of this run (the deferred ones in scope) to a file in the phase run folder, one JSON object per line with task and verify, and create an empty report file. Give their paths to the stages and test_cmd as PHASE_TASK_CHECKS_PATH and PHASE_COVERED_CHECKS_PATH. Both files are new for every run, so an old report never counts.
+  3. test_cmd appends the IDs of the tasks whose check it covered, one per line. After test_cmd exits 0 (and every stage passed), mark exactly those with todo verify --mark-verified --only <ids> --note that names test_cmd and the commit, and leave them out of the wave.
+  4. Ignore IDs that are not in the list of this run, and print one warning that names them. A missing or empty report means that nothing is covered, so projects without a report keep their behaviour apart from the order.
+  5. When test_cmd fails, also when an accepted baseline excuses the failure, nothing is marked. After a plain failure do not run the reported checks in this run: they stay pending, and the output says so. After an excused failure run them as usual, because TEST may pass.
+  6. If HEAD changed while test_cmd ran, mark nothing and run all checks.
+  7. Add covered (IDs) to deferred_checks in the JSON and the journal, and one human line, for example: task checks: 9 covered by test_cmd, 5 to run.
+  8. Without changes on the todo side: the oldest supported todo already has --mark-verified --only; check this against MIN_TODO_VERSION.
+  9. Tests: covered checks do not run and are verified after a pass; none is marked after a failure, an excused failure or a changed HEAD; unknown IDs are ignored with a warning; a stale report file is not used; without a report all checks run after test_cmd; the order of the steps.
+- accept: A task check that test_cmd reports as covered is not run again and is marked verified only after test_cmd passed with exit 0 on the same commit; all other checks still run; without a report nothing is skipped.
+- verify: cargo test --test run_tests --test todo_cli_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-279 · Land checks run at below-normal priority
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-277
+- why: Since 1.2.0 the land check runs before the land lock, so several workers can compile at once at normal priority, which slows down live tests and the owner's own programs
+- summary: When several workers check their code at the same time, the computer stays usable.
+- final: Small and clear inside one part
+- files: src/cmd/land.rs, src/queue.rs, tests/land_tests.rs, tests/queue_tests.rs
+- read: src/cmd/run.rs, src/runner.rs
+- steps:
+  1. Lower the priority with queue::lower_priority() before the first land check command starts, also for phase land --check. Print a failure as a warning, as take_turn in src/cmd/run.rs does. In-process callers with Ctx.quiet (the tests) do not change their own priority.
+  2. The checks stay outside the machine-wide queue: CODE never waits (DEC-069).
+  3. Remove the unused waited field of LandGuard and the line in run_land_with_todo that only reads it.
+  4. Test with the real binary: a land_check_cmd that writes down its own priority class reports below normal, in phase land and in phase land --check.
+- accept: Every land check command runs at below-normal Windows priority; no land check waits for the machine-wide queue.
+- verify: cargo test --test land_tests --test queue_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-280 · phase status says when a project in LIVE_TEST does not have the screen
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: bug
+- milestone: T-277
+- why: After the owner frees the screen, the old project still says LIVE_TEST and its agent goes on testing by hand next to another project
+- summary: A project that lost the screen is told so and how to get it back.
+- final: Small and clear inside one part
+- files: src/cmd/status.rs, tests/queue_cmd_tests.rs
+- read: src/queue.rs, src/cmd/queue.rs, src/cmd/run.rs
+- steps:
+  1. In LIVE_TEST without an own screen claim, the Queue line of phase status says that this repository does not have the screen, names the project that has it if there is one, and says: do not test by hand; phase run live-check takes the screen when it is free.
+  2. This covers a claim the owner removed, phase set live-test --force while another project has the screen, and a cycle that entered LIVE_TEST with a phase older than 1.1.0.
+  3. No such line when the queue folder cannot be used, or while this repository waits in the Live lane, which has its own text.
+  4. Add has_screen to data.queue in the JSON.
+  5. Tests for each case.
+- accept: phase status in LIVE_TEST always tells whether this repository has the screen, and how to get it when it does not.
+- verify: cargo test --test queue_cmd_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-281 · Time of the task checks, and a second try after a timeout
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-277
+- why: The time of the checks shows only as a gap between two journal entries, and a check that timed out while compiling gave back a finished task (GitHub #29)
+- summary: The report shows how long the task checks took. A check that ran out of time gets a second chance.
+- final: Small and clear inside one part
+- depends: T-278
+- files: src/cmd/run.rs, src/todo_cli.rs, tests/run_tests.rs
+- read: src/timing.rs
+- steps:
+  1. Measure the time of the retry and the wave together. Print it (task checks: 5 run in 3 min 20 s) and add checks_ms to the run_test journal entry and the JSON. duration_ms of test_cmd stays as it is.
+  2. When the wave reports a failure with timed_out, run todo verify --retry-given-back --only <those tasks> once, right after the wave. A check that passes then counts as passed and is no failure of the run; todo makes its task done again.
+  3. A check that fails or times out again stays a failure. The report says timed out twice, or timed out and then failed, and names the todo setting verify_timeout_seconds.
+  4. Other failures get no second try.
+  5. Tests: time in output and journal; timeout then pass; timeout twice; a plain failure is not retried.
+- accept: The report and the journal show the time of the task checks apart from test_cmd; a single timeout no longer gives a task back.
+- verify: cargo test --test run_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-282 · Docs, playbooks and version 1.3.0
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: docs
+- milestone: T-277
+- why: A project only gains from the coverage report when its test script writes one, so it must be explained
+- summary: The instructions explain how a test script reports what it covered, and the version becomes 1.3.0.
+- final: Small and clear inside one part
+- depends: T-281, T-279, T-280
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, src/assets/worker.md, src/assets/SKILL.md, src/cmd/init.rs, tests/next_help_tests.rs, tests/skill_tests.rs, tests/init_tests.rs
+- read: src/cmd/run.rs, src/cmd/land.rs, src/cmd/status.rs
+- steps:
+  1. README: the new order of phase run test, PHASE_TASK_CHECKS_PATH and PHASE_COVERED_CHECKS_PATH in the table of variables with a short PowerShell example, the rule that only a task check whose tests really ran may be reported, checks_ms, the second try after a timeout, the priority of land checks, and the screen line of phase status.
+  2. Correct every sentence in the README, playbooks, skill and phase init template that names the old order (task checks before test_cmd).
+  3. CHANGELOG 1.3.0 (M40, GitHub #29) and version 1.3.0 in Cargo.toml and Cargo.lock.
+- accept: The documents describe the new order and how a test script reports covered checks; phase --version prints 1.3.0.
+- verify: cargo test --test next_help_tests --test skill_tests --test init_tests
+- note (2026-12-25, claude-opus-5.5): added
