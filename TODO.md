@@ -6402,9 +6402,8 @@
 - note (2026-12-25, phase-T-284-claude): done — find_dep_info finds a program's .d file in build/<package>/<hash>/out by file ID, else by identical content; ambiguous or no match stays unknown. Tests written, not run (CODE).
 
 ### T-285 · run live-check works with bash scripts and says when a failed check printed nothing
-- status: claimed
+- status: done
 - owner: phase-T-285-antigravity
-- claimed: 2026-12-25T11:18+01:00
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-283
 - why: The bash of Git for Windows cannot write to a file that is opened for appending only, so the script ends at its first output and even its error message is lost (GitHub #31)
@@ -6420,18 +6419,23 @@
   5. Tests: with Git for Windows installed, a bash command that writes to stdout and stderr passes in a keep_survivors run and both texts are in the output (skip with a printed reason when bash is not there; never use the bash of WSL); several writers at once lose no line; a silent failure prints the hint, a failure with output does not.
 - accept: A live_check_cmd that is a bash script runs and its output is shown; a silent failure says that nothing was printed and what to try.
 - verify: cargo test --test runner_tests --test run_tests
+- commit: b38f9f84f121b96f48f4bbdc13708768eac67f97
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-285-antigravity): done — OutputLog uses write(true), silent live-check failures warn in human and JSON output, and tests added
 
 ### T-286 · test-changed gives integration tests the variables cargo gives them
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-286-claude
+- claimed: 2026-12-25T11:20+01:00
+- session: d68ac651-54af-41f7-ba3d-ba30dec264c9
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-283
 - why: phase starts the test programs itself and sets only CARGO_MANIFEST_DIR, so every test that looks for the package's own program fails (GitHub #30)
 - summary: Tests that start the project's own program work when phase runs them directly.
 - final: Small and clear inside one part
 - depends: T-284
-- files: src/select/rust_run.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- files: src/select/rust_run.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs, src/select/dart_run.rs, src/select/js_run.rs, src/select/python_run.rs, tests/select_dart_run_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs
 - read: src/runner.rs, src/select/trace.rs
 - steps:
   1. For the units of integration tests and benches set CARGO_BIN_EXE_<name> for every program of the package, with the name as in Cargo.toml (also with -) and the path of the executable from the artifact messages of the same build.
@@ -6442,6 +6446,7 @@
 - accept: An integration test that finds its program through CARGO_BIN_EXE_<name> at run time, as assert_cmd does, passes in phase test-changed as it does in cargo test.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-286-claude): files added: src/select/dart_run.rs, src/select/js_run.rs, src/select/python_run.rs, tests/select_dart_run_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs — UnitCommand gets an env field
 
 ### T-287 · Changelog, README and version 1.3.1
 - status: open
