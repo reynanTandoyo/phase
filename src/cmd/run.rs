@@ -257,6 +257,8 @@ pub(crate) fn take_turn(
         target,
         repo_root: repo.root().to_path_buf(),
         expected_ms: last_duration_ms(store, target),
+        alone: false,
+        expected_peak_bytes: None,
     };
     let mut waited = false;
     let mut screen_hint_printed = false;

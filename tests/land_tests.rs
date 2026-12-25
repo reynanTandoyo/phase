@@ -2587,6 +2587,8 @@ fn land_check_runs_at_below_normal_priority_outside_the_machine_queue() {
                 target: Target::Test,
                 repo_root: env.root().to_path_buf(),
                 expected_ms: None,
+                alone: false,
+                expected_peak_bytes: None,
             },
             false,
             |_| {},

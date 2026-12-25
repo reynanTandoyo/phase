@@ -1,30 +1,37 @@
-//! Tests of the machine-wide queue (DEC-069). Tests that need another process
+//! Tests of the machine-wide queue (DEC-073). Tests that need another process
 //! start this test binary again with `helper_process` and a role.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::{TimeDelta, Utc};
+use phase::atomic::write_atomic;
 use phase::error::{EXIT_LOCK_BUSY, PhaseError};
 use phase::lock::{FileLock, is_locked};
 use phase::queue::{
-    LandLine, LandSnapshot, LandWait, Lane, Queue, QueueEvent, QueueGuard, Request, Snapshot,
-    Target, WaitStatus, lower_priority,
+    Entry, LandLine, LandSnapshot, LandWait, Lane, Load, Meter, Queue, QueueEvent, QueueGuard,
+    Request, Snapshot, Target, WaitReason, WaitStatus, lower_priority,
 };
 use phase::state::{CycleState, PhaseKind, StateStore};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const ROLE_ENV: &str = "PHASE_QUEUE_TEST_ROLE";
 const PATH_ENV: &str = "PHASE_QUEUE_TEST_PATH";
 const DEADLINE: Duration = Duration::from_secs(30);
 
+/// A run in a folder that is no git repository, so it never has a neighbour.
 fn request(project: &str, target: Target) -> Request {
     Request {
         target,
         repo_root: Path::new("C:/repos").join(project),
         expected_ms: Some(1234),
+        alone: false,
+        expected_peak_bytes: None,
     }
 }
 
@@ -86,6 +93,13 @@ fn helper_process() {
                 .acquire(&request("helper", Target::Test), true, |_| {})
                 .unwrap();
             // The parent kills this process long before.
+            thread::sleep(DEADLINE);
+        }
+        "acquire-beside" => {
+            let dir = Path::new(&path);
+            let _guard = with_load(Queue::at(dir.join("queue")), || ROOM)
+                .acquire(&small_run(dir.join("helper")), true, |_| {})
+                .unwrap();
             thread::sleep(DEADLINE);
         }
         "land" => {
@@ -232,6 +246,8 @@ fn compute_and_live_run_together() {
     let live = take(&queue, "two", Target::LiveCheck);
     assert!(compute.holds_lane() && live.holds_lane());
     let snapshot = queue.snapshot();
+    assert_eq!(names(&snapshot.compute.holders), ["one"]);
+    assert_eq!(names(&snapshot.live.holders), ["two"]);
     assert_eq!(snapshot.compute.holder.unwrap().project, "one");
     assert_eq!(snapshot.live.holder.unwrap().project, "two");
 }
@@ -254,7 +270,10 @@ fn two_live_runs_take_turns() {
         })
     };
     let event = waiting.recv_timeout(DEADLINE).unwrap();
-    assert!(matches!(event, QueueEvent::Started(_)), "{event:?}");
+    let QueueEvent::Started(status) = &event else {
+        panic!("expected the start of a wait, got {event:?}");
+    };
+    assert_eq!(status.reason, None);
     assert_eq!(queue.snapshot().live.waiting.len(), 1);
     let released = Instant::now();
     drop(first);
@@ -561,6 +580,8 @@ fn a_linked_worktree_owns_the_claim_of_its_repository() {
         target: Target::LiveCheck,
         repo_root: root,
         expected_ms: None,
+        alone: false,
+        expected_peak_bytes: None,
     };
     let guard = fixture.queue.acquire(&own, false, |_| {}).unwrap();
     assert!(guard.holds_lane());
@@ -726,6 +747,524 @@ fn a_claim_does_not_affect_the_compute_lane() {
     assert_eq!(snapshot.compute.claim, None);
     assert!(snapshot.live.claim.is_some());
 }
+
+// ------------------------------------------- two seats in the Compute lane
+
+const GIB: u64 = 1 << 30;
+/// Just enough for two runs that usually need up to 1 GiB each.
+const ROOM: Load = Load {
+    cpu_use: Some(0.5),
+    free_memory: Some(4 * GIB),
+};
+const FULL_CPU: Load = Load {
+    cpu_use: Some(1.0),
+    ..ROOM
+};
+/// Long enough for a waiter to look several times.
+const SEVERAL_ROUNDS: Duration = Duration::from_millis(700);
+
+/// Gives the values that a function returns, call by call.
+struct FakeMeter(Arc<dyn Fn() -> Load + Send + Sync>);
+
+impl std::fmt::Debug for FakeMeter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FakeMeter")
+    }
+}
+
+impl Meter for FakeMeter {
+    fn start(&self) -> Box<dyn FnMut() -> Load> {
+        let read = Arc::clone(&self.0);
+        Box::new(move || read())
+    }
+}
+
+fn with_load(queue: Queue, read: impl Fn() -> Load + Send + Sync + 'static) -> Queue {
+    queue.with_meter(Arc::new(FakeMeter(Arc::new(read))))
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A run that usually needs up to 1 GiB.
+fn small_run(repo_root: PathBuf) -> Request {
+    Request {
+        target: Target::Test,
+        repo_root,
+        expected_ms: None,
+        alone: false,
+        expected_peak_bytes: Some(GIB),
+    }
+}
+
+fn names(entries: &[Entry]) -> Vec<&str> {
+    entries.iter().map(|entry| entry.project.as_str()).collect()
+}
+
+/// A queue on a PC whose load the test sets, with real git repositories.
+struct FakePc {
+    dir: TempDir,
+    load: Arc<Mutex<Load>>,
+    queue: Queue,
+}
+
+impl FakePc {
+    fn with_room() -> Self {
+        let dir = TempDir::new().unwrap();
+        let load = Arc::new(Mutex::new(ROOM));
+        let read = Arc::clone(&load);
+        let queue = with_load(Queue::at(dir.path().join("queue")), move || {
+            *read.lock().unwrap()
+        });
+        Self { dir, load, queue }
+    }
+
+    fn set_load(&self, load: Load) {
+        *self.load.lock().unwrap() = load;
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join("queue").join(name)
+    }
+
+    /// The repository `project`, created when it is missing.
+    fn repo(&self, project: &str) -> PathBuf {
+        let root = self.dir.path().join(project);
+        if !root.exists() {
+            std::fs::create_dir(&root).unwrap();
+            git(&root, &["init", "--quiet"]);
+        }
+        root
+    }
+
+    fn request(&self, project: &str) -> Request {
+        small_run(self.repo(project))
+    }
+
+    /// Starts a run that must not wait.
+    fn start(&self, request: &Request) -> QueueGuard {
+        self.queue
+            .acquire(request, false, |event| panic!("unexpected event {event:?}"))
+            .unwrap()
+    }
+
+    /// A run of `project` in the first seat, for a minute already.
+    fn running(&self, project: &str) -> QueueGuard {
+        let guard = self.start(&self.request(project));
+        self.set_age("compute", 60);
+        guard
+    }
+
+    fn edit_record(&self, seat: &str, edit: impl FnOnce(&mut Value)) {
+        let path = self.file(&format!("{seat}.json"));
+        let mut record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut record);
+        write_atomic(&path, record.to_string().as_bytes()).unwrap();
+    }
+
+    /// Makes the run in `seat` look as if it had started `seconds` ago.
+    fn set_age(&self, seat: &str, seconds: i64) {
+        let since = Utc::now() - TimeDelta::seconds(seconds);
+        self.edit_record(seat, |record| record["since"] = json!(since.to_rfc3339()));
+    }
+
+    fn holders(&self) -> Vec<String> {
+        let holders = self.queue.snapshot().compute.holders;
+        holders.into_iter().map(|entry| entry.project).collect()
+    }
+
+    /// `late` has to wait beside `running` for `reason`, and starts when
+    /// `running` has ended.
+    fn assert_waits(&self, running: QueueGuard, late: &Request, reason: WaitReason) {
+        let mut running = Some(running);
+        let mut reasons = Vec::new();
+        let guard = self
+            .queue
+            .acquire(late, true, |event| {
+                if let QueueEvent::Started(status) = event {
+                    assert_eq!(status.ahead, 1);
+                    reasons.push(status.reason);
+                    assert!(running.as_ref().unwrap().shared_with().is_empty());
+                    running = None;
+                }
+            })
+            .unwrap();
+        assert_eq!(reasons, [Some(reason)]);
+        assert!(guard.holds_lane());
+        assert!(guard.shared_with().is_empty());
+    }
+
+    /// Starts a waiter and returns once it has reported its wait.
+    fn wait_as(&self, request: Request) -> (thread::JoinHandle<QueueGuard>, WaitStatus) {
+        let (events, started) = mpsc::channel();
+        let queue = self.queue.clone();
+        let thread = thread::spawn(move || {
+            queue
+                .acquire(&request, true, |event| {
+                    let _ = events.send(event);
+                })
+                .unwrap()
+        });
+        match started.recv_timeout(DEADLINE).unwrap() {
+            QueueEvent::Started(status) => (thread, status),
+            other => panic!("expected the start of a wait, got {other:?}"),
+        }
+    }
+
+    /// Starts `helper` in another process and waits until it has a seat. Its
+    /// ticket goes last, after it has told its neighbour.
+    fn helper(&self) -> Killed {
+        self.repo("helper");
+        let before = self.holders().len();
+        let child = Killed(helper("acquire-beside", self.dir.path()).spawn().unwrap());
+        let tickets = || std::fs::read_dir(self.file("compute")).unwrap().count();
+        wait_until(&self.queue, "the helper", |s| {
+            s.compute.holders.len() == before + 1 && tickets() == 0
+        });
+        child
+    }
+}
+
+#[test]
+fn two_repositories_run_together_when_the_pc_has_room() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    assert!(one.shared_with().is_empty());
+    let two = pc.start(&pc.request("two"));
+    assert!(two.holds_lane());
+    assert_eq!(two.waited_ms, 0);
+    for seat in ["compute.lock", "compute.2.lock"] {
+        assert!(is_locked(pc.file(seat)).unwrap(), "{seat}");
+    }
+
+    let compute = pc.queue.snapshot().compute;
+    assert!(compute.busy);
+    assert_eq!(compute.holder.unwrap().project, "one");
+    assert_eq!(names(&compute.holders), ["one", "two"]);
+    assert!(compute.waiting.is_empty());
+    assert_eq!(names(&one.shared_with()), ["two"]);
+    assert_eq!(names(&two.shared_with()), ["one"]);
+
+    // The next one takes the seat that is free again, beside `two`.
+    drop(one);
+    assert_eq!(pc.queue.snapshot().compute.holder.unwrap().project, "two");
+    pc.set_age("compute.2", 60);
+    let three = pc.start(&pc.request("three"));
+    assert_eq!(pc.holders(), ["three", "two"]);
+    // A run that has ended still counts as a neighbour.
+    assert_eq!(names(&two.shared_with()), ["one", "three"]);
+    assert_eq!(names(&three.shared_with()), ["two"]);
+
+    drop(two);
+    drop(three);
+    assert_eq!(pc.queue.snapshot(), Snapshot::default());
+}
+
+#[test]
+fn the_second_run_waits_when_the_pc_has_no_room_or_does_not_know() {
+    for (load, reason) in [
+        (
+            Load {
+                cpu_use: Some(0.51),
+                ..ROOM
+            },
+            WaitReason::BusyCpu,
+        ),
+        (
+            Load {
+                cpu_use: None,
+                ..ROOM
+            },
+            WaitReason::Measuring,
+        ),
+        (
+            Load {
+                free_memory: Some(4 * GIB - 1),
+                ..ROOM
+            },
+            WaitReason::LowMemory,
+        ),
+        (
+            Load {
+                free_memory: None,
+                ..ROOM
+            },
+            WaitReason::Unknown,
+        ),
+    ] {
+        let pc = FakePc::with_room();
+        let one = pc.running("one");
+        pc.set_load(load);
+        pc.assert_waits(one, &pc.request("two"), reason);
+    }
+}
+
+#[test]
+fn a_run_without_a_known_peak_counts_as_4_gib() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    let unknown = Request {
+        expected_peak_bytes: None,
+        ..pc.request("two")
+    };
+    let free = |bytes| Load {
+        free_memory: Some(bytes),
+        ..ROOM
+    };
+    pc.set_load(free(7 * GIB));
+    drop(pc.start(&unknown));
+    drop(one);
+
+    let one = pc.running("one");
+    pc.set_load(free(7 * GIB - 1));
+    pc.assert_waits(one, &unknown, WaitReason::LowMemory);
+}
+
+#[test]
+fn two_runs_of_one_repository_never_run_together() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    pc.assert_waits(one, &pc.request("one"), WaitReason::SameRepository);
+
+    // A linked worktree has another folder but the same repository.
+    let root = pc.repo("one");
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let commit = ["-c", "commit.gpgsign=false", "commit", "--quiet"];
+    let empty = ["--allow-empty", "-m", "init"];
+    git(&root, &[&identity[..], &commit, &empty].concat());
+    git(&root, &["worktree", "add", "--quiet", "../linked"]);
+    let one = pc.running("one");
+    pc.assert_waits(one, &pc.request("linked"), WaitReason::SameRepository);
+
+    // Git cannot name the repository of this folder.
+    let one = pc.running("one");
+    let nowhere = small_run(pc.dir.path().join("nowhere"));
+    pc.assert_waits(one, &nowhere, WaitReason::Unknown);
+}
+
+#[test]
+fn a_run_that_asked_to_be_alone_has_no_neighbour() {
+    let pc = FakePc::with_room();
+    let alone = |project| Request {
+        alone: true,
+        ..pc.request(project)
+    };
+    let one = pc.running("one");
+    pc.assert_waits(one, &alone("two"), WaitReason::Alone);
+
+    let first = pc.start(&alone("one"));
+    pc.set_age("compute", 60);
+    pc.assert_waits(first, &pc.request("two"), WaitReason::Alone);
+}
+
+#[test]
+fn a_third_run_waits_for_a_free_seat() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    let two = pc.start(&pc.request("two"));
+    pc.set_age("compute.2", 60);
+
+    let (third, status) = pc.wait_as(pc.request("three"));
+    assert_eq!(status.reason, Some(WaitReason::NoFreeSeat));
+    assert_eq!(status.ahead, 2);
+    assert_eq!(status.holder.unwrap().project, "one");
+    thread::sleep(SEVERAL_ROUNDS);
+    assert!(!third.is_finished());
+    assert_eq!(pc.holders(), ["one", "two"]);
+
+    drop(one);
+    let third = third.join().unwrap();
+    assert_eq!(pc.holders(), ["three", "two"]);
+    assert_eq!(names(&third.shared_with()), ["two"]);
+    assert_eq!(names(&two.shared_with()), ["one", "three"]);
+}
+
+#[test]
+fn nobody_overtakes_a_run_that_does_not_fit_yet() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    let large = Request {
+        expected_peak_bytes: Some(100 * GIB),
+        ..pc.request("large")
+    };
+    let (large, status) = pc.wait_as(large);
+    assert_eq!(status.reason, Some(WaitReason::LowMemory));
+    // It would fit beside `one`, but it is not the first in line.
+    let (small, status) = pc.wait_as(pc.request("small"));
+    assert_eq!(status.reason, None);
+    assert_eq!(status.ahead, 2);
+    thread::sleep(SEVERAL_ROUNDS);
+    assert!(!large.is_finished() && !small.is_finished());
+
+    drop(one);
+    let large = large.join().unwrap();
+    pc.set_age("compute", 60);
+    thread::sleep(SEVERAL_ROUNDS);
+    assert!(!small.is_finished());
+    assert_eq!(pc.holders(), ["large"]);
+    drop(large);
+    assert!(small.join().unwrap().holds_lane());
+}
+
+#[test]
+fn the_cpu_average_must_cover_the_running_neighbour() {
+    let pc = FakePc::with_room();
+    let alone = |project| Request {
+        alone: true,
+        ..pc.request(project)
+    };
+    let ended = pc.start(&alone("ended"));
+    let (next, status) = pc.wait_as(pc.request("next"));
+    assert_eq!(status.reason, Some(WaitReason::Alone));
+    let (last, _) = pc.wait_as(pc.request("last"));
+
+    // `next` starts at once. The average is low, but it describes `ended`.
+    drop(ended);
+    let next = next.join().unwrap();
+    for age in [0, 10] {
+        pc.set_age("compute", age);
+        thread::sleep(SEVERAL_ROUNDS);
+        assert!(!last.is_finished(), "after {age} s");
+        assert_eq!(pc.holders(), ["next"]);
+    }
+    pc.set_age("compute", 16);
+    let last = last.join().unwrap();
+    assert_eq!(pc.holders(), ["next", "last"]);
+    assert_eq!(names(&last.shared_with()), ["next"]);
+    assert_eq!(names(&next.shared_with()), ["last"]);
+}
+
+#[test]
+fn a_start_that_is_unknown_counts_as_a_missing_average() {
+    let tomorrow = (Utc::now() + TimeDelta::days(1)).to_rfc3339();
+    for since in ["no time", &tomorrow] {
+        let pc = FakePc::with_room();
+        let one = pc.running("one");
+        pc.edit_record("compute", |record| record["since"] = json!(since));
+        pc.assert_waits(one, &pc.request("two"), WaitReason::Measuring);
+    }
+}
+
+#[test]
+fn a_seat_whose_data_cannot_be_read_keeps_the_next_one_waiting() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    std::fs::write(pc.file("compute.json"), "{ not json").unwrap();
+    let compute = pc.queue.snapshot().compute;
+    assert!(compute.busy && compute.holders.is_empty());
+    pc.assert_waits(one, &pc.request("two"), WaitReason::Unknown);
+}
+
+#[test]
+fn a_seat_is_given_back_when_the_room_is_gone_after_the_lock() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    // Room at the first look, none at the second one, which has the lock.
+    let queue = with_load(pc.queue.clone(), move || {
+        match counter.fetch_add(1, Ordering::SeqCst) % 2 {
+            0 => ROOM,
+            _ => FULL_CPU,
+        }
+    });
+    let two = pc.request("two");
+    let err = queue.acquire(&two, false, |_| {}).unwrap_err();
+    assert_eq!(err.exit_code(), EXIT_LOCK_BUSY, "{err}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!is_locked(pc.file("compute.2.lock")).unwrap());
+    assert!(!pc.file("compute.2.json").exists());
+    assert!(one.shared_with().is_empty());
+
+    // The seat is free for the next one.
+    let two = pc.start(&two);
+    assert_eq!(pc.holders(), ["one", "two"]);
+    drop(two);
+}
+
+#[test]
+fn a_killed_run_frees_only_its_own_seat() {
+    for is_first in [true, false] {
+        let pc = FakePc::with_room();
+        let (killed, own) = if is_first {
+            let killed = pc.helper();
+            pc.set_age("compute", 60);
+            (killed, pc.start(&pc.request("own")))
+        } else {
+            let own = pc.running("own");
+            (pc.helper(), own)
+        };
+        drop(killed);
+        wait_until(&pc.queue, "the helper's end", |s| {
+            names(&s.compute.holders) == ["own"]
+        });
+        assert_eq!(names(&own.shared_with()), ["helper"]);
+
+        pc.set_age(if is_first { "compute.2" } else { "compute" }, 60);
+        let next = pc.start(&pc.request("next"));
+        assert_eq!(names(&next.shared_with()), ["own"]);
+        assert_eq!(names(&own.shared_with()), ["helper", "next"]);
+        assert_eq!(pc.holders().len(), 2);
+    }
+}
+
+#[test]
+fn a_run_inside_either_compute_run_does_not_wait() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    let two = pc.start(&pc.request("two"));
+    let _live = take(&pc.queue, "other", Target::LiveCheck);
+    let tokens = [&one, &two].map(|guard| guard.child_token().unwrap());
+    assert_ne!(tokens[0], tokens[1]);
+    for token in &tokens {
+        let nested = pc.queue.clone().with_token(token);
+        for target in [Target::TestChanged, Target::LiveCheck] {
+            let inner = take(&nested, "inner", target);
+            assert!(!inner.holds_lane());
+            assert!(inner.shared_with().is_empty());
+            assert_eq!(inner.child_token().as_ref(), Some(token));
+        }
+    }
+
+    // The token of a run that has ended opens nothing.
+    drop(two);
+    let stale = pc.queue.clone().with_token(&tokens[1]);
+    assert_busy(&stale, Target::Test);
+}
+
+#[test]
+fn data_of_an_older_phase_still_reads() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    pc.edit_record("compute", |record| {
+        let fields = record.as_object_mut().unwrap();
+        for new in ["alone", "expected_peak_bytes", "shared_with"] {
+            assert!(fields.remove(new).is_some(), "{new}");
+        }
+    });
+    let holder = pc.queue.snapshot().compute.holder.unwrap();
+    assert_eq!(holder.project, "one");
+    assert!(!holder.alone);
+    assert_eq!(holder.expected_peak_bytes, None);
+    assert!(one.shared_with().is_empty());
+
+    // Its peak is not known, so it counts as 4 GiB.
+    pc.set_load(Load {
+        free_memory: Some(7 * GIB),
+        ..ROOM
+    });
+    let two = pc.start(&pc.request("two"));
+    assert_eq!(names(&one.shared_with()), ["two"]);
+    assert_eq!(names(&two.shared_with()), ["one"]);
+}
+
+// ------------------------------------------------------------ the land line
 
 fn wait_for_land(line: &LandLine, what: &str, done: impl Fn(&LandSnapshot) -> bool) {
     let start = Instant::now();

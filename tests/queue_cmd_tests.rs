@@ -61,6 +61,19 @@ fn entry(
         target,
         since: since.to_rfc3339(),
         expected_ms,
+        alone: false,
+        expected_peak_bytes: None,
+    }
+}
+
+/// A lane in which one command runs, known or not.
+fn busy_lane(holder: Option<Entry>, waiting: Vec<Entry>) -> LaneSnapshot {
+    LaneSnapshot {
+        busy: true,
+        holders: holder.iter().cloned().collect(),
+        holder,
+        claim: None,
+        waiting,
     }
 }
 
@@ -166,6 +179,8 @@ fn queue_shows_running_holders_and_waiters_in_order() -> TestResult {
             target: Target::Test,
             repo_root: PathBuf::from("C:/repos/Zephium"),
             expected_ms: Some(12 * 60 * 1000),
+            alone: false,
+            expected_peak_bytes: None,
         },
         false,
         |_| {},
@@ -175,6 +190,8 @@ fn queue_shows_running_holders_and_waiters_in_order() -> TestResult {
             target: Target::LiveCheck,
             repo_root: PathBuf::from("C:/repos/Dashboard"),
             expected_ms: Some(45 * 1000),
+            alone: false,
+            expected_peak_bytes: None,
         },
         false,
         |_| {},
@@ -193,6 +210,8 @@ fn queue_shows_running_holders_and_waiters_in_order() -> TestResult {
                         target,
                         repo_root: PathBuf::from(format!("C:/repos/{name}")),
                         expected_ms: None,
+                        alone: false,
+                        expected_peak_bytes: None,
                     },
                     true,
                     |_| {},
@@ -287,6 +306,7 @@ fn queue_reading_never_removes_stale_files_or_creates_locks() -> TestResult {
     assert!(stale_ticket.exists());
     assert!(stale_json.exists());
     assert!(!queue_dir.path().join("compute.lock").exists());
+    assert!(!queue_dir.path().join("compute.2.lock").exists());
     assert!(!queue_dir.path().join("compute.gate").exists());
     assert!(!queue_dir.path().join("live.lock").exists());
     assert!(!queue_dir.path().join("live.gate").exists());
@@ -297,17 +317,15 @@ fn queue_reading_never_removes_stale_files_or_creates_locks() -> TestResult {
 fn render_human_formats_durations_and_unknown_holder() -> TestResult {
     let now = Utc::now();
     let snapshot = Snapshot {
-        compute: LaneSnapshot {
-            claim: None,
-            busy: true,
-            holder: Some(entry(
+        compute: busy_lane(
+            Some(entry(
                 "Zephium",
                 "C:/repos/Zephium",
                 Target::Test,
                 now - TimeDelta::seconds(6 * 60 + 10),
                 Some(12 * 60 * 1000),
             )),
-            waiting: vec![
+            vec![
                 entry(
                     "phase",
                     "C:/repos/phase",
@@ -323,13 +341,8 @@ fn render_human_formats_durations_and_unknown_holder() -> TestResult {
                     None,
                 ),
             ],
-        },
-        live: LaneSnapshot {
-            claim: None,
-            busy: true,
-            holder: None,
-            waiting: Vec::new(),
-        },
+        ),
+        live: busy_lane(None, Vec::new()),
     };
     let report = queue_cmd::run_with_snapshot(&snapshot, now)?;
     assert_eq!(
@@ -347,18 +360,16 @@ fn status_queue_visibility_follows_phase_and_repo_rules() {
     let this_repo = Path::new("C:/repos/phase");
 
     let other_compute = Snapshot {
-        compute: LaneSnapshot {
-            claim: None,
-            busy: true,
-            holder: Some(entry(
+        compute: busy_lane(
+            Some(entry(
                 "Zephium",
                 "C:/repos/Zephium",
                 Target::Test,
                 now - TimeDelta::seconds(90),
                 Some(300_000),
             )),
-            waiting: Vec::new(),
-        },
+            Vec::new(),
+        ),
         live: LaneSnapshot::default(),
     };
 
@@ -398,18 +409,16 @@ fn status_queue_visibility_follows_phase_and_repo_rules() {
 
     let other_live = Snapshot {
         compute: LaneSnapshot::default(),
-        live: LaneSnapshot {
-            claim: None,
-            busy: true,
-            holder: Some(entry(
+        live: busy_lane(
+            Some(entry(
                 "Zephium",
                 "C:/repos/Zephium",
                 Target::LiveCheck,
                 now - TimeDelta::seconds(20),
                 None,
             )),
-            waiting: Vec::new(),
-        },
+            Vec::new(),
+        ),
     };
 
     // Another project holds Live: shown in LIVE_TEST only.
@@ -460,18 +469,16 @@ fn status_queue_shows_when_this_repo_runs_or_waits_in_any_phase() {
 
     // This repo is running on Compute (even while phase is CODE).
     let running_self = Snapshot {
-        compute: LaneSnapshot {
-            claim: None,
-            busy: true,
-            holder: Some(entry(
+        compute: busy_lane(
+            Some(entry(
                 "phase",
                 "C:/repos/phase",
                 Target::Baseline,
                 now - TimeDelta::seconds(40),
                 Some(120_000),
             )),
-            waiting: Vec::new(),
-        },
+            Vec::new(),
+        ),
         live: LaneSnapshot::default(),
     };
     let q = status_cmd::queue_status_from_snapshot(
@@ -489,17 +496,15 @@ fn status_queue_shows_when_this_repo_runs_or_waits_in_any_phase() {
 
     // This repo is waiting on Compute behind another project and one earlier waiter.
     let waiting_self = Snapshot {
-        compute: LaneSnapshot {
-            claim: None,
-            busy: true,
-            holder: Some(entry(
+        compute: busy_lane(
+            Some(entry(
                 "Zephium",
                 "C:/repos/Zephium",
                 Target::Test,
                 now - TimeDelta::seconds(180),
                 Some(360_000),
             )),
-            waiting: vec![
+            vec![
                 entry(
                     "todo",
                     "C:/repos/todo",
@@ -515,7 +520,7 @@ fn status_queue_shows_when_this_repo_runs_or_waits_in_any_phase() {
                     None,
                 ),
             ],
-        },
+        ),
         live: LaneSnapshot::default(),
     };
     let q = status_cmd::queue_status_from_snapshot(
@@ -568,18 +573,16 @@ fn status_render_human_and_json_include_queue_correctly() -> TestResult {
     );
 
     let busy_snap = Snapshot {
-        compute: LaneSnapshot {
-            claim: None,
-            busy: true,
-            holder: Some(entry(
+        compute: busy_lane(
+            Some(entry(
                 "Zephium",
                 "C:/repos/Zephium",
                 Target::Test,
                 now - TimeDelta::seconds(30),
                 None,
             )),
-            waiting: Vec::new(),
-        },
+            Vec::new(),
+        ),
         live: LaneSnapshot::default(),
     };
     data.queue = status_cmd::queue_status_from_snapshot(
@@ -634,10 +637,8 @@ fn claimed_snapshot(now: DateTime<Utc>, check: bool, waiters: bool) -> Snapshot 
     Snapshot {
         compute: LaneSnapshot::default(),
         live: LaneSnapshot {
-            busy: true,
-            holder,
             claim: Some(claim),
-            waiting,
+            ..busy_lane(holder, waiting)
         },
     }
 }
@@ -780,6 +781,8 @@ fn free_screen_removes_the_claim_and_says_whose_it_was() -> TestResult {
             target: Target::LiveTest,
             repo_root: repo.root().to_path_buf(),
             expected_ms: None,
+            alone: false,
+            expected_peak_bytes: None,
         },
         false,
         |_| {},

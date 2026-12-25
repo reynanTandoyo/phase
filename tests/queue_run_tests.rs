@@ -715,7 +715,10 @@ fn the_wait_line_names_the_running_command() {
             target: Target::Test,
             since: (now - chrono::Duration::seconds(6 * 60 + 20)).to_rfc3339(),
             expected_ms: Some(12 * 60_000),
+            alone: false,
+            expected_peak_bytes: None,
         }),
+        reason: None,
         waited_ms: 0,
     };
     assert_eq!(

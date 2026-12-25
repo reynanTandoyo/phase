@@ -843,6 +843,8 @@ pub fn claim_screen_for_forced_live_test(
         target: Target::LiveTest,
         repo_root: repo.root().to_path_buf(),
         expected_ms: None,
+        alone: false,
+        expected_peak_bytes: None,
     };
     match queue.acquire(&request, false, |_| {}) {
         Ok(guard) => {

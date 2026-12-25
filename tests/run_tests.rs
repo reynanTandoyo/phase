@@ -3517,6 +3517,8 @@ fn quiet_live_check_does_not_queue_and_claims_nothing() {
                 target: Target::LiveTest,
                 repo_root: holder.repo.root().to_path_buf(),
                 expected_ms: None,
+                alone: false,
+                expected_peak_bytes: None,
             },
             false,
             |_| {},
