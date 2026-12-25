@@ -6067,15 +6067,15 @@
 - note (2026-12-25, phase-T-270-claude): done — Screen claim live.hold.json in src/queue.rs: QueueGuard::claim_screen and unclaim_screen, remove_screen_claim, LaneSnapshot.claim, Target::LiveTest; tests written, not run in CODE
 
 ### T-271 · phase advance waits for the screen before LIVE_TEST
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-271-antigravity
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-269
 - why: LIVE_TEST begins with phase advance, so that is where a project has to wait for the monitor
 - summary: A project whose build is done waits for the screen and then starts its live test by itself.
 - final: One change in advance and live-check that only makes sense together
 - depends: T-270
-- files: src/cmd/lifecycle.rs, src/cmd/run.rs, src/cli.rs, tests/lifecycle_tests.rs, tests/cycle_time_tests.rs, tests/queue_run_tests.rs, tests/run_tests.rs, tests/cli_parse_tests.rs
+- files: src/cmd/lifecycle.rs, src/cmd/run.rs, src/cli.rs, tests/lifecycle_tests.rs, tests/cycle_time_tests.rs, tests/queue_run_tests.rs, tests/run_tests.rs, tests/cli_parse_tests.rs, src/timing.rs
 - read: src/queue.rs, src/timing.rs, src/gates.rs, src/cmd/mod.rs
 - steps:
   1. phase advance from BUILD to LIVE_TEST: check the gates first, so a refused advance never waits. Then wait for the Live lane as Target::LiveTest with the same Waiting and Your turn lines as phase run. After the wait read the state and check the gates again. Never wait while holding the state lock.
@@ -6089,13 +6089,18 @@
   9. Test with the real binary and two repositories: the second advance waits while the first is in LIVE_TEST, also between its live check and its end, and goes on by itself when the first reaches DONE, and also after phase back; the first project's own live check runs while the second waits; a test or build of a third runs meanwhile; --no-wait gives exit 3; a killed waiter leaves BUILD unchanged. Follow the helper style of tests/queue_run_tests.rs (fake todo and dossier built once, 300 s deadline, wait for events instead of sleeping).
 - accept: Two repositories are never in LIVE_TEST together through phase advance; the waiting one stays in BUILD and advances by itself; a project's own live check never waits for a project that waits for it; the wait is in the journal and not in the BUILD time.
 - verify: cargo test --test lifecycle_tests --test cycle_time_tests --test queue_run_tests --test run_tests --test cli_parse_tests
+- commit: 1f6c103cc269cb995a55e7044648a2f5916c5a5d
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): The hint for the owner: when the wait of phase advance or run live-check is caused by a screen claim, print once, after the first Waiting line: 'The owner can free the screen with: phase queue free-screen'. T-272 adds that command at the same time.
 - note (2026-12-25, claude-opus-5.5): From T-270: call QueueGuard::claim_screen(common_dir, cycle_id) with the absolute Repo::common_dir (false without the Live lane; keeps a valid claim of the same cycle). When the state change is refused call QueueGuard::unclaim_screen(); remove_screen_claim() leaves a claim alone that does not count yet. A wait caused by a claim has status.holder with Target::LiveTest.
+- note (2026-12-25, phase-T-271-antigravity): claimed beside T-272 (shared files)
+- note (2026-12-25, phase-T-271-antigravity): files added: src/timing.rs — Coordinator approved: call cycle.record_wait on advance entries in cycle_times so waited_ms is excluded from BUILD time
+- note (2026-12-25, phase-T-271-antigravity): done — phase advance waits for Live lane and claims screen before LIVE_TEST (--no-wait, waited_ms excluded from BUILD time in src/timing.rs, free-screen hint), run live-check claims screen if missing/freed, set live-test --force claims when free or notes holder; tests written, not run in CODE
 
 ### T-272 · phase queue shows who has the screen, and the owner can free it
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-272-claude
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-269
 - why: There is no time limit, so a project that forgets its live test must be easy to see and to move aside
@@ -6113,9 +6118,12 @@
   6. Tests: rendering with claim only, claim plus live check, and waiters; status in each case; free-screen without a terminal is refused with the owner's command; the guard refuses it and allows phase queue.
 - accept: phase queue shows the project that has the screen and since when; phase status tells a project that it has or waits for the screen; only the owner can free it.
 - verify: cargo test --test queue_cmd_tests --test guard_protect_tests --test owner_tests --test cli_parse_tests
+- commit: 86d66f621b2b1afa0f7ac617dee0234ba671eb67
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): phase queue output prints the hint 'The owner can free the screen with: phase queue free-screen' only when a claim makes others wait. The hint in the live wait output of phase advance is part of T-271, not of this task.
 - note (2026-12-25, claude-opus-5.5): From T-270: use queue::remove_screen_claim() and LaneSnapshot.claim. Until this task lands, phase queue shows a claim without a running command as busy (another phase run).
+- note (2026-12-25, phase-T-272-claude): done — phase queue and status show who has the screen; owner-only phase queue free-screen added and guarded; tests written, not run in CODE
 
 ### T-273 · Docs, playbooks and skill for one live test at a time; version 1.1.0
 - status: open
@@ -6137,6 +6145,7 @@
 - accept: No document says that hands-on testing never waits; the playbooks tell agents to run the BUILD to LIVE_TEST advance in the background; phase --version prints 1.1.0.
 - verify: cargo test --test next_help_tests --test skill_tests
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): From T-271 and T-272: phase advance --no-wait exists (exit 3); phase queue free-screen exists and is owner-only; a project whose claim the owner removed stays in LIVE_TEST and claims the screen again with its next phase run live-check, after waiting its turn. waited_ms is in the advance journal entry and is left out of the BUILD time.
 
 ### T-274 · [M39] GitHub #28: workers land in order of arrival and hold the land lock only briefly
 - status: open
