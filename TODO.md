@@ -6038,16 +6038,14 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-270 · The Live lane can be kept by a project for its whole LIVE_TEST
-- status: claimed
+- status: done
 - owner: phase-T-270-claude
-- claimed: 2026-12-25T08:41+01:00
-- session: cce609d2-c8b9-436f-b5d6-a77fe325e716
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-269
 - why: A command's file lock ends with the command, but hands-on testing spans many commands, so the queue needs a claim that outlives them
 - summary: The waiting line learns that a project can keep the screen between commands, and notices by itself when it no longer needs it.
 - final: Needs an understanding of the queue and a few decisions inside the task; the parts share one file and one design
-- files: src/queue.rs, tests/queue_tests.rs
+- files: src/queue.rs, tests/queue_tests.rs, src/cmd/run.rs, tests/queue_cmd_tests.rs
 - read: src/lock.rs, src/state.rs, src/integrity.rs, src/cmd/run.rs, src/cmd/queue.rs, src/cmd/status.rs
 - steps:
   1. Add the screen claim (the dossier decision that replaces DEC-068 is binding): one record live.hold.json in the queue folder with the project name, repo root, git common dir, cycle id and since. Write it with write_atomic.
@@ -6062,7 +6060,11 @@
   10. Tests: a claim blocks another project and not its own; each way a claim ends; own live check with a foreign waiter in line; two waiters keep their order; an unreadable state still blocks; removing the claim lets the waiter in; the compute lane is not affected.
 - accept: While one project's state says LIVE_TEST and it claimed the screen, no other project gets the Live lane; the owner of the claim never waits behind others; the claim ends by itself with the phase; the Compute lane behaves as before.
 - verify: cargo test --test queue_tests
+- commit: 1113ab393dc363012564453abf65f55ec880f647
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-270-claude): files added: src/cmd/run.rs, tests/queue_cmd_tests.rs — Coordinator approved: one match arm for Target::LiveTest and claim: None in the LaneSnapshot literals
+- note (2026-12-25, phase-T-270-claude): done — Screen claim live.hold.json in src/queue.rs: QueueGuard::claim_screen and unclaim_screen, remove_screen_claim, LaneSnapshot.claim, Target::LiveTest; tests written, not run in CODE
 
 ### T-271 · phase advance waits for the screen before LIVE_TEST
 - status: open
@@ -6089,6 +6091,7 @@
 - verify: cargo test --test lifecycle_tests --test cycle_time_tests --test queue_run_tests --test run_tests --test cli_parse_tests
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): The hint for the owner: when the wait of phase advance or run live-check is caused by a screen claim, print once, after the first Waiting line: 'The owner can free the screen with: phase queue free-screen'. T-272 adds that command at the same time.
+- note (2026-12-25, claude-opus-5.5): From T-270: call QueueGuard::claim_screen(common_dir, cycle_id) with the absolute Repo::common_dir (false without the Live lane; keeps a valid claim of the same cycle). When the state change is refused call QueueGuard::unclaim_screen(); remove_screen_claim() leaves a claim alone that does not count yet. A wait caused by a claim has status.holder with Target::LiveTest.
 
 ### T-272 · phase queue shows who has the screen, and the owner can free it
 - status: open
@@ -6112,6 +6115,7 @@
 - verify: cargo test --test queue_cmd_tests --test guard_protect_tests --test owner_tests --test cli_parse_tests
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): phase queue output prints the hint 'The owner can free the screen with: phase queue free-screen' only when a claim makes others wait. The hint in the live wait output of phase advance is part of T-271, not of this task.
+- note (2026-12-25, claude-opus-5.5): From T-270: use queue::remove_screen_claim() and LaneSnapshot.claim. Until this task lands, phase queue shows a claim without a running command as busy (another phase run).
 
 ### T-273 · Docs, playbooks and skill for one live test at a time; version 1.1.0
 - status: open
