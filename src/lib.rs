@@ -12,6 +12,7 @@ pub mod error;
 pub mod gates;
 pub mod git;
 pub mod guard;
+pub mod history;
 pub mod hookcheck;
 pub mod integrity;
 pub mod levels;
