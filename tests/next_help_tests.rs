@@ -338,3 +338,10 @@ fn playbooks_tell_agents_how_to_wait_in_the_machine_queue() {
     assert!(ORCHESTRATOR_PLAYBOOK.contains("without pauses"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("other projects wait"));
 }
+
+#[test]
+fn orchestrator_playbook_mentions_phase_history() {
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("phase history"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("how long things take"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("failed before"));
+}

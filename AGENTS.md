@@ -41,6 +41,7 @@ When a cycle runs in a repository with a `phase.toml`, run tests, builds and the
 - `src/cli.rs`: the whole command line, defined with clap derive. Behaviour lives in `src/cmd/`, one file per command.
 - `src/config.rs`, `src/presets.rs`, `src/accepted.rs`: the `phase.toml` schema, the built-in stack presets and the frozen accepted copy.
 - `src/state.rs`, `src/integrity.rs`, `src/lock.rs`: shared state, hash chain and OS lock, all inside `<git-common-dir>/phase/`.
+- `src/history.rs`, `src/timing.rs`: cycle times and the full record of all cycles, computed from the journal (`phase history`).
 - `src/gates.rs`, `src/runner.rs`, `src/git.rs`: the transition gates, the configured command runner and the git helpers.
 - `src/guard/`: the `PreToolUse` guard rules and protections.
 - `src/dispatch/`, `src/todo_cli.rs`: worker selection and the `todo` CLI wrapper.

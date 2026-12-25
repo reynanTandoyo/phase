@@ -247,3 +247,10 @@ fn skill_text_describes_covered_task_checks() {
     assert!(SKILL_MD.contains("PHASE_TASK_CHECKS_PATH"));
     assert!(!SKILL_MD.contains("before the deferred task checks and `test_cmd`"));
 }
+
+#[test]
+fn skill_text_mentions_phase_history() {
+    assert!(SKILL_MD.contains("phase history"));
+    assert!(SKILL_MD.contains("how long things take"));
+    assert!(SKILL_MD.contains("failed before"));
+}

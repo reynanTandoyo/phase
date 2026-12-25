@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 (2026-12-25)
+
+M42: `phase history`, a record of all cycles that an agent can read (DEC-072).
+
+- New `phase history` command computes the full record of every delivery cycle from the journal on every call (compact text capped for agent context, or `--json` for the complete record), with totals across cycles, per-phase and waiting times, tasks with level, model, duration and land checks, runs with failure reasons and output tails, returns to CODE, and forced changes. Supports `--limit N`, `--all`, and `phase history last|<cycle id>|<task or milestone id>` for full detail. Read-only and works in every phase; older cycles show `unknown` / `null` for fields earlier versions did not record (T-289, T-291).
+- Failed `phase run test` (including failing test stages), `phase run build` (`build_bounce`) and `phase run live-check` runs keep the last 30 non-empty lines (up to 3,000 characters, ANSI codes stripped) as `output_tail` in the journal (T-290).
+- Updated README, `AGENTS.md`, the orchestrator playbook and the phase skill for `phase history` (T-292).
+
 ## 1.3.1 (2026-12-25)
 
 M41: GitHub #30 and #31.

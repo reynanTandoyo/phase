@@ -118,6 +118,7 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `defer <id> --reason ..` | Move a task that `todo` shows as blocked out of the cycle. |
 | `finish [--dry-run]` | In DONE: remove the merged, clean worktrees started by `phase dispatch` with their branches, run the clean command, and print the `Cycle time:` line. |
 | `log [--limit N] [--cycles]` | Show the audit journal. With `--cycles`, list recent cycles with their per-phase times, total, and test/build/live run counts (computed from the journal, so cycles from before this version are included). |
+| `history [last\|<cycle id>\|<task or milestone id>] [--limit N] [--all]` | Show the full record of all cycles computed from the journal: purpose, tasks with model and duration, runs with failure reasons and output tails, waiting time, outcome, and totals (see [Cycle history](#cycle-history)). Read-only, works in every phase. |
 | `config diff` / `config accept` | Compare `phase.toml` with the accepted copy / accept it (owner). |
 | `hooks install\|uninstall\|status` | Manage the guard and status hooks. |
 | `skill install\|uninstall` | Manage the phase skill. |
@@ -563,6 +564,61 @@ test_cmd = "phase test-changed"
 ```
 
 A repository with several stacks needs no change: `phase test-changed` discovers the projects of every stack and runs each one with its own runner.
+
+## Cycle history
+
+`phase history` computes the record of every delivery cycle of this repository from the journal on every call (DEC-072). There is no second record, no file written to the repository, and no HTML report. The command is read-only, takes no queue lane, works in every phase, and enriches IDs with titles from `todo` when available.
+
+```sh
+phase history                  # totals and newest cycles (up to 10, within a ~7.8 KB text budget)
+phase history --limit 25       # newest 25 cycles
+phase history --all            # every cycle in the journal
+phase history last             # full detail of the newest cycle
+phase history <cycle id>       # full detail of one cycle
+phase history T-288            # full detail of every cycle that worked on a task or milestone
+phase history --json           # full structured record
+```
+
+Example output:
+
+```text
+History: 2 cycles
+Outcomes: clean 2, bugs filed 0, switched off 0, replaced 0, running 0, unknown 0
+Median / longest time: total 18m 10s / 24m 40s; code 11m 0s / 15m 20s; test 4m 10s / 6m 0s; build 1m 30s / 2m 0s; live test 1m 30s / 1m 40s
+Waited 45s; first test run passed in 1 of 2 cycles; failed runs: test 1, build 0, live check 0
+Model claude claude-sonnet-5-6: 3 tasks, median 4m 20s, repeated dispatches 0
+Model antigravity gemini-4-neon: 2 tasks, median 5m 10s, repeated dispatches 0
+
+Cycle cycle-20261225T113249Z | 2026-12-25 11:32 UTC | outcome clean
+  For: T-288 [M42] phase history: a record of all cycles that an agent can read
+  Time: total 24m 40s; code 15m 20s, test 6m 0s, build 2m 0s, live test 1m 20s; waited 45s
+  Runs: test 2 (1 failed), build 1, live check 1
+  Failed test: exit 101, steps history_cmd_tests
+    output: test list_shows_totals_then_newest_cycles ... FAILED
+    output: test result: FAILED. 14 passed; 1 failed
+  Task T-289 Build the full record of each cycle from the journal: claude claude-opus-5-6 low, 6m 10s
+  Task T-290 Keep the end of the output of a failed run in the journal: antigravity gemini-4-neon medium, 4m 30s
+
+Everything about one cycle: phase history last|<cycle id>|<task or milestone id>
+```
+
+### JSON fields
+
+`phase history --json` returns the standard envelope whose `data` object contains:
+
+- `integrity_ok`, `mismatches`, `skipped_entries`: journal verification status and count of unreadable lines skipped.
+- `total_cycles`, `selected_cycles`: total cycles in the journal and how many matched the selector.
+- `totals`: `cycles`, `outcomes` (`clean`, `bugs_filed`, `switched_off`, `replaced`, `running`, `unknown`), `times` (`code`, `test`, `build`, `live_test`, `total`, each `{count, median_seconds, longest_seconds}` over ended cycles), `waited` (`compute`, `live`, `total`), `tested_cycles`, `first_try_test_passes`, `failed_runs` (`test`, `build`, `live_check`), and `models` (`runner`, `model`, `tasks`, `median_seconds`, `repeated_dispatches`).
+- `cycles` (newest first): each cycle has `id`, `started_at`, `ended_at`, `outcome`, `current`, `times` (`code`, `test`, `build`, `live_test`, `total`), `waited` (`compute`, `live`, `total`), `scope` (`only`, `exclude`, `open_at_start`), `tasks` (`id`, `level`, `runner`, `model`, `effort`, `dispatches`, `dispatched_at`, `landed_at`, `seconds`, `commit`, `land_check`, `attempts` with `lands`), `adopted`, `deferred`, `runs` (`target`, `returned_to_code`, `started_at`, `ended_at`, `seconds`, `waited_seconds`, `result`, `exit_code`, `command`, `commit`, `checks_seconds`, `checks_given_back`, `failed_checks`, `stages`, `failed_stage`, `failed_steps`, `warnings`, `output_tail`), `returns_to_code`, and `forced_changes`.
+- `titles`: map of task and milestone IDs in `cycles` to their titles from `todo`.
+
+### Cycles from older versions
+
+Older versions of `phase` wrote fewer journal fields. Anything a journal entry did not record is `null` in JSON and `unknown` in text, never `0` or an empty list. In particular, cycles from earlier versions may not have `waited` / `waited_seconds` (before 1.0.0), `land_check` (before 1.2.0), `checks_seconds` / `checks_given_back` / `failed_checks` (before 1.3.0), `stages` / `failed_stage` (before 0.9.0), `output_tail` (before 1.4.0), `failed_steps` (when `test_cmd` printed no `PHASE-STEP` lines), or `outcome` (a forced `DONE` with no live check).
+
+### Private data in `output_tail`
+
+Failed test, build and live-check runs keep the last 30 non-empty lines (at most 3,000 characters, ANSI codes stripped) in the journal as `output_tail`. Command output can contain secrets, tokens, local paths or other private data, so `output_tail` stays inside `<git-common-dir>/phase/journal.jsonl` and must not be copied into the repository or shared publicly without reviewing it first.
 
 ## What needs the owner
 

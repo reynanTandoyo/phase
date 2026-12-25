@@ -16,6 +16,7 @@ run, and every refusal lists the fixes in `error.fixes`.
 - Dispatching task workers, or working as a worker inside a cycle.
 - Running the test, build or live-check steps, or moving to the next state.
 - Handling a refusal from `phase`, or a tool call blocked by the phase guard hook.
+- Checking past cycles with `phase history` when the owner asks how long things take or what was done, or before planning a cycle whose tasks failed before.
 
 ## The five states
 

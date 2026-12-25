@@ -62,6 +62,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 - `phase defer <id> --reason "<why>"` moves an in-scope task out of the cycle only while `todo` shows it as `blocked`.
 - `phase back --reason "<why>"` returns to `CODE` and clears stamps.
 - `phase log [--limit N]` shows the audit journal.
+- Run `phase history` (or `phase history last|<cycle id>|<task or milestone id>`, with `--json` for full detail) when the owner asks how long things take or what was done, and before planning a cycle whose tasks failed before.
 
 ## Custom Gate Commands (DEC-031, DEC-032)
 
