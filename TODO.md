@@ -6060,6 +6060,7 @@
   10. Tests: a claim blocks another project and not its own; each way a claim ends; own live check with a foreign waiter in line; two waiters keep their order; an unreadable state still blocks; removing the claim lets the waiter in; the compute lane is not affected.
 - accept: While one project's state says LIVE_TEST and it claimed the screen, no other project gets the Live lane; the owner of the claim never waits behind others; the claim ends by itself with the phase; the Compute lane behaves as before.
 - verify: cargo test --test queue_tests
+- verified: 2026-12-25
 - commit: 1113ab393dc363012564453abf65f55ec880f647
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6089,6 +6090,7 @@
   9. Test with the real binary and two repositories: the second advance waits while the first is in LIVE_TEST, also between its live check and its end, and goes on by itself when the first reaches DONE, and also after phase back; the first project's own live check runs while the second waits; a test or build of a third runs meanwhile; --no-wait gives exit 3; a killed waiter leaves BUILD unchanged. Follow the helper style of tests/queue_run_tests.rs (fake todo and dossier built once, 300 s deadline, wait for events instead of sleeping).
 - accept: Two repositories are never in LIVE_TEST together through phase advance; the waiting one stays in BUILD and advances by itself; a project's own live check never waits for a project that waits for it; the wait is in the journal and not in the BUILD time.
 - verify: cargo test --test lifecycle_tests --test cycle_time_tests --test queue_run_tests --test run_tests --test cli_parse_tests
+- verified: 2026-12-25
 - commit: 1f6c103cc269cb995a55e7044648a2f5916c5a5d
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6118,6 +6120,7 @@
   6. Tests: rendering with claim only, claim plus live check, and waiters; status in each case; free-screen without a terminal is refused with the owner's command; the guard refuses it and allows phase queue.
 - accept: phase queue shows the project that has the screen and since when; phase status tells a project that it has or waits for the screen; only the owner can free it.
 - verify: cargo test --test queue_cmd_tests --test guard_protect_tests --test owner_tests --test cli_parse_tests
+- verified: 2026-12-25
 - commit: 86d66f621b2b1afa0f7ac617dee0234ba671eb67
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6144,6 +6147,7 @@
   5. CHANGELOG 1.1.0 (M38, DEC-069) and version 1.1.0 in Cargo.toml and Cargo.lock.
 - accept: No document says that hands-on testing never waits; the playbooks tell agents to run the BUILD to LIVE_TEST advance in the background; phase --version prints 1.1.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- verified: 2026-12-25
 - commit: 186a7a4133dc055da31bf04a4215a26096ae654d
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
