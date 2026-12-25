@@ -244,7 +244,7 @@ fn last_duration_ms(store: &StateStore, target: Target) -> Option<u64> {
         Target::Build => "run_build",
         Target::LiveCheck => "run_live_check",
         Target::Baseline => "baseline_record",
-        Target::TestChanged => return None,
+        Target::TestChanged | Target::LiveTest => return None,
     };
     let journal = store.read_journal().ok()?;
     let details = &journal

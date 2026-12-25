@@ -1,4 +1,4 @@
-//! Machine-wide queue for the heavy commands of all repositories (DEC-068).
+//! Machine-wide queue for the heavy commands of all repositories (DEC-069).
 //!
 //! Two independent lanes, [`Lane::Compute`] and [`Lane::Live`], each run one
 //! holder at a time and are first come first served. A lane is one OS file
@@ -11,7 +11,14 @@
 //!   always locked before a later one exists, so a waiter that finds an earlier
 //!   ticket unlocked knows that its process is gone.
 //! - `<lane>/<arrival>-<pid>.ticket`: one waiter, with its data in `.json`.
+//!
+//! The Live lane also has `live.hold.json`, the screen claim: the project that
+//! keeps the lane between its commands, for its whole LIVE_TEST. It counts only
+//! while that project's own state says LIVE_TEST in the same cycle, so nobody
+//! has to release it. Its owner skips the line: the others wait for the claim,
+//! and it would otherwise wait for them.
 
+use std::cell::OnceCell;
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
 use std::fs;
@@ -26,7 +33,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic::write_atomic;
 use crate::error::PhaseError;
+use crate::git::Repo;
 use crate::lock::{FileLock, is_locked};
+use crate::state::{PhaseKind, StateStore};
 use crate::timing::format_duration;
 
 /// Overrides the queue folder.
@@ -66,6 +75,8 @@ pub enum Target {
     Baseline,
     TestChanged,
     LiveCheck,
+    /// The whole LIVE_TEST phase, which `phase advance` waits for.
+    LiveTest,
 }
 
 impl Target {
@@ -73,7 +84,7 @@ impl Target {
     pub fn lane(self) -> Lane {
         match self {
             Self::Test | Self::Build | Self::Baseline | Self::TestChanged => Lane::Compute,
-            Self::LiveCheck => Lane::Live,
+            Self::LiveCheck | Self::LiveTest => Lane::Live,
         }
     }
 
@@ -85,6 +96,7 @@ impl Target {
             Self::Baseline => "baseline",
             Self::TestChanged => "test-changed",
             Self::LiveCheck => "live-check",
+            Self::LiveTest => "live-test",
         }
     }
 }
@@ -150,13 +162,88 @@ struct Record {
     token: String,
 }
 
+/// The stored screen claim.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Claim {
+    #[serde(flatten)]
+    entry: Entry,
+    /// Git common directory whose phase state decides whether the claim counts.
+    common_dir: PathBuf,
+    cycle_id: String,
+}
+
+impl Claim {
+    /// True while the project is in LIVE_TEST of the claimed cycle. A missing
+    /// state means no; a state that cannot be read right now means yes.
+    fn is_valid(&self) -> bool {
+        StateStore::open(&self.common_dir)
+            .read_unlocked()
+            .map_or(true, |state| {
+                state.phase == PhaseKind::LiveTest
+                    && state.cycle_id.as_deref() == Some(self.cycle_id.as_str())
+            })
+    }
+}
+
+/// Who has the screen.
+#[derive(Debug)]
+enum Screen {
+    Free,
+    Claimed(Claim),
+    /// The claim file cannot be read right now.
+    Unknown,
+}
+
+impl Screen {
+    fn claim(&self) -> Option<&Claim> {
+        match self {
+            Self::Claimed(claim) => Some(claim),
+            Self::Free | Self::Unknown => None,
+        }
+    }
+}
+
+/// The repository that asks for a lane, compared with the owner of a claim.
+struct Asker<'a> {
+    repo_root: &'a Path,
+    /// Asked from git at most once, and only when the root does not decide.
+    common_dir: OnceCell<Option<PathBuf>>,
+}
+
+impl Asker<'_> {
+    /// A linked worktree has another root but the same common directory.
+    fn owns(&self, claim: &Claim) -> bool {
+        claim.entry.repo_root == self.repo_root
+            || self
+                .common_dir
+                .get_or_init(|| {
+                    let repo = Repo::discover(self.repo_root).ok()?;
+                    Some(repo.common_dir().to_path_buf())
+                })
+                .as_ref()
+                == Some(&claim.common_dir)
+    }
+}
+
+/// How the screen claim affects one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// No claim: wait in line.
+    InLine,
+    /// The own project has the screen: skip the line.
+    Owner,
+    /// Another project has the screen: wait.
+    Blocked,
+}
+
 /// The state of a wait, given with every wait event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitStatus {
     pub lane: Lane,
     /// Runs that go first, the running one included. Always at least 1.
     pub ahead: usize,
-    /// The running command, when it is known.
+    /// The project that has the screen, with [`Target::LiveTest`], or else the
+    /// running command, when it is known.
     pub holder: Option<Entry>,
     pub waited_ms: u64,
 }
@@ -224,9 +311,15 @@ pub enum QueueEvent {
 /// Holder and waiters of one lane.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LaneSnapshot {
-    /// True while a run holds the lane, even if its data cannot be read.
+    /// True while a run holds the lane, even if its data cannot be read, and
+    /// while a project has the screen.
     pub busy: bool,
+    /// The running command.
     pub holder: Option<Entry>,
+    /// The project that has the screen, since the start of its claim. Only the
+    /// Live lane has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim: Option<Entry>,
     /// The waiters, next one first.
     pub waiting: Vec<Entry>,
 }
@@ -279,10 +372,60 @@ impl QueueGuard {
             .collect();
         (!tokens.is_empty()).then(|| tokens.join(&TOKEN_SEPARATOR.to_string()))
     }
+
+    /// Keeps the Live lane for this project after the guard is gone, for as
+    /// long as the state in `common_dir` (absolute) says LIVE_TEST with
+    /// `cycle_id`. A valid claim of the same cycle stays as it is.
+    ///
+    /// Returns false, and writes nothing, when this guard does not hold the
+    /// Live lane.
+    pub fn claim_screen(&self, common_dir: &Path, cycle_id: &str) -> Result<bool, PhaseError> {
+        let Some(held) = self.live_lane() else {
+            return Ok(false);
+        };
+        if let Screen::Claimed(claim) = read_screen(&held.dir)
+            && claim.common_dir == common_dir
+            && claim.cycle_id == cycle_id
+        {
+            return Ok(true);
+        }
+        let claim = Claim {
+            entry: Entry {
+                target: Target::LiveTest,
+                since: Utc::now().to_rfc3339(),
+                expected_ms: None,
+                ..held.entry.clone()
+            },
+            common_dir: common_dir.to_path_buf(),
+            cycle_id: cycle_id.to_owned(),
+        };
+        let bytes = serde_json::to_vec(&claim).map_err(io::Error::other)?;
+        write_atomic(claim_path(&held.dir), &bytes)?;
+        Ok(true)
+    }
+
+    /// Takes back [`Self::claim_screen`], also before the claim counts, for
+    /// when the change to LIVE_TEST was refused. Without the Live lane it does
+    /// nothing.
+    pub fn unclaim_screen(&self) -> Result<(), PhaseError> {
+        match self.live_lane() {
+            Some(held) => remove_claim(&held.dir),
+            None => Ok(()),
+        }
+    }
+
+    fn live_lane(&self) -> Option<&HeldLane> {
+        self.held
+            .as_ref()
+            .filter(|held| held.entry.target.lane() == Lane::Live)
+    }
 }
 
 #[derive(Debug)]
 struct HeldLane {
+    /// The queue folder.
+    dir: PathBuf,
+    entry: Entry,
     record_path: PathBuf,
     token: String,
     /// Released after [`Drop::drop`] removed the record.
@@ -407,6 +550,10 @@ impl Queue {
             entry: Entry::new(request),
             token: new_token(),
         };
+        let asker = Asker {
+            repo_root: &request.repo_root,
+            common_dir: OnceCell::new(),
+        };
         let mut ticket: Option<Ticket> = None;
         let mut reported: Option<(usize, Instant)> = None;
 
@@ -432,31 +579,50 @@ impl Queue {
                 }
             }
             let own_name = ticket.as_ref().map(|t| t.name.as_str());
-            let earlier = files.earlier_tickets(own_name)?;
-            if earlier.is_empty() {
+            let mut earlier = files.earlier_tickets(own_name)?;
+            let mut screen = files.screen();
+            let may_run = |screen: &Screen| match files.access(screen, &asker) {
+                Access::InLine => earlier.is_empty(),
+                Access::Owner => true,
+                Access::Blocked => false,
+            };
+            if may_run(&screen) {
                 match FileLock::try_acquire(files.lock_path()) {
                     Ok(lock) => {
-                        record.entry.since = Utc::now().to_rfc3339();
-                        let held = HeldLane {
-                            record_path: files.record_path(),
-                            token: record.token.clone(),
-                            _lock: lock,
-                        };
-                        // Without the record, nested runs would wait forever,
-                        // so a failure here gives the lane back.
-                        write_record(&held.record_path, &record)?;
-                        return Ok(QueueGuard {
-                            waited_ms,
-                            held: Some(held),
-                            inherited,
-                        });
+                        // The last holder may have claimed the screen after the
+                        // first look. Claims are written only under this lock.
+                        screen = files.screen();
+                        if may_run(&screen) {
+                            record.entry.since = Utc::now().to_rfc3339();
+                            let held = HeldLane {
+                                dir: files.dir.to_path_buf(),
+                                entry: record.entry.clone(),
+                                record_path: files.record_path(),
+                                token: record.token.clone(),
+                                _lock: lock,
+                            };
+                            // Without the record, nested runs would wait
+                            // forever, so a failure here gives the lane back.
+                            write_record(&held.record_path, &record)?;
+                            return Ok(QueueGuard {
+                                waited_ms,
+                                held: Some(held),
+                                inherited,
+                            });
+                        }
                     }
                     Err(PhaseError::LockBusy { .. }) => {}
                     Err(err) => return Err(err),
                 }
             }
 
-            let status = files.wait_status(&earlier, elapsed_ms(start));
+            let access = files.access(&screen, &asker);
+            if access == Access::Owner {
+                // The owner of the screen waits for nobody in line.
+                earlier.clear();
+            }
+            let blocked_by = (access == Access::Blocked).then_some(&screen);
+            let status = files.wait_status(&earlier, blocked_by, elapsed_ms(start));
             if !wait {
                 return Err(busy_error(&status, earlier.first()));
             }
@@ -515,6 +681,27 @@ impl Queue {
         (valid, nested)
     }
 
+    /// Frees the screen, whatever project has it, and returns the claim it
+    /// removed. That project stays in LIVE_TEST. A claim that does not count is
+    /// left alone: it may belong to an advance that is just taking the screen.
+    pub fn remove_screen_claim(&self) -> Result<Option<Entry>, PhaseError> {
+        let Some(dir) = &self.dir else {
+            return Ok(None);
+        };
+        match read_screen(dir) {
+            Screen::Free => Ok(None),
+            Screen::Claimed(claim) => {
+                remove_claim(dir)?;
+                Ok(Some(claim.entry))
+            }
+            Screen::Unknown => Err(PhaseError::lock_busy(format!(
+                "the screen claim {} cannot be read right now",
+                claim_path(dir).display()
+            ))
+            .with_hint("run the command again")),
+        }
+    }
+
     /// Reads both lanes. It creates, removes and locks nothing.
     pub fn snapshot(&self) -> Snapshot {
         let Some(dir) = &self.dir else {
@@ -540,6 +727,11 @@ pub fn acquire(
 /// [`Queue::snapshot`] of the queue of this PC.
 pub fn snapshot() -> Snapshot {
     Queue::from_env().snapshot()
+}
+
+/// [`Queue::remove_screen_claim`] on the queue of this PC.
+pub fn remove_screen_claim() -> Result<Option<Entry>, PhaseError> {
+    Queue::from_env().remove_screen_claim()
 }
 
 /// The files of one lane.
@@ -651,7 +843,30 @@ impl LaneFiles<'_> {
         (true, read_record(&self.record_path()))
     }
 
-    fn wait_status(&self, earlier: &[Option<Record>], waited_ms: u64) -> WaitStatus {
+    /// The screen, which only the Live lane has.
+    fn screen(&self) -> Screen {
+        match self.lane {
+            Lane::Compute => Screen::Free,
+            Lane::Live => read_screen(self.dir),
+        }
+    }
+
+    fn access(&self, screen: &Screen, asker: &Asker<'_>) -> Access {
+        match screen {
+            Screen::Free => Access::InLine,
+            Screen::Claimed(claim) if asker.owns(claim) => Access::Owner,
+            Screen::Claimed(_) | Screen::Unknown => Access::Blocked,
+        }
+    }
+
+    /// `blocked_by` is the screen when another project has it. That project
+    /// and its running live check count as one.
+    fn wait_status(
+        &self,
+        earlier: &[Option<Record>],
+        blocked_by: Option<&Screen>,
+        waited_ms: u64,
+    ) -> WaitStatus {
         let (busy, holder) = self.holder();
         let waiting = earlier
             .iter()
@@ -659,8 +874,11 @@ impl LaneFiles<'_> {
             .count();
         WaitStatus {
             lane: self.lane,
-            ahead: (waiting + usize::from(busy)).max(1),
-            holder: holder.map(|record| record.entry),
+            ahead: (waiting + usize::from(busy || blocked_by.is_some())).max(1),
+            holder: blocked_by
+                .and_then(Screen::claim)
+                .map(|claim| claim.entry.clone())
+                .or_else(|| holder.map(|record| record.entry)),
             waited_ms,
         }
     }
@@ -678,11 +896,37 @@ impl LaneFiles<'_> {
             .filter(|ticket| !is_same_run(Some(ticket), holder.as_ref()))
             .map(|record| record.entry)
             .collect();
+        let screen = self.screen();
         LaneSnapshot {
-            busy,
+            busy: busy || !matches!(screen, Screen::Free),
             holder: holder.map(|record| record.entry),
+            claim: screen.claim().map(|claim| claim.entry.clone()),
             waiting,
         }
+    }
+}
+
+fn claim_path(dir: &Path) -> PathBuf {
+    dir.join("live.hold.json")
+}
+
+/// Reads the claim and judges it by the state of its project. Atomic writes
+/// leave no half-written claim, so one that cannot be parsed is not a claim.
+fn read_screen(dir: &Path) -> Screen {
+    match fs::read(claim_path(dir)) {
+        Ok(bytes) => match serde_json::from_slice::<Claim>(&bytes) {
+            Ok(claim) if claim.is_valid() => Screen::Claimed(claim),
+            _ => Screen::Free,
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Screen::Free,
+        Err(_) => Screen::Unknown,
+    }
+}
+
+fn remove_claim(dir: &Path) -> Result<(), PhaseError> {
+    match fs::remove_file(claim_path(dir)) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
     }
 }
 

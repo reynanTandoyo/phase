@@ -298,6 +298,7 @@ fn render_human_formats_durations_and_unknown_holder() -> TestResult {
     let now = Utc::now();
     let snapshot = Snapshot {
         compute: LaneSnapshot {
+            claim: None,
             busy: true,
             holder: Some(entry(
                 "Zephium",
@@ -324,6 +325,7 @@ fn render_human_formats_durations_and_unknown_holder() -> TestResult {
             ],
         },
         live: LaneSnapshot {
+            claim: None,
             busy: true,
             holder: None,
             waiting: Vec::new(),
@@ -346,6 +348,7 @@ fn status_queue_visibility_follows_phase_and_repo_rules() {
 
     let other_compute = Snapshot {
         compute: LaneSnapshot {
+            claim: None,
             busy: true,
             holder: Some(entry(
                 "Zephium",
@@ -386,6 +389,7 @@ fn status_queue_visibility_follows_phase_and_repo_rules() {
     let other_live = Snapshot {
         compute: LaneSnapshot::default(),
         live: LaneSnapshot {
+            claim: None,
             busy: true,
             holder: Some(entry(
                 "Zephium",
@@ -444,6 +448,7 @@ fn status_queue_shows_when_this_repo_runs_or_waits_in_any_phase() {
     // This repo is running on Compute (even while phase is CODE).
     let running_self = Snapshot {
         compute: LaneSnapshot {
+            claim: None,
             busy: true,
             holder: Some(entry(
                 "phase",
@@ -466,6 +471,7 @@ fn status_queue_shows_when_this_repo_runs_or_waits_in_any_phase() {
     // This repo is waiting on Compute behind another project and one earlier waiter.
     let waiting_self = Snapshot {
         compute: LaneSnapshot {
+            claim: None,
             busy: true,
             holder: Some(entry(
                 "Zephium",
@@ -537,6 +543,7 @@ fn status_render_human_and_json_include_queue_correctly() -> TestResult {
 
     let busy_snap = Snapshot {
         compute: LaneSnapshot {
+            claim: None,
             busy: true,
             holder: Some(entry(
                 "Zephium",
