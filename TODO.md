@@ -6169,8 +6169,10 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-275 · phase land serves waiting workers in order of arrival
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-275-claude
+- claimed: 2026-12-25T09:16+01:00
+- session: e0c3d2d7-10a9-454b-85bd-958489d37348
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-274
 - why: The land lock is retried at random moments and gives up after 600 s, so a worker can be overtaken again and again (GitHub #28)
@@ -6198,7 +6200,7 @@
 - summary: Checking the code before a merge no longer makes the other workers wait, and is skipped when no code changed.
 - final: One design inside phase land; the parts only make sense together
 - depends: T-275
-- files: src/cmd/land.rs, src/presets.rs, src/config.rs, tests/land_tests.rs, tests/presets_tests.rs, README.md, CHANGELOG.md, src/assets/worker.md
+- files: src/cmd/land.rs, src/presets.rs, src/config.rs, tests/land_tests.rs, tests/presets_tests.rs, README.md, CHANGELOG.md, src/assets/worker.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
 - read: src/git.rs, src/queue.rs, src/accepted.rs
 - steps:
   1. Before the worker joins the line: rebase onto the target and run the land check on that commit. Remember the target commit and the checked commit. A conflict or a failing check is refused as today, without taking the lock.
@@ -6211,3 +6213,4 @@
 - verify: cargo test --test land_tests --test presets_tests
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): Also raise the version to 1.2.0 in Cargo.toml and Cargo.lock and write the CHANGELOG entry 1.2.0 (M39, GitHub #28, the decision of 2026-12-25 on phase land in the dossier) for both tasks of the milestone. Correct the playbook sentences on phase land where they no longer hold.
+- note (2026-12-25, claude-opus-5.5): files added: Cargo.toml, Cargo.lock, src/assets/orchestrator.md — Needed for version 1.2.0 and the playbook sentences on phase land
