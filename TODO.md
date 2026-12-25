@@ -6479,13 +6479,16 @@
 - note (2026-12-25, phase-T-287-antigravity): done — Added 1.3.1 changelog entries for #30 and #31, bumped version to 1.3.1 in Cargo.toml and Cargo.lock, and documented Rust CARGO_* variables in README.md
 
 ### T-288 · [M42] phase history: a record of all cycles that an agent can read
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase history shows, for one project, every cycle done so far as compact text and as JSON: what it was for, its tasks with level, model and duration, each test, build and live run with result and time, why a run failed, waiting time and outcome, plus totals over all cycles. It is computed from the journal, so all earlier cycles are included and no second record exists. No web page, no view over several projects, no file in the repository. Released as v1.4.0.
 - why: The owner wants a record of all cycles, how long they took and what ran, that an LLM can read (owner, 2026-12-25). The journal holds most of it, but only the times are easy to get.
 - summary: One command gives an agent the full story of all finished cycles of a project: what was done, how long it took and what went wrong.
+- commit: f44d950
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): done — One command, phase history, gives an agent the full story of all cycles of a project. Checked against the raw records of five projects without a difference; 1707 tests passed.
 
 ### T-289 · Build the full record of each cycle from the journal
 - status: done

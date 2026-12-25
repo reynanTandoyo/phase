@@ -16,6 +16,7 @@ run, and every refusal lists the fixes in `error.fixes`.
 - Dispatching task workers, or working as a worker inside a cycle.
 - Running the test, build or live-check steps, or moving to the next state.
 - Handling a refusal from `phase`, or a tool call blocked by the phase guard hook.
+- Checking past cycles with `phase history` when the owner asks how long things take or what was done, or before planning a cycle whose tasks failed before.
 
 ## The five states
 
@@ -112,6 +113,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 - `phase defer <id> --reason "<why>"` moves an in-scope task out of the cycle only while `todo` shows it as `blocked`.
 - `phase back --reason "<why>"` returns to `CODE` and clears stamps.
 - `phase log [--limit N]` shows the audit journal.
+- Run `phase history` (or `phase history last|<cycle id>|<task or milestone id>`, with `--json` for full detail) when the owner asks how long things take or what was done, and before planning a cycle whose tasks failed before.
 
 ## Custom Gate Commands (DEC-031, DEC-032)
 
