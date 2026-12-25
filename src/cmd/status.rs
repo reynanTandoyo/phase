@@ -40,7 +40,7 @@ use crate::git::Repo;
 use crate::integrity;
 use crate::levels;
 use crate::next;
-use crate::queue::{self, Lane, Snapshot, Target, spoken_duration};
+use crate::queue::{self, LandLine, LandSnapshot, Lane, Snapshot, Target, spoken_duration};
 use crate::state::{
     Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord,
     RunRecords, Stamp, StampOutcome, StateStore,
@@ -100,6 +100,8 @@ pub struct StatusData {
     pub build_cache: BuildCacheStatus,
     /// Machine-wide queue state (DEC-069).
     pub queue: StatusQueueData,
+    /// Who lands in this repository and who waits, in order (DEC-070).
+    pub land: LandSnapshot,
     /// Whether state and journal verify against the hash chain.
     pub integrity: IntegrityStatus,
 }
@@ -621,6 +623,7 @@ where
         warnings,
         build_cache,
         queue,
+        land: LandLine::at(repo.phase_dir()).snapshot(),
         integrity,
     };
     Ok(Gathered {
@@ -1041,6 +1044,7 @@ pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
     if let Some(summary) = &data.queue.summary {
         lines.push(format!("Queue: {summary}"));
     }
+    lines.extend(land_line(&data.land, Utc::now()));
 
     lines.push("Stamps:".to_owned());
     for (label, stamp) in [
@@ -1102,6 +1106,28 @@ pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
     }
 
     lines.join("\n")
+}
+
+/// The `Land:` line, only while somebody lands or waits.
+fn land_line(land: &LandSnapshot, now: DateTime<Utc>) -> Option<String> {
+    if !land.busy && land.waiting.is_empty() {
+        return None;
+    }
+    let mut line = match &land.holder {
+        Some(holder) => format!(
+            "Land: {} since {} ({})",
+            holder.task,
+            holder.since,
+            spoken_duration(holder.elapsed_ms(now))
+        ),
+        None if land.busy => "Land: another phase process".to_owned(),
+        None => "Land: nobody yet".to_owned(),
+    };
+    if !land.waiting.is_empty() {
+        let tasks: Vec<&str> = land.waiting.iter().map(|w| w.task.as_str()).collect();
+        line.push_str(&format!("; waiting: {}", tasks.join(", ")));
+    }
+    Some(line)
 }
 
 fn stamp_text(stamp: Option<&StampStatus>) -> String {

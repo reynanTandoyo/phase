@@ -13,14 +13,19 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use phase::accepted;
 use phase::cli::{LandArgs, LeaveArgs};
 use phase::cmd::land::{resolve, run_land_with_todo, run_leave_in, squash_message};
+use phase::cmd::status;
 use phase::cmd::{Ctx, Report};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::{Repo, normalize_path};
+use phase::queue::LandLine;
 use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
+use phase::todo_cli::TodoCli;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -1831,4 +1836,85 @@ fn land_check_flag_passes_with_no_check_configured() {
     );
     assert_eq!(report.data["configured"], json!(false));
     assert_eq!(report.data["passed"], json!(true));
+}
+
+#[test]
+fn three_waiting_lands_land_in_order_of_arrival_and_status_shows_them() {
+    let env = TestRepo::new();
+    // Not in the order of the task IDs, so the order can only come from arrival.
+    let tasks = ["T-003", "T-001", "T-002"];
+    let worktrees = tasks.map(|task| env.add_worktree(&task.to_lowercase()));
+    let records = tasks
+        .iter()
+        .zip(&worktrees)
+        .map(|(task, path)| record(task, path, &task.to_lowercase()))
+        .collect();
+    env.set_state(PhaseKind::Code, records);
+    let line = LandLine::at(env.repo.phase_dir());
+    let status = || status::run_in(&env.repo, &TodoCli::new(env.todo.as_os_str())).unwrap();
+    assert!(!status().human.contains("Land: "));
+
+    thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let mut lands = Vec::new();
+        for (index, (task, path)) in tasks.iter().zip(&worktrees).enumerate() {
+            let env = &env;
+            lands.push(scope.spawn(move || env.land(task, path)));
+            let start = Instant::now();
+            while line.snapshot().waiting.len() != index + 1 {
+                assert!(start.elapsed() < Duration::from_secs(30), "{task} waits");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let report = status();
+        assert!(
+            report.human.contains("Land: T-009 since "),
+            "{}",
+            report.human
+        );
+        assert!(
+            report.human.contains("; waiting: T-003, T-001, T-002"),
+            "{}",
+            report.human
+        );
+        assert_eq!(report.data["land"]["holder"]["task"], "T-009");
+        assert_eq!(report.data["land"]["waiting"][0]["task"], "T-003");
+
+        drop(holder);
+        for land in lands {
+            land.join().unwrap().unwrap();
+        }
+    });
+
+    let state = env.store.read_unlocked().unwrap();
+    let landed: Vec<_> = state.lands.iter().map(|l| l.task_id.as_str()).collect();
+    assert_eq!(landed, tasks);
+    assert!(!status().human.contains("Land: "));
+}
+
+#[test]
+fn a_land_that_waited_checks_the_cycle_again() {
+    let env = TestRepo::new();
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    let before = env.main_sha();
+    let line = LandLine::at(env.repo.phase_dir());
+
+    let err = thread::scope(|scope| {
+        let holder = line.acquire("T-009", |_| {}).unwrap();
+        let land = scope.spawn(|| env.land("T-001", &path));
+        let start = Instant::now();
+        while line.snapshot().waiting.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(30), "T-001 waits");
+            thread::sleep(Duration::from_millis(10));
+        }
+        // Long enough for the waiter to see that the lock is taken.
+        thread::sleep(Duration::from_millis(500));
+        env.set_state(PhaseKind::Test, vec![record("T-001", &path, "t-001")]);
+        drop(holder);
+        land.join().unwrap().unwrap_err()
+    });
+
+    assert!(err.to_string().contains("phase land runs in CODE"), "{err}");
+    assert_eq!(env.main_sha(), before);
 }

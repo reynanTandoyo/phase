@@ -17,24 +17,29 @@
 //! while that project's own state says LIVE_TEST in the same cycle, so nobody
 //! has to release it. Its owner skips the line: the others wait for the claim,
 //! and it would otherwise wait for them.
+//!
+//! [`LandLine`] uses the same tickets for `phase land` (DEC-070), with the files
+//! named `land` in the phase folder of one repository. It shares nothing with
+//! the two lanes.
 
 use std::cell::OnceCell;
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::atomic::write_atomic;
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::lock::{FileLock, is_locked};
+use crate::lock::{self, FileLock, is_locked};
 use crate::state::{PhaseKind, StateStore};
 use crate::timing::format_duration;
 
@@ -143,13 +148,7 @@ impl Entry {
 
     /// Milliseconds since `since`, or 0 when it cannot be read.
     pub fn elapsed_ms(&self, now: DateTime<Utc>) -> u64 {
-        DateTime::parse_from_rfc3339(&self.since)
-            .ok()
-            .and_then(|since| {
-                let elapsed = now.signed_duration_since(since.with_timezone(&Utc));
-                u64::try_from(elapsed.num_milliseconds()).ok()
-            })
-            .unwrap_or(0)
+        ms_since(&self.since, now)
     }
 }
 
@@ -571,7 +570,7 @@ impl Queue {
             }
 
             if ticket.is_none() {
-                match files.create_ticket(&record) {
+                match files.line().create_ticket(&record) {
                     Ok(created) => ticket = Some(created),
                     // Only the short-lived gate was busy.
                     Err(PhaseError::LockBusy { .. }) if wait => continue,
@@ -579,7 +578,7 @@ impl Queue {
                 }
             }
             let own_name = ticket.as_ref().map(|t| t.name.as_str());
-            let mut earlier = files.earlier_tickets(own_name)?;
+            let mut earlier = files.line().earlier_tickets(own_name)?;
             let mut screen = files.screen();
             let may_run = |screen: &Screen| match files.access(screen, &asker) {
                 Access::InLine => earlier.is_empty(),
@@ -587,7 +586,7 @@ impl Queue {
                 Access::Blocked => false,
             };
             if may_run(&screen) {
-                match FileLock::try_acquire(files.lock_path()) {
+                match FileLock::try_acquire(files.line().lock_path()) {
                     Ok(lock) => {
                         // The last holder may have claimed the screen after the
                         // first look. Claims are written only under this lock.
@@ -597,7 +596,7 @@ impl Queue {
                             let held = HeldLane {
                                 dir: files.dir.to_path_buf(),
                                 entry: record.entry.clone(),
-                                record_path: files.record_path(),
+                                record_path: files.line().record_path(),
                                 token: record.token.clone(),
                                 _lock: lock,
                             };
@@ -734,15 +733,15 @@ pub fn remove_screen_claim() -> Result<Option<Entry>, PhaseError> {
     Queue::from_env().remove_screen_claim()
 }
 
-/// The files of one lane.
-struct LaneFiles<'a> {
+/// The files of one line of waiters: a lane, or the lands of a repository.
+struct Line<'a> {
     dir: &'a Path,
-    lane: Lane,
+    name: &'a str,
 }
 
-impl LaneFiles<'_> {
+impl Line<'_> {
     fn file(&self, extension: &str) -> PathBuf {
-        self.dir.join(format!("{}.{extension}", self.lane.as_str()))
+        self.dir.join(format!("{}.{extension}", self.name))
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -754,20 +753,34 @@ impl LaneFiles<'_> {
     }
 
     fn ticket_dir(&self) -> PathBuf {
-        self.dir.join(self.lane.as_str())
+        self.dir.join(self.name)
+    }
+
+    /// Gives the lock file the byte that `is_locked` needs to read. Returns
+    /// false when it cannot, because an older phase holds the empty file.
+    fn prepare_lock_file(&self) -> io::Result<bool> {
+        let path = self.lock_path();
+        if fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+            return Ok(true);
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        match file.write_all(b"1") {
+            Ok(()) => Ok(true),
+            Err(err) if is_lock_violation(&err) => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     /// Joins the end of the line.
-    fn create_ticket(&self, record: &Record) -> Result<Ticket, PhaseError> {
+    fn create_ticket<T: Serialize>(&self, record: &T) -> Result<Ticket, PhaseError> {
         let _gate = FileLock::acquire(self.file("gate"))?;
         let dir = self.ticket_dir();
         fs::create_dir_all(&dir)?;
-        // `is_locked` needs a byte to read. Nobody locks the lane before its
-        // first ticket, so this never meets a held lock.
-        let lock_path = self.lock_path();
-        if fs::metadata(&lock_path).map_or(true, |meta| meta.len() == 0) {
-            fs::write(&lock_path, b"1")?;
-        }
+        self.prepare_lock_file()?;
 
         // Later than every ticket in line, even if the clock was set back.
         let last = self
@@ -816,7 +829,10 @@ impl LaneFiles<'_> {
 
     /// The live tickets before `own_name`. Tickets of dead processes among
     /// them are removed.
-    fn earlier_tickets(&self, own_name: Option<&str>) -> io::Result<Vec<Option<Record>>> {
+    fn earlier_tickets<T: DeserializeOwned>(
+        &self,
+        own_name: Option<&str>,
+    ) -> io::Result<Vec<Option<T>>> {
         let dir = self.ticket_dir();
         let mut live = Vec::new();
         for name in self.ticket_names()? {
@@ -835,12 +851,40 @@ impl LaneFiles<'_> {
         Ok(live)
     }
 
+    /// The data of all live tickets, next one first. It changes nothing.
+    fn waiting<T: DeserializeOwned>(&self) -> Vec<T> {
+        let dir = self.ticket_dir();
+        self.ticket_names()
+            .unwrap_or_default()
+            .iter()
+            .map(|name| dir.join(name))
+            .filter(|path| seems_locked(path))
+            .filter_map(|path| read_record(&sibling(&path, ".json")))
+            .collect()
+    }
+}
+
+/// The files of one lane.
+struct LaneFiles<'a> {
+    dir: &'a Path,
+    lane: Lane,
+}
+
+impl LaneFiles<'_> {
+    fn line(&self) -> Line<'_> {
+        Line {
+            dir: self.dir,
+            name: self.lane.as_str(),
+        }
+    }
+
     /// Whether the lane is held, and by whom when that can be read.
     fn holder(&self) -> (bool, Option<Record>) {
-        if !seems_locked(&self.lock_path()) {
+        let line = self.line();
+        if !seems_locked(&line.lock_path()) {
             return (false, None);
         }
-        (true, read_record(&self.record_path()))
+        (true, read_record(&line.record_path()))
     }
 
     /// The screen, which only the Live lane has.
@@ -885,14 +929,10 @@ impl LaneFiles<'_> {
 
     fn snapshot(&self) -> LaneSnapshot {
         let (busy, holder) = self.holder();
-        let dir = self.ticket_dir();
         let waiting = self
-            .ticket_names()
-            .unwrap_or_default()
-            .iter()
-            .map(|name| dir.join(name))
-            .filter(|path| seems_locked(path))
-            .filter_map(|path| read_record(&sibling(&path, ".json")))
+            .line()
+            .waiting::<Record>()
+            .into_iter()
             .filter(|ticket| !is_same_run(Some(ticket), holder.as_ref()))
             .map(|record| record.entry)
             .collect();
@@ -902,6 +942,215 @@ impl LaneFiles<'_> {
             holder: holder.map(|record| record.entry),
             claim: screen.claim().map(|claim| claim.entry.clone()),
             waiting,
+        }
+    }
+}
+
+/// A task that lands or waits to land, as other processes see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandEntry {
+    pub pid: u32,
+    pub task: String,
+    /// Start of the land for the holder, arrival for a waiter (RFC 3339).
+    pub since: String,
+}
+
+impl LandEntry {
+    /// Milliseconds since `since`, or 0 when it cannot be read.
+    pub fn elapsed_ms(&self, now: DateTime<Utc>) -> u64 {
+        ms_since(&self.since, now)
+    }
+
+    /// `since` differs between the ticket and the holder data of one land.
+    fn is_same_land(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.task == other.task
+    }
+}
+
+/// Who lands in a repository and who waits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LandSnapshot {
+    /// True while the land lock is held, even if the holder is not known.
+    pub busy: bool,
+    pub holder: Option<LandEntry>,
+    /// The waiters, next one first.
+    pub waiting: Vec<LandEntry>,
+}
+
+/// The state of a waiting land.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandWait {
+    /// Lands that go first, the running one included. Always at least 1.
+    pub ahead: usize,
+    /// Who holds the land lock, in words.
+    pub holder: String,
+}
+
+impl LandWait {
+    /// The line a waiting `phase land` prints.
+    pub fn line(&self) -> String {
+        format!(
+            "waiting for the land lock, held by {}; {} ahead of you",
+            self.holder, self.ahead
+        )
+    }
+}
+
+/// Permission to land. Dropping it lets the next one land.
+#[derive(Debug)]
+pub struct LandGuard {
+    /// True when the lock was not free at once.
+    pub waited: bool,
+    record_path: PathBuf,
+    /// Released after [`Drop::drop`] removed the record.
+    _lock: FileLock,
+}
+
+impl Drop for LandGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.record_path);
+    }
+}
+
+/// The line of `phase land` calls of one repository (DEC-070). The holder has
+/// `land.lock`, the same file an older phase locks, so both exclude each other.
+#[derive(Debug, Clone)]
+pub struct LandLine {
+    dir: PathBuf,
+    reminder: Duration,
+}
+
+impl LandLine {
+    /// The line in `phase_dir`, the phase folder of the git common directory.
+    pub fn at(phase_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: phase_dir.into(),
+            reminder: REMINDER_INTERVAL,
+        }
+    }
+
+    /// Changes how long a wait stays silent when the place does not change.
+    pub fn with_reminder(mut self, reminder: Duration) -> Self {
+        self.reminder = reminder;
+        self
+    }
+
+    fn line(&self) -> Line<'_> {
+        Line {
+            dir: &self.dir,
+            name: "land",
+        }
+    }
+
+    /// Takes the land lock for `task` when everyone who came earlier is done or
+    /// gone. There is no time limit. `on_wait` is called when the wait starts,
+    /// when the place changes and when nothing was reported for five minutes.
+    pub fn acquire(
+        &self,
+        task: &str,
+        mut on_wait: impl FnMut(&LandWait),
+    ) -> Result<LandGuard, PhaseError> {
+        let line = self.line();
+        let mut entry = LandEntry {
+            pid: std::process::id(),
+            task: task.to_owned(),
+            since: Utc::now().to_rfc3339(),
+        };
+        let ticket = loop {
+            match line.create_ticket(&entry) {
+                Ok(ticket) => break ticket,
+                // Only the short-lived gate was busy.
+                Err(PhaseError::LockBusy { .. }) => {}
+                Err(err) => return Err(err),
+            }
+        };
+        let mut reported: Option<(usize, Instant)> = None;
+        loop {
+            let earlier = line.earlier_tickets::<LandEntry>(Some(&ticket.name))?;
+            if earlier.is_empty() && line.prepare_lock_file()? {
+                match FileLock::try_acquire(line.lock_path()) {
+                    Ok(lock) => {
+                        entry.since = Utc::now().to_rfc3339();
+                        let record_path = line.record_path();
+                        // Only reports read it, so a failure stops no land.
+                        let _ = write_record(&record_path, &entry);
+                        return Ok(LandGuard {
+                            waited: reported.is_some(),
+                            record_path,
+                            _lock: lock,
+                        });
+                    }
+                    Err(PhaseError::LockBusy { .. }) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+
+            let (busy, holder) = self.holder();
+            let waiting = earlier
+                .iter()
+                .filter(|ticket| match (ticket, &holder) {
+                    (Some(ticket), Some(holder)) => !ticket.is_same_land(holder),
+                    _ => true,
+                })
+                .count();
+            let ahead = (waiting + usize::from(busy)).max(1);
+            // A land that is just taking the lock may count twice for a moment,
+            // so a higher number is never news.
+            let is_news =
+                reported.is_none_or(|(lowest, at)| ahead < lowest || at.elapsed() >= self.reminder);
+            if is_news {
+                on_wait(&LandWait {
+                    ahead,
+                    holder: self.describe_holder(holder.as_ref()),
+                });
+                let lowest = reported.map_or(ahead, |(lowest, _)| lowest.min(ahead));
+                reported = Some((lowest, Instant::now()));
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// Reads who lands and who waits. It creates, removes and locks nothing.
+    pub fn snapshot(&self) -> LandSnapshot {
+        let (busy, holder) = self.holder();
+        let mut waiting = self.line().waiting::<LandEntry>();
+        if let Some(holder) = &holder {
+            waiting.retain(|ticket| !ticket.is_same_land(holder));
+        }
+        LandSnapshot {
+            busy,
+            holder,
+            waiting,
+        }
+    }
+
+    /// Whether the land lock is held, and by whom when that is known. An older
+    /// phase leaves no record, and a record left by a killed land does not count.
+    fn holder(&self) -> (bool, Option<LandEntry>) {
+        let line = self.line();
+        let lock_path = line.lock_path();
+        if !seems_locked(&lock_path) {
+            return (false, None);
+        }
+        let entry = read_record::<LandEntry>(&line.record_path()).filter(|entry| {
+            lock::holder(&lock_path).is_some_and(|process| process.pid == entry.pid)
+        });
+        (true, entry)
+    }
+
+    fn describe_holder(&self, holder: Option<&LandEntry>) -> String {
+        let now = Utc::now();
+        match holder {
+            Some(entry) => format!(
+                "{} (pid {}, landing for {})",
+                entry.task,
+                entry.pid,
+                spoken_duration(entry.elapsed_ms(now))
+            ),
+            None => lock::holder(self.line().lock_path()).map_or_else(
+                || "another phase process".to_owned(),
+                |process| process.describe(now),
+            ),
         }
     }
 }
@@ -947,13 +1196,36 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn read_record(path: &Path) -> Option<Record> {
+fn read_record<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn write_record(path: &Path, record: &Record) -> Result<(), PhaseError> {
+fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<(), PhaseError> {
     let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
     write_atomic(path, &bytes)
+}
+
+#[cfg(windows)]
+fn is_lock_violation(err: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+    err.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32)
+}
+
+/// Other systems do not refuse writes to a locked file.
+#[cfg(not(windows))]
+fn is_lock_violation(_err: &io::Error) -> bool {
+    false
+}
+
+/// Milliseconds from `since` (RFC 3339) to `now`, or 0 when it cannot be read.
+fn ms_since(since: &str, now: DateTime<Utc>) -> u64 {
+    DateTime::parse_from_rfc3339(since)
+        .ok()
+        .and_then(|since| {
+            let elapsed = now.signed_duration_since(since.with_timezone(&Utc));
+            u64::try_from(elapsed.num_milliseconds()).ok()
+        })
+        .unwrap_or(0)
 }
 
 fn elapsed_ms(start: Instant) -> u64 {

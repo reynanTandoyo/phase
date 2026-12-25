@@ -41,7 +41,7 @@ use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
 use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, normalize_path};
-use crate::lock::FileLock;
+use crate::queue::LandLine;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
 use crate::todo_cli::TodoCli;
@@ -50,8 +50,6 @@ use crate::worktree_ops::{RemovalMethod, find_orca, orca_manages, remove};
 /// The note `todo done` gets when `phase land` was run without `--note`.
 const DEFAULT_DONE_NOTE: &str = "landed by phase land";
 
-/// How long `phase land` waits for another land to release the land lock.
-const LAND_LOCK_TIMEOUT: Duration = Duration::from_secs(600);
 /// How many rounds of rebase, land check and fast-forward `phase land` runs
 /// before it gives up because the target branch keeps moving.
 const MAX_LAND_ATTEMPTS: u32 = 3;
@@ -108,7 +106,7 @@ pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
 /// Runs `phase land <id>` (DEC-037), with `todo_program` as the program that runs
 /// `todo` (`todo done` and its `--dry-run` check, T-138).
 ///
-/// It holds the land lock while it checks that the main checkout is on the
+/// It waits in line for the land lock (DEC-070) and holds it while it checks that the main checkout is on the
 /// target branch, then rebases the task branch, runs the land check in the
 /// worktree and runs `todo done --dry-run` for the rebased commit. A refusal
 /// there stops the land before anything moves. Then it fast-forwards the target
@@ -130,22 +128,16 @@ pub fn run_land_with_todo(
     if args.check {
         return run_land_check_only(args, ctx);
     }
-    let land = resolve(&args.task, &ctx.dir)?;
+    let mut land = resolve(&args.task, &ctx.dir)?;
     // Held until this function returns, so lands never overlap (DEC-037).
-    let land_lock_path = land.main.phase_dir().join("land.lock");
-    let _land_lock = match FileLock::try_acquire(&land_lock_path) {
-        Ok(lock) => lock,
-        Err(PhaseError::LockBusy { .. }) => {
-            let who = crate::lock::holder(&land_lock_path)
-                .map(|h| h.describe(Utc::now()))
-                .unwrap_or_else(|| "another phase process".to_owned());
-            let mut err = io::stderr().lock();
-            let _ = writeln!(err, "waiting for the land lock, held by {who}")
-                .and_then(|()| err.flush());
-            FileLock::acquire_with_timeout(&land_lock_path, LAND_LOCK_TIMEOUT)?
-        }
-        Err(err) => return Err(err),
-    };
+    let land_guard = LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, |wait| {
+        let mut err = io::stderr().lock();
+        let _ = writeln!(err, "{}", wait.line()).and_then(|()| err.flush());
+    })?;
+    if land_guard.waited {
+        // The wait has no time limit, so the cycle or the worktree may have changed.
+        land = resolve(&args.task, &ctx.dir)?;
+    }
     ensure_target_checked_out(&land)?;
     let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
     let todo = TodoCli::new(todo_program);
