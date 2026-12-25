@@ -4,8 +4,8 @@ use std::path::Path;
 
 use phase::runner::Echo;
 use phase::select::rust_run::{
-    MAX_EXACT_FILTER_LEN, RustBuild, RustRunner, filter_lib_tests, format_step_line,
-    lib_filter_args, parse_dep_info, read_artifacts, read_dep_info,
+    Artifact, MAX_EXACT_FILTER_LEN, RustBuild, RustRunner, filter_lib_tests, find_dep_info,
+    format_step_line, lib_filter_args, parse_dep_info, read_artifacts, read_dep_info,
 };
 use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, UnitResult};
 use phase::steps::{StepStatus, parse_steps};
@@ -582,4 +582,145 @@ fn lib_filter_args_pick_exact_names_or_a_prefix() {
         lib_filter_args(&many, "alpha::tests"),
         vec!["alpha::tests::", "--skip", "outer::alpha::tests::three"]
     );
+}
+
+// ------------------------------------- the dep-info of a program (T-284)
+
+/// The artifact of the program `demo-app`, with the mixed `/` and `\` cargo
+/// reports on Windows.
+fn program_artifact(root: &Path) -> Artifact {
+    let reported = if cfg!(windows) {
+        format!("{}/target\\debug/demo-app.exe", root.display())
+    } else {
+        format!("{}/target/debug/demo-app", root.display())
+    };
+    Artifact {
+        package_id: "path+file:///C:/w#demo-app@0.1.0".to_string(),
+        manifest_path: root.join("Cargo.toml"),
+        kinds: vec!["bin".to_string()],
+        name: "demo-app".to_string(),
+        test: false,
+        filenames: vec![reported.clone().into()],
+        executable: Some(reported.into()),
+    }
+}
+
+/// Writes one hash folder of the cargo 1.100 layout; returns its program and
+/// its dep-info file.
+fn write_hash_folder(
+    root: &Path,
+    hash: &str,
+    program: &str,
+    source: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let out = format!("target/debug/build/demo-app/{hash}/out");
+    let exe = format!("{out}/demo_app{}", std::env::consts::EXE_SUFFIX);
+    let dep_info = format!("{out}/demo_app.d");
+    write_file(root, &exe, program);
+    write_file(root, &dep_info, &format!("{exe}: {source}\n\n{source}:\n"));
+    (root.join(exe), root.join(dep_info))
+}
+
+#[test]
+fn package_with_a_program_has_known_inputs() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_file(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"demo-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write_file(root, "src/lib.rs", "pub fn two() -> i32 { 2 }\n");
+    write_file(
+        root,
+        "src/main.rs",
+        "fn main() { println!(\"{}\", demo_app::two()); }\n",
+    );
+    write_file(
+        root,
+        "tests/it.rs",
+        "#[test]\nfn it() { assert_eq!(demo_app::two(), 2); }\n",
+    );
+
+    let unit = make_unit("rust:demo-app:test:it", "test", "demo-app", "it");
+    let project = demo_project(vec![unit.clone()]);
+    let build = RustBuild::build(root, &project, &[&unit], Echo::Silent).unwrap();
+    assert_eq!(build.failed(&unit), None);
+
+    let inputs = build.unit_inputs(&unit);
+    assert_eq!(inputs.untraceable, None);
+    for file in ["src/main.rs", "src/lib.rs", "tests/it.rs"] {
+        assert!(has_file(&inputs.files, file), "{file}: {:?}", inputs.files);
+    }
+}
+
+#[test]
+fn program_dep_info_comes_from_the_folder_with_the_same_program() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let artifact = program_artifact(root);
+    let reported = artifact.executable.clone().unwrap();
+    // The programs have one size, so only their content tells them apart.
+    let (first, first_d) = write_hash_folder(root, "aaaa", "program 1", "src/one.rs");
+    let (second, second_d) = write_hash_folder(root, "bbbb", "program 2", "src/two.rs");
+
+    for (program, dep_info) in [(&first, &first_d), (&second, &second_d)] {
+        fs::hard_link(program, &reported).unwrap();
+        let found = find_dep_info(&artifact).expect("dep-info of the linked program");
+        assert!(same_path(&found, dep_info), "{found:?}");
+        fs::remove_file(&reported).unwrap();
+
+        // A copy, as cargo makes where it cannot link.
+        fs::copy(program, &reported).unwrap();
+        let found = find_dep_info(&artifact).expect("dep-info of the copied program");
+        assert!(same_path(&found, dep_info), "{found:?}");
+        fs::remove_file(&reported).unwrap();
+    }
+}
+
+#[test]
+fn program_dep_info_prefers_the_same_file_to_equal_content() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let artifact = program_artifact(root);
+    let reported = artifact.executable.clone().unwrap();
+    write_hash_folder(root, "aaaa", "program", "src/one.rs");
+    let (second, second_d) = write_hash_folder(root, "bbbb", "program", "src/two.rs");
+    write_hash_folder(root, "cccc", "program", "src/three.rs");
+
+    fs::hard_link(&second, &reported).unwrap();
+    let found = find_dep_info(&artifact).expect("dep-info of the linked program");
+    assert!(same_path(&found, &second_d), "{found:?}");
+
+    // A copy matches all three folders, and they list different inputs.
+    fs::remove_file(&reported).unwrap();
+    fs::copy(&second, &reported).unwrap();
+    assert_eq!(find_dep_info(&artifact), None);
+}
+
+#[test]
+fn program_without_a_matching_folder_has_no_dep_info() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let artifact = program_artifact(root);
+    write_hash_folder(root, "aaaa", "program 1", "src/one.rs");
+    // The reported program does not exist.
+    assert_eq!(find_dep_info(&artifact), None);
+    // It is another program than the only one in the build folder.
+    fs::write(artifact.executable.as_ref().unwrap(), "program 2").unwrap();
+    assert_eq!(find_dep_info(&artifact), None);
+}
+
+#[test]
+fn program_dep_info_beside_the_program_still_works() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let artifact = program_artifact(root);
+    // A hash folder with the same program must not win over the old layout.
+    write_hash_folder(root, "aaaa", "program", "src/one.rs");
+    fs::write(artifact.executable.as_ref().unwrap(), "program").unwrap();
+    write_file(root, "target/debug/demo-app.d", "demo-app: src/main.rs\n");
+
+    let found = find_dep_info(&artifact).expect("dep-info beside the program");
+    assert!(same_path(&found, &root.join("target/debug/demo-app.d")));
 }

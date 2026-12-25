@@ -550,8 +550,9 @@ pub fn read_artifacts(stdout: &str) -> Vec<Artifact> {
 /// `<dir>/<name>-<hash>.d`, the first that exists (cargo's own dep-info of
 /// an uplifted file has absolute paths); else the one `<crate>-<hash>.d` in
 /// the folder of a produced file (a build script's folder), when there is
-/// exactly one.
-fn find_dep_info(artifact: &Artifact) -> Option<PathBuf> {
+/// exactly one; else, for a program, the one cargo 1.100 and newer keep in
+/// the package's build folder (T-284).
+pub fn find_dep_info(artifact: &Artifact) -> Option<PathBuf> {
     let produced: Vec<&PathBuf> = artifact
         .filenames
         .iter()
@@ -591,7 +592,112 @@ fn find_dep_info(artifact: &Artifact) -> Option<PathBuf> {
             return Some(only.clone());
         }
     }
-    None
+    find_program_dep_info(artifact)
+}
+
+/// The dep-info file of a program in the build folder of cargo 1.100 and
+/// newer: cargo compiles `<profile>/build/<package>/<hash>/out/<crate>[.exe]`
+/// with its `.d` file beside it and links it to `<profile>/<name>[.exe]`,
+/// the path it reports.
+///
+/// The hash folders of other features and older builds stay there, so only
+/// the file itself counts: the same file as the reported one or, when there
+/// is none (cargo copies where it cannot link), one with identical content.
+/// `None` when nothing matches, or when several files match and their
+/// dep-info files list different inputs.
+fn find_program_dep_info(artifact: &Artifact) -> Option<PathBuf> {
+    if !artifact.kinds.iter().any(|kind| kind == "bin") {
+        return None;
+    }
+    let program = artifact.executable.as_deref()?;
+    let builds = program
+        .parent()?
+        .join("build")
+        .join(package_name(&artifact.package_id)?);
+    let size = fs::metadata(program).ok()?.len();
+    let candidates: Vec<PathBuf> = fs::read_dir(builds)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| fs::read_dir(entry.path().join("out")).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == size))
+        .collect();
+
+    let mut matches: Vec<&PathBuf> = candidates
+        .iter()
+        .filter(|path| is_same_file(program, path).unwrap_or(false))
+        .collect();
+    if matches.is_empty() {
+        let content = fs::read(program).ok()?;
+        matches = candidates
+            .iter()
+            .filter(|path| fs::read(path).is_ok_and(|other| other == content))
+            .collect();
+    }
+
+    let mut found: Option<(PathBuf, Vec<String>)> = None;
+    for path in matches {
+        let dep_info = path.with_extension("d");
+        let files = parse_dep_info(&fs::read_to_string(&dep_info).ok()?);
+        match &found {
+            Some((_, first)) if *first != files => return None,
+            Some(_) => {}
+            None => found = Some((dep_info, files)),
+        }
+    }
+    found.map(|(dep_info, _)| dep_info)
+}
+
+/// The package name in a cargo package id: `<url>#<name>@<version>`, or
+/// `<url>/<name>#<version>` when the folder has the package's name.
+fn package_name(package_id: &str) -> Option<&str> {
+    let (url, fragment) = package_id.rsplit_once('#')?;
+    let name = match fragment.split_once('@') {
+        Some((name, _)) => name,
+        None => url.trim_end_matches('/').rsplit('/').next()?,
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// True when both paths name one file on disk (hard links of each other).
+#[cfg(windows)]
+fn is_same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    fn id(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: the handle belongs to the open `file`, and the buffer is a
+        // FILE_ID_INFO of the size passed with it.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+    }
+
+    // Both files stay open while their ids are compared.
+    let (a, b) = (fs::File::open(a)?, fs::File::open(b)?);
+    Ok(id(&a)? == id(&b)?)
+}
+
+/// True when both paths name one file on disk (hard links of each other).
+#[cfg(unix)]
+fn is_same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 /// Reads the dep-info file `path` and returns every file it lists, made
