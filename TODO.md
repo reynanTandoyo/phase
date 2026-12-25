@@ -6558,6 +6558,7 @@
 - accept: phase history answers in one call what each cycle was for, how long it took, which models did which tasks, what ran, what failed and why; --json holds the same.
 - verify: cargo test --test history_cmd_tests --test cli_parse_tests
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): From T-289: src/history.rs has history(entries, now), totals(cycles) for any selection of cycles, and parse_journal(raw), which also reads a damaged journal. Null means unknown, for example failed_steps when the test command reported no steps. output_tail of a failed run is up to 30 lines: show it only for one cycle, and only the last few lines of it in the list.
 
 ### T-292 · Docs, playbook and skill for phase history; version 1.4.0
 - status: open
