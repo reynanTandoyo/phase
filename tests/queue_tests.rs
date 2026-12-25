@@ -744,7 +744,6 @@ fn lands_run_in_order_of_arrival() {
     let dir = TempDir::new().unwrap();
     let line = LandLine::at(dir.path());
     let first = line.acquire("T-001", no_wait).unwrap();
-    assert!(!first.waited);
 
     let (sender, receiver) = mpsc::channel();
     let (waits, waiting) = mpsc::channel();
@@ -762,7 +761,7 @@ fn lands_run_in_order_of_arrival() {
                 })
                 .unwrap();
             sender.send(task).unwrap();
-            assert!(guard.waited);
+            assert!(!places.is_empty());
             drop(guard);
             places
         }));
@@ -823,7 +822,7 @@ fn a_land_waits_as_long_as_the_holder_is_alive() {
     let line = LandLine::at(dir.path()).with_reminder(Duration::from_millis(1));
     let mut first = Some(line.acquire("T-001", no_wait).unwrap());
     let mut reports = 0;
-    let second = line
+    let _second = line
         .acquire("T-002", |wait| {
             assert_eq!(wait.ahead, 1);
             reports += 1;
@@ -833,7 +832,6 @@ fn a_land_waits_as_long_as_the_holder_is_alive() {
             }
         })
         .unwrap();
-    assert!(second.waited);
     assert_eq!(reports, 10);
 }
 
@@ -844,7 +842,7 @@ fn a_land_of_an_older_phase_is_waited_for() {
     // An older phase locks the empty file and leaves no record.
     let mut old = Some(FileLock::try_acquire(dir.path().join("land.lock")).unwrap());
     let mut reports = 0;
-    let guard = line
+    let _guard = line
         .acquire("T-002", |wait| {
             assert_eq!(wait.ahead, 1);
             reports += 1;
@@ -853,7 +851,6 @@ fn a_land_of_an_older_phase_is_waited_for() {
             }
         })
         .unwrap();
-    assert!(guard.waited);
     assert_eq!(reports, 3);
     assert_eq!(line.snapshot().holder.unwrap().task, "T-002");
 }

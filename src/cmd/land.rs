@@ -45,7 +45,7 @@ use crate::config::{CompiledConfig, LandCheckSource};
 use crate::error::PhaseError;
 use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, is_clean_ignored, normalize_path};
 use crate::presets::{LandCheckDependency, SkipReason};
-use crate::queue::LandLine;
+use crate::queue::{self, LandLine};
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
 use crate::todo_cli::TodoCli;
@@ -157,13 +157,13 @@ pub fn run_land_with_todo(
         pre_lock_land_check(ctx, &land, &pre_target, &pre_head, &mut check_report)?;
 
     // Held until this function returns, so lands never overlap (DEC-037, DEC-070).
-    let land_guard = LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, |wait| {
-        let mut err = io::stderr().lock();
-        let _ = writeln!(err, "{}", wait.line()).and_then(|()| err.flush());
-    })?;
+    let _land_guard =
+        LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, |wait| {
+            let mut err = io::stderr().lock();
+            let _ = writeln!(err, "{}", wait.line()).and_then(|()| err.flush());
+        })?;
     // Always check the cycle and worktree again after acquiring the lock: the
     // pre-lock check or wait has no time limit, so either may have changed.
-    let _ = land_guard.waited;
     land = resolve(&args.task, &ctx.dir)?;
     ensure_target_checked_out(&land)?;
     squash_merged_branch(ctx, &land)?;
@@ -860,7 +860,8 @@ fn land_check_changed_files(
     Ok(paths.into_iter().collect())
 }
 
-/// Executes `check` in `land.worktree`, passing `PHASE_TASK`,
+/// Executes `check` in `land.worktree` at below-normal priority (unless
+/// `ctx.quiet`, for in-process callers), passing `PHASE_TASK`,
 /// `PHASE_CHANGED_FILES`, `PHASE_CHANGED_FILES_PATH` and (when truncated)
 /// `PHASE_CHANGED_FILES_TRUNCATED` (DEC-063).
 fn execute_land_check(
@@ -869,6 +870,11 @@ fn execute_land_check(
     check: &str,
     changed: &[String],
 ) -> Result<runner::RunOutcome, PhaseError> {
+    if !ctx.quiet
+        && let Some(warning) = queue::lower_priority()
+    {
+        echo_line(ctx, &format!("warning: {warning}"));
+    }
     echo_line(ctx, &format!("Running land check (`{check}`)..."));
     let task = land.record.task_id.as_str();
     let safe_task: String = task

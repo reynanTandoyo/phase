@@ -999,8 +999,6 @@ impl LandWait {
 /// Permission to land. Dropping it lets the next one land.
 #[derive(Debug)]
 pub struct LandGuard {
-    /// True when the lock was not free at once.
-    pub waited: bool,
     record_path: PathBuf,
     /// Released after [`Drop::drop`] removed the record.
     _lock: FileLock,
@@ -1075,7 +1073,6 @@ impl LandLine {
                         // Only reports read it, so a failure stops no land.
                         let _ = write_record(&record_path, &entry);
                         return Ok(LandGuard {
-                            waited: reported.is_some(),
                             record_path,
                             _lock: lock,
                         });

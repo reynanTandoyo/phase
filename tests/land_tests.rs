@@ -12,7 +12,8 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ use phase::cmd::status;
 use phase::cmd::{Ctx, Report};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::{Repo, normalize_path};
-use phase::queue::LandLine;
+use phase::queue::{LandLine, Queue, Request, Target};
 use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
 use phase::todo_cli::TodoCli;
 use serde_json::json;
@@ -2131,8 +2132,11 @@ fn the_land_lock_is_free_while_the_first_check_runs() {
             !line.snapshot().busy,
             "lock must be free during first check"
         );
-        let holder = line.acquire("T-009", |_| {}).unwrap();
-        assert!(!holder.waited, "acquiring the lock must not wait");
+        let holder = line
+            .acquire("T-009", |wait| {
+                panic!("acquiring the lock must not wait: {wait:?}")
+            })
+            .unwrap();
         drop(holder);
 
         fs::write(&go, "go\n").unwrap();
@@ -2449,4 +2453,180 @@ fn builtin_rust_check_reuses_outside_packages_and_catches_breaking_rs_move() {
             .land_for("T-002")
             .is_none()
     );
+}
+
+/// Environment variable telling `land_priority_helper` where to write its
+/// Windows priority class.
+const PRIORITY_OUT_ENV: &str = "PHASE_LAND_TEST_PRIORITY_OUT";
+
+/// Minimal fake `todo` binary for real-binary `phase land` tests.
+const FAKE_TODO_BIN: &str = r##"
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help") {
+        println!("usage: todo done [--defer-verify]");
+        return;
+    }
+    println!(r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-001"},"warnings":[]}"#);
+}
+"##;
+
+/// Builds a tiny cached `todo` binary into `CARGO_TARGET_TMPDIR` so real-binary
+/// `phase land` runs find it on `PATH` on every platform without needing `.cmd`
+/// resolution.
+fn fake_todo_bin_dir() -> &'static Path {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("land_fake_todo");
+        let source = bin.join("fake_todo.rs");
+        let todo = bin.join(format!("todo{}", std::env::consts::EXE_SUFFIX));
+        let is_built =
+            fs::read_to_string(&source).is_ok_and(|text| text == FAKE_TODO_BIN) && todo.exists();
+        if !is_built {
+            fs::create_dir_all(&bin).unwrap();
+            let work = TempDir::new().unwrap();
+            let new_source = work.path().join("fake_todo.rs");
+            fs::write(&new_source, FAKE_TODO_BIN).unwrap();
+            let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+            let output = Command::new(rustc)
+                .arg("--edition=2021")
+                .arg("-o")
+                .arg(&todo)
+                .arg(&new_source)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            fs::copy(&new_source, &source).unwrap();
+        }
+        bin
+    })
+}
+
+/// Not a test by itself: invoked as `land_check_cmd` to record its own priority
+/// class to `PRIORITY_OUT_ENV`.
+#[test]
+fn land_priority_helper() {
+    let Some(out) = std::env::var_os(PRIORITY_OUT_ENV) else {
+        return;
+    };
+    fs::write(out, current_priority_class().to_string()).unwrap();
+}
+
+#[cfg(windows)]
+fn current_priority_class() -> u32 {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass};
+    // SAFETY: the pseudo handle of the current process is always valid.
+    unsafe { GetPriorityClass(GetCurrentProcess()) }
+}
+
+#[cfg(not(windows))]
+fn current_priority_class() -> u32 {
+    0
+}
+
+fn run_phase_land_binary(
+    dir: &Path,
+    queue_dir: &Path,
+    priority_out: &Path,
+    args: &[&str],
+) -> std::process::Output {
+    let mut paths = vec![fake_todo_bin_dir().to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_phase"));
+    command
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .args(args)
+        .arg("--dir")
+        .arg(dir)
+        .env("PHASE_QUEUE_DIR", queue_dir)
+        .env_remove("PHASE_QUEUE_TOKEN")
+        .env(PRIORITY_OUT_ENV, priority_out)
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::NORMAL_PRIORITY_CLASS;
+        // `phase run test` runs this suite at below-normal priority; start
+        // `phase` at normal priority so lowering is proven.
+        command.creation_flags(NORMAL_PRIORITY_CLASS);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn land_check_runs_at_below_normal_priority_outside_the_machine_queue() {
+    let env = TestRepo::new();
+    let exe = std::env::current_exe().unwrap();
+    let cmd = format!(
+        "\\\"{}\\\" --exact land_priority_helper --nocapture",
+        toml_cmd_path(&exe)
+    );
+    env.set_land_check(&cmd);
+
+    let path = env.add_worktree("t-001");
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    // Hold the machine-wide Compute lane: land checks stay outside the queue
+    // because CODE never waits (DEC-069).
+    let queue_dir = TempDir::new().unwrap();
+    let _compute = Queue::at(queue_dir.path())
+        .acquire(
+            &Request {
+                target: Target::Test,
+                repo_root: env.root().to_path_buf(),
+                expected_ms: None,
+            },
+            false,
+            |_| {},
+        )
+        .unwrap();
+
+    let check_out = env.tmp.path().join("priority-check.txt");
+    let output = run_phase_land_binary(
+        &path,
+        queue_dir.path(),
+        &check_out,
+        &["land", "T-001", "--check"],
+    );
+    assert!(
+        output.status.success(),
+        "phase land --check failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let check_class: u32 = fs::read_to_string(&check_out)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let land_out = env.tmp.path().join("priority-land.txt");
+    let output = run_phase_land_binary(&path, queue_dir.path(), &land_out, &["land", "T-001"]);
+    assert!(
+        output.status.success(),
+        "phase land failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let land_class: u32 = fs::read_to_string(&land_out)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
+        assert_eq!(check_class, BELOW_NORMAL_PRIORITY_CLASS);
+        assert_eq!(land_class, BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(check_class, 0);
+        assert_eq!(land_class, 0);
+    }
 }
