@@ -14,7 +14,7 @@ use crate::cli::{QueueAction, QueueArgs};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::owner::require_owner;
-use crate::queue::{Entry, LaneSnapshot, Queue, Snapshot, Target, spoken_duration};
+use crate::queue::{Entry, LaneSnapshot, Queue, Snapshot, Target, WaitReason, spoken_duration};
 
 /// The command the owner runs to free the screen.
 pub const FREE_SCREEN_COMMAND: &str = "phase queue free-screen";
@@ -43,13 +43,17 @@ impl QueueEntry {
 pub struct LaneView {
     /// True while a run holds the lane, even if its metadata cannot be read.
     pub busy: bool,
-    /// The running command, when known.
+    /// The first of `holders`.
     pub holder: Option<QueueEntry>,
+    /// The running commands, when known, in the order of their seats.
+    pub holders: Vec<QueueEntry>,
     /// The project that has the screen. Only the Live lane has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claim: Option<QueueEntry>,
     /// Waiters in order of arrival.
     pub waiting: Vec<QueueEntry>,
+    /// Why the first waiter has not started yet.
+    pub reason: Option<WaitReason>,
 }
 
 impl LaneView {
@@ -60,6 +64,11 @@ impl LaneView {
                 .holder
                 .as_ref()
                 .map(|entry| QueueEntry::from_entry(entry, now)),
+            holders: lane
+                .holders
+                .iter()
+                .map(|entry| QueueEntry::from_entry(entry, now))
+                .collect(),
             claim: lane
                 .claim
                 .as_ref()
@@ -69,6 +78,7 @@ impl LaneView {
                 .iter()
                 .map(|entry| QueueEntry::from_entry(entry, now))
                 .collect(),
+            reason: lane.reason,
         }
     }
 }
@@ -177,17 +187,35 @@ fn format_claim(claim: &QueueEntry, holder: Option<&QueueEntry>) -> String {
 }
 
 fn render_lane(label: &str, lane: &LaneView) -> Vec<String> {
-    let head = match (&lane.claim, &lane.holder) {
-        (Some(claim), holder) => format!("{label}: {}", format_claim(claim, holder.as_ref())),
-        (None, Some(holder)) => format!("{label}: {}", format_holder(holder)),
-        (None, None) if lane.busy => format!("{label}: busy (another phase run)"),
-        (None, None) => format!("{label}: free"),
+    let mut lines: Vec<String> = match &lane.claim {
+        Some(claim) => vec![format!(
+            "{label}: {}",
+            format_claim(claim, lane.holder.as_ref())
+        )],
+        None => lane
+            .holders
+            .iter()
+            .map(|holder| format!("{label}: {}", format_holder(holder)))
+            .collect(),
     };
-    let mut lines = vec![head];
+    if lines.is_empty() {
+        let state = if lane.busy {
+            "busy (another phase run)"
+        } else {
+            "free"
+        };
+        lines.push(format!("{label}: {state}"));
+    }
     for (index, waiter) in lane.waiting.iter().enumerate() {
         let waited = spoken_duration(waiter.elapsed_ms);
+        let why = lane
+            .reason
+            .filter(|_| index == 0)
+            .map_or_else(String::new, |reason| {
+                format!("; waits because {}", reason.as_str())
+            });
         lines.push(format!(
-            "  {}. {} ({}, waiting {waited})",
+            "  {}. {} ({}, waiting {waited}{why})",
             index + 1,
             waiter.entry.project,
             waiter.entry.target.as_str()

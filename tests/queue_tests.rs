@@ -1086,6 +1086,31 @@ fn a_third_run_waits_for_a_free_seat() {
 }
 
 #[test]
+fn the_first_waiter_writes_its_reason_and_updates_it() {
+    let pc = FakePc::with_room();
+    let one = pc.running("one");
+    pc.set_load(FULL_CPU);
+    let (two, _) = pc.wait_as(pc.request("two"));
+    wait_until(&pc.queue, "the reason", |s| {
+        s.compute.reason == Some(WaitReason::BusyCpu)
+    });
+
+    pc.set_load(Load {
+        free_memory: Some(0),
+        ..ROOM
+    });
+    wait_until(&pc.queue, "the new reason", |s| {
+        s.compute.reason == Some(WaitReason::LowMemory)
+    });
+
+    pc.set_load(ROOM);
+    let two = two.join().unwrap();
+    assert_eq!(pc.queue.snapshot().compute.reason, None);
+    drop(one);
+    drop(two);
+}
+
+#[test]
 fn nobody_overtakes_a_run_that_does_not_fit_yet() {
     let pc = FakePc::with_room();
     let one = pc.running("one");

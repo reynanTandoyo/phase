@@ -12,7 +12,9 @@ use phase::cmd::queue::{self as queue_cmd, QueueData};
 use phase::cmd::status::{self as status_cmd, StatusData};
 use phase::gates::TodoInspector;
 use phase::git::Repo;
-use phase::queue::{Entry, Lane, LaneSnapshot, QUEUE_DIR_ENV, Queue, Request, Snapshot, Target};
+use phase::queue::{
+    Entry, Lane, LaneSnapshot, QUEUE_DIR_ENV, Queue, Request, Snapshot, Target, WaitReason,
+};
 use phase::state::{JournalEntry, PhaseKind, StateStore};
 use phase::todo_cli::TaskInfo;
 use serde_json::{Value, json};
@@ -74,6 +76,7 @@ fn busy_lane(holder: Option<Entry>, waiting: Vec<Entry>) -> LaneSnapshot {
         holder,
         claim: None,
         waiting,
+        reason: None,
     }
 }
 
@@ -350,6 +353,101 @@ fn render_human_formats_durations_and_unknown_holder() -> TestResult {
         "Compute: Zephium (test, running 6 min 10 s, usually 12 min)\n  1. phase (build, waiting 2 min 5 s)\n  2. todo (test-changed, waiting 15 s)\nLive: busy (another phase run)"
     );
     Ok(())
+}
+
+// ------------------------------------------------------------- two holders
+
+/// A Compute lane with `seats` running projects, with or without waiters.
+fn compute_snapshot(now: DateTime<Utc>, seats: usize, waiting: bool) -> Snapshot {
+    let made = |project: &str, target, seconds| {
+        entry(
+            project,
+            &format!("C:/repos/{project}"),
+            target,
+            now - TimeDelta::seconds(seconds),
+            None,
+        )
+    };
+    let holders: Vec<Entry> = ["Zephium", "todo"]
+        .into_iter()
+        .take(seats)
+        .map(|project| made(project, Target::Test, 30))
+        .collect();
+    let waiters: Vec<Entry> = ["phase", "dossier"]
+        .into_iter()
+        .filter(|_| waiting)
+        .map(|project| made(project, Target::Build, 15))
+        .collect();
+    Snapshot {
+        compute: LaneSnapshot {
+            busy: seats > 0,
+            holder: holders.first().cloned(),
+            holders,
+            claim: None,
+            waiting: waiters,
+            reason: waiting.then_some(WaitReason::BusyCpu),
+        },
+        live: LaneSnapshot::default(),
+    }
+}
+
+#[test]
+fn queue_prints_every_holder_and_why_the_first_waiter_waits() -> TestResult {
+    let now = Utc::now();
+    let waiters = "\n  1. phase (build, waiting 15 s; waits because the CPU is busy)\n  2. dossier (build, waiting 15 s)";
+    let zephium = "Compute: Zephium (test, running 30 s)";
+    let todo = "Compute: todo (test, running 30 s)";
+    for (seats, head) in [
+        (0, "Compute: free".to_owned()),
+        (1, zephium.to_owned()),
+        (2, format!("{zephium}\n{todo}")),
+    ] {
+        for waiting in [false, true] {
+            let report = queue_cmd::run_with_snapshot(&compute_snapshot(now, seats, waiting), now)?;
+            let tail = if waiting { waiters } else { "" };
+            assert_eq!(report.human, format!("{head}{tail}\nLive: free"));
+
+            let compute = &report.data["compute"];
+            assert_eq!(compute["holders"].as_array().map(Vec::len), Some(seats));
+            assert_eq!(compute["holder"], compute["holders"][0]);
+            let reason = if waiting {
+                json!("busy-cpu")
+            } else {
+                Value::Null
+            };
+            assert_eq!(compute["reason"], reason);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn status_finds_this_repo_in_either_seat_and_names_the_neighbour() {
+    let now = Utc::now();
+    let snapshot = compute_snapshot(now, 2, true);
+    let summary = |root: &str, phase| {
+        status_cmd::queue_status_from_snapshot(&snapshot, Path::new(root), phase, false, now)
+            .summary
+    };
+    assert_eq!(
+        summary("C:/repos/Zephium", PhaseKind::Code).as_deref(),
+        Some("running test on compute lane (30 s), beside todo (test, running 30 s)")
+    );
+    assert_eq!(
+        summary("C:/repos/todo", PhaseKind::Code).as_deref(),
+        Some("running test on compute lane (30 s), beside Zephium (test, running 30 s)")
+    );
+    let both = "Zephium (test, running 30 s) and todo (test, running 30 s)";
+    assert_eq!(
+        summary("C:/repos/phase", PhaseKind::Code),
+        Some(format!(
+            "waiting for build on compute lane (15 s; 2 ahead, held by {both})"
+        ))
+    );
+    assert_eq!(
+        summary("C:/repos/other", PhaseKind::Test),
+        Some(format!("compute lane held by {both} (2 waiting)"))
+    );
 }
 
 // --------------------------------------------------------------- phase status

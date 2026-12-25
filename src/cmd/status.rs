@@ -1806,17 +1806,26 @@ fn lane_summary_for_repo(
         )
     });
 
-    if let Some(holder) = view
-        .holder
-        .as_ref()
-        .filter(|entry| same_repo(&entry.entry.repo_root, repo_root))
+    if let Some((seat, holder)) = view
+        .holders
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| same_repo(&entry.entry.repo_root, repo_root))
     {
         let running = spoken_duration(holder.elapsed_ms);
         let usually = holder.entry.expected_ms.map_or_else(String::new, |ms| {
             format!(", usually {}", spoken_duration(ms))
         });
+        let beside = view
+            .holders
+            .iter()
+            .enumerate()
+            .find(|(other, _)| *other != seat)
+            .map_or_else(String::new, |(_, other)| {
+                format!(", beside {}", queue_cmd::format_holder(other))
+            });
         return Some(format!(
-            "running {} on {} lane ({running}{usually})",
+            "running {} on {} lane ({running}{usually}){beside}",
             holder.entry.target.as_str(),
             lane.as_str()
         ));
@@ -1829,15 +1838,15 @@ fn lane_summary_for_repo(
         .find(|(_, entry)| same_repo(&entry.entry.repo_root, repo_root))
     {
         let waited = spoken_duration(waiter.elapsed_ms);
-        let ahead = index + usize::from(view.busy);
+        let ahead = index + view.holders.len().max(usize::from(view.busy));
         let position = if ahead == 0 {
             "next in line".to_owned()
         } else {
             format!("{ahead} ahead")
         };
-        let held_by = match (&claimed_by, &view.holder) {
+        let held_by = match (&claimed_by, holder_names(view)) {
             (Some(owner), _) => format!(", screen held by {owner}"),
-            (None, Some(holder)) => format!(", held by {}", queue_cmd::format_holder(holder)),
+            (None, Some(holders)) => format!(", held by {holders}"),
             (None, None) if view.busy => ", held by another phase run".to_owned(),
             (None, None) => String::new(),
         };
@@ -1861,10 +1870,7 @@ fn lane_summary_for_repo(
     }
 
     if needed == Some(lane) && view.busy {
-        let holder_text = view
-            .holder
-            .as_ref()
-            .map_or_else(|| "another phase run".to_owned(), queue_cmd::format_holder);
+        let holder_text = holder_names(view).unwrap_or_else(|| "another phase run".to_owned());
         let waiters = if view.waiting.is_empty() {
             String::new()
         } else {
@@ -1877,6 +1883,12 @@ fn lane_summary_for_repo(
     }
 
     None
+}
+
+/// All known running commands of a lane, joined with `and`.
+fn holder_names(view: &LaneView) -> Option<String> {
+    let names: Vec<String> = view.holders.iter().map(queue_cmd::format_holder).collect();
+    (!names.is_empty()).then(|| names.join(" and "))
 }
 
 /// [`same_repo`], or two worktrees of one repository, which share the phase

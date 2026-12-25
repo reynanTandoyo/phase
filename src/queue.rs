@@ -201,6 +201,10 @@ struct Record {
     /// starts beside this one adds itself here.
     #[serde(default)]
     shared_with: Vec<Entry>,
+    /// For a waiter: why it waits although it is the first in line of the
+    /// Compute lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<WaitReason>,
 }
 
 /// The stored screen claim.
@@ -330,7 +334,8 @@ impl Meter for PcMeter {
 }
 
 /// Why the first in line of the Compute lane may not start yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WaitReason {
     /// Both seats are taken.
     NoFreeSeat,
@@ -455,6 +460,8 @@ pub struct LaneSnapshot {
     pub claim: Option<Entry>,
     /// The waiters, next one first.
     pub waiting: Vec<Entry>,
+    /// Why the first waiter has not started, as it wrote it itself.
+    pub reason: Option<WaitReason>,
 }
 
 /// Both lanes at one moment.
@@ -710,11 +717,14 @@ impl Queue {
             entry: Entry::new(request),
             token: new_token(),
             shared_with: Vec::new(),
+            reason: None,
         };
         let asker = Asker::new(&request.repo_root);
         let mut measure = self.meter.start();
         let mut ticket: Option<Ticket> = None;
         let mut reported: Option<(usize, Instant)> = None;
+        // The reason that the ticket's data holds now.
+        let mut written: Option<WaitReason> = None;
 
         loop {
             let waited_ms = if reported.is_some() {
@@ -776,6 +786,18 @@ impl Queue {
             let status = files.wait_status(&earlier, blocked_by, reason, elapsed_ms(start));
             if !wait {
                 return Err(busy_error(&status, earlier.first()));
+            }
+            if reason != written
+                && let Some(ticket) = &ticket
+            {
+                let waiter = Record {
+                    reason,
+                    ..record.clone()
+                };
+                // Only reports read it. A failed write is tried again.
+                if write_record(&sibling(&ticket.path, ".json"), &waiter).is_ok() {
+                    written = reason;
+                }
             }
             let ahead = status.ahead;
             let event = match reported {
@@ -1200,13 +1222,10 @@ impl<'a> LaneFiles<'a> {
 
     fn snapshot(&self) -> LaneSnapshot {
         let seats = self.seats();
-        let waiting = self
-            .line()
-            .waiting::<Record>()
-            .into_iter()
-            .filter(|ticket| !has_seat(Some(ticket), &seats))
-            .map(|record| record.entry)
-            .collect();
+        let mut waiters = self.line().waiting::<Record>();
+        waiters.retain(|ticket| !has_seat(Some(ticket), &seats));
+        let reason = waiters.first().and_then(|record| record.reason);
+        let waiting = waiters.into_iter().map(|record| record.entry).collect();
         let screen = self.screen();
         let is_taken = seats.iter().any(|seat| seat.is_taken);
         let holders: Vec<Entry> = holders(seats).collect();
@@ -1216,6 +1235,7 @@ impl<'a> LaneFiles<'a> {
             holders,
             claim: screen.claim().map(|claim| claim.entry.clone()),
             waiting,
+            reason,
         }
     }
 }
