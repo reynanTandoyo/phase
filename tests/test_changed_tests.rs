@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use phase::cli::TestChangedArgs;
 use phase::cmd::test_changed::{
@@ -553,6 +553,10 @@ struct FakeState {
     fail_when_concurrent: BTreeSet<String>,
     /// How long each run takes.
     delay: Duration,
+    /// This many first runs wait for each other, so they overlap for certain,
+    /// however slowly a busy PC starts them.
+    meet_first: usize,
+    started: AtomicUsize,
     calls: Mutex<Vec<Call>>,
     active: AtomicUsize,
     peak: AtomicUsize,
@@ -621,11 +625,24 @@ impl Tracer for FakeTracer {
         let now = state.active.fetch_add(1, Ordering::SeqCst) + 1;
         state.peak.fetch_max(now, Ordering::SeqCst);
         let cwd = options.cwd.clone().unwrap_or_default();
+        let place = state.started.fetch_add(1, Ordering::SeqCst) + 1;
+        let meets = place <= state.meet_first;
+        let start = Instant::now();
+        while meets && state.started.load(Ordering::SeqCst) < state.meet_first {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "only {} of {} runs started together",
+                state.started.load(Ordering::SeqCst),
+                state.meet_first
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         let half = state.delay / 2;
         if !half.is_zero() {
             thread::sleep(half);
         }
-        let mut concurrent = now > 1 || state.active.load(Ordering::SeqCst) > 1;
+        let mut concurrent =
+            (meets && state.meet_first > 1) || now > 1 || state.active.load(Ordering::SeqCst) > 1;
         if !half.is_zero() {
             thread::sleep(state.delay - half);
         }
@@ -1710,6 +1727,7 @@ fn clash_from_traces_marks_both_units_serial_and_next_run_runs_them_serially() {
             ("tests/test_d.py".to_string(), vec!["src/b.py".to_string()]),
         ]),
         delay: Duration::from_millis(200),
+        meet_first: 4,
         ..FakeState::default()
     });
     let untraced = FakeUntraced::new(&[]);
@@ -1763,6 +1781,7 @@ fn clash_from_traces_marks_both_units_serial_and_next_run_runs_them_serially() {
             ("tests/test_d.py".to_string(), vec!["src/b.py".to_string()]),
         ]),
         delay: Duration::from_millis(200),
+        meet_first: 2,
         ..FakeState::default()
     });
     let second = project
@@ -1935,6 +1954,7 @@ fn retry_ladder_clash_passes_alone_traced_and_marks_serial() {
         ]),
         fail_when_concurrent: BTreeSet::from(["tests/test_b.py".to_string()]),
         delay: Duration::from_millis(200),
+        meet_first: 2,
         ..FakeState::default()
     });
     let untraced = FakeUntraced::new(&[]);
@@ -2107,7 +2127,11 @@ fn dart_units_of_one_package_never_overlap_while_python_runs_concurrently() {
         &[],
         Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 4\n"),
     );
-    let py_tracer = py_project.tracer(&[], Duration::from_millis(150));
+    let py_tracer = FakeTracer::new(FakeState {
+        root: py_project.repo.root().to_path_buf(),
+        meet_first: 2,
+        ..FakeState::default()
+    });
     let py_report = py_project
         .run(&args(), &py_tracer.factory())
         .expect("python run");
