@@ -6022,6 +6022,7 @@
   3. Release as 1.0.1.
 - accept: Every written number verifies after reading back; this repository's own journal is ok again without phase repair.
 - verify: cargo test --test integrity_tests
+- verified: 2026-12-25
 - commit: 633e6eb
 - by: Reynan Henry Tandoyo
 - note (2026-12-24, claude-opus-5.5): added
