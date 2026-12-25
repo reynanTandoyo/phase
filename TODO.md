@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.10.0 -->
+<!-- todo-tool: 1.11.0 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -6370,13 +6370,16 @@
 - note (2026-12-25, phase-T-282-claude): done — README, playbooks, skill and init template describe the new phase run test order and covered checks; CHANGELOG and version 1.3.0; tests not run yet (CODE)
 
 ### T-283 · [M41] GitHub #30 and #31: test-changed works with programs under cargo 1.100, and live-check works with bash scripts
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase test-changed runs Rust integration tests that start the package's own program, and skips unchanged units again with cargo 1.100, whose build folder looks different. Older cargo versions keep working. phase run live-check works when live_check_cmd is a bash script of Git for Windows, and a failed live check without any output says so. Released as v1.3.1.
 - why: In a Rust project with a program, test-changed failed 109 of 199 tests and never skipped one (GitHub #30). A bash script as live check fails without a word (GitHub #31).
 - summary: Choosing the tests to run works again for Rust programs with the newest Rust, and bash scripts work as live check.
+- commit: 88abde6
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): done — Choosing the tests to run works again for Rust programs with the newest Rust, and bash scripts work as live check. Checked with a real Rust project; 1678 tests passed.
 
 ### T-284 · test-changed finds the compile inputs of a program under cargo 1.100
 - status: done
