@@ -6508,6 +6508,7 @@
   8. Tests: a full cycle; a cycle with a failed test and a return to CODE; two dispatches of one task; off and a new start in between; a running cycle; entries as phase 0.2 wrote them; the times equal those of phase log --cycles.
 - accept: One function returns the complete record of every cycle and the totals from the journal alone; unknown values are null; the times agree with phase log --cycles.
 - verify: cargo test --test history_tests
+- verified: 2026-12-25
 - commit: ea83c84a2cc62d4bd7d67c1bd939dd8f20a1c3b2
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6530,6 +6531,7 @@
   4. Tests: a failed test run, stage, build and live check have it; a passed run does not; long output is cut; colour codes are gone; text that is not UTF-8 does no harm; the integrity check still passes after reading the journal back.
 - accept: The journal entry of every failed run holds the end of its output; passed runs are unchanged.
 - verify: cargo test --test run_tests --test integrity_tests
+- verified: 2026-12-25
 - commit: 6feae3d1c4d3518299ae8e1f2ecd2fdf0a9d1280
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6557,6 +6559,7 @@
   8. Tests: list, one cycle by each kind of name, unknown name (exit 1 with the known ones), empty journal, missing todo, --json, the size limit.
 - accept: phase history answers in one call what each cycle was for, how long it took, which models did which tasks, what ran, what failed and why; --json holds the same.
 - verify: cargo test --test history_cmd_tests --test cli_parse_tests
+- verified: 2026-12-25
 - commit: ca9a38b09e419ddf56a336022112719637ecdf2d
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6580,6 +6583,7 @@
   3. CHANGELOG 1.4.0 (M42) and version 1.4.0 in Cargo.toml and Cargo.lock.
 - accept: The playbook, skill and README name phase history and what it is for; phase --version prints 1.4.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- verified: 2026-12-25
 - commit: 294858e8329cd39ecb0522ac8d2c3feafee0eaf5
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
