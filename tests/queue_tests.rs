@@ -1,4 +1,4 @@
-//! Tests of the machine-wide queue (DEC-073). Tests that need another process
+//! Tests of the machine-wide queue (DEC-074). Tests that need another process
 //! start this test binary again with `helper_process` and a role.
 
 use std::path::{Path, PathBuf};
@@ -760,6 +760,14 @@ const FULL_CPU: Load = Load {
     cpu_use: Some(1.0),
     ..ROOM
 };
+
+fn free(bytes: u64) -> Load {
+    Load {
+        free_memory: Some(bytes),
+        ..ROOM
+    }
+}
+
 /// Long enough for a waiter to look several times.
 const SEVERAL_ROUNDS: Duration = Duration::from_millis(700);
 
@@ -984,8 +992,9 @@ fn the_second_run_waits_when_the_pc_has_no_room_or_does_not_know() {
             WaitReason::Measuring,
         ),
         (
+            // `one` has taken its whole peak, so 1 + 2 GiB are needed.
             Load {
-                free_memory: Some(4 * GIB - 1),
+                free_memory: Some(3 * GIB - 1),
                 ..ROOM
             },
             WaitReason::LowMemory,
@@ -1013,17 +1022,82 @@ fn a_run_without_a_known_peak_counts_as_4_gib() {
         expected_peak_bytes: None,
         ..pc.request("two")
     };
-    let free = |bytes| Load {
-        free_memory: Some(bytes),
-        ..ROOM
-    };
     pc.set_load(free(7 * GIB));
     drop(pc.start(&unknown));
     drop(one);
 
+    pc.set_load(ROOM);
     let one = pc.running("one");
     pc.set_load(free(7 * GIB - 1));
     pc.assert_waits(one, &unknown, WaitReason::LowMemory);
+}
+
+/// A PC where `one`, which usually needs up to 6 GiB, started with 14 GiB free
+/// and has run for a minute.
+fn pc_with_a_large_run() -> (FakePc, QueueGuard) {
+    let pc = FakePc::with_room();
+    pc.set_load(free(14 * GIB));
+    let one = pc.start(&large_run(&pc, "one"));
+    pc.set_age("compute", 60);
+    (pc, one)
+}
+
+fn large_run(pc: &FakePc, project: &str) -> Request {
+    Request {
+        expected_peak_bytes: Some(6 * GIB),
+        ..pc.request(project)
+    }
+}
+
+#[test]
+fn memory_that_the_running_command_has_taken_is_not_counted_twice() {
+    // `one` has its 6 GiB, so 6 + 2 are enough. Both whole peaks would need 14.
+    let (pc, _one) = pc_with_a_large_run();
+    pc.set_load(free(8 * GIB));
+    let two = pc.start(&large_run(&pc, "two"));
+    assert_eq!(names(&two.shared_with()), ["one"]);
+
+    let (pc, one) = pc_with_a_large_run();
+    pc.set_load(free(8 * GIB - 1));
+    pc.assert_waits(one, &large_run(&pc, "two"), WaitReason::LowMemory);
+}
+
+#[test]
+fn a_running_command_that_has_taken_nothing_yet_counts_in_full() {
+    let (pc, _one) = pc_with_a_large_run();
+    drop(pc.start(&large_run(&pc, "two")));
+
+    let (pc, one) = pc_with_a_large_run();
+    let larger = Request {
+        expected_peak_bytes: Some(6 * GIB + 1),
+        ..pc.request("two")
+    };
+    pc.assert_waits(one, &larger, WaitReason::LowMemory);
+}
+
+#[test]
+fn memory_that_became_free_does_not_raise_the_need_above_the_peak() {
+    let pc = FakePc::with_room();
+    pc.set_load(free(5 * GIB));
+    let _one = pc.start(&large_run(&pc, "one"));
+    pc.set_age("compute", 60);
+    pc.set_load(free(14 * GIB));
+    drop(pc.start(&large_run(&pc, "two")));
+}
+
+#[test]
+fn an_unknown_free_memory_at_the_start_counts_the_whole_peak() {
+    let pc = FakePc::with_room();
+    pc.set_load(Load {
+        free_memory: None,
+        ..ROOM
+    });
+    let one = pc.start(&large_run(&pc, "one"));
+    pc.set_age("compute", 60);
+    pc.set_load(free(14 * GIB));
+    drop(pc.start(&large_run(&pc, "two")));
+    pc.set_load(free(14 * GIB - 1));
+    pc.assert_waits(one, &large_run(&pc, "two"), WaitReason::LowMemory);
 }
 
 #[test]
@@ -1269,7 +1343,12 @@ fn data_of_an_older_phase_still_reads() {
     let one = pc.running("one");
     pc.edit_record("compute", |record| {
         let fields = record.as_object_mut().unwrap();
-        for new in ["alone", "expected_peak_bytes", "shared_with"] {
+        for new in [
+            "alone",
+            "expected_peak_bytes",
+            "shared_with",
+            "free_memory_at_start",
+        ] {
             assert!(fields.remove(new).is_some(), "{new}");
         }
     });

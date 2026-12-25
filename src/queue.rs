@@ -1,4 +1,4 @@
-//! Machine-wide queue for the heavy commands of all repositories (DEC-073).
+//! Machine-wide queue for the heavy commands of all repositories (DEC-074).
 //!
 //! Two independent lanes, [`Lane::Compute`] and [`Lane::Live`], are first come
 //! first served. Compute has two seats and Live has one. A seat is one OS file
@@ -66,9 +66,9 @@ const TOKEN_SEPARATOR: char = ',';
 const GIB: u64 = 1 << 30;
 /// Highest average CPU use, from 0 to 1, at which a second run may start.
 const MAX_CPU_USE: f64 = 0.5;
-/// Memory that must stay free on top of the usual peak of both runs.
+/// Memory that must stay free on top of what both runs may still take.
 const SPARE_MEMORY_BYTES: u64 = 2 * GIB;
-/// Counts as the peak memory of a run whose usual peak is not known.
+/// Counts as the usual peak of a run whose usual peak is not known.
 const UNKNOWN_PEAK_BYTES: u64 = 4 * GIB;
 
 /// One of the two independent queues.
@@ -201,6 +201,10 @@ struct Record {
     /// starts beside this one adds itself here.
     #[serde(default)]
     shared_with: Vec<Entry>,
+    /// For a running command: the free memory of the PC when it started, in
+    /// bytes. `None` when it was not known; an older phase does not write it.
+    #[serde(default)]
+    free_memory_at_start: Option<u64>,
     /// For a waiter: why it waits although it is the first in line of the
     /// Compute lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -717,6 +721,7 @@ impl Queue {
             entry: Entry::new(request),
             token: new_token(),
             shared_with: Vec::new(),
+            free_memory_at_start: None,
             reason: None,
         };
         let asker = Asker::new(&request.repo_root);
@@ -1128,7 +1133,9 @@ impl<'a> LaneFiles<'a> {
         if !still_next() {
             return Err(NotStarted::Wait(None));
         }
-        let (_, neighbour) = self.find_seat(Some(own), &record.entry, asker, measure())?;
+        let load = measure();
+        let (_, neighbour) = self.find_seat(Some(own), &record.entry, asker, load)?;
+        record.free_memory_at_start = load.free_memory;
 
         record.entry.since = Utc::now().to_rfc3339();
         let other = neighbour.as_ref().map(|(_, other)| other.entry.clone());
@@ -1173,7 +1180,7 @@ impl<'a> LaneFiles<'a> {
             return Ok((own, None));
         };
         let other = seat.record.ok_or(WaitReason::Unknown)?;
-        check_room(entry, &other.entry, asker, load)?;
+        check_room(entry, &other, asker, load)?;
         Ok((own, Some((index, other))))
     }
 
@@ -1240,31 +1247,35 @@ impl<'a> LaneFiles<'a> {
     }
 }
 
-/// Decides whether `entry` may start beside the running `other`. What lasts as
-/// long as `other` runs is checked first, so that the reason is the one that
+/// Decides whether `entry` may start beside the `running` command. What lasts as
+/// long as that one runs is checked first, so that the reason is the one that
 /// really keeps the run waiting.
+///
+/// The free memory must cover the usual peak of `entry`, what `running` still
+/// needs (see [`memory_still_needed`]) and [`SPARE_MEMORY_BYTES`].
 fn check_room(
     entry: &Entry,
-    other: &Entry,
+    running: &Record,
     asker: &Asker<'_>,
     load: Load,
 ) -> Result<(), WaitReason> {
+    let other = &running.entry;
     if entry.alone || other.alone {
         return Err(WaitReason::Alone);
     }
     if asker.shares_repo_with(other).ok_or(WaitReason::Unknown)? {
         return Err(WaitReason::SameRepository);
     }
-    let needed = [entry, other]
-        .iter()
-        .map(|run| run.expected_peak_bytes.unwrap_or(UNKNOWN_PEAK_BYTES))
-        .fold(SPARE_MEMORY_BYTES, u64::saturating_add);
-    if load.free_memory.ok_or(WaitReason::Unknown)? < needed {
+    let free = load.free_memory.ok_or(WaitReason::Unknown)?;
+    let needed = usual_peak(entry)
+        .saturating_add(memory_still_needed(running, free))
+        .saturating_add(SPARE_MEMORY_BYTES);
+    if free < needed {
         return Err(WaitReason::LowMemory);
     }
     // The average must describe `other`, not the run that was there before it.
-    let running = Duration::from_millis(other.elapsed_ms(Utc::now()));
-    if running < DEFAULT_WINDOW {
+    let running_for = Duration::from_millis(other.elapsed_ms(Utc::now()));
+    if running_for < DEFAULT_WINDOW {
         return Err(WaitReason::Measuring);
     }
     if load.cpu_use.ok_or(WaitReason::Measuring)? <= MAX_CPU_USE {
@@ -1272,6 +1283,20 @@ fn check_room(
     } else {
         Err(WaitReason::BusyCpu)
     }
+}
+
+fn usual_peak(entry: &Entry) -> u64 {
+    entry.expected_peak_bytes.unwrap_or(UNKNOWN_PEAK_BYTES)
+}
+
+/// What the `running` command may still take when `free` bytes are free now: its
+/// usual peak minus the free memory that is gone since it started. That is
+/// never more than the peak, and the whole peak when the start is not known.
+fn memory_still_needed(running: &Record, free: u64) -> u64 {
+    let gone = running
+        .free_memory_at_start
+        .map_or(0, |at_start| at_start.saturating_sub(free));
+    usual_peak(&running.entry).saturating_sub(gone)
 }
 
 /// Adds `entry` to the runs that were beside the holder of `seat`, which has
