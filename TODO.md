@@ -6591,3 +6591,160 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, phase-T-292-antigravity): done — Docs, playbook, skill and version 1.4.0 for phase history; cargo fmt, check and clippy pass
+
+### T-293 · [M43] Two projects share the CPU: a second test or build starts when the PC has room
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: The compute lane of the machine-wide queue lets two projects run at once when the PC really has room: the measured CPU use is at most half and enough memory is free. Both runs keep the same below-normal priority, so Windows shares the cores by itself and an idle core is never reserved. When the PC is busy, the next run waits as today. phase run test --alone runs a test without a neighbour. Every run records how many cores and how much memory it used and which run was beside it. Released as v1.5.0.
+- why: On 2026-12-25 the projects waited about 165 minutes for the compute lane, against 10 for the screen. In that time a Zephium build held the lane while it used 1 of 16 logical processors, with 14 GB of memory free, because its main crate compiles as one unit.
+- summary: Tests and builds of two projects run at the same time when the computer has free processor cores and memory. When it is busy, the second one waits as before.
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-294 · Every run records its CPU time and peak memory
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-293
+- why: The queue needs the memory a run usually takes before it lets a second one start, and the owner should see whether a run uses the cores at all
+- summary: Each test and build writes down how many processor cores and how much memory it used.
+- final: One part, but it touches the process handling of every run
+- files: src/runner.rs, src/cmd/run.rs, src/cmd/baseline.rs, tests/runner_tests.rs, tests/run_tests.rs
+- read: src/history.rs, src/timing.rs, src/cmd/test_changed.rs
+- steps:
+  1. Before the Job Object of a command in src/runner.rs is closed, query it: JobObjectBasicAccountingInformation (user plus kernel time) and PeakJobMemoryUsed of JobObjectExtendedLimitInformation. Processes that already ended are included in both.
+  2. Add cpu_ms and peak_memory_bytes to RunOutcome, both Option: None when there is no Job Object or the query fails. A failed query is never an error of the run.
+  3. Add them up for one phase run test or build: the CPU times of the stages, test_cmd and the task checks are summed, of the peaks the largest counts. Processes phase does not start through src/runner.rs may be missing; then leave the value out instead of recording one that is too small.
+  4. Write cpu_ms and peak_memory_bytes into the journal entry and the JSON of run test, run build and baseline. Old entries without them stay valid.
+  5. Tests: a command that keeps one core busy for a second reports about that CPU time, also when a grandchild did the work; one that holds 200 MB reports at least that; a journal without the values still reads.
+- accept: A new test, build or baseline entry holds its CPU time and its peak memory, grandchildren included; a value that cannot be read is absent, never wrong.
+- verify: cargo test --test runner_tests --test run_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-295 · Measure the CPU use and the free memory of the whole PC
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-293
+- why: A second run may start only when the PC has room, and that must be measured, not guessed from a fixed number of cores
+- summary: phase can see how busy the computer is and how much memory is free.
+- final: Small and clear, with Windows calls that need care
+- files: src/load.rs, src/lib.rs, Cargo.toml, Cargo.lock, tests/load_tests.rs
+- read: src/queue.rs, src/lock.rs
+- steps:
+  1. New module src/load.rs. LoadMeter takes a sample with GetSystemTimes and answers the average CPU use of the whole PC over the last 15 seconds as a share from 0 to 1. It answers None until it has samples over the full 15 seconds. Kernel time of GetSystemTimes contains the idle time.
+  2. available_memory() answers ullAvailPhys of GlobalMemoryStatusEx, limited by the free commit (ullAvailPageFile), as Option<u64>. Add the windows-sys feature Win32_System_SystemInformation.
+  3. Keep the arithmetic apart from the Windows calls, so that tests feed in samples and times. Outside Windows both answer None.
+  4. Tests: idle, half and full use from given samples; a window that is too short gives None; a clock or counter that goes backwards gives None instead of a panic; the real calls answer plausible values on Windows.
+- accept: The meter answers the average CPU use of the last 15 seconds and the memory that is free, or None when it does not know.
+- verify: cargo test --test load_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-296 · The compute lane has two seats, and the second is given only when the PC has room
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-293
+- why: One run at a time leaves most cores unused whenever a run compiles or tests on one core
+- summary: A second project may start its test or build while the first is still running, if the computer has room.
+- final: The rules for two holders, the line and nested runs only make sense together
+- depends: T-294,T-295
+- files: src/queue.rs, tests/queue_tests.rs, tests/queue_cmd_tests.rs
+- read: src/load.rs, src/cmd/run.rs, src/cmd/queue.rs, src/cmd/status.rs, src/lock.rs
+- steps:
+  1. Two seats for the Compute lane, each with its own OS lock and record: compute.lock with compute.json as today, and compute.2.lock with compute.2.json. A run takes the first free seat. The Live lane and LandLine do not change.
+  2. With no other compute run, the first in line starts at once, as today. Next to a running one, the first in line may start only when all of this is true: a seat is free; the other run is of another repository (compare the common git folder); neither of the two asked to run alone; the average CPU use of the last 15 seconds is at most 50 percent; the free memory is at least the usual peak of both runs plus 2 GB. A run without a known peak counts as 4 GB. Keep these numbers as named constants.
+  3. Only the first in line may start. Nobody overtakes, also when a later run would fit, so a large run cannot be passed over for ever.
+  4. Anything unknown means wait: no CPU average yet, memory not readable, a seat that is locked but whose record cannot be read.
+  5. Check the conditions again after the seat's lock is taken and before the record is written, as the code for the screen does, and give the seat back when they no longer hold.
+  6. Request and Entry get alone (bool) and expected_peak_bytes (Option), both with a serde default, so that records of an older phase still read. An older phase knows only compute.lock and stays correct for seat one.
+  7. Nested runs: surrounding() accepts the token of either compute holder. A run inside one of them never waits for the other.
+  8. QueueGuard gets shared_with(): every run that was beside this one at any time, not only at its start. A run writes its neighbour into both records when it starts; read it before the guard is dropped.
+  9. LaneSnapshot gets holders (all of them) and keeps holder as the first. WaitStatus says why the first in line waits: busy CPU, too little memory, the same repository, a run that runs alone, or no free seat.
+  10. The meter of src/load.rs goes behind a small trait or a function field of Queue, so that tests set the values.
+  11. Tests: two repositories run together with room; the second waits with a busy CPU, too little memory, an unknown value, the same repository, alone on either side; a third always waits; order of arrival is kept; a killed run frees only its own seat; a nested run in seat two does not wait; the seat is given back when the conditions change; an old record without the new fields reads. Correct the existing tests that expect one holder.
+- accept: Two runs of different repositories share the compute lane only when CPU and memory were measured as free enough; in every other case, and whenever a value is unknown, the lane behaves as today and in order of arrival.
+- verify: cargo test --test queue_tests --test queue_cmd_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-297 · Runs pass on their needs, say who ran beside them, and phase run test --alone
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-293
+- why: Tests that depend on the clock can fail on a busy PC, so the agent must see that a run was shared and be able to repeat it alone
+- summary: A failed test says whether another project was running beside it, and it can be repeated alone.
+- final: One part with a few decisions
+- depends: T-296
+- files: src/cmd/run.rs, src/cli.rs, src/cmd/baseline.rs, src/cmd/test_changed.rs, tests/queue_run_tests.rs, tests/run_tests.rs, tests/baseline_tests.rs, tests/cli_parse_tests.rs
+- read: src/queue.rs, src/runner.rs, src/history.rs
+- steps:
+  1. take_turn fills expected_peak_bytes from the last passed run of the same target in the journal, next to expected_ms.
+  2. New option --alone for phase run test: it waits until no other compute run is active and keeps the second seat closed while it runs. phase baseline always runs alone, because its list of accepted failures must not hold failures of a busy PC. --alone is refused for run live-check and run build with exit 2.
+  3. Print one line when a run starts beside another one, with the project and the target, and the reason in the waiting line when it has to wait.
+  4. Write shared_with (project and target of each neighbour, also of one that came later) into the journal entry and the JSON of run test and run build. It is an empty list for a run that was alone.
+  5. A failed run test that was shared prints: Zephium (build) ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone. The command is also in next. Nothing is repeated by itself, and the result stays a failure.
+  6. Tests with the real binary and a queue folder of their own: --alone waits and lets nobody in; the hint appears only after a shared failure; shared_with is written for the earlier and the later run.
+- accept: A shared run is recorded as shared on both sides, a shared failure names its neighbour and the command to repeat it alone, and with --alone no other test or build runs at the same time.
+- verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test cli_parse_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-298 · phase queue and phase status show both running projects
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-293
+- why: With two runs at once, the owner must see both and why the next one still waits
+- summary: The queue display lists every running project and tells why the next one waits.
+- final: Small and clear; the steps are written down
+- depends: T-296
+- files: src/cmd/queue.rs, src/cmd/status.rs, src/queue.rs, tests/queue_cmd_tests.rs, tests/queue_tests.rs
+- read: src/load.rs, src/cmd/run.rs
+- steps:
+  1. phase queue prints one Compute line per running project, in seat order, and then the waiting ones as today.
+  2. The first waiting one gets its reason, for example: waits because the CPU is busy. The process that waits writes the reason into its own ticket record, and only when it changed; phase queue stays read-only and measures nothing.
+  3. JSON: new holders list and reason; holder stays the first one, so existing readers keep working.
+  4. phase status: the Queue line finds this repository in either seat and names the neighbour.
+  5. Tests: no, one and two holders, with and without a waiting run, for text and JSON.
+- accept: phase queue and phase status show every running test or build and the reason why the first in line waits.
+- verify: cargo test --test queue_cmd_tests --test queue_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-299 · phase history shows the cores, the memory and the neighbour of each run
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-293
+- why: Afterwards the owner wants to see whether sharing saved time, or made runs slower or fail
+- summary: The record of all cycles shows how much of the computer each run used and whether it was shared.
+- final: Small and clear; the steps are written down
+- depends: T-297
+- files: src/history.rs, src/cmd/history.rs, tests/history_tests.rs, tests/history_cmd_tests.rs
+- read: src/cmd/run.rs
+- steps:
+  1. Per run: average cores (cpu_ms divided by the duration), peak memory and shared_with. All three are unknown for older entries, never 0.
+  2. The detail view of one cycle prints them, for example: build 15m 10s, 1.4 cores, 3.4 GB, beside MusicDownloader (test).
+  3. The totals get one line: how many runs were shared, and how many of the shared and of the unshared test runs failed.
+  4. JSON gets the same values. Tests with new, old and mixed entries.
+- accept: phase history shows cores, peak memory and neighbour of each new run, unknown for old ones, and the failures of shared and unshared test runs.
+- verify: cargo test --test history_tests --test history_cmd_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-300 · Docs, playbook and skill for shared runs; version 1.5.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-293
+- why: Agents in the other projects must know that a run can be shared and when to use --alone
+- summary: The guides explain how two projects share the computer, and the version is raised.
+- final: Small and clear; the steps are written down
+- depends: T-297,T-298,T-299
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/, .claude/skills/phase/, .agents/skills/phase/
+- read: src/queue.rs, src/cli.rs
+- steps:
+  1. README: the section about the machine-wide queue describes the two seats, the conditions with their numbers, --alone, and that there is still nothing to set in phase.toml. Correct every place that says one test or build at a time.
+  2. Orchestrator playbook and skill: after a failed shared test that looks like a timeout, use phase run test --alone; do not use it by default.
+  3. Changelog and version 1.5.0. Examples show real output of the built program or none.
+- accept: No text says any more that only one test or build runs at a time, and the version is 1.5.0.
+- verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-25, claude-opus-5.5): added
