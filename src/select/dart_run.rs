@@ -80,6 +80,7 @@ impl StackRunner for DartRunner {
             command,
             cwd,
             report: None,
+            env: Vec::new(),
         }))
     }
 

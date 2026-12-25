@@ -2427,3 +2427,31 @@ fn in_a_cycle_the_base_is_the_start_commit_and_the_dirty_files_count() {
         .expect("dry run --all");
     assert_eq!(ids(&all, "selected"), [PY_A, PY_B]);
 }
+
+#[test]
+fn a_rust_test_that_starts_the_program_is_skipped_on_the_second_run() {
+    let project = Project::new();
+    let root = project.root();
+    write(root, "src/bin/my-tool.rs", "fn main() {}\n");
+    write(
+        root,
+        "tests/a_test.rs",
+        "#[test]\nfn uses_a() {\n    let exe = std::env::var(\"CARGO_BIN_EXE_my-tool\").unwrap();\n    assert!(std::process::Command::new(exe).status().unwrap().success());\n    assert!(demo::a::run() > 0);\n}\n",
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "add program"]);
+    let tracer = FakeTracer::new(FakeState {
+        root: root.to_path_buf(),
+        ..FakeState::default()
+    });
+
+    let first = project.run_traced(&args(), &tracer).expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    let second = project.run_traced(&args(), &tracer).expect("second run");
+    assert!(second.failed.is_none(), "{}", second.human);
+    assert!(
+        ids(&second, "skipped").iter().any(|id| id == A_TEST),
+        "{}",
+        second.data
+    );
+}

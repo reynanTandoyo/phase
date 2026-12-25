@@ -1101,6 +1101,15 @@ impl TracedJob<'_> {
     fn log_dir(&self) -> PathBuf {
         self.dir.join("log")
     }
+
+    /// The options of a run of this unit: its folder and its variables.
+    fn options(&self, echo: Echo) -> RunOptions {
+        let options = RunOptions::new().cwd(&self.command.cwd).echo(echo);
+        self.command
+            .env
+            .iter()
+            .fold(options, |options, (key, value)| options.env(key, value))
+    }
 }
 
 /// What one traced unit run gave back.
@@ -1479,7 +1488,7 @@ fn run_job(tracer: &dyn Tracer, job: &TracedJob<'_>, echo: Echo) -> JobOutcome {
     }
     let log_dir = job.log_dir();
     fs::create_dir_all(&log_dir)?;
-    let options = RunOptions::new().cwd(&job.command.cwd).echo(echo);
+    let options = job.options(echo);
     tracer.run(&job.command.command, &options, &log_dir)
 }
 
@@ -1495,7 +1504,7 @@ fn run_job_untraced(
         Err(err) => return Err(err.into()),
     }
     fs::create_dir_all(&job.dir)?;
-    let options = RunOptions::new().cwd(&job.command.cwd).echo(echo);
+    let options = job.options(echo);
     untraced(&job.command.command, &options)
 }
 

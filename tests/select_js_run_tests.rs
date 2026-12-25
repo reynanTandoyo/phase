@@ -422,6 +422,7 @@ fn unit_result_reads_the_units_own_json_report() {
         command: "npx vitest".to_string(),
         cwd: cwd.clone(),
         report: Some(report.clone()),
+        env: Vec::new(),
     };
     let runner = JsRunner::new(None);
 

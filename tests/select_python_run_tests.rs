@@ -338,6 +338,7 @@ fn unit_result_reads_the_units_own_junit_report() {
         command: "python -m pytest".to_string(),
         cwd: tmp.path().to_path_buf(),
         report: Some(report.clone()),
+        env: Vec::new(),
     };
     let runner = PythonRunner::new(None);
 

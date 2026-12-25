@@ -341,6 +341,7 @@ fn unit_result_folds_single_file_json_events() {
         command: "dart test --reporter json test/a_test.dart".to_string(),
         cwd: Path::new("/work/app").to_path_buf(),
         report: None,
+        env: Vec::new(),
     };
     let runner = DartRunner::new();
 

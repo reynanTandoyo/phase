@@ -10,7 +10,8 @@
 //! and reads every test executable from the `compiler-artifact` messages.
 //! [`RustBuild::unit_command`] runs one unit's executable directly from its
 //! package folder (a lib unit with its module filter), so the tracer sees
-//! only the test run. A compiled test binary reads no source files when it
+//! only the test run, with the variables `cargo test` sets at run time in its
+//! environment (T-286). A compiled test binary reads no source files when it
 //! runs, so [`RustBuild::unit_inputs`] adds the unit's compile-time inputs:
 //! every file rustc's dep-info (`<target>/deps/<name>-<hash>.d`) lists for
 //! the executable (`include_str!` files too), the files the dep-info of the
@@ -19,6 +20,7 @@
 //! and `Cargo.lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -163,6 +165,9 @@ struct PackageBuild {
     /// The test names of the lib executable, or why listing them failed;
     /// `None` when no lib unit was built.
     lib_tests: Option<Result<Vec<String>, String>>,
+    /// The programs built with the tests, by package `Cargo.toml` and target
+    /// name (as in `Cargo.toml`).
+    programs: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
 }
 
 /// The test executables of the selected units of one project, built once,
@@ -170,6 +175,8 @@ struct PackageBuild {
 #[derive(Debug, Clone, Default)]
 pub struct RustBuild {
     packages: BTreeMap<String, PackageBuild>,
+    /// The run-time variables of every package, by its `Cargo.toml`.
+    env: BTreeMap<PathBuf, Vec<(OsString, OsString)>>,
 }
 
 impl RustBuild {
@@ -213,7 +220,12 @@ impl RustBuild {
             }
             packages.insert(pkg, build);
         }
-        Ok(Self { packages })
+        let env = if packages.values().any(|build| !build.binaries.is_empty()) {
+            package_env(&cwd)?
+        } else {
+            BTreeMap::new()
+        };
+        Ok(Self { packages, env })
     }
 
     /// How long the failed build of `unit`'s package took; `None` when it
@@ -230,8 +242,10 @@ impl RustBuild {
     }
 
     /// The command that runs `unit`'s test executable directly from its
-    /// package folder, with `CARGO_MANIFEST_DIR` set as `cargo test` sets
-    /// it. A lib unit runs only the tests of its module (see
+    /// package folder. Its environment holds `CARGO`, `CARGO_MANIFEST_DIR`,
+    /// `CARGO_MANIFEST_PATH` and the `CARGO_PKG_*` variables as `cargo test`
+    /// sets them, and for an integration test `CARGO_BIN_EXE_<name>` of every
+    /// program of the package. A lib unit runs only the tests of its module (see
     /// [`lib_filter_args`]); the unit's own `args` follow. `None` for a doc
     /// unit, a failed build, a missing executable or a lib executable whose
     /// tests could not be listed: such a unit runs through
@@ -250,10 +264,24 @@ impl RustBuild {
             args = lib_filter_args(all, &unit.run.target);
         }
         args.extend(unit.run.args.iter().cloned());
+        let mut env = self.env.get(&binary.manifest).cloned().unwrap_or_default();
+        env.push((
+            "CARGO_MANIFEST_DIR".into(),
+            binary.package_dir.clone().into_os_string(),
+        ));
+        if unit.run.kind == "test" {
+            for (name, program) in package.programs.get(&binary.manifest).into_iter().flatten() {
+                env.push((
+                    format!("CARGO_BIN_EXE_{name}").into(),
+                    program.clone().into_os_string(),
+                ));
+            }
+        }
         Some(UnitCommand {
             command: direct_command(binary, &args),
             cwd: binary.package_dir.clone(),
             report: None,
+            env,
         })
     }
 
@@ -328,6 +356,14 @@ impl PackageBuild {
                     untraceable,
                 });
             } else if artifact.is_local() {
+                if artifact.kinds.iter().any(|kind| kind == "bin")
+                    && let Some(executable) = &artifact.executable
+                {
+                    self.programs
+                        .entry(artifact.manifest_path.clone())
+                        .or_default()
+                        .insert(artifact.name.clone(), executable.clone());
+                }
                 self.shared.insert(artifact.manifest_path.clone());
                 let found = find_dep_info(artifact)
                     .ok_or_else(|| "no dep-info file was found".to_string())
@@ -430,19 +466,98 @@ pub fn lib_filter_args(all: &[String], mod_path: &str) -> Vec<String> {
     args
 }
 
-/// The shell command that runs `binary` with `args`, with
-/// `CARGO_MANIFEST_DIR` set to its package folder.
+/// The shell command that runs `binary` with `args`.
 fn direct_command(binary: &TestBinary, args: &[String]) -> String {
-    let dir = binary.package_dir.to_string_lossy();
-    let mut parts = Vec::with_capacity(args.len() + 2);
-    if cfg!(windows) {
-        parts.push(format!("set \"CARGO_MANIFEST_DIR={dir}\" &&"));
-    } else {
-        parts.push(format!("CARGO_MANIFEST_DIR={}", shell_quote(&dir)));
-    }
+    let mut parts = Vec::with_capacity(args.len() + 1);
     parts.push(shell_quote(&binary.executable.to_string_lossy()));
     parts.extend(args.iter().map(|arg| shell_quote(arg)));
     parts.join(" ")
+}
+
+/// The variables `cargo test` sets for the test programs of every workspace
+/// package of `cwd`, by its `Cargo.toml`: `CARGO`, `CARGO_MANIFEST_PATH` and
+/// `CARGO_PKG_*`.
+fn package_env(cwd: &Path) -> Result<BTreeMap<PathBuf, Vec<(OsString, OsString)>>, PhaseError> {
+    let args = ["metadata", "--format-version", "1", "--no-deps"].map(str::to_string);
+    let outcome = run_program(Path::new("cargo"), cwd, &args, Sink::None, Sink::None)?;
+    if !outcome.success {
+        return Err(PhaseError::command_failed(format!(
+            "`cargo metadata` failed: {}",
+            outcome.stderr.trim()
+        )));
+    }
+    let metadata: Value = serde_json::from_str(&outcome.stdout).map_err(|error| {
+        PhaseError::command_failed(format!("`cargo metadata` printed no JSON: {error}"))
+    })?;
+    let cargo = cargo_path(cwd);
+    let packages = metadata.get("packages").and_then(Value::as_array);
+    Ok(packages
+        .into_iter()
+        .flatten()
+        .filter_map(|package| {
+            let manifest = PathBuf::from(package.get("manifest_path")?.as_str()?);
+            let mut env = pkg_vars(package);
+            env.push(("CARGO".into(), cargo.clone()));
+            env.push((
+                "CARGO_MANIFEST_PATH".into(),
+                manifest.clone().into_os_string(),
+            ));
+            Some((manifest, env))
+        })
+        .collect())
+}
+
+/// The `CARGO_PKG_*` variables of one `cargo metadata` package; a field the
+/// manifest does not set is empty, as under cargo.
+fn pkg_vars(package: &Value) -> Vec<(OsString, OsString)> {
+    let text = |key: &str| package.get(key).and_then(Value::as_str).unwrap_or_default();
+    let authors: Vec<&str> = package
+        .get("authors")
+        .and_then(Value::as_array)
+        .map(|authors| authors.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let version = text("version");
+    let core = version.split_once('+').map_or(version, |(core, _)| core);
+    let (numbers, pre) = core.split_once('-').unwrap_or((core, ""));
+    let mut numbers = numbers.split('.');
+    let major = numbers.next().unwrap_or_default();
+    let minor = numbers.next().unwrap_or_default();
+    let patch = numbers.next().unwrap_or_default();
+    [
+        ("NAME", text("name").to_string()),
+        ("VERSION", version.to_string()),
+        ("VERSION_MAJOR", major.to_string()),
+        ("VERSION_MINOR", minor.to_string()),
+        ("VERSION_PATCH", patch.to_string()),
+        ("VERSION_PRE", pre.to_string()),
+        ("AUTHORS", authors.join(":")),
+        ("DESCRIPTION", text("description").to_string()),
+        ("HOMEPAGE", text("homepage").to_string()),
+        ("REPOSITORY", text("repository").to_string()),
+        ("LICENSE", text("license").to_string()),
+        ("LICENSE_FILE", text("license_file").to_string()),
+        ("RUST_VERSION", text("rust_version").to_string()),
+        ("README", text("readme").to_string()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (format!("CARGO_PKG_{name}").into(), value.into()))
+    .collect()
+}
+
+/// The cargo program `cargo test` names in `CARGO`: the one of the toolchain
+/// in use in `cwd` (not the rustup proxy), else `cargo`.
+fn cargo_path(cwd: &Path) -> OsString {
+    let args = ["--print", "sysroot"].map(str::to_string);
+    run_program(Path::new("rustc"), cwd, &args, Sink::None, Sink::None)
+        .ok()
+        .filter(|outcome| outcome.success)
+        .map(|outcome| {
+            Path::new(outcome.stdout.trim())
+                .join("bin")
+                .join(format!("cargo{}", std::env::consts::EXE_SUFFIX))
+        })
+        .filter(|path| path.is_file())
+        .map_or_else(|| "cargo".into(), PathBuf::into_os_string)
 }
 
 /// Quotes one command argument for the platform shell (`cmd /D /S /C` on

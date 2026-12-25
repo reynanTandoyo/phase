@@ -112,6 +112,7 @@ impl StackRunner for PythonRunner {
             command,
             cwd,
             report: Some(report),
+            env: Vec::new(),
         }))
     }
 

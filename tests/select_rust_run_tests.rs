@@ -429,9 +429,15 @@ fn traced_unit_command_runs_the_executable_directly() {
         command.command
     );
     assert!(
-        command.command.contains("CARGO_MANIFEST_DIR="),
+        !command.command.contains("CARGO_MANIFEST_DIR"),
         "{}",
         command.command
+    );
+    assert!(
+        command
+            .env
+            .iter()
+            .any(|(name, _)| name == "CARGO_MANIFEST_DIR")
     );
     assert!(same_path(&command.cwd, root));
     assert_eq!(command.report, None);
@@ -723,4 +729,71 @@ fn program_dep_info_beside_the_program_still_works() {
 
     let found = find_dep_info(&artifact).expect("dep-info beside the program");
     assert!(same_path(&found, &root.join("target/debug/demo-app.d")));
+}
+
+/// Every `VAR|name=value` line of `output` whose variable cargo sets for a
+/// test program.
+fn cargo_vars(output: &str) -> BTreeSet<String> {
+    output
+        .lines()
+        .filter_map(|line| line.split_once("VAR|").map(|(_, var)| var.to_string()))
+        .collect()
+}
+
+#[test]
+fn integration_tests_see_the_variables_cargo_gives_them() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_file(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"1.2.3-rc.1\"\nedition = \"2021\"\nauthors = [\"A\", \"B\"]\ndescription = \"d\"\nlicense = \"MIT\"\n",
+    );
+    write_file(
+        root,
+        "src/bin/my-tool.rs",
+        "fn main() { println!(\"tool ran\"); }\n",
+    );
+    write_file(
+        root,
+        "tests/uses_tool.rs",
+        r#"#[test]
+fn starts_the_program() {
+    let exe = std::env::var("CARGO_BIN_EXE_my-tool").unwrap();
+    let output = std::process::Command::new(exe).output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("tool ran"));
+    for (name, value) in std::env::vars() {
+        if name == "CARGO"
+            || name.starts_with("CARGO_PKG_")
+            || name.starts_with("CARGO_MANIFEST_")
+        {
+            println!("VAR|{name}={value}");
+        }
+    }
+}
+"#,
+    );
+
+    let unit = make_unit("rust:demo:test:uses_tool", "test", "demo", "uses_tool");
+    let project = demo_project(vec![unit.clone()]);
+    let build = RustBuild::build(root, &project, &[&unit], Echo::Silent).unwrap();
+    let mut command = build.unit_command(&unit).expect("command");
+    command.command.push_str(" --nocapture");
+
+    let options = command.env.iter().fold(
+        phase::runner::RunOptions::new().cwd(&command.cwd),
+        |options, (name, value)| options.env(name, value),
+    );
+    let ours = phase::runner::run_shell(&command.command, &options).unwrap();
+    assert!(ours.success(), "{}{}", ours.stdout, ours.stderr);
+
+    let cargo = std::process::Command::new("cargo")
+        .args(["test", "--test", "uses_tool", "--", "--nocapture"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(cargo.status.success());
+    let theirs = cargo_vars(&String::from_utf8_lossy(&cargo.stdout));
+    assert!(!theirs.is_empty());
+    assert_eq!(cargo_vars(&ours.stdout), theirs);
 }

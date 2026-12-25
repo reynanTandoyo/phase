@@ -41,6 +41,7 @@ pub mod dart;
 pub mod dart_run;
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -198,6 +199,8 @@ pub struct UnitCommand {
     /// The report file the command writes, read by
     /// [`StackRunner::unit_result`]; `None` when the stack reads none.
     pub report: Option<PathBuf>,
+    /// Environment variables the command gets on top of the inherited ones.
+    pub env: Vec<(OsString, OsString)>,
 }
 
 /// Runs selected units of one stack.
