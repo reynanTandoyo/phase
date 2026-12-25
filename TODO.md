@@ -6450,8 +6450,8 @@
 - note (2026-12-25, phase-T-286-claude): done — UnitCommand has an env field; traced Rust units get CARGO, CARGO_MANIFEST_*, CARGO_PKG_* and, for integration tests, CARGO_BIN_EXE_<name>. Tests written, not run (CODE).
 
 ### T-287 · Changelog, README and version 1.3.1
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-287-antigravity
 - priority: P2 · difficulty: 2 · type: docs
 - milestone: T-283
 - why: The fixes are released as 1.3.1
@@ -6466,4 +6466,7 @@
   3. In the Test selection part of README.md, add one sentence: Rust units get the same CARGO_* variables as under cargo test, CARGO_BIN_EXE_<name> included.
 - accept: CHANGELOG.md has a section 1.3.1 with both issues, and phase --version prints 1.3.1.
 - verify: cargo run --quiet -- --version
+- commit: 146306f3322982cad9ad138963bf7507de2cccc1
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-287-antigravity): done — Added 1.3.1 changelog entries for #30 and #31, bumped version to 1.3.1 in Cargo.toml and Cargo.lock, and documented Rust CARGO_* variables in README.md
