@@ -457,3 +457,171 @@ fn outcome_serializes_with_its_four_fields() {
         assert!(json.get(field).is_some(), "missing {field}");
     }
 }
+
+/// Locates Git for Windows's `bash.exe` without ever picking WSL's
+/// `C:\Windows\System32\bash.exe` (GitHub #31).
+#[cfg(windows)]
+fn find_git_for_windows_bash() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+
+    let mut candidates = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = std::env::var_os(var) {
+            let git = PathBuf::from(root).join("Git");
+            candidates.push(git.join("bin").join("bash.exe"));
+            candidates.push(git.join("usr").join("bin").join("bash.exe"));
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let git = PathBuf::from(local).join("Programs").join("Git");
+        candidates.push(git.join("bin").join("bash.exe"));
+        candidates.push(git.join("usr").join("bin").join("bash.exe"));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if dir.join("git.exe").is_file() {
+                candidates.push(dir.join("bash.exe"));
+                if let Some(parent) = dir.parent() {
+                    candidates.push(parent.join("bin").join("bash.exe"));
+                    candidates.push(parent.join("usr").join("bin").join("bash.exe"));
+                }
+            }
+        }
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// GitHub #31: Git for Windows bash fails on its first write when stdout/stderr
+/// point at a file opened with `append(true)`. Opening the log with `write(true)`
+/// lets bash scripts write to both stdout and stderr in a keep-survivors run.
+#[cfg(windows)]
+#[test]
+fn keep_survivors_runs_git_bash_and_captures_stdout_and_stderr() {
+    let Some(bash) = find_git_for_windows_bash() else {
+        eprintln!("skipped: Git for Windows bash.exe is not installed");
+        return;
+    };
+    let command = format!(
+        "\"{}\" -c \"echo from-bash-stdout; echo from-bash-stderr >&2\"",
+        bash.display()
+    );
+    let outcome = run_shell(&command, &RunOptions::new().keep_survivors(true)).unwrap();
+    assert!(
+        outcome.success(),
+        "git bash failed with exit {}: {}",
+        outcome.exit_code,
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("from-bash-stdout"),
+        "missing stdout: {:?}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("from-bash-stderr"),
+        "missing stderr: {:?}",
+        outcome.stdout
+    );
+    assert_eq!(outcome.stderr, "");
+}
+
+const WRITER_ID_ENV: &str = "PHASE_RUNNER_CONCURRENT_WRITER";
+const WRITER_COUNT: usize = 8;
+const LINES_PER_WRITER: usize = 100;
+
+/// Helper for `keep_survivors_concurrent_writers_lose_no_lines`.
+#[test]
+#[ignore = "helper: run only as a child process of keep_survivors_concurrent_writers_lose_no_lines"]
+fn concurrent_log_writer_helper() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let Some(role) = std::env::var_os(WRITER_ID_ENV) else {
+        return;
+    };
+    let role = role.to_string_lossy();
+    if role == "parent" {
+        let exe = std::env::current_exe().unwrap();
+        let mut children = Vec::with_capacity(WRITER_COUNT);
+        for id in 0..WRITER_COUNT {
+            let child = Command::new(&exe)
+                .args([
+                    "concurrent_log_writer_helper",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(WRITER_ID_ENV, id.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+            children.push(child);
+        }
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        return;
+    }
+
+    let mut stdout = std::io::stdout().lock();
+    let mut stderr = std::io::stderr().lock();
+    for line in 0..LINES_PER_WRITER {
+        // Leading and trailing newlines in one write keep each marker on its
+        // own line even next to the test harness's un-terminated status line.
+        let text = format!("\nWRITER-{role}-{line}\n");
+        if line % 2 == 0 {
+            stdout.write_all(text.as_bytes()).unwrap();
+            stdout.flush().unwrap();
+        } else {
+            stderr.write_all(text.as_bytes()).unwrap();
+            stderr.flush().unwrap();
+        }
+    }
+}
+
+#[test]
+fn keep_survivors_concurrent_writers_lose_no_lines() {
+    use std::collections::BTreeSet;
+
+    let exe = std::env::current_exe().unwrap();
+    let command = format!(
+        "\"{}\" concurrent_log_writer_helper --exact --ignored --nocapture --test-threads=1",
+        exe.display()
+    );
+    let options = RunOptions::new()
+        .keep_survivors(true)
+        .env(WRITER_ID_ENV, "parent");
+    let outcome = run_shell(&command, &options).unwrap();
+    assert!(
+        outcome.success(),
+        "concurrent writers failed (exit {}): {}",
+        outcome.exit_code,
+        outcome.stdout
+    );
+
+    let seen: BTreeSet<&str> = outcome
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("WRITER-"))
+        .collect();
+    let mut missing = Vec::new();
+    for writer in 0..WRITER_COUNT {
+        for line in 0..LINES_PER_WRITER {
+            let expected = format!("WRITER-{writer}-{line}");
+            if !seen.contains(expected.as_str()) {
+                missing.push(expected);
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "lost {} of {} lines (first few: {:?})",
+        missing.len(),
+        WRITER_COUNT * LINES_PER_WRITER,
+        &missing[..missing.len().min(10)]
+    );
+}

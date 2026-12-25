@@ -371,7 +371,7 @@ struct OutputLog {
 
 impl OutputLog {
     /// Creates a new, empty log file in the temp folder and returns the
-    /// append-mode handle for the shell.
+    /// write handle for the shell.
     fn create() -> io::Result<(Self, File)> {
         let dir = std::env::temp_dir().join(LOG_DIR);
         std::fs::create_dir_all(&dir)?;
@@ -383,8 +383,13 @@ impl OutputLog {
         let path = dir.join(format!("run-{}-{nanos}-{count}.log", std::process::id()));
         // std opens files with read, write and delete sharing on Windows, so
         // phase's reader and every survivor can use the file at once.
+        // Open with `write(true)` rather than `append(true)`: Git for Windows
+        // bash fails on its first write to an append-only handle (GitHub #31).
+        // stdout, stderr (via `try_clone`) and every child share this one
+        // handle and its file position, and nothing else opens the file for
+        // writing, so writes never overwrite one another.
         let writer = OpenOptions::new()
-            .append(true)
+            .write(true)
             .create_new(true)
             .open(&path)?;
         Ok((Self { path }, writer))

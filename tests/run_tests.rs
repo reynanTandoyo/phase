@@ -1614,6 +1614,68 @@ fn run_live_check_exit_1_has_no_usage_error_line() {
 }
 
 #[test]
+fn run_live_check_silent_failure_warns_and_suggests_running_by_hand() {
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    env.write_accepted_config("exit 0", "exit 0", "exit 1");
+    env.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.build_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+
+    let report = run_cmd(&live_check_run(), &env.ctx()).unwrap();
+    let expected_warning = "warning: live_check_cmd failed without printing anything; run `exit 1` by hand in the repository to see why it exited with code 1";
+    assert!(
+        report.human.lines().any(|line| line == expected_warning),
+        "{}",
+        report.human
+    );
+    assert_eq!(report.data["warnings"], json!([expected_warning]));
+
+    // Exit 2 keeps its usage-error line alongside the silent-failure warning.
+    env.write_accepted_config("exit 0", "exit 0", "exit 2");
+    let exit_2_report = run_cmd(&live_check_run(), &env.ctx()).unwrap();
+    let expected_exit_2_warning = "warning: live_check_cmd failed without printing anything; run `exit 2` by hand in the repository to see why it exited with code 2";
+    assert!(
+        exit_2_report.human.lines().any(|line| line
+            == "Exit 2 is usually a usage error, not a failed check: run `exit 2` on its own and check live_check_cmd before filing tasks."),
+        "{}",
+        exit_2_report.human
+    );
+    assert!(
+        exit_2_report
+            .human
+            .lines()
+            .any(|line| line == expected_exit_2_warning),
+        "{}",
+        exit_2_report.human
+    );
+    assert_eq!(
+        exit_2_report.data["warnings"],
+        json!([expected_exit_2_warning])
+    );
+}
+
+#[test]
+fn run_live_check_failure_with_output_has_no_silent_failure_warning() {
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    env.write_accepted_config("exit 0", "exit 0", "echo check failed&& exit 1");
+    env.set_state(|s| {
+        s.phase = PhaseKind::LiveTest;
+        s.build_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+
+    let report = run_cmd(&live_check_run(), &env.ctx()).unwrap();
+    assert!(
+        !report.human.contains("without printing anything"),
+        "{}",
+        report.human
+    );
+    assert_eq!(report.data["warnings"], json!([]));
+}
+
+#[test]
 fn run_live_check_keeps_background_processes_alive() {
     let env = TestRepo::new();
     let head = env.repo.head_sha().unwrap();

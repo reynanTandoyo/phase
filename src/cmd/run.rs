@@ -2128,6 +2128,17 @@ fn run_live_check(
         steps: Vec::new(),
     };
 
+    let mut warnings = Vec::new();
+    if stamp_outcome == StampOutcome::Fail
+        && outcome.stdout.trim().is_empty()
+        && outcome.stderr.trim().is_empty()
+    {
+        warnings.push(format!(
+            "warning: live_check_cmd failed without printing anything; run `{cmd}` by hand in the repository to see why it exited with code {}",
+            outcome.exit_code
+        ));
+    }
+
     let entry = JournalEntry::new(
         "orchestrator",
         "run_live_check",
@@ -2138,6 +2149,7 @@ fn run_live_check(
             "outcome": stamp_outcome,
             "duration_ms": outcome.duration_ms,
             "waited_ms": waited_ms,
+            "warnings": warnings,
         }),
     );
 
@@ -2176,6 +2188,10 @@ fn run_live_check(
             (human, next)
         }
     };
+    for warning in &warnings {
+        human.push('\n');
+        human.push_str(warning);
+    }
 
     let mut data = json!({
         "target": "live-check",
@@ -2185,6 +2201,7 @@ fn run_live_check(
         "duration_ms": outcome.duration_ms,
         "waited_ms": waited_ms,
         "stamp": stamp,
+        "warnings": warnings,
     });
     report_changed_files(&changed, &mut data, &mut human, &mut next);
 
