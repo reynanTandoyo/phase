@@ -103,7 +103,7 @@ impl From<&CycleTimes> for PhaseSeconds {
     }
 }
 
-/// Waiting time per lane of the queue (DEC-069). A lane is `None` when no entry
+/// Waiting time per lane of the queue (DEC-074). A lane is `None` when no entry
 /// says how long it waited.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct WaitedSeconds {
@@ -258,12 +258,12 @@ pub struct Run {
     /// Peak committed memory of the process tree in bytes. `None` for older
     /// entries or when unavailable.
     pub peak_memory_bytes: Option<u64>,
-    /// Other projects' runs that were active beside this one (DEC-073). `None`
+    /// Other projects' runs that were active beside this one (DEC-074). `None`
     /// for older entries; `Some([])` when the run was alone.
     pub shared_with: Option<Vec<SharedWith>>,
 }
 
-/// Another project's run that was active beside this one (DEC-073).
+/// Another project's run that was active beside this one (DEC-074).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SharedWith {
     pub project: Option<String>,
@@ -379,7 +379,7 @@ pub struct FailedRuns {
     pub live_check: usize,
 }
 
-/// Shared-run counts across the selected cycles (DEC-073). Older entries
+/// Shared-run counts across the selected cycles (DEC-074). Older entries
 /// without `shared_with` are unknown and counted in neither shared nor
 /// unshared.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

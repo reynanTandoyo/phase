@@ -107,7 +107,7 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `land <id> [--note ..] [--check]` | A worker's finish in CODE: rebase onto the target and run `land_check_cmd` before joining the arrival-order land line, wait without a time limit, rebase again under the lock and repeat the check only when the target moved in files the check depends on (skipping the built-in Rust check when no Cargo package or workspace file changed), fast-forward and push the target, and run `todo done` for the task (DEC-037, DEC-070). With `--check`, run only `land_check_cmd` on the worktree's current state without rebasing, landing or recording anything (DEC-063). |
 | `adopt <id> --reason <text>` | Adopt an in-scope task that the orchestrator finished by hand (`todo done --defer-verify`), so it passes the dispatch-record gate with the recorded reason instead of being reopened (CODE or TEST, DEC-062). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
-| `run test\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
+| `run test [--alone]\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). `--alone` runs `test` without a neighbour in the [machine queue](#machine-queue). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
 | `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
 | `queue` | Show who has the screen, what runs and what waits in the [machine queue](#machine-queue). Read-only, works in any folder. |
 | `queue free-screen` | Owner only: free the screen in the machine queue, whatever project has it (see [Machine queue](#machine-queue)). |
@@ -392,24 +392,35 @@ A baseline belongs to one cycle (DEC-042). Recording again makes a new proposal,
 
 ## Machine queue
 
-Heavy commands and `LIVE_TEST` phases of all repositories on one PC take turns, so two projects never overload the CPU together and only one project uses the monitor, mouse and keyboard at a time (DEC-069). There are two lanes:
+Heavy commands and `LIVE_TEST` phases of all repositories on one PC coordinate through a machine-wide queue (DEC-074): the Compute lane lets up to two projects share the CPU when the PC has room, and the Live lane lets only one project at a time use the monitor, mouse and keyboard. There are two lanes:
 
 | Lane | What takes turns |
 | --- | --- |
-| Compute | `phase run test`, `phase run build`, `phase baseline`, `phase test-changed` (one command at a time) |
-| Live | The whole `LIVE_TEST` phase of one project: `phase advance` from `BUILD` into `LIVE_TEST`, `phase run live-check`, and hands-on testing |
+| Compute | `phase run test`, `phase run build`, `phase baseline`, `phase test-changed` (up to two projects at once when the PC has room; `phase run test --alone` and `phase baseline` run without a neighbour) |
+| Live | The whole `LIVE_TEST` phase of one project: `phase advance` from `BUILD` into `LIVE_TEST`, `phase run live-check`, and hands-on testing (one project at a time) |
+
+The Compute lane has two seats. A second run starts beside a running one only when all of these hold:
+
+- it is first in line (nobody overtakes);
+- it belongs to another repository (a linked worktree of the same repository waits);
+- neither run asked to be alone (`phase run test --alone` and `phase baseline` always run without a neighbour);
+- the average CPU use of the whole PC over the last 15 seconds is at most 50%; and
+- the free memory covers the usual peak of the waiting run, what the running one still needs up to its usual peak (its usual peak minus the free memory that is gone since it started), and 2 GB spare (4 GB count for a run without a known peak).
+
+Anything unknown means wait. When the PC is busy, the waiting run waits in line and prints why (`Waiting for ... Waiting because ...`); when it starts beside another run, it prints `Running beside <project> (<target>).`
 
 A project takes the screen when `phase advance` enters `LIVE_TEST` and keeps it through `phase run live-check` and hands-on testing, until it reaches `DONE`, goes back to `CODE` (`phase back`) or is switched `OFF` (`phase off`). Waiting projects stay in `BUILD` and advance by themselves when the screen is free, first come, first served. The project that has the screen never waits behind others for its own `phase run live-check`.
 
-The lanes are independent: one project in `LIVE_TEST` may run beside one test or build of another project. `CODE` work never waits. There is no background service and nothing to set in `phase.toml`.
+The lanes are independent: one project in `LIVE_TEST` may run beside up to two tests or builds of other projects. `CODE` work never waits. There is no background service and nothing to set in `phase.toml`.
 
-- **Order**: first come, first served in each lane. A waiting run or `phase advance` starts by itself and prints `Waiting for <project> ...; N ahead of you.`
-- **No time limit**: holding the screen has no time limit. `phase queue` shows who has the screen, for how long, and who waits in both lanes (`--json` too; works in any folder). The owner can free the screen at any time with the owner-only command `phase queue free-screen`.
-- **Priority**: compute runs and their child processes run at below-normal Windows priority. So do the land checks of `phase land`, which are not queued, so several can run at once.
-- **Screen in `phase status`**: a project in `LIVE_TEST` that does not have the screen (for example after `phase queue free-screen`) is told so in the `Queue:` line, with who has it: do not test by hand; `phase run live-check` takes the screen when it is free. `data.queue.has_screen` says the same in JSON.
+- **Order**: first come, first served in each lane; nobody overtakes. A waiting run or `phase advance` starts by itself and prints `Waiting for <project> ...; N ahead of you.`
+- **Priority**: both compute runs and their child processes keep the same below-normal Windows priority, so Windows shares the cores by itself and no idle core is reserved. Land checks of `phase land`, which are not queued, also run at below-normal priority so several can run at once.
+- **`--alone`**: `phase run test --alone` waits until no other compute run is active and keeps the second seat closed while the test runs. A shared run is recorded on both sides; a failed shared `phase run test` stays a failure, names its neighbour, and suggests `phase run test --alone` in case the failure looks like a timeout. Do not use `--alone` by default.
+- **No time limit**: holding the screen has no time limit. `phase queue` shows who has the screen, both active compute seats, and who waits in both lanes with the first compute waiter's reason (`--json` too; works in any folder). The owner can free the screen at any time with the owner-only command `phase queue free-screen`.
+- **Screen and neighbour in `phase status`**: `phase status` names the neighbour when this repository's compute run is shared. A project in `LIVE_TEST` that does not have the screen (for example after `phase queue free-screen`) is told so in the `Queue:` line, with who has it: do not test by hand; `phase run live-check` takes the screen when it is free. `data.queue.has_screen` says the same in JSON.
 - **`--no-wait`**: on `advance`, `run`, `baseline` and `test-changed`, exit with code 3 (lock busy) instead of waiting (on `advance`, only `BUILD -> LIVE_TEST` waits).
 - **Where**: the queue folder is `%LOCALAPPDATA%\phase\queue`.
-- **Crashes**: running commands hold their lane by OS file lock, so a crashed or killed command frees it at once. The screen claim is a small record checked against the holder's own phase state, so it never stays stale after the holder reaches `DONE`, goes back to `CODE`, or switches `OFF`. If the queue folder cannot be used, the command runs without the queue and prints a warning.
+- **Crashes**: running commands hold their seat by OS file lock, so a crashed or killed command frees it at once. The screen claim is a small record checked against the holder's own phase state, so it never stays stale after the holder reaches `DONE`, goes back to `CODE`, or switches `OFF`. If the queue folder cannot be used, the command runs without the queue and prints a warning.
 
 Agents start compute runs and `phase advance` from `BUILD` in the background, because waiting for another project's live test can take hours and outlast a tool call. A waiting run or `phase advance` that is killed and restarted loses its place. While a cycle runs, `phase guard` refuses a shell command that sets `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
 
@@ -417,7 +428,7 @@ Agents start compute runs and `phase advance` from `BUILD` in the background, be
 
 - Only commands started through phase are queued. A direct `cargo test` or `cargo build`, the `cargo check` that workers run in CODE, and any work outside a cycle that does not go through these commands are not queued.
 - The lower priority helps the CPU only. It does not reduce disk load.
-- Every project on the PC must use a phase 1.1.0 or newer binary to share the screen (1.0.0 or newer for the compute lane).
+- Every project on the PC must use a phase 1.5.0 or newer binary to share the compute lane (1.1.0 or newer to share the screen, 1.0.0 or newer for the compute lane).
 
 ## Test selection
 
@@ -617,13 +628,13 @@ Everything about one cycle: phase history last|<cycle id>|<task or milestone id>
 
 - `integrity_ok`, `mismatches`, `skipped_entries`: journal verification status and count of unreadable lines skipped.
 - `total_cycles`, `selected_cycles`: total cycles in the journal and how many matched the selector.
-- `totals`: `cycles`, `outcomes` (`clean`, `bugs_filed`, `switched_off`, `replaced`, `running`, `unknown`), `times` (`code`, `test`, `build`, `live_test`, `total`, each `{count, median_seconds, longest_seconds}` over ended cycles), `waited` (`compute`, `live`, `total`), `tested_cycles`, `first_try_test_passes`, `failed_runs` (`test`, `build`, `live_check`), and `models` (`runner`, `model`, `tasks`, `median_seconds`, `repeated_dispatches`).
-- `cycles` (newest first): each cycle has `id`, `started_at`, `ended_at`, `outcome`, `current`, `times` (`code`, `test`, `build`, `live_test`, `total`), `waited` (`compute`, `live`, `total`), `scope` (`only`, `exclude`, `open_at_start`), `tasks` (`id`, `level`, `runner`, `model`, `effort`, `dispatches`, `dispatched_at`, `landed_at`, `seconds`, `commit`, `land_check`, `attempts` with `lands`), `adopted`, `deferred`, `runs` (`target`, `returned_to_code`, `started_at`, `ended_at`, `seconds`, `waited_seconds`, `result`, `exit_code`, `command`, `commit`, `checks_seconds`, `checks_given_back`, `failed_checks`, `stages`, `failed_stage`, `failed_steps`, `warnings`, `output_tail`), `returns_to_code`, and `forced_changes`.
+- `totals`: `cycles`, `outcomes` (`clean`, `bugs_filed`, `switched_off`, `replaced`, `running`, `unknown`), `times` (`code`, `test`, `build`, `live_test`, `total`, each `{count, median_seconds, longest_seconds}` over ended cycles), `waited` (`compute`, `live`, `total`), `tested_cycles`, `first_try_test_passes`, `failed_runs` (`test`, `build`, `live_check`), `shared` (`shared`, `shared_tests`, `shared_test_failures`, `unshared_tests`, `unshared_test_failures`), and `models` (`runner`, `model`, `tasks`, `median_seconds`, `repeated_dispatches`).
+- `cycles` (newest first): each cycle has `id`, `started_at`, `ended_at`, `outcome`, `current`, `times` (`code`, `test`, `build`, `live_test`, `total`), `waited` (`compute`, `live`, `total`), `scope` (`only`, `exclude`, `open_at_start`), `tasks` (`id`, `level`, `runner`, `model`, `effort`, `dispatches`, `dispatched_at`, `landed_at`, `seconds`, `commit`, `land_check`, `attempts` with `lands`), `adopted`, `deferred`, `runs` (`target`, `returned_to_code`, `started_at`, `ended_at`, `seconds`, `waited_seconds`, `result`, `exit_code`, `command`, `commit`, `checks_seconds`, `checks_given_back`, `failed_checks`, `stages`, `failed_stage`, `failed_steps`, `warnings`, `output_tail`, `average_cores`, `peak_memory_bytes`, `shared_with`), `returns_to_code`, and `forced_changes`.
 - `titles`: map of task and milestone IDs in `cycles` to their titles from `todo`.
 
 ### Cycles from older versions
 
-Older versions of `phase` wrote fewer journal fields. Anything a journal entry did not record is `null` in JSON and `unknown` in text, never `0` or an empty list. In particular, cycles from earlier versions may not have `waited` / `waited_seconds` (before 1.0.0), `land_check` (before 1.2.0), `checks_seconds` / `checks_given_back` / `failed_checks` (before 1.3.0), `stages` / `failed_stage` (before 0.9.0), `output_tail` (before 1.4.0), `failed_steps` (when `test_cmd` printed no `PHASE-STEP` lines), or `outcome` (a forced `DONE` with no live check).
+Older versions of `phase` wrote fewer journal fields. Anything a journal entry did not record is `null` in JSON and `unknown` in text, never `0` or an empty list. In particular, cycles from earlier versions may not have `waited` / `waited_seconds` (before 1.0.0), `land_check` (before 1.2.0), `checks_seconds` / `checks_given_back` / `failed_checks` (before 1.3.0), `stages` / `failed_stage` (before 0.9.0), `output_tail` (before 1.4.0), `average_cores` / `peak_memory_bytes` / `shared_with` (before 1.5.0), `failed_steps` (when `test_cmd` printed no `PHASE-STEP` lines), or `outcome` (a forced `DONE` with no live check).
 
 ### Private data in `output_tail`
 

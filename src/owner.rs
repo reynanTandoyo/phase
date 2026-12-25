@@ -1,7 +1,7 @@
 //! Owner-only gate for the commands that loosen rules or bypass enforcement
 //! (DEC-015, ASM-004): `phase off`, `phase set --force`, `phase repair`,
 //! `phase config accept` for a loosening change, `phase baseline accept` (T-173),
-//! `phase hooks uninstall` and `phase queue free-screen` (DEC-069).
+//! `phase hooks uninstall` and `phase queue free-screen` (DEC-074).
 //!
 //! Agent shell tools run without a console on stdin, so requiring a real
 //! terminal on both stdin and stderr is what separates the owner from an agent.

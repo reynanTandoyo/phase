@@ -535,7 +535,7 @@ where
 
     let mut to = gates::validate_advance(&state, &config, repo, todo, dossier)?;
 
-    // Only BUILD -> LIVE_TEST waits for the screen (DEC-069). Never hold the
+    // Only BUILD -> LIVE_TEST waits for the screen (DEC-074). Never hold the
     // state lock while waiting, and check the gates again afterwards because
     // the repository or state may have changed during the wait.
     let turn = if to == PhaseKind::LiveTest
@@ -583,7 +583,7 @@ where
 
     // Write the screen claim while holding the Live lane lock, before the
     // state becomes LIVE_TEST, then release the lane lock only after the state
-    // change succeeds (DEC-069).
+    // change succeeds (DEC-074).
     let claimed = if to == PhaseKind::LiveTest
         && let Some(turn) = turn.as_ref()
         && let Some(cycle_id) = state.cycle_id.as_deref()
@@ -791,7 +791,7 @@ pub struct SetData {
     pub forced: bool,
     /// Notes for the owner — missing stamps the forced phase still needs
     /// (GitHub #22) and whether another project already has the screen
-    /// (DEC-069) — one report line each.
+    /// (DEC-074) — one report line each.
     pub warnings: Vec<String>,
     /// The highest todo task ID recorded on entering LIVE_TEST.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -802,7 +802,7 @@ pub struct SetData {
 }
 
 /// Result of trying to claim the screen without waiting for
-/// `phase set live-test --force` (DEC-069).
+/// `phase set live-test --force` (DEC-074).
 #[derive(Debug)]
 pub struct ForcedScreenClaim {
     /// Held Live lane guard when the lane was free; drop after the state change.
@@ -830,7 +830,7 @@ impl ForcedScreenClaim {
 }
 
 /// Tries to claim the screen on `queue` without waiting, for
-/// `phase set live-test --force` (DEC-069). When the Live lane is free, it
+/// `phase set live-test --force` (DEC-074). When the Live lane is free, it
 /// claims the screen for `cycle_id` (if any) and returns the held guard so the
 /// caller can update the state before releasing the lane. Otherwise it returns
 /// one note naming the project that holds the screen.

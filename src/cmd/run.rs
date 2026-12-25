@@ -202,7 +202,7 @@ fn load_config_and_state(
 /// Hint printed once after the first `Waiting` line caused by a screen claim.
 const FREE_SCREEN_HINT: &str = "The owner can free the screen with: phase queue free-screen";
 
-/// Another project's run that was active beside this one (DEC-073).
+/// Another project's run that was active beside this one (DEC-074).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedWith {
     pub project: String,
@@ -277,7 +277,7 @@ pub fn attach_shared_failure_hint(error: PhaseError, shared_with: &[SharedWith])
     error.with_hint(hint).with_fix("phase run test --alone")
 }
 
-/// A heavy command's turn in its lane of the machine-wide queue (DEC-069, DEC-073).
+/// A heavy command's turn in its lane of the machine-wide queue (DEC-074).
 /// Dropping it frees the lane.
 #[derive(Debug)]
 pub(crate) struct Turn {
@@ -358,7 +358,7 @@ pub(crate) fn take_turn(
 
 /// Like [`take_turn`], with `alone` waiting until no other compute run is
 /// active and keeping the second compute seat closed for the whole run
-/// (DEC-073).
+/// (DEC-074).
 pub(crate) fn take_turn_with(
     ctx: &Ctx,
     repo: &Repo,

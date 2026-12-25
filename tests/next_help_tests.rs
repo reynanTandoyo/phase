@@ -331,7 +331,7 @@ fn playbooks_tell_agents_how_to_wait_in_the_machine_queue() {
         assert!(text.contains("PHASE_QUEUE_DIR"));
         assert!(text.contains("phase advance"));
         assert!(text.contains("phase queue free-screen"));
-        assert!(text.contains("DEC-069"));
+        assert!(text.contains("DEC-074"));
         assert!(!text.contains("DEC-068"));
     }
     assert!(ORCHESTRATOR_PLAYBOOK.contains("do not start the app or test by hand"));

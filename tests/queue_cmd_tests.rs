@@ -1,4 +1,4 @@
-//! Tests for `phase queue` and the `Queue:` section of `phase status` (DEC-068).
+//! Tests for `phase queue` and the `Queue:` section of `phase status` (DEC-074).
 
 use std::error::Error;
 use std::fs;

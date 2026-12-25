@@ -30,16 +30,19 @@ run, and every refusal lists the fixes in `error.fixes`.
 
 ## The machine queue
 
-Tests, builds and `LIVE_TEST` phases of all projects on this PC take turns (DEC-069).
-Start compute runs (`phase run`, `phase baseline`, `phase test-changed`) and
-`phase advance` from `BUILD` in the background, because waiting for another project's
-live test can take hours and outlast a tool call. A `Waiting for ...` line is normal:
-never kill or restart a waiting run or `phase advance` (it loses its place), never run
-the test or build command directly to skip the line, and do not start the app or test
-by hand before `LIVE_TEST` has begun. Finish `LIVE_TEST` without pauses; when a question
-to the owner would keep the screen for long, tell the owner that other projects wait.
-`phase queue` shows who has the screen and both lanes; the owner can free the screen
-with `phase queue free-screen`.
+Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through
+a machine-wide queue (DEC-074): up to two projects share the compute lane when the PC
+has room, while `LIVE_TEST` stays one project at a time. Start compute runs
+(`phase run`, `phase baseline`, `phase test-changed`) and `phase advance` from `BUILD`
+in the background, because waiting for another project's live test can take hours and
+outlast a tool call. A `Waiting for ...` line is normal: never kill or restart a
+waiting run or `phase advance` (it loses its place), never run the test or build
+command directly to skip the line, and do not start the app or test by hand before
+`LIVE_TEST` has begun. After a failed shared `phase run test` that looks like a
+timeout, repeat it with `phase run test --alone`; do not use `--alone` by default.
+Finish `LIVE_TEST` without pauses; when a question to the owner would keep the screen
+for long, tell the owner that other projects wait. `phase queue` shows who has the
+screen and both lanes; the owner can free the screen with `phase queue free-screen`.
 
 ## Worker commands
 
@@ -58,7 +61,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 
 1. Check state at any time with `phase status --json` (your single source of truth).
 2. Follow the `next` commands in every JSON envelope, and fix every item in `error.fixes` on refusal.
-   - Heavy commands and `LIVE_TEST` phases of all projects on this PC take turns (DEC-069): start `phase run`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background (waiting for another project's live test can take hours and outlast a tool call). A `Waiting for` line is normal; never kill or restart a waiting run or `phase advance` (it loses its place), never run the test or build command directly to skip the line, never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
+   - Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through the machine-wide queue (DEC-074): up to two projects share the compute lane when the PC has room, while `LIVE_TEST` stays one project at a time. Start `phase run`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background (waiting for another project's live test can take hours and outlast a tool call). A `Waiting for` line is normal; never kill or restart a waiting run or `phase advance` (it loses its place), never run the test or build command directly to skip the line, never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
 3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started). Scope a cycle with `phase start --only <top milestone>`: a milestone ID covers every task below it at any depth, through nested sub-milestones.
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`. Never dispatch a milestone; `phase dispatch` refuses one.
@@ -75,6 +78,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
    - Without it, run only the tests of the changed files and of the code that uses them, never the whole suite as a routine step. `test_cmd` receives `PHASE_CHANGED_FILES` (the cycle's changed files), `PHASE_CHANGED_SINCE_LAST_RUN` and, after a failed run, `PHASE_RERUN_STEPS`; use them to pick the tests. With the default `test_scope = "changed"` the guard refuses whole-suite test commands in TEST, and `phase start` and `phase status` warn when `test_cmd` itself runs the whole suite.
    - Quick checks (format, lint, typecheck) belong in two places so they fail early: `land_check_cmd` runs when a worker lands (workers run it first with `phase land <id> --check`), and `[[test_stages]]` in `phase.toml` run at the start of `phase run test`, in order, and stop at the first failing stage before `test_cmd` and the deferred task checks. Both changes need the owner's `phase config accept`.
    - Read the Runs and Baseline blocks of `phase status`. Runs shows each target's last run with its outcome, duration, steps and slowest step. Baseline shows whether the start-commit failures are accepted and which steps they are. A warning about a repeated or slow rerun never changes the outcome; it is a hint to rerun less.
+   - If a shared `phase run test` fails and the failure looks like a timeout, repeat it with `phase run test --alone`; do not use `--alone` by default.
 6. In `BUILD`:
    - Run `phase run build`. A build failure bounces the cycle back to `CODE`. On pass, start `phase advance` in the background: it waits for the screen when another project is in `LIVE_TEST` (which can take hours). Never kill a waiting `phase advance` (it loses its place), and do not start the app or test by hand before `LIVE_TEST` has begun.
 7. In `LIVE_TEST`:
@@ -152,7 +156,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 
 ## The Machine Queue
 
-- Tests, builds and `LIVE_TEST` phases of all projects on this PC take turns (DEC-069). Start `phase run ...`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background: the wait plus the run can outlast a tool call.
+- Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through the machine-wide queue (DEC-074): up to two projects share the compute lane when the PC has room, while `LIVE_TEST` stays one project at a time. Start `phase run ...`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background: the wait plus the run can outlast a tool call.
 - A `Waiting for ...` line is normal; `phase queue` shows who has the screen and who is ahead. Never kill or restart a waiting run or `phase advance`, since it then loses its place.
 - Never run the test or build command directly to skip the line, and never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
 

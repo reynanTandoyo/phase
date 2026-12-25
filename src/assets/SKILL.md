@@ -30,16 +30,19 @@ run, and every refusal lists the fixes in `error.fixes`.
 
 ## The machine queue
 
-Tests, builds and `LIVE_TEST` phases of all projects on this PC take turns (DEC-069).
-Start compute runs (`phase run`, `phase baseline`, `phase test-changed`) and
-`phase advance` from `BUILD` in the background, because waiting for another project's
-live test can take hours and outlast a tool call. A `Waiting for ...` line is normal:
-never kill or restart a waiting run or `phase advance` (it loses its place), never run
-the test or build command directly to skip the line, and do not start the app or test
-by hand before `LIVE_TEST` has begun. Finish `LIVE_TEST` without pauses; when a question
-to the owner would keep the screen for long, tell the owner that other projects wait.
-`phase queue` shows who has the screen and both lanes; the owner can free the screen
-with `phase queue free-screen`.
+Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through
+a machine-wide queue (DEC-074): up to two projects share the compute lane when the PC
+has room, while `LIVE_TEST` stays one project at a time. Start compute runs
+(`phase run`, `phase baseline`, `phase test-changed`) and `phase advance` from `BUILD`
+in the background, because waiting for another project's live test can take hours and
+outlast a tool call. A `Waiting for ...` line is normal: never kill or restart a
+waiting run or `phase advance` (it loses its place), never run the test or build
+command directly to skip the line, and do not start the app or test by hand before
+`LIVE_TEST` has begun. After a failed shared `phase run test` that looks like a
+timeout, repeat it with `phase run test --alone`; do not use `--alone` by default.
+Finish `LIVE_TEST` without pauses; when a question to the owner would keep the screen
+for long, tell the owner that other projects wait. `phase queue` shows who has the
+screen and both lanes; the owner can free the screen with `phase queue free-screen`.
 
 ## Worker commands
 

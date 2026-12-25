@@ -1,5 +1,5 @@
 //! `phase queue`: shows who has the screen and what runs and what waits in the
-//! machine-wide queue (DEC-069).
+//! machine-wide queue (DEC-074).
 //!
 //! Without a subcommand it is read-only: it creates, removes and locks nothing.
 //! `phase queue free-screen` is owner-only and removes the screen claim. Both

@@ -1,4 +1,4 @@
-//! Tests of the heavy commands in the machine-wide queue (DEC-068), with the
+//! Tests of the heavy commands in the machine-wide queue (DEC-074), with the
 //! real binary. The configured commands start this test binary again as
 //! `helper_process`, which marks its start, waits until the test releases it
 //! and marks its end, so no test depends on timing.

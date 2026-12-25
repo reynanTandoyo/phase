@@ -160,7 +160,7 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
     // because it may have changed meanwhile.
     start_sha_and_command(&repo, &store)?;
     // A baseline records accepted pre-cycle failures, so it must not share
-    // the PC with another compute run (DEC-073).
+    // the PC with another compute run (DEC-074).
     let turn = take_turn_with(ctx, &repo, &store, Target::Baseline, no_wait, true)?;
     let (start_sha, cmd) = start_sha_and_command(&repo, &store)?;
 

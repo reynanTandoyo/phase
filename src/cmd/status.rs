@@ -98,7 +98,7 @@ pub struct StatusData {
     pub warnings: Vec<String>,
     /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
     pub build_cache: BuildCacheStatus,
-    /// Machine-wide queue state (DEC-069).
+    /// Machine-wide queue state (DEC-074).
     pub queue: StatusQueueData,
     /// Who lands in this repository and who waits, in order (DEC-070).
     pub land: LandSnapshot,
@@ -106,7 +106,7 @@ pub struct StatusData {
     pub integrity: IntegrityStatus,
 }
 
-/// Machine-wide queue state included in `phase status` (DEC-069).
+/// Machine-wide queue state included in `phase status` (DEC-074).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusQueueData {
     /// The lane this repository needs in its current phase (`compute` in TEST
@@ -1666,7 +1666,7 @@ fn format_gb(gb: f64) -> String {
     }
 }
 
-/// The lane a repository needs in `phase`, if any (DEC-069).
+/// The lane a repository needs in `phase`, if any (DEC-074).
 fn needed_lane(phase: PhaseKind) -> Option<Lane> {
     match phase {
         PhaseKind::Test | PhaseKind::Build => Some(Lane::Compute),

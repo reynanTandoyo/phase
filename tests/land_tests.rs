@@ -2579,7 +2579,7 @@ fn land_check_runs_at_below_normal_priority_outside_the_machine_queue() {
     env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
 
     // Hold the machine-wide Compute lane: land checks stay outside the queue
-    // because CODE never waits (DEC-069).
+    // because CODE never waits (DEC-074).
     let queue_dir = TempDir::new().unwrap();
     let _compute = Queue::at(queue_dir.path())
         .acquire(
