@@ -6368,3 +6368,91 @@
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): From T-278: the playbooks still say that the task checks run before test_cmd; correct that. PowerShell 5.1 may append UTF-16 with >>; phase reads that too. When test_cmd fails, the checks it reported stay pending and do not run.
 - note (2026-12-25, phase-T-282-claude): done — README, playbooks, skill and init template describe the new phase run test order and covered checks; CHANGELOG and version 1.3.0; tests not run yet (CODE)
+
+### T-283 · [M41] GitHub #30 and #31: test-changed works with programs under cargo 1.100, and live-check works with bash scripts
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase test-changed runs Rust integration tests that start the package's own program, and skips unchanged units again with cargo 1.100, whose build folder looks different. Older cargo versions keep working. phase run live-check works when live_check_cmd is a bash script of Git for Windows, and a failed live check without any output says so. Released as v1.3.1.
+- why: In a Rust project with a program, test-changed failed 109 of 199 tests and never skipped one (GitHub #30). A bash script as live check fails without a word (GitHub #31).
+- summary: Choosing the tests to run works again for Rust programs with the newest Rust, and bash scripts work as live check.
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-284 · test-changed finds the compile inputs of a program under cargo 1.100
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-283
+- why: One missing file list makes every unit of the package run always, so test-changed never skips anything (GitHub #30)
+- summary: phase finds again which files a program was built from, so unchanged tests are skipped.
+- final: A wrong match would skip needed tests; the search needs one careful design
+- files: src/select/rust_run.rs, tests/select_rust_run_tests.rs
+- read: src/cmd/test_changed.rs, src/select/trace.rs
+- steps:
+  1. Cause, reproduced with cargo 1.100.0: the lib and the test programs have their .d file beside them, but the program itself does not. Its artifact message names target/debug/demo-app.exe, and there is no target/debug/demo-app.d any more. The .d file is target/debug/build/demo-app/<hash>/out/demo_app.d, with - replaced by _ and without a hash in the name. find_dep_info in src/select/rust_run.rs finds nothing, so the inputs of the whole package count as unknown.
+  2. In that folder lies the same program (demo_app.exe) as a hard link of the reported one: same file ID, seen on Windows. Keep the present search first, so older cargo versions work as before. When it finds nothing for a program, look in <profile folder>/build/<package>/*/out for a file that is the same file as the reported one, and take the .d file beside it.
+  3. There can be several hash folders from other features or older builds. Never pick by name or time alone: a wrong .d file would skip a test that must run. When no folder holds the same file (cargo copies when it cannot link), a file with identical content counts too. Otherwise the inputs stay unknown and the units run, as today.
+  4. Paths in the artifact messages mix / and \ on Windows.
+  5. Tests: a package with a lib, a program and an integration test, built with the installed cargo, has known inputs that hold src/main.rs and src/lib.rs; two hash folders with different programs pick the right one; no match stays unknown; the old layout with the .d file beside the program still works (made by hand in a temp folder).
+- accept: With cargo 1.100, a second phase test-changed without a change skips the units of a package that has a program; a change of src/main.rs selects them; the old layout works as before.
+- verify: cargo test --test select_rust_run_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-285 · run live-check works with bash scripts and says when a failed check printed nothing
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-283
+- why: The bash of Git for Windows cannot write to a file that is opened for appending only, so the script ends at its first output and even its error message is lost (GitHub #31)
+- summary: A bash script can be used as live check, and a check that fails silently tells what to do.
+- final: Small and clear inside one part
+- files: src/runner.rs, src/cmd/run.rs, tests/runner_tests.rs, tests/run_tests.rs
+- read: src/dispatch/launch.rs
+- steps:
+  1. OutputLog::create in src/runner.rs: open the log with write(true) instead of append(true), and correct its comment.
+  2. This is safe: stdout, stderr and every child use one shared handle and so one shared position. Checked with 8 processes (bash and cmd) that wrote 4000 lines at once: all complete, none overwritten. The same check with append(true) made bash fail with exit 1 and an empty log.
+  3. Make sure that no other code opens the log for writing a second time; a second opening would have its own position.
+  4. When a live check fails and printed nothing, the report says so and suggests to run the command by hand in the repository. Put the same into the JSON as a warning. The exit 2 text stays.
+  5. Tests: with Git for Windows installed, a bash command that writes to stdout and stderr passes in a keep_survivors run and both texts are in the output (skip with a printed reason when bash is not there; never use the bash of WSL); several writers at once lose no line; a silent failure prints the hint, a failure with output does not.
+- accept: A live_check_cmd that is a bash script runs and its output is shown; a silent failure says that nothing was printed and what to try.
+- verify: cargo test --test runner_tests --test run_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-286 · test-changed gives integration tests the variables cargo gives them
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-283
+- why: phase starts the test programs itself and sets only CARGO_MANIFEST_DIR, so every test that looks for the package's own program fails (GitHub #30)
+- summary: Tests that start the project's own program work when phase runs them directly.
+- final: Small and clear inside one part
+- depends: T-284
+- files: src/select/rust_run.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- read: src/runner.rs, src/select/trace.rs
+- steps:
+  1. For the units of integration tests and benches set CARGO_BIN_EXE_<name> for every program of the package, with the name as in Cargo.toml (also with -) and the path of the executable from the artifact messages of the same build.
+  2. For every directly started unit also set what cargo test sets at run time: CARGO, CARGO_MANIFEST_PATH and the CARGO_PKG_* variables, taken from cargo metadata.
+  3. Today direct_command puts CARGO_MANIFEST_DIR into the command text. A cmd line holds only about 8000 characters, so pass the variables in the environment of the run instead (a field of UnitCommand), for traced units and for the second try alone.
+  4. Check that the changed environment does not make the trace treat every unit as changed on each run: the paths and values must be the same from run to run.
+  5. Tests: an integration test that reads CARGO_BIN_EXE_<name> with std::env::var and starts the program passes through unit_command, with a name that holds a -; compare the CARGO_* variables that a unit sees under phase with those under cargo test for the same package; the second run without a change skips the unit.
+- accept: An integration test that finds its program through CARGO_BIN_EXE_<name> at run time, as assert_cmd does, passes in phase test-changed as it does in cargo test.
+- verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-287 · Changelog, README and version 1.3.1
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: docs
+- milestone: T-283
+- why: The fixes are released as 1.3.1
+- summary: The notes describe both fixes, and the version becomes 1.3.1.
+- depends: T-285, T-286
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
+- read: src/select/rust_run.rs, src/runner.rs
+- steps:
+  1. Add a section 1.3.1 with the date of the day at the top of CHANGELOG.md: one line per fix, with GitHub #30 and #31 and the task IDs.
+  2. Set version 1.3.1 in Cargo.toml, then run cargo check --all-targets so that Cargo.lock follows.
+  3. In the Test selection part of README.md, add one sentence: Rust units get the same CARGO_* variables as under cargo test, CARGO_BIN_EXE_<name> included.
+- accept: CHANGELOG.md has a section 1.3.1 with both issues, and phase --version prints 1.3.1.
+- verify: cargo run --quiet -- --version
+- note (2026-12-25, claude-opus-5.5): added
