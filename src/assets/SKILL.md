@@ -22,7 +22,7 @@ run, and every refusal lists the fixes in `error.fixes`.
 | State | What happens | Leave with |
 | --- | --- | --- |
 | CODE | Write production code and tests. No test runners or builds. | `phase advance` once dispatched tasks are merged |
-| TEST | `phase run test` (runs tests and `todo verify --wave`). Fix failures and re-run. | `phase advance` when green |
+| TEST | `phase run test` (runs `test_cmd`, then `todo verify --wave` for the task checks `test_cmd` did not cover). Fix failures and re-run. | `phase advance` when green |
 | BUILD | `phase run build`. A build failure returns the cycle to CODE. | Start `phase advance` in the background when it passes (waits for the screen if another project is in LIVE_TEST) |
 | LIVE_TEST | This project holds the screen until DONE, `phase back` or `phase off`. Run `phase run live-check` without editing source and finish without pauses. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |

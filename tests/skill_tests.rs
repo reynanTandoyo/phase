@@ -240,3 +240,10 @@ fn skill_text_describes_the_machine_queue() {
     assert!(SKILL_MD.contains("without pauses"));
     assert!(SKILL_MD.contains("other projects wait"));
 }
+
+#[test]
+fn skill_text_describes_covered_task_checks() {
+    assert!(SKILL_MD.contains("PHASE_COVERED_CHECKS_PATH"));
+    assert!(SKILL_MD.contains("PHASE_TASK_CHECKS_PATH"));
+    assert!(!SKILL_MD.contains("before the deferred task checks and `test_cmd`"));
+}

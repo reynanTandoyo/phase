@@ -33,6 +33,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 - Run tests through `phase run test` (or fix failing tests and re-run).
 - If `test_cmd` is `phase test-changed`, it runs exactly the tests whose inputs changed since they last passed. To see why a test runs, run `phase test-changed --explain <file>`: it runs nothing and is also allowed in CODE.
 - Run only the tests of the files you changed and of the code that uses them, never the whole suite as a routine step. `phase run test` gives `test_cmd` the changed files in `PHASE_CHANGED_FILES`; under the default `test_scope = "changed"` the guard refuses whole-suite test commands in TEST.
+- A project's test script may report covered task checks in `PHASE_COVERED_CHECKS_PATH` (DEC-071). When you write or change such a script, report a task only when the tests of its check (listed in `PHASE_TASK_CHECKS_PATH`) really ran.
 - Production code edits are restricted according to the repository's `phase.toml` rules.
 
 ### BUILD

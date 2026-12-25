@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0 (2026-12-25)
+
+M40: no test runs twice in `phase run test` (GitHub #29, DEC-071).
+
+- `phase run test` runs `test_cmd` before the task checks. `test_cmd` reads the pending checks from `PHASE_TASK_CHECKS_PATH` and appends the task IDs whose tests really ran to `PHASE_COVERED_CHECKS_PATH`; when it passes, phase marks those as verified and runs only the rest.
+- The time of the task checks is shown and recorded apart from `test_cmd` (`checks_ms` in JSON and the journal).
+- A task check that times out is reported as timed out and tried once more before its task stays given back.
+- Land checks run at below-normal priority, since several can run at once.
+- `phase status` says when a project in `LIVE_TEST` does not have the screen (`data.queue.has_screen`).
+
 ## 1.2.0 (2026-12-25)
 
 M39: workers land in order of arrival and hold the land lock only briefly (GitHub #28, DEC-070).

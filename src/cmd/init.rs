@@ -31,6 +31,7 @@ target_branch = "main"
 
 # Commands for `phase run test` and `phase run build`. Set both before TEST and BUILD.
 # test_cmd = "<command that runs the tests>"
+# test_cmd runs before the task checks and may report the ones it covered in PHASE_COVERED_CHECKS_PATH (DEC-071).
 # build_cmd = "<command that builds the project>"
 
 # Command for `phase run live-check` in LIVE_TEST. It must run the project for real (DEC-018).
@@ -73,7 +74,7 @@ live_check_cmd = ""
 # jobs = 1  # units run at the same time, at least 1; default: the number of logical CPUs
 
 # Test stages for `phase run test` (DEC-064). The stages run one after another, in the order written,
-# before the deferred task checks and test_cmd, with test_cmd's environment plus PHASE_STAGE=<name>.
+# before test_cmd and the deferred task checks, with test_cmd's environment plus PHASE_STAGE=<name>.
 # The first failing stage stops the run, so quick checks fail fast before the long suites in test_cmd.
 # Names use letters, digits, '-' and '_'. Uncomment a block per stage; a change needs the owner's accept.
 # [[test_stages]]

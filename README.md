@@ -132,7 +132,7 @@ Every command accepts `--json` (one envelope with `ok`, `command`, `data`, `next
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
 | CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify`. | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. A command listed in `allowed_in_code` is the exception. |
-| TEST | `phase run test` (runs the `[[test_stages]]`, retries given-back tasks, runs `todo verify --wave`, then `test_cmd`), fixing code. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
+| TEST | `phase run test` (runs the `[[test_stages]]`, then `test_cmd`, then retries given-back tasks and runs `todo verify --wave` for the checks `test_cmd` did not cover), fixing code. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
 | DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
@@ -172,7 +172,7 @@ enforce = true
 | `presets` | `[]` | Stack presets whose blocked patterns are merged in: `python`, `rust`, `flutter`, `node`. |
 | `target_branch` | `"main"` | The branch finished work must be merged into. |
 | `test_cmd` | unset | The command `phase run test` runs. It gets the changed files and the steps to rerun in environment variables, and should print `PHASE-STEP` lines (see [Test runs](#test-runs)). |
-| `[[test_stages]]` | none | Named commands (`name`, `cmd`) that `phase run test` runs one after another before the deferred task checks and `test_cmd`; the first failing stage stops the run (DEC-064). A name uses letters, digits, `-` and `_` and is unique; `cmd` is not empty. `test_cmd` is still required. Any change to the stages needs the owner (see [Test stages](#test-stages)). |
+| `[[test_stages]]` | none | Named commands (`name`, `cmd`) that `phase run test` runs one after another before `test_cmd` and the deferred task checks; the first failing stage stops the run (DEC-064). A name uses letters, digits, `-` and `_` and is unique; `cmd` is not empty. `test_cmd` is still required. Any change to the stages needs the owner (see [Test stages](#test-stages)). |
 | `build_cmd` | unset | The command `phase run build` runs. |
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. Processes started by `live_check_cmd` keep running after the command ends; stop them yourself (or in the next `live_check_cmd`). The command's stdout and stderr go to a log file in the temp folder (`phase-run`), which phase reads until the command ends and no longer reads afterwards: a started process keeps writing there, never blocks the caller's output and never gets a broken pipe when phase exits. phase deletes the log once no started process holds it. |
 | `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those added or dispatched during the cycle (DEC-039), with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so the owner accepts it (`phase config accept`). |
@@ -274,7 +274,46 @@ Between cycles, `phase start` accepts a changed `phase.toml` by itself when ever
 
 ## Test runs
 
-`phase run test` records every run: its outcome, the SHA it ran on, its duration and the steps `test_cmd` reported (DEC-040). `phase run build` and `phase run live-check` record their runs the same way. `phase status` shows the last run of each target in its Runs block, with the slowest step.
+`phase run test` records every run: its outcome, the SHA it ran on, its duration and the steps `test_cmd` reported (DEC-040). The time of the task checks (the given-back retry and the deferred checks) is measured apart from `test_cmd`: the report prints a `task checks: N run in <time>` line, and `--json` and the journal carry it as `checks_ms`. `phase run build` and `phase run live-check` record their runs the same way. `phase status` shows the last run of each target in its Runs block, with the slowest step.
+
+### Order of a test run
+
+`phase run test` runs, in this order (DEC-071):
+
+1. the `[[test_stages]]`, stopping at the first failing one;
+2. `test_cmd`;
+3. the retry of tasks a failed check gave back, then the deferred task checks that `test_cmd` did not cover.
+
+A failing `test_cmd` does not stop the task checks: the one run lists the failing tests and the failing checks together.
+
+### Task checks covered by test_cmd
+
+Often a task's `verify` command runs tests that `test_cmd` has just run. `test_cmd` can say so, and those checks do not run twice:
+
+- `PHASE_TASK_CHECKS_PATH` lists the pending task checks of the run, one JSON object per line: `{"task":"T-012","verify":"cargo test --test api"}`.
+- `PHASE_COVERED_CHECKS_PATH` is an empty file. `test_cmd` appends the IDs of the tasks whose check it covered, one per line.
+
+**Report a task check only when its tests really ran in this `test_cmd` run.** Tests that were skipped, filtered out or left out by a test selection did not run, so their checks must not be reported. A wrong report marks a task as verified although nothing tested it.
+
+phase marks the reported checks as verified only when `test_cmd` exits 0 and `HEAD` is still the commit the run started on. When `test_cmd` fails, the reported checks do not run and stay pending. When it passes only through an accepted [baseline](#baseline), or `HEAD` changed during the run, nothing counts as covered and every check runs. IDs that are not pending in this run are ignored with a warning.
+
+For example, a `test.ps1` set as `test_cmd = "pwsh -NoProfile -File test.ps1"`:
+
+```powershell
+cargo test --test api --test parser
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# Only the checks whose tests the line above ran.
+$ran = 'cargo test --test api', 'cargo test --test parser'
+Get-Content $env:PHASE_TASK_CHECKS_PATH | ForEach-Object {
+    $check = $_ | ConvertFrom-Json
+    if ($check.verify -in $ran) { Add-Content $env:PHASE_COVERED_CHECKS_PATH $check.task }
+}
+```
+
+### Timed-out checks
+
+A deferred check that times out is reported as timed out, not as failed, and gets one second try right after the other checks. When it passes then, it counts as passed. When it does not, the task stays given back; if it is slow by nature, raise `verify_timeout_seconds` in `todo.toml`.
 
 ### Test stages
 
@@ -290,8 +329,8 @@ cmd = "cargo fmt --check && cargo clippy --all-targets -- -D warnings && npm run
 
 - The stages run one after another, in the order written. There is no parallel mode: the tests of some projects break under load (GitHub #22).
 - Each stage gets the same environment as `test_cmd` (see [Variables for test_cmd](#variables-for-test_cmd)), plus `PHASE_STAGE` set to its name.
-- The first stage that fails stops the run: the later stages, the given-back retry, the deferred task checks and `test_cmd` do not run. The run is recorded as failed like a failing `test_cmd` (no stamp, a run record, the rerun warning), and the error names the stage and its exit code.
-- When every stage passes, `phase run test` goes on as without stages: the given-back retry, the deferred task checks, then `test_cmd`.
+- The first stage that fails stops the run: the later stages, `test_cmd`, the given-back retry and the deferred task checks do not run. The run is recorded as failed like a failing `test_cmd` (no stamp, a run record, the rerun warning), and the error names the stage and its exit code.
+- When every stage passes, `phase run test` goes on as without stages: `test_cmd`, the given-back retry, then the deferred task checks.
 - `PHASE-STEP` lines a stage prints are steps of the run, so `PHASE_RERUN_STEPS` names a failed stage step in the next run.
 - `phase run test` prints a line before each stage and `stage <name>: passed|failed in <duration>` after it. With `--json`, `data.stages` lists `{name, cmd, passed, exit_code, seconds}` per stage that ran (an empty list without stages).
 - Adding, removing, renaming or changing a stage loosens the rules, so the owner accepts it with `phase config accept`, as for `test_cmd`.
@@ -326,6 +365,8 @@ PHASE-STEP lint skipped 0
 | `PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED` | `1` when the list was too long for `PHASE_CHANGED_SINCE_LAST_RUN`. Not set otherwise. |
 | `PHASE_CHANGED_SINCE` | The SHA of the last `phase run test`. Set only when there is an earlier run. |
 | `PHASE_RERUN_STEPS` | The names of the failed steps of the last `phase run test`, separated by commas. Empty when there are none; always set. |
+| `PHASE_TASK_CHECKS_PATH` | A file that lists the pending task checks of this run, one JSON object (`task`, `verify`) per line (see [Task checks covered by test_cmd](#task-checks-covered-by-test_cmd)). |
+| `PHASE_COVERED_CHECKS_PATH` | An empty file where `test_cmd` appends the IDs of the tasks whose check it covered, one per line. |
 
 On Windows, `cmd.exe` treats a variable set to an empty value as not defined, so test an empty list with `if defined PHASE_RERUN_STEPS` rather than `%PHASE_RERUN_STEPS%`.
 
@@ -363,7 +404,8 @@ The lanes are independent: one project in `LIVE_TEST` may run beside one test or
 
 - **Order**: first come, first served in each lane. A waiting run or `phase advance` starts by itself and prints `Waiting for <project> ...; N ahead of you.`
 - **No time limit**: holding the screen has no time limit. `phase queue` shows who has the screen, for how long, and who waits in both lanes (`--json` too; works in any folder). The owner can free the screen at any time with the owner-only command `phase queue free-screen`.
-- **Priority**: compute runs and their child processes run at below-normal Windows priority.
+- **Priority**: compute runs and their child processes run at below-normal Windows priority. So do the land checks of `phase land`, which are not queued, so several can run at once.
+- **Screen in `phase status`**: a project in `LIVE_TEST` that does not have the screen (for example after `phase queue free-screen`) is told so in the `Queue:` line, with who has it: do not test by hand; `phase run live-check` takes the screen when it is free. `data.queue.has_screen` says the same in JSON.
 - **`--no-wait`**: on `advance`, `run`, `baseline` and `test-changed`, exit with code 3 (lock busy) instead of waiting (on `advance`, only `BUILD -> LIVE_TEST` waits).
 - **Where**: the queue folder is `%LOCALAPPDATA%\phase\queue`.
 - **Crashes**: running commands hold their lane by OS file lock, so a crashed or killed command frees it at once. The screen claim is a small record checked against the holder's own phase state, so it never stays stale after the holder reaches `DONE`, goes back to `CODE`, or switches `OFF`. If the queue folder cannot be used, the command runs without the queue and prints a warning.
