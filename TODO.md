@@ -6396,6 +6396,7 @@
   5. Tests: a package with a lib, a program and an integration test, built with the installed cargo, has known inputs that hold src/main.rs and src/lib.rs; two hash folders with different programs pick the right one; no match stays unknown; the old layout with the .d file beside the program still works (made by hand in a temp folder).
 - accept: With cargo 1.100, a second phase test-changed without a change skips the units of a package that has a program; a change of src/main.rs selects them; the old layout works as before.
 - verify: cargo test --test select_rust_run_tests
+- verified: 2026-12-25
 - commit: 817360e8759a688683f05088d8209846bdbe019f
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6419,6 +6420,7 @@
   5. Tests: with Git for Windows installed, a bash command that writes to stdout and stderr passes in a keep_survivors run and both texts are in the output (skip with a printed reason when bash is not there; never use the bash of WSL); several writers at once lose no line; a silent failure prints the hint, a failure with output does not.
 - accept: A live_check_cmd that is a bash script runs and its output is shown; a silent failure says that nothing was printed and what to try.
 - verify: cargo test --test runner_tests --test run_tests
+- verified: 2026-12-25
 - commit: b38f9f84f121b96f48f4bbdc13708768eac67f97
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6443,6 +6445,7 @@
   5. Tests: an integration test that reads CARGO_BIN_EXE_<name> with std::env::var and starts the program passes through unit_command, with a name that holds a -; compare the CARGO_* variables that a unit sees under phase with those under cargo test for the same package; the second run without a change skips the unit.
 - accept: An integration test that finds its program through CARGO_BIN_EXE_<name> at run time, as assert_cmd does, passes in phase test-changed as it does in cargo test.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- verified: 2026-12-25
 - commit: 0b536f469dbe61828de8c51e4a01d2ee5682e0ed
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6466,6 +6469,7 @@
   3. In the Test selection part of README.md, add one sentence: Rust units get the same CARGO_* variables as under cargo test, CARGO_BIN_EXE_<name> included.
 - accept: CHANGELOG.md has a section 1.3.1 with both issues, and phase --version prints 1.3.1.
 - verify: cargo run --quiet -- --version
+- verified: 2026-12-25
 - commit: 146306f3322982cad9ad138963bf7507de2cccc1
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
