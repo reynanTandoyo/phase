@@ -6038,8 +6038,10 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-270 · The Live lane can be kept by a project for its whole LIVE_TEST
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-270-claude
+- claimed: 2026-12-25T08:41+01:00
+- session: cce609d2-c8b9-436f-b5d6-a77fe325e716
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-269
 - why: A command's file lock ends with the command, but hands-on testing spans many commands, so the queue needs a claim that outlives them
@@ -6130,4 +6132,56 @@
   5. CHANGELOG 1.1.0 (M38, DEC-069) and version 1.1.0 in Cargo.toml and Cargo.lock.
 - accept: No document says that hands-on testing never waits; the playbooks tell agents to run the BUILD to LIVE_TEST advance in the background; phase --version prints 1.1.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-274 · [M39] GitHub #28: workers land in order of arrival and hold the land lock only briefly
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: Waiting phase land calls get the land lock in order of arrival and wait as long as the holder is alive. phase status shows who lands and who waits. The land check no longer blocks the other workers: it runs before the lock is taken, runs again only when the target branch moved in a way that matters, and the built-in check is skipped when nothing it checks has changed. What lands is still always checked on top of the current target.
+- why: In Zephium one worker waited more than 15 minutes while later ones landed, and three more tasks could not start (GitHub #28).
+- summary: Finished work is merged in the order it was finished, and one slow check no longer makes every other worker wait.
+- github: #28
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-275 · phase land serves waiting workers in order of arrival
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-274
+- why: The land lock is retried at random moments and gives up after 600 s, so a worker can be overtaken again and again (GitHub #28)
+- summary: Workers that wait to merge their work are served in the order they came.
+- final: One design inside phase land; the parts only make sense together
+- files: src/queue.rs, src/cmd/land.rs, src/cmd/status.rs, tests/land_tests.rs, tests/queue_tests.rs
+- read: src/lock.rs, src/cmd/queue.rs, src/cmd/run.rs
+- steps:
+  1. Reuse the ticket line of src/queue.rs (arrival tickets that are locked files) for the land lock, per repository, inside the phase folder of the git common dir. The machine-wide queue folder and its two lanes stay as they are; lands of different repositories never wait for each other.
+  2. Keep land.lock itself as the lock the holder has, so a land by an older phase still excludes this one.
+  3. Replace the 600 s limit: wait as long as the holder is alive. A killed holder or waiter gives up its lock or place at once.
+  4. Print who holds the lock and how many are ahead at the start, when the place changes, and every five minutes.
+  5. phase status shows a Land: line with the holder (task, since when) and the waiting tasks in order, only while somebody lands or waits; add it to the JSON.
+  6. Tests: three waiters land in order of arrival; a killed waiter is skipped; a wait longer than the old limit does not end (with a short test limit, not a real 600 s wait).
+- accept: Waiting lands are served in order of arrival and no longer end after 600 s; phase status shows who lands and who waits.
+- verify: cargo test --test land_tests --test queue_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-276 · The land check runs before the land lock and only when it matters
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-274
+- why: cargo check takes 1 to 3 minutes and runs while every other worker waits, also for a task that changed no code (GitHub #28)
+- summary: Checking the code before a merge no longer makes the other workers wait, and is skipped when no code changed.
+- depends: T-275
+- files: src/cmd/land.rs, src/presets.rs, src/config.rs, tests/land_tests.rs, tests/presets_tests.rs, README.md, CHANGELOG.md, src/assets/worker.md
+- read: src/git.rs, src/queue.rs, src/accepted.rs
+- steps:
+  1. Before the worker joins the line: rebase onto the target and run the land check on that commit. Remember the target commit and the checked commit. A conflict or a failing check is refused as today, without taking the lock.
+  2. Under the lock: rebase again when the target moved. Run the check again only when the commits that came in changed a file that the check depends on. Otherwise the first result counts. Never land a commit when the check has not passed on it or on one that differs only in files the check does not depend on.
+  3. For the built-in Rust check, a file does not matter only when it lies outside every Cargo package and workspace file set, or matches clean_ignore (TODO.md, DOSSIER). Decide from the paths of git diff and the manifests; when unsure, run the check. Skip the built-in check completely when the task branch changed no file that matters.
+  4. An owner-configured land_check_cmd (DEC-063) is never skipped on the branch itself; it runs again under the lock whenever the target moved outside clean_ignore.
+  5. Print one line that says why a check was skipped or repeated, and add it to the JSON and to the land journal entry.
+  6. Tests: the lock is free while the first check runs; a target that moved only in TODO.md causes no second check; one that moved in a .rs file does; a docs-only branch outside the packages skips the built-in check; a failing second check lands nothing.
+- accept: No worker waits for another worker's first land check; every landed commit has passed the check in a state that differs at most in files the check does not depend on; a task without code changes lands without the built-in check.
+- verify: cargo test --test land_tests --test presets_tests
 - note (2026-12-25, claude-opus-5.5): added
