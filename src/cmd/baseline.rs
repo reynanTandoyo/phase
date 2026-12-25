@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::accepted;
 use crate::cli::{BaselineAction, BaselineArgs};
-use crate::cmd::run::{RunUsage, take_turn};
+use crate::cmd::run::{RunUsage, take_turn_with};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
@@ -159,7 +159,9 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
     // A refused run never waits; after the wait everything is read again,
     // because it may have changed meanwhile.
     start_sha_and_command(&repo, &store)?;
-    let turn = take_turn(ctx, &repo, &store, Target::Baseline, no_wait)?;
+    // A baseline records accepted pre-cycle failures, so it must not share
+    // the PC with another compute run (DEC-073).
+    let turn = take_turn_with(ctx, &repo, &store, Target::Baseline, no_wait, true)?;
     let (start_sha, cmd) = start_sha_and_command(&repo, &store)?;
 
     fs::create_dir_all(store.phase_dir())?;
@@ -193,7 +195,7 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
         accepted_at: None,
     };
 
-    let usage = RunUsage::of(&outcome);
+    let usage = turn.usage(RunUsage::of(&outcome));
     let mut details = json!({
         "sha": baseline.sha,
         "failed_steps": baseline.failed_steps,

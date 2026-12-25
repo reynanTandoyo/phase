@@ -104,7 +104,7 @@ impl Command {
             Self::Status(_) => "status",
             Self::Start(_) => "start",
             Self::Run(args) => match args.target {
-                RunTarget::Test => "run test",
+                RunTarget::Test(_) => "run test",
                 RunTarget::Build => "run build",
                 RunTarget::LiveCheck => "run live-check",
                 RunTarget::Clean => "run clean",
@@ -233,11 +233,20 @@ pub struct TestChangedArgs {
     pub no_wait: bool,
 }
 
+/// Arguments of `phase run test`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Args)]
+pub struct RunTestArgs {
+    /// Wait until no other compute run is active and keep the second seat
+    /// closed while this test runs.
+    #[arg(long)]
+    pub alone: bool,
+}
+
 /// The command `phase run` executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum RunTarget {
     /// Run test_cmd and stamp HEAD on success.
-    Test,
+    Test(RunTestArgs),
     /// Run build_cmd and stamp HEAD on success.
     Build,
     /// Run live_check_cmd and record the outcome.

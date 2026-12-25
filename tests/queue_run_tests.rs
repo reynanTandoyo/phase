@@ -26,6 +26,12 @@ use tempfile::TempDir;
 const MARKS_ENV: &str = "PHASE_QUEUE_RUN_TEST_MARKS";
 /// Optional file containing the highest todo task ID for `FAKE_TOOL`.
 const MAX_TASK_ID_ENV: &str = "PHASE_QUEUE_RUN_MAX_TASK_ID_FILE";
+/// Executable that `FAKE_TOOL` runs during `todo verify --wave`, when set.
+const CHECK_EXE_ENV: &str = "PHASE_QUEUE_RUN_CHECK_EXE";
+/// Triggers `busy_mem_check_helper` when set.
+const BUSY_MEM_ENV: &str = "PHASE_QUEUE_RUN_BUSY_MEM";
+/// Memory allocated by `busy_mem_check_helper` (200 MiB).
+const CHECK_MEMORY_BYTES: usize = 200 * 1024 * 1024;
 /// Only a hanging run gets here: generous, because the PC may be busy.
 const DEADLINE: Duration = Duration::from_secs(300);
 /// Claude guard hook installed in each fixture so `phase advance` gates pass.
@@ -36,6 +42,8 @@ const FREE_SCREEN_HINT: &str = "The owner can free the screen with: phase queue 
 /// Stands in for `todo` and `dossier`, which phase needs in every repository:
 /// ready, and without any open task. Reads `PHASE_QUEUE_RUN_MAX_TASK_ID_FILE`
 /// when set so tests can verify `live_start_max_task_id` is read after a wait.
+/// When `PHASE_QUEUE_RUN_CHECK_EXE` is set, `todo verify --wave` runs that
+/// executable's `busy_mem_check_helper` as a real task check child process.
 const FAKE_TOOL: &str = r#"
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,6 +61,26 @@ fn main() {
                 )
             } else {
                 "{\"tasks\": []}".to_owned()
+            }
+        }
+        Some("verify") if args.iter().any(|arg| arg == "--retry-given-back") => {
+            "{\"checked\": 0, \"passed\": [], \"failed\": [], \"given_back\": []}".to_owned()
+        }
+        Some("verify") if args.iter().any(|arg| arg == "--wave") => {
+            if let Some(exe) = std::env::var_os("PHASE_QUEUE_RUN_CHECK_EXE") {
+                let status = std::process::Command::new(exe)
+                    .args(["--exact", "busy_mem_check_helper", "--nocapture"])
+                    .env("PHASE_QUEUE_RUN_BUSY_MEM", "1")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .expect("spawn busy_mem_check_helper");
+                assert!(status.success(), "busy_mem_check_helper failed: {status:?}");
+                "{\"checked\": 1, \"passed\": [\"T-001\"], \"failed\": [], \"given_back\": []}"
+                    .to_owned()
+            } else {
+                "{\"checked\": 0, \"passed\": [], \"failed\": [], \"given_back\": []}".to_owned()
             }
         }
         other => {
@@ -110,13 +138,83 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 /// Not a test by itself: the body of `test_cmd`, `build_cmd` and `live_check_cmd`.
 #[test]
 fn helper_process() {
+    use std::io::Write;
+
     let Some(marks) = std::env::var_os(MARKS_ENV).map(PathBuf::from) else {
         return;
     };
     fs::write(marks.join("start"), priority_class().to_string()).unwrap();
     wait_until("the release", || marks.join("release").exists());
     fs::write(marks.join("end"), "").unwrap();
+    if marks.join("fail").exists() {
+        println!("\nPHASE-STEP helper failed 0.1");
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
     println!("\nPHASE-STEP helper ok 0.1");
+}
+
+/// Not a test by itself: task check child spawned by `FAKE_TOOL` to keep a core
+/// busy for one CPU second and hold 200 MiB of committed memory.
+#[test]
+fn busy_mem_check_helper() {
+    if std::env::var_os(BUSY_MEM_ENV).is_none() {
+        return;
+    }
+    let mut mem = vec![1u8; CHECK_MEMORY_BYTES];
+    std::hint::black_box(&mut mem);
+    burn_one_cpu_second();
+    assert_eq!(mem[0], 1);
+    assert_eq!(mem[CHECK_MEMORY_BYTES - 1], 1);
+}
+
+#[cfg(windows)]
+fn burn_one_cpu_second() {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let own_cpu_ms = || {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut create, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: GetCurrentProcess is valid and all pointers refer to local FILETIMEs.
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut create,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        assert_ne!(ok, 0, "GetProcessTimes failed");
+        let to_u64 =
+            |ft: FILETIME| (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+        to_u64(kernel).saturating_add(to_u64(user)) / 10_000
+    };
+
+    let start = own_cpu_ms();
+    let mut acc = 0u64;
+    while own_cpu_ms().saturating_sub(start) < 1000 {
+        for i in 0..100_000u64 {
+            acc = acc.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(i);
+        }
+        std::hint::black_box(acc);
+    }
+}
+
+#[cfg(not(windows))]
+fn burn_one_cpu_second() {
+    let start = Instant::now();
+    let mut acc = 0u64;
+    while start.elapsed() < Duration::from_secs(1) {
+        for i in 0..100_000u64 {
+            acc = acc.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(i);
+        }
+        std::hint::black_box(acc);
+    }
 }
 
 #[cfg(windows)]
@@ -248,6 +346,45 @@ impl Project {
             .unwrap();
     }
 
+    fn clear_test_stamp(&self) {
+        let entry = JournalEntry::new("test", "clear_test_stamp", json!({}));
+        self.store()
+            .mutate_locked_with_journal(entry, |state| {
+                state.test_stamp = None;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn set_open_at_start(&self, ids: &[&str]) {
+        let entry = JournalEntry::new("test", "set_open_at_start", json!({ "ids": ids }));
+        self.store()
+            .mutate_locked_with_journal(entry, |state| {
+                state.open_at_start = ids.iter().map(|id| (*id).to_owned()).collect();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn seed_run(&self, action: &str, outcome: &str, duration_ms: u64, peak_memory_bytes: u64) {
+        let entry = JournalEntry::new(
+            "orchestrator",
+            action,
+            json!({
+                "outcome": outcome,
+                "duration_ms": duration_ms,
+                "peak_memory_bytes": peak_memory_bytes,
+            }),
+        );
+        self.store()
+            .mutate_locked_with_journal(entry, |_| Ok(()))
+            .unwrap();
+    }
+
+    fn fail_on_release(&self) {
+        fs::write(self.mark("fail"), "").unwrap();
+    }
+
     fn set_max_task_id(&self, max_id: u32) {
         fs::write(self.dir.path().join("max_task_id"), max_id.to_string()).unwrap();
     }
@@ -303,6 +440,8 @@ impl Project {
             .arg(self.repo.root())
             .env("PHASE_QUEUE_DIR", queue)
             .env_remove("PHASE_QUEUE_TOKEN")
+            .env_remove(CHECK_EXE_ENV)
+            .env_remove(BUSY_MEM_ENV)
             .env(MARKS_ENV, self.dir.path().join("marks"))
             .env(MAX_TASK_ID_ENV, self.dir.path().join("max_task_id"))
             .stdin(Stdio::null())
@@ -1064,4 +1203,319 @@ fn status_of_a_live_test_reports_the_screen_and_an_unusable_queue_folder() {
     assert_eq!(status["has_screen"], false);
     assert_eq!(status["relevant"], false);
     assert_eq!(status.get("summary"), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_test_run_with_a_busy_200mb_task_check_records_its_usage() {
+    let queue = TempDir::new().unwrap();
+    let project = Project::named_with_cmd("checked", PhaseKind::Test, "exit 0");
+    project.set_open_at_start(&["T-001"]);
+
+    let mut cmd = project.command(queue.path(), &["run", "test", "--json"]);
+    cmd.env(CHECK_EXE_ENV, std::env::current_exe().unwrap());
+    let output = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "status={:?}\nstdout={stdout}\nstderr={stderr}",
+        output.status
+    );
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+
+    let body: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["data"]["deferred_checks"]["checked"], 1, "{body}");
+    assert_eq!(body["data"]["shared_with"], json!([]), "{body}");
+
+    let details = project.last_details("run_test");
+    for (label, value) in [("json", &body["data"]), ("journal", &details)] {
+        let cpu_ms = value["cpu_ms"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{label} missing cpu_ms: {value}"));
+        let peak = value["peak_memory_bytes"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{label} missing peak_memory_bytes: {value}"));
+        assert!(
+            cpu_ms >= 950,
+            "{label}: expected cpu_ms >= 950 from task check, got {cpu_ms} ({value})"
+        );
+        assert!(
+            peak >= CHECK_MEMORY_BYTES as u64,
+            "{label}: expected peak_memory_bytes >= {CHECK_MEMORY_BYTES}, got {peak} ({value})"
+        );
+    }
+}
+
+#[test]
+fn take_turn_passes_expected_peak_bytes_from_last_passed_run() {
+    let queue = TempDir::new().unwrap();
+    let project = Project::named("needs", PhaseKind::Test);
+    project.seed_run("run_test", "pass", 4_000, 512_000_000);
+    project.seed_run("run_test", "fail", 100, 100_000_000);
+    project.seed_run("run_build", "pass", 9_000, 999_000_000);
+
+    let test_run = project.spawn(queue.path(), &["run", "test"]);
+    project.wait_for_start();
+    let holder = Queue::at(queue.path())
+        .snapshot()
+        .compute
+        .holder
+        .expect("test holder");
+    assert_eq!(holder.expected_ms, Some(4_000));
+    assert_eq!(holder.expected_peak_bytes, Some(512_000_000));
+    project.release();
+    test_run.succeed();
+
+    project.set_phase(PhaseKind::Build);
+    project.reset_marks();
+    let build_run = project.spawn(queue.path(), &["run", "build"]);
+    project.wait_for_start();
+    let holder = Queue::at(queue.path())
+        .snapshot()
+        .compute
+        .holder
+        .expect("build holder");
+    assert_eq!(holder.expected_ms, Some(9_000));
+    assert_eq!(holder.expected_peak_bytes, Some(999_000_000));
+    project.release();
+    build_run.succeed();
+}
+
+#[test]
+fn baseline_always_runs_alone_and_refuses_neighbours() {
+    let queue = TempDir::new().unwrap();
+    let alpha = Project::named("alpha", PhaseKind::Test);
+    let beta = Project::named("beta", PhaseKind::Code);
+    let gamma = Project::named("gamma", PhaseKind::Test);
+
+    // Part A: baseline waits behind an active test with WaitReason::Alone.
+    let alpha_run = alpha.spawn(queue.path(), &["run", "test"]);
+    alpha.wait_for_start();
+    let beta_run = beta.spawn_live(queue.path(), &["baseline"]);
+    beta_run.wait_for_stdout("baseline alone wait reason", |line| {
+        line.contains("Waiting for alpha (test, running ")
+            && line.contains("Waiting because one of the two must run alone.")
+    });
+    assert!(!beta.has("start"));
+
+    alpha.release();
+    alpha_run.succeed();
+    beta.wait_for_start();
+
+    // Part B: while baseline holds seat 1, it marks alone=true and blocks neighbours.
+    let holder = Queue::at(queue.path())
+        .snapshot()
+        .compute
+        .holder
+        .expect("baseline holder");
+    assert_eq!(holder.project, "beta");
+    assert_eq!(holder.target, Target::Baseline);
+    assert!(holder.alone);
+
+    let gamma_run = gamma.spawn_live(queue.path(), &["run", "test"]);
+    gamma_run.wait_for_stdout("gamma alone wait reason", |line| {
+        line.contains("Waiting for beta (baseline, running ")
+            && line.contains("Waiting because one of the two must run alone.")
+    });
+    assert!(!gamma.has("start"));
+
+    beta.release();
+    beta_run.succeed();
+    gamma.release();
+    gamma_run.succeed();
+    assert_eq!(gamma.last_details("run_test")["shared_with"], json!([]));
+}
+
+#[cfg(windows)]
+#[test]
+fn shared_failure_prints_hint_records_both_sides_and_alone_blocks_sharing() {
+    let queue = TempDir::new().unwrap();
+    let alpha = Project::named("alpha", PhaseKind::Build);
+    let beta = Project::named("beta", PhaseKind::Test);
+    let gamma = Project::named("gamma", PhaseKind::Test);
+    let delta = Project::named("delta", PhaseKind::Test);
+
+    // Seed small peak memory so the PC has plenty of memory room to share.
+    alpha.seed_run("run_build", "pass", 60_000, 1_000_000);
+    beta.seed_run("run_test", "pass", 60_000, 1_000_000);
+    gamma.seed_run("run_test", "pass", 60_000, 1_000_000);
+    delta.seed_run("run_test", "pass", 60_000, 1_000_000);
+    beta.clear_test_stamp();
+    gamma.clear_test_stamp();
+    beta.fail_on_release();
+    gamma.fail_on_release();
+
+    // 1. Alpha starts a build in seat 1; beta (failing test) starts beside it
+    // after the 15-second CPU measurement window.
+    let alpha_run = alpha.spawn_live(queue.path(), &["run", "build", "--json"]);
+    alpha.wait_for_start();
+
+    let beta_run = beta.spawn_live(queue.path(), &["run", "test"]);
+    beta_run.wait_for_stdout("beta measuring wait reason", |line| {
+        line.contains("Waiting for alpha (build, running ")
+            && line.contains("Waiting because the CPU use is still being measured.")
+    });
+    beta_run.wait_for_stdout("beta running beside alpha", |line| {
+        line == "Running beside alpha (build)."
+    });
+    beta.wait_for_start();
+    assert!(!alpha.has("end"), "alpha must still be running beside beta");
+    assert_eq!(Queue::at(queue.path()).snapshot().compute.holders.len(), 2);
+
+    // Beta fails while shared: prints neighbour hint and puts --alone in Next.
+    beta.release();
+    let (beta_out, beta_err) = beta_run.fail_with(EXIT_REFUSED);
+    assert!(
+        beta_out.contains("Running beside alpha (build)."),
+        "{beta_out}"
+    );
+    assert!(
+        beta_err.contains(
+            "alpha (build) ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone."
+        ),
+        "{beta_err}"
+    );
+    assert!(
+        beta_err.contains("  - phase run test --alone"),
+        "{beta_err}"
+    );
+    assert!(
+        beta.state().test_stamp.is_none(),
+        "a failed shared test must not stamp HEAD"
+    );
+    assert_eq!(
+        beta.last_details("run_test")["shared_with"],
+        json!([{ "project": "alpha", "target": "build" }])
+    );
+
+    // 2. Gamma runs with --alone while alpha is still running (> 15 s old):
+    // it must wait with WaitReason::Alone and never share with alpha.
+    let gamma_run = gamma.spawn_live(queue.path(), &["run", "test", "--alone"]);
+    gamma_run.wait_for_stdout("gamma alone wait reason", |line| {
+        line.contains("Waiting for alpha (build, running ")
+            && line.contains("Waiting because one of the two must run alone.")
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(!gamma.has("start"), "--alone must wait for active run");
+
+    // 3. Alpha ends: its JSON and journal record beta (the later neighbour),
+    // and not gamma.
+    alpha.release();
+    let (alpha_out, _alpha_err) = alpha_run.succeed();
+    assert_eq!(alpha_out.lines().count(), 1, "{alpha_out}");
+    let alpha_body: Value = serde_json::from_str(&alpha_out).unwrap();
+    assert_eq!(
+        alpha_body["data"]["shared_with"],
+        json!([{ "project": "beta", "target": "test" }])
+    );
+    assert_eq!(
+        alpha.last_details("run_build")["shared_with"],
+        json!([{ "project": "beta", "target": "test" }])
+    );
+
+    // 4. Gamma (--alone) now holds seat 1 and keeps seat 2 closed for delta.
+    gamma.wait_for_start();
+    assert!(
+        Queue::at(queue.path())
+            .snapshot()
+            .compute
+            .holder
+            .expect("gamma holder")
+            .alone
+    );
+    let delta_run = delta.spawn_live(queue.path(), &["run", "test", "--json"]);
+    delta_run.wait_for_stderr("delta waits for --alone", |line| {
+        line.contains("Waiting for gamma (test, running ")
+            && line.contains("Waiting because one of the two must run alone.")
+    });
+    thread::sleep(Duration::from_millis(500));
+    assert!(!delta.has("start"), "--alone must let nobody in");
+
+    // Gamma fails alone: no shared-failure hint and empty shared_with.
+    gamma.release();
+    let (gamma_out, gamma_err) = gamma_run.fail_with(EXIT_REFUSED);
+    assert!(!gamma_out.contains("Running beside"), "{gamma_out}");
+    assert!(!gamma_err.contains("ran beside this test"), "{gamma_err}");
+    assert!(!gamma_err.contains("phase run test --alone"), "{gamma_err}");
+    assert_eq!(gamma.last_details("run_test")["shared_with"], json!([]));
+
+    // Delta runs alone after gamma ends and passes with empty shared_with.
+    delta.release();
+    let (delta_out, delta_err) = delta_run.succeed();
+    assert!(!delta_err.contains("Running beside"), "{delta_err}");
+    let delta_body: Value = serde_json::from_str(&delta_out).unwrap();
+    assert_eq!(delta_body["data"]["shared_with"], json!([]));
+    assert_eq!(delta.last_details("run_test")["shared_with"], json!([]));
+}
+
+#[cfg(windows)]
+#[test]
+fn shared_passing_test_has_no_hint_and_shared_json_failure_sets_next() {
+    let queue = TempDir::new().unwrap();
+    let alpha = Project::named("alpha", PhaseKind::Test);
+    let beta = Project::named("beta", PhaseKind::Test);
+
+    alpha.seed_run("run_test", "pass", 60_000, 1_000_000);
+    beta.seed_run("run_test", "pass", 60_000, 1_000_000);
+    beta.clear_test_stamp();
+    beta.fail_on_release();
+
+    let alpha_run = alpha.spawn_live(queue.path(), &["run", "test", "--json"]);
+    alpha.wait_for_start();
+
+    let beta_run = beta.spawn_live(queue.path(), &["run", "test", "--json"]);
+    beta_run.wait_for_stderr("beta running beside alpha", |line| {
+        line == "Running beside alpha (test)."
+    });
+    beta.wait_for_start();
+    assert!(!alpha.has("end"), "alpha must still be running beside beta");
+
+    beta.release();
+    let (beta_out, beta_err) = beta_run.fail_with(EXIT_REFUSED);
+    assert!(
+        beta_err.contains("Running beside alpha (test)."),
+        "{beta_err}"
+    );
+    assert_eq!(beta_out.lines().count(), 1, "{beta_out}");
+    let beta_body: Value = serde_json::from_str(&beta_out).unwrap();
+    assert_eq!(beta_body["ok"], false, "{beta_body}");
+    assert!(
+        beta_body["error"]["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains(
+                "alpha (test) ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone."
+            )),
+        "{beta_body}"
+    );
+    assert!(
+        beta_body["next"]
+            .as_array()
+            .is_some_and(|next| next.iter().any(|item| item == "phase run test --alone")),
+        "{beta_body}"
+    );
+    assert_eq!(
+        beta.last_details("run_test")["shared_with"],
+        json!([{ "project": "alpha", "target": "test" }])
+    );
+
+    // Alpha passes after sharing with beta: records shared_with and prints no failure hint.
+    alpha.release();
+    let (alpha_out, alpha_err) = alpha_run.succeed();
+    assert_eq!(alpha_out.lines().count(), 1, "{alpha_out}");
+    let alpha_body: Value = serde_json::from_str(&alpha_out).unwrap();
+    assert_eq!(alpha_body["ok"], true, "{alpha_body}");
+    assert_eq!(
+        alpha_body["data"]["shared_with"],
+        json!([{ "project": "beta", "target": "test" }])
+    );
+    assert!(!alpha_out.contains("ran beside this test"), "{alpha_out}");
+    assert!(!alpha_err.contains("ran beside this test"), "{alpha_err}");
+    assert!(!alpha_out.contains("phase run test --alone"), "{alpha_out}");
+    assert!(!alpha_err.contains("phase run test --alone"), "{alpha_err}");
+    assert_eq!(
+        alpha.last_details("run_test")["shared_with"],
+        json!([{ "project": "beta", "target": "test" }])
+    );
 }

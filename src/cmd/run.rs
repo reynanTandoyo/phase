@@ -14,7 +14,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::accepted;
@@ -26,7 +27,7 @@ use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
-use crate::queue::{self, QueueEvent, QueueGuard, Request, Target};
+use crate::queue::{self, QueueEvent, QueueGuard, Request, Target, WaitStatus};
 use crate::runner::{self, RunOptions, RunOutcome};
 use crate::state::{
     CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
@@ -158,28 +159,28 @@ where
     let (config, state) = load_config_and_state(repo, &store)?;
 
     // The cheap refusals come first, so a refused run never waits.
-    let target = match args.target {
-        RunTarget::Test => {
+    let (target, alone) = match args.target {
+        RunTarget::Test(test_args) => {
             test_command(&config, &state)?;
-            Target::Test
+            (Target::Test, test_args.alone)
         }
         RunTarget::Build => {
             build_command(repo, &config, &state)?;
-            Target::Build
+            (Target::Build, false)
         }
         RunTarget::LiveCheck => {
             live_check_command(repo, &config, &state)?;
-            Target::LiveCheck
+            (Target::LiveCheck, false)
         }
         RunTarget::Clean => return run_clean(repo, &config, &store, &state, ctx),
     };
-    let turn = take_turn(ctx, repo, &store, target, args.no_wait)?;
+    let turn = take_turn_with(ctx, repo, &store, target, args.no_wait, alone)?;
 
     // Config, state and HEAD may have changed during the wait: read them again.
     // Each run function repeats its refusals.
     let (config, state) = load_config_and_state(repo, &store)?;
     match args.target {
-        RunTarget::Test => run_test(repo, &config, &store, &state, ctx, verifier, &turn),
+        RunTarget::Test(_) => run_test(repo, &config, &store, &state, ctx, verifier, &turn),
         RunTarget::Build => run_build(repo, &config, &store, &state, ctx, &turn),
         RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx, turn),
         RunTarget::Clean => run_clean(repo, &config, &store, &state, ctx),
@@ -201,7 +202,82 @@ fn load_config_and_state(
 /// Hint printed once after the first `Waiting` line caused by a screen claim.
 const FREE_SCREEN_HINT: &str = "The owner can free the screen with: phase queue free-screen";
 
-/// A heavy command's turn in its lane of the machine-wide queue (DEC-069).
+/// Another project's run that was active beside this one (DEC-073).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedWith {
+    pub project: String,
+    pub target: Target,
+}
+
+impl From<queue::Entry> for SharedWith {
+    fn from(entry: queue::Entry) -> Self {
+        Self {
+            project: entry.project,
+            target: entry.target,
+        }
+    }
+}
+
+/// Formats unique `project (target)` labels in order of first appearance.
+fn neighbour_labels(shared_with: &[SharedWith]) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for item in shared_with {
+        let label = format!("{} ({})", item.project, item.target.as_str());
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+/// Formats a wait line, appending the reason when the queue gave one.
+pub fn wait_line(status: &WaitStatus, now: DateTime<Utc>) -> String {
+    let line = status.line(now);
+    match status.reason {
+        Some(reason) => format!("{line} Waiting because {}.", reason.as_str()),
+        None => line,
+    }
+}
+
+/// One-line notice printed when a run starts beside one or more active runs.
+pub fn running_beside_line(shared_with: &[SharedWith]) -> Option<String> {
+    let labels = neighbour_labels(shared_with);
+    (!labels.is_empty()).then(|| format!("Running beside {}.", labels.join(", ")))
+}
+
+/// Hint for a failed `phase run test` that shared the PC with another run.
+pub fn shared_failure_note(shared_with: &[SharedWith]) -> Option<String> {
+    let labels = neighbour_labels(shared_with);
+    (!labels.is_empty()).then(|| {
+        format!(
+            "{} ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone.",
+            labels.join(", ")
+        )
+    })
+}
+
+/// Adds [`shared_failure_note`] to `error`'s hint and puts
+/// `phase run test --alone` into its fixes (`next`) when `shared_with` is not
+/// empty. Returns `error` unchanged for a run that was alone.
+pub fn attach_shared_failure_hint(error: PhaseError, shared_with: &[SharedWith]) -> PhaseError {
+    let Some(note) = shared_failure_note(shared_with) else {
+        return error;
+    };
+    let hint = match error.hint() {
+        Some(existing) if !existing.is_empty() => {
+            let sep = if existing.ends_with(['.', '!', '?']) {
+                " "
+            } else {
+                ". "
+            };
+            format!("{existing}{sep}{note}")
+        }
+        _ => note,
+    };
+    error.with_hint(hint).with_fix("phase run test --alone")
+}
+
+/// A heavy command's turn in its lane of the machine-wide queue (DEC-069, DEC-073).
 /// Dropping it frees the lane.
 #[derive(Debug)]
 pub(crate) struct Turn {
@@ -209,6 +285,8 @@ pub(crate) struct Turn {
     pub(crate) waited_ms: u64,
     /// `None` for in-process callers, which do not queue.
     guard: Option<QueueGuard>,
+    /// Whole-run Job Object for compute runs started on the command line.
+    meter: Option<runner::RunMeter>,
 }
 
 impl Turn {
@@ -234,10 +312,38 @@ impl Turn {
             None => Ok(()),
         }
     }
+
+    /// Every run that was beside this one so far (also one that started later
+    /// or has ended), in the order they met. Read just before the journal entry
+    /// is written, while the lane is still held.
+    pub(crate) fn shared_with(&self) -> Vec<SharedWith> {
+        self.guard.as_ref().map_or_else(Vec::new, |guard| {
+            guard
+                .shared_with()
+                .into_iter()
+                .map(SharedWith::from)
+                .collect()
+        })
+    }
+
+    /// Whole-run CPU time and peak memory from the process Job Object, falling
+    /// back to `fallback` (the sum over commands) when the Job Object could not
+    /// be made or for quiet callers.
+    pub(crate) fn usage(&self, fallback: RunUsage) -> RunUsage {
+        let Some(meter) = &self.meter else {
+            return fallback;
+        };
+        let (cpu_ms, peak_memory_bytes) = meter.usage();
+        RunUsage {
+            cpu_ms: cpu_ms.or(fallback.cpu_ms),
+            peak_memory_bytes: peak_memory_bytes.or(fallback.peak_memory_bytes),
+        }
+    }
 }
 
 /// Waits until `target` may run on this PC. A compute run then lowers the
-/// priority of this process, which its child processes inherit.
+/// priority of this process and puts it in a whole-run Job Object (without
+/// kill-on-close), which its child processes inherit.
 ///
 /// Never call this while holding the state lock: the wait can take long.
 pub(crate) fn take_turn(
@@ -247,18 +353,34 @@ pub(crate) fn take_turn(
     target: Target,
     no_wait: bool,
 ) -> Result<Turn, PhaseError> {
+    take_turn_with(ctx, repo, store, target, no_wait, false)
+}
+
+/// Like [`take_turn`], with `alone` waiting until no other compute run is
+/// active and keeping the second compute seat closed for the whole run
+/// (DEC-073).
+pub(crate) fn take_turn_with(
+    ctx: &Ctx,
+    repo: &Repo,
+    store: &StateStore,
+    target: Target,
+    no_wait: bool,
+    alone: bool,
+) -> Result<Turn, PhaseError> {
     if ctx.quiet {
         return Ok(Turn {
             waited_ms: 0,
             guard: None,
+            meter: None,
         });
     }
+    let (expected_ms, expected_peak_bytes) = last_run_needs(store, target);
     let request = Request {
         target,
         repo_root: repo.root().to_path_buf(),
-        expected_ms: last_duration_ms(store, target),
-        alone: false,
-        expected_peak_bytes: None,
+        expected_ms,
+        alone,
+        expected_peak_bytes,
     };
     let mut waited = false;
     let mut screen_hint_printed = false;
@@ -267,7 +389,7 @@ pub(crate) fn take_turn(
         | QueueEvent::Moved(status)
         | QueueEvent::StillWaiting(status) => {
             waited = true;
-            echo_line(ctx, &status.line(Utc::now()));
+            echo_line(ctx, &wait_line(&status, Utc::now()));
             if !screen_hint_printed
                 && status
                     .holder
@@ -284,15 +406,27 @@ pub(crate) fn take_turn(
         let time = queue::spoken_duration(guard.waited_ms);
         echo_line(ctx, &format!("Your turn after {time}."));
     }
-    pass_token_to_children(&guard);
-    if target.lane() == queue::Lane::Compute
-        && let Some(warning) = queue::lower_priority()
-    {
-        echo_line(ctx, &format!("warning: {warning}"));
+    let neighbours: Vec<SharedWith> = guard
+        .shared_with()
+        .into_iter()
+        .map(SharedWith::from)
+        .collect();
+    if let Some(line) = running_beside_line(&neighbours) {
+        echo_line(ctx, &line);
     }
+    pass_token_to_children(&guard);
+    let meter = if target.lane() == queue::Lane::Compute {
+        if let Some(warning) = queue::lower_priority() {
+            echo_line(ctx, &format!("warning: {warning}"));
+        }
+        runner::RunMeter::attach_current()
+    } else {
+        None
+    };
     Ok(Turn {
         waited_ms: guard.waited_ms,
         guard: Some(guard),
+        meter,
     })
 }
 
@@ -309,38 +443,45 @@ fn pass_token_to_children(guard: &QueueGuard) {
     }
 }
 
-/// How long the last run of `target` that did not fail took, from the journal.
-/// It only informs other waiters, so an unreadable journal counts as no run.
-fn last_duration_ms(store: &StateStore, target: Target) -> Option<u64> {
+/// Expected duration and peak memory of `target` from the last run of that
+/// target in the journal that did not fail. Only informs the queue, so an
+/// unreadable journal counts as no run.
+pub fn last_run_needs(store: &StateStore, target: Target) -> (Option<u64>, Option<u64>) {
     let action = match target {
         Target::Test => "run_test",
         Target::Build => "run_build",
         Target::LiveCheck => "run_live_check",
         Target::Baseline => "baseline_record",
-        Target::TestChanged | Target::LiveTest => return None,
+        Target::TestChanged | Target::LiveTest => return (None, None),
     };
-    let journal = store.read_journal().ok()?;
-    let details = &journal
-        .iter()
-        .rev()
-        .find(|entry| {
-            entry.action == action && entry.details["outcome"] != json!(StampOutcome::Fail)
-        })?
-        .details;
+    let Ok(journal) = store.read_journal() else {
+        return (None, None);
+    };
+    let Some(entry) = journal.iter().rev().find(|entry| {
+        entry.action == action && entry.details["outcome"] != json!(StampOutcome::Fail)
+    }) else {
+        return (None, None);
+    };
+    let details = &entry.details;
     // The journal keeps the time of the test stages apart from test_cmd's.
     let stage_seconds: f64 = details["stages"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|stage| stage["seconds"].as_f64())
+        .filter_map(|stage| {
+            stage["seconds"]
+                .as_f64()
+                .filter(|s| s.is_finite() && *s >= 0.0)
+        })
         .sum();
-    let command_ms = details["duration_ms"].as_u64()?;
     let checks_ms = details["checks_ms"].as_u64().unwrap_or(0);
-    Some(
+    let expected_ms = details["duration_ms"].as_u64().map(|command_ms| {
         command_ms
             .saturating_add((stage_seconds * 1000.0) as u64)
-            .saturating_add(checks_ms),
-    )
+            .saturating_add(checks_ms)
+    });
+    let expected_peak_bytes = details["peak_memory_bytes"].as_u64().filter(|&b| b > 0);
+    (expected_ms, expected_peak_bytes)
 }
 
 /// The configured `test_cmd`, or the refusal of `phase run test`.
@@ -1686,6 +1827,13 @@ fn stage_failure(
         outcome: StampOutcome::Fail,
         steps: steps.clone(),
     };
+    let fallback_usage = runs
+        .iter()
+        .map(|run| run.usage)
+        .reduce(RunUsage::and)
+        .unwrap_or(RunUsage::UNKNOWN);
+    let usage = turn.usage(fallback_usage);
+    let shared_with = turn.shared_with();
     let mut details = json!({
         "sha": sha,
         "command": test_cmd,
@@ -1699,13 +1847,12 @@ fn stage_failure(
         "deferred_checks": "not run",
         "steps": steps,
         "warnings": warnings,
+        "shared_with": shared_with,
     });
     if !changed.is_empty() {
         details["changed_by_command"] = json!(changed);
     }
-    if let Some(usage) = runs.iter().map(|run| run.usage).reduce(RunUsage::and) {
-        usage.add_to(&mut details);
-    }
+    usage.add_to(&mut details);
     if let Some(tail) = &failed.output_tail {
         details["output_tail"] = json!(tail);
     }
@@ -1729,7 +1876,7 @@ fn stage_failure(
         );
     }
 
-    Ok(PhaseError::command_failed(format!(
+    let error = PhaseError::command_failed(format!(
         "test stage `{}` failed with exit code {}; the deferred checks and test_cmd did not run; TEST remains open",
         failed.name, failed.exit_code
     ))
@@ -1737,7 +1884,8 @@ fn stage_failure(
         "fix what stage `{}` (`{}`) reports, then run `phase run test` again; it starts again with the first stage",
         failed.name, failed.cmd
     ))
-    .with_fix("phase run test"))
+    .with_fix("phase run test");
+    Ok(attach_shared_failure_hint(error, &shared_with))
 }
 
 fn run_test<W>(
@@ -1931,10 +2079,11 @@ where
         };
         run_deferred_checks(ctx, verifier, scope.as_deref(), wave_only.as_deref())
     };
-    // todo starts the check commands itself, so phase cannot measure them: a run
-    // with such a check, or with an unknown number of them, records no usage.
+    // Fallback usage for quiet callers and when no whole-run Job Object was
+    // made: todo starts the check commands outside src/runner.rs, so any check
+    // makes the sum incomplete.
     let checks_unmeasured = deferred.as_ref().map_or(true, |checks| checks.any_ran);
-    let usage = stage_runs
+    let fallback_usage = stage_runs
         .iter()
         .map(|run| run.usage)
         .chain(checks_unmeasured.then_some(RunUsage::UNKNOWN))
@@ -1989,6 +2138,8 @@ where
     warnings.extend(coverage.warnings);
 
     if !passed {
+        let usage = turn.usage(fallback_usage);
+        let shared_with = turn.shared_with();
         let mut details = json!({
             "sha": sha,
             "command": cmd,
@@ -2001,6 +2152,7 @@ where
             "deferred_checks": deferred_checks,
             "steps": steps,
             "warnings": warnings,
+            "shared_with": shared_with,
         });
         usage.add_to(&mut details);
         if !test_passed && let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
@@ -2081,16 +2233,18 @@ where
         }
 
         if let Some(error) = checks_error {
-            if test_passed {
-                return Err(error);
-            }
-            return Err(PhaseError::command_failed(format!(
-                "{test_message}; the task checks could not run: {error}"
-            ))
-            .with_hint(
-                "fix the failing tests and what todo reports, then run `phase run test` again",
-            )
-            .with_fix("phase run test"));
+            let error = if test_passed {
+                error
+            } else {
+                PhaseError::command_failed(format!(
+                    "{test_message}; the task checks could not run: {error}"
+                ))
+                .with_hint(
+                    "fix the failing tests and what todo reports, then run `phase run test` again",
+                )
+                .with_fix("phase run test")
+            };
+            return Err(attach_shared_failure_hint(error, &shared_with));
         }
 
         if !deferred_failures.is_empty() {
@@ -2103,12 +2257,18 @@ where
             } else {
                 Err(test_message.as_str())
             };
-            return Err(deferred_checks_failure(&deferred_failures, test_part));
+            return Err(attach_shared_failure_hint(
+                deferred_checks_failure(&deferred_failures, test_part),
+                &shared_with,
+            ));
         }
 
-        return Err(PhaseError::command_failed(test_message)
-            .with_hint("fix the failing tests and re-run `phase run test`")
-            .with_fix("phase run test"));
+        return Err(attach_shared_failure_hint(
+            PhaseError::command_failed(test_message)
+                .with_hint("fix the failing tests and re-run `phase run test`")
+                .with_fix("phase run test"),
+            &shared_with,
+        ));
     }
 
     let stamp = Stamp {
@@ -2119,6 +2279,8 @@ where
         outcome: StampOutcome::Pass,
     };
 
+    let usage = turn.usage(fallback_usage);
+    let shared_with = turn.shared_with();
     let mut journal_details = json!({
         "sha": sha,
         "command": cmd,
@@ -2131,6 +2293,7 @@ where
         "deferred_checks": deferred_checks,
         "steps": steps,
         "warnings": warnings,
+        "shared_with": shared_with,
     });
     usage.add_to(&mut journal_details);
     if !baseline_failures.is_empty() {
@@ -2190,6 +2353,7 @@ where
         "deferred_checks": deferred_checks,
         "steps": steps,
         "warnings": warnings,
+        "shared_with": shared_with,
     });
     usage.add_to(&mut data);
     if !baseline_failures.is_empty() {
@@ -2216,12 +2380,13 @@ fn run_build(
 
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
-    let usage = RunUsage::of(&outcome);
     let after = repo.dirty_paths().unwrap_or_default();
     let changed = changed_by_command(&before, &after, config.clean_ignore());
 
     let sha = repo.head_sha()?;
     let at = Utc::now().to_rfc3339();
+    let usage = turn.usage(RunUsage::of(&outcome));
+    let shared_with = turn.shared_with();
 
     if !outcome.success() {
         let record = RunRecord {
@@ -2240,6 +2405,7 @@ fn run_build(
             "exit_code": outcome.exit_code,
             "duration_ms": outcome.duration_ms,
             "waited_ms": turn.waited_ms,
+            "shared_with": shared_with,
         });
         usage.add_to(&mut details);
         if let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
@@ -2287,6 +2453,7 @@ fn run_build(
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
         "waited_ms": turn.waited_ms,
+        "shared_with": shared_with,
     });
     usage.add_to(&mut journal_details);
     let entry = JournalEntry::new("orchestrator", "run_build", journal_details);
@@ -2310,6 +2477,7 @@ fn run_build(
         "duration_ms": outcome.duration_ms,
         "waited_ms": turn.waited_ms,
         "stamp": stamp,
+        "shared_with": shared_with,
     });
     usage.add_to(&mut data);
     let mut next = vec!["phase advance".to_string()];

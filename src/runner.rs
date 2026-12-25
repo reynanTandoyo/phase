@@ -653,6 +653,45 @@ fn collect(reader: Option<Pump>, command: &str, stream: &str) -> Result<Vec<u8>,
     }
 }
 
+/// Measures CPU time and peak memory of this process and every child it starts
+/// (nested Job Objects included), without killing survivors when dropped.
+#[derive(Debug)]
+pub struct RunMeter {
+    #[cfg(windows)]
+    job: job::Job,
+}
+
+impl RunMeter {
+    /// Places the current process in a new accounting Job Object (without
+    /// kill-on-close). Returns `None` outside Windows or if the OS refuses to
+    /// create or assign the job.
+    #[cfg(windows)]
+    pub fn attach_current() -> Option<Self> {
+        let job = job::Job::accounting().ok()?;
+        job.assign_current().ok()?;
+        Some(Self { job })
+    }
+
+    /// Job Objects exist only on Windows.
+    #[cfg(not(windows))]
+    pub fn attach_current() -> Option<Self> {
+        None
+    }
+
+    /// CPU time in milliseconds (user plus kernel) and peak committed memory
+    /// in bytes of this process and all its descendants so far.
+    #[cfg(windows)]
+    pub fn usage(&self) -> (Option<u64>, Option<u64>) {
+        (self.job.cpu_ms(), self.job.peak_memory_bytes())
+    }
+
+    /// Job Objects exist only on Windows.
+    #[cfg(not(windows))]
+    pub fn usage(&self) -> (Option<u64>, Option<u64>) {
+        (None, None)
+    }
+}
+
 /// Keeps the command's whole process tree killable.
 struct ProcessTree {
     #[cfg(windows)]
@@ -733,22 +772,20 @@ mod job {
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
         QueryInformationJobObject, SetInformationJobObject,
     };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     /// Job Object times count in units of 100 ns.
     const TIME_UNITS_PER_MS: u64 = 10_000;
 
-    /// An anonymous Job Object whose members die when it is dropped.
+    /// An anonymous Job Object. [`Self::new`] kills its members on drop;
+    /// [`Self::accounting`] only tracks their usage so survivors live on.
+    #[derive(Debug)]
     pub(super) struct Job(HANDLE);
 
     impl Job {
+        /// Creates a Job Object whose members die when it is dropped.
         pub(super) fn new() -> io::Result<Self> {
-            // SAFETY: null attributes and a null name create an anonymous job
-            // with a default security descriptor; the handle is owned by Job.
-            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let job = Self(handle);
+            let job = Self::create()?;
 
             // SAFETY: the structure is plain data for which all zeroes is valid.
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
@@ -770,10 +807,37 @@ mod job {
             Ok(job)
         }
 
+        /// Creates a Job Object without kill-on-close, for whole-run usage
+        /// accounting.
+        pub(super) fn accounting() -> io::Result<Self> {
+            Self::create()
+        }
+
+        fn create() -> io::Result<Self> {
+            // SAFETY: null attributes and a null name create an anonymous job
+            // with a default security descriptor; the handle is owned by Job.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(handle))
+        }
+
         pub(super) fn assign(&self, child: &Child) -> io::Result<()> {
             // SAFETY: both handles are valid for the duration of the call; the
             // child's handle stays owned by `child`.
-            let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) };
+            self.assign_handle(child.as_raw_handle() as HANDLE)
+        }
+
+        pub(super) fn assign_current(&self) -> io::Result<()> {
+            // SAFETY: GetCurrentProcess returns a pseudo handle that is always
+            // valid and needs no closing.
+            self.assign_handle(unsafe { GetCurrentProcess() })
+        }
+
+        fn assign_handle(&self, process: HANDLE) -> io::Result<()> {
+            // SAFETY: both handles are valid for the duration of the call.
+            let ok = unsafe { AssignProcessToJobObject(self.0, process) };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }

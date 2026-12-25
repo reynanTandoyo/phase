@@ -9,17 +9,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phase::accepted;
-use phase::cli::{BaselineArgs, RunArgs, RunTarget};
+use phase::cli::{BaselineArgs, RunArgs, RunTarget, RunTestArgs};
 use phase::cmd::Ctx;
 use phase::cmd::run::{
-    RunUsage, WaveVerifier, changed_list_env, output_tail, run as run_cmd, run_warnings,
-    run_with_verifier,
+    RunUsage, SharedWith, WaveVerifier, attach_shared_failure_hint, changed_list_env,
+    last_run_needs, output_tail, run as run_cmd, run_warnings, run_with_verifier,
+    running_beside_line, shared_failure_note, wait_line,
 };
 use phase::error::{EXIT_REFUSED, EXIT_USAGE, PhaseError};
 use phase::gates::TodoInspector;
 use phase::git::Repo;
 use phase::integrity;
-use phase::queue::{Queue, Request, Target};
+use phase::queue::{Entry, Queue, Request, Target, WaitReason, WaitStatus};
 use phase::state::{
     Baseline, DispatchRecord, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
@@ -347,7 +348,7 @@ fn run_refuses_without_accepted_config() {
 
     let err = run_cmd(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -375,7 +376,7 @@ fn run_test_stamps_head_on_success() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -434,7 +435,7 @@ fn run_test_uses_singular_noun_for_one_deferred_check() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -460,7 +461,7 @@ fn run_test_leaves_test_open_on_failure() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -516,7 +517,7 @@ fn run_test_runs_test_cmd_and_fails_without_stamp_when_deferred_checks_fail() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -570,7 +571,7 @@ fn run_test_reports_failed_task_checks_and_failed_test_cmd_in_one_run() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -619,7 +620,7 @@ fn run_test_journals_the_failed_task_checks_next_to_the_test_result() {
 
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -659,7 +660,7 @@ fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -694,7 +695,7 @@ fn run_test_stamps_when_deferred_checks_are_off() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -736,7 +737,7 @@ fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -800,7 +801,7 @@ fn run_test_fails_after_test_cmd_when_a_given_back_task_still_fails() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -844,7 +845,7 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
     let wave = FakeWave::passing(1, &["T-001"]);
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -876,7 +877,7 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
     let wave = FakeWave::new(|_| Ok(VerifyWaveOutcome::Off)).with_retry(VerifyWaveOutcome::Off);
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -907,7 +908,7 @@ fn run_test_reports_scope_tasks_without_a_check_and_given_back() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -947,7 +948,7 @@ fn run_test_omits_without_check_parenthesis_when_scope_is_all() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1008,7 +1009,7 @@ fn run_test_checks_only_the_cycle_tasks_by_default() {
 
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1056,7 +1057,7 @@ fn enter_test_scoped_to_m1(env: &TestRepo, start_max: Option<u32>) {
 fn run_test_with(env: &TestRepo, wave: &FakeWave) {
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1134,7 +1135,7 @@ fn run_test_checks_every_task_when_deferred_checks_is_all() {
 
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1156,7 +1157,7 @@ fn run_test_skips_both_todo_steps_without_cycle_tasks() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1192,7 +1193,7 @@ fn run_test_reports_the_tracked_file_its_command_changed() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1226,7 +1227,7 @@ fn run_test_reports_no_changed_files_when_its_command_changes_nothing() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1258,7 +1259,7 @@ fn run_test_does_not_report_a_clean_ignored_file() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1292,7 +1293,7 @@ fn run_test_refuses_in_wrong_phase() {
         env.set_state(|s| s.phase = phase);
         let err = run_cmd(
             &RunArgs {
-                target: RunTarget::Test,
+                target: RunTarget::Test(RunTestArgs::default()),
                 no_wait: false,
             },
             &env.ctx(),
@@ -1869,7 +1870,7 @@ fn run_test_records_and_journals_failed_run_with_steps() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1928,7 +1929,7 @@ fn run_test_reports_steps_in_data_and_human_output() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1976,7 +1977,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
     env.write_accepted_config(dump_env_cmd(), "exit 0", "exit 0");
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -1995,7 +1996,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
     env.write_accepted_config(failing_steps_cmd(), "exit 0", "exit 0");
     let _ = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2007,7 +2008,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
     env.write_accepted_config(dump_env_cmd(), "exit 0", "exit 0");
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2304,7 +2305,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
     env.write_accepted_config(failing_steps_cmd(), "exit 0", "exit 0");
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2322,7 +2323,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
     env.write_accepted_config(rerun_fail_cmd(), "exit 0", "exit 0");
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2343,7 +2344,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
     env.write_accepted_config(passing_steps_cmd(), "exit 0", "exit 0");
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2375,7 +2376,7 @@ fn run_test_quiet_still_records_the_steps_the_command_printed() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &ctx,
@@ -2408,7 +2409,7 @@ fn run_test_warns_nothing_after_a_passed_run() {
     for _ in 0..2 {
         let report = run_with_verifier(
             &RunArgs {
-                target: RunTarget::Test,
+                target: RunTarget::Test(RunTestArgs::default()),
                 no_wait: false,
             },
             &env.ctx(),
@@ -2439,7 +2440,7 @@ fn run_test_warns_when_the_run_is_longer_than_max_test_minutes() {
 
     let report = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2498,7 +2499,7 @@ fn enter_test_started_at(env: &TestRepo, start: &str) {
 fn run_test_report(env: &TestRepo, wave: &FakeWave) -> phase::cmd::Report {
     run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2765,7 +2766,7 @@ fn run_test_fails_and_names_new_failure_outside_accepted_baseline() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2802,7 +2803,7 @@ fn run_test_fails_when_baseline_is_proposed_but_not_accepted() {
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2839,7 +2840,7 @@ fn run_test_fails_on_nonzero_exit_without_step_lines_even_with_accepted_baseline
 
     let err = run_with_verifier(
         &RunArgs {
-            target: RunTarget::Test,
+            target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
         },
         &env.ctx(),
@@ -2952,7 +2953,7 @@ fn ordering_wave(root: &Path) -> FakeWave {
 
 fn run_test_args() -> RunArgs {
     RunArgs {
-        target: RunTarget::Test,
+        target: RunTarget::Test(RunTestArgs::default()),
         no_wait: false,
     }
 }
@@ -4247,4 +4248,254 @@ fn a_journal_without_usage_values_still_reads() {
     assert_eq!(journal.last().unwrap().details, old);
     phase::history::history(&journal, chrono::Utc::now());
     assert!(integrity::verify(&env.store).is_ok());
+}
+
+// ------------------------------------------------------------ shared runs and needs (T-297)
+
+#[test]
+fn last_run_needs_reads_duration_and_peak_memory_from_last_passed_run() {
+    let env = TestRepo::new();
+    assert_eq!(last_run_needs(&env.store, Target::Test), (None, None));
+    assert_eq!(last_run_needs(&env.store, Target::Build), (None, None));
+    assert_eq!(
+        last_run_needs(&env.store, Target::TestChanged),
+        (None, None)
+    );
+    assert_eq!(last_run_needs(&env.store, Target::LiveTest), (None, None));
+
+    // Seed a passed test run with stages, checks and peak memory, followed by a
+    // failed test run and a passed build run.
+    for (action, details) in [
+        (
+            "run_test",
+            json!({
+                "outcome": "pass",
+                "duration_ms": 2000,
+                "checks_ms": 500,
+                "stages": [{ "name": "fmt", "seconds": 1.5 }],
+                "peak_memory_bytes": 512_000_000u64,
+            }),
+        ),
+        (
+            "run_test",
+            json!({
+                "outcome": "fail",
+                "duration_ms": 100,
+                "peak_memory_bytes": 50_000_000u64,
+            }),
+        ),
+        (
+            "run_build",
+            json!({
+                "outcome": "pass",
+                "duration_ms": 9000,
+                "peak_memory_bytes": 900_000_000u64,
+            }),
+        ),
+        (
+            "baseline_record",
+            json!({
+                "duration_ms": 3000,
+                "peak_memory_bytes": 300_000_000u64,
+            }),
+        ),
+    ] {
+        let entry = JournalEntry::new("orchestrator", action, details);
+        env.store
+            .mutate_locked_with_journal(entry, |_| Ok(()))
+            .unwrap();
+    }
+
+    assert_eq!(
+        last_run_needs(&env.store, Target::Test),
+        (Some(4000), Some(512_000_000))
+    );
+    assert_eq!(
+        last_run_needs(&env.store, Target::Build),
+        (Some(9000), Some(900_000_000))
+    );
+    assert_eq!(
+        last_run_needs(&env.store, Target::Baseline),
+        (Some(3000), Some(300_000_000))
+    );
+
+    // An older passed entry without peak_memory_bytes leaves expected_peak_bytes None.
+    let older = JournalEntry::new(
+        "orchestrator",
+        "run_test",
+        json!({ "outcome": "pass", "duration_ms": 1234 }),
+    );
+    env.store
+        .mutate_locked_with_journal(older, |_| Ok(()))
+        .unwrap();
+    assert_eq!(last_run_needs(&env.store, Target::Test), (Some(1234), None));
+}
+
+#[test]
+fn wait_line_appends_wait_reason_when_present() {
+    let now = chrono::Utc::now();
+    let holder = Entry {
+        pid: 1,
+        repo_root: PathBuf::from("C:/repos/Zephium"),
+        project: "Zephium".to_owned(),
+        target: Target::Build,
+        since: (now - chrono::Duration::seconds(120)).to_rfc3339(),
+        expected_ms: None,
+        alone: false,
+        expected_peak_bytes: None,
+    };
+    let mut status = WaitStatus {
+        lane: Target::Test.lane(),
+        ahead: 1,
+        holder: Some(holder),
+        reason: None,
+        waited_ms: 0,
+    };
+    assert_eq!(
+        wait_line(&status, now),
+        "Waiting for Zephium (build, running 2 min); 1 ahead of you."
+    );
+    for reason in [
+        WaitReason::NoFreeSeat,
+        WaitReason::Alone,
+        WaitReason::SameRepository,
+        WaitReason::LowMemory,
+        WaitReason::Measuring,
+        WaitReason::BusyCpu,
+        WaitReason::Unknown,
+    ] {
+        status.reason = Some(reason);
+        assert_eq!(
+            wait_line(&status, now),
+            format!(
+                "Waiting for Zephium (build, running 2 min); 1 ahead of you. Waiting because {}.",
+                reason.as_str()
+            )
+        );
+    }
+}
+
+#[test]
+fn running_beside_line_and_shared_failure_hint_format_neighbours() {
+    assert_eq!(running_beside_line(&[]), None);
+    assert_eq!(shared_failure_note(&[]), None);
+
+    let one = vec![SharedWith {
+        project: "Zephium".to_owned(),
+        target: Target::Build,
+    }];
+    assert_eq!(
+        running_beside_line(&one).as_deref(),
+        Some("Running beside Zephium (build).")
+    );
+    assert_eq!(
+        shared_failure_note(&one).as_deref(),
+        Some(
+            "Zephium (build) ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone."
+        )
+    );
+
+    // Duplicates are collapsed while preserving order of first appearance.
+    let several = vec![
+        SharedWith {
+            project: "Zephium".to_owned(),
+            target: Target::Build,
+        },
+        SharedWith {
+            project: "MusicDownloader".to_owned(),
+            target: Target::Test,
+        },
+        SharedWith {
+            project: "Zephium".to_owned(),
+            target: Target::Build,
+        },
+    ];
+    assert_eq!(
+        running_beside_line(&several).as_deref(),
+        Some("Running beside Zephium (build), MusicDownloader (test).")
+    );
+    assert_eq!(
+        shared_failure_note(&several).as_deref(),
+        Some(
+            "Zephium (build), MusicDownloader (test) ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone."
+        )
+    );
+
+    // Empty shared_with leaves an error untouched.
+    let untouched = attach_shared_failure_hint(
+        PhaseError::command_failed("failed")
+            .with_hint("fix the tests")
+            .with_fix("phase run test"),
+        &[],
+    );
+    assert_eq!(untouched.hint(), Some("fix the tests"));
+    assert_eq!(untouched.fixes(), ["phase run test"]);
+
+    // Non-empty shared_with appends the note to hint and adds --alone to fixes.
+    let shared = attach_shared_failure_hint(
+        PhaseError::command_failed("failed")
+            .with_hint("fix the tests")
+            .with_fix("phase run test"),
+        &one,
+    );
+    assert_eq!(
+        shared.hint(),
+        Some(
+            "fix the tests. Zephium (build) ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone."
+        )
+    );
+    assert_eq!(shared.fixes(), ["phase run test", "phase run test --alone"]);
+}
+
+#[test]
+fn unshared_run_test_and_run_build_record_empty_shared_with() {
+    let env = TestRepo::new();
+    let head = env.repo.head_sha().unwrap();
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.enter_test_with_cycle_task();
+
+    let test_report =
+        run_with_verifier(&run_test_args(), &env.ctx(), &FakeWave::passing(0, &[])).unwrap();
+    assert_eq!(test_report.data["shared_with"], json!([]));
+    assert_eq!(last_run_details(&env)["shared_with"], json!([]));
+
+    // Failed test run records empty shared_with and adds no --alone hint.
+    env.write_accepted_config("exit 1", "exit 0", "exit 0");
+    let test_err =
+        run_with_verifier(&run_test_args(), &env.ctx(), &FakeWave::passing(0, &[])).unwrap_err();
+    assert_eq!(last_run_details(&env)["shared_with"], json!([]));
+    assert!(!test_err.hint().unwrap_or_default().contains("ran beside"));
+    assert!(!test_err.fixes().iter().any(|f| f.contains("--alone")));
+
+    // Stage failure records empty shared_with and adds no --alone hint.
+    env.write_accepted_config_with_stages("exit 0", &[("lint", "exit 2")]);
+    let stage_err =
+        run_with_verifier(&run_test_args(), &env.ctx(), &FakeWave::passing(0, &[])).unwrap_err();
+    assert_eq!(last_run_details(&env)["shared_with"], json!([]));
+    assert!(!stage_err.hint().unwrap_or_default().contains("ran beside"));
+    assert!(!stage_err.fixes().iter().any(|f| f.contains("--alone")));
+
+    // Passed and failed builds record empty shared_with.
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    env.set_state(|s| {
+        s.phase = PhaseKind::Build;
+        s.test_stamp = Some(pass_stamp(&head, "exit 0"));
+    });
+    let build_args = RunArgs {
+        target: RunTarget::Build,
+        no_wait: false,
+    };
+    let build_report = run_cmd(&build_args, &env.ctx()).unwrap();
+    assert_eq!(build_report.data["shared_with"], json!([]));
+    assert_eq!(
+        last_journal_entry(&env, "run_build")["details"]["shared_with"],
+        json!([])
+    );
+
+    env.write_accepted_config("exit 0", "exit 1", "exit 0");
+    run_cmd(&build_args, &env.ctx()).unwrap_err();
+    assert_eq!(
+        last_journal_entry(&env, "build_bounce")["details"]["shared_with"],
+        json!([])
+    );
 }

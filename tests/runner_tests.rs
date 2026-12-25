@@ -682,3 +682,163 @@ fn an_outcome_without_usage_still_reads() {
     assert_eq!(outcome.cpu_ms, None);
     assert_eq!(outcome.peak_memory_bytes, None);
 }
+
+#[cfg(windows)]
+const RUN_METER_CHILD_ENV: &str = "PHASE_RUNNER_METER_CHILD";
+
+#[cfg(windows)]
+const RUN_METER_PEAK_BYTES: usize = 200 * 1024 * 1024;
+
+#[cfg(windows)]
+fn own_cpu_ms() -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut create, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: GetCurrentProcess is valid and all pointers refer to local FILETIMEs.
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut create,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    assert_ne!(ok, 0, "GetProcessTimes failed");
+    let to_u64 = |ft: FILETIME| (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    to_u64(kernel).saturating_add(to_u64(user)) / 10_000
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "helper: run only as a child process of run_meter_measures_children_nests_and_keeps_survivors"]
+fn run_meter_child_process() {
+    use std::process::{Command, Stdio};
+
+    let Some(role) = std::env::var_os(RUN_METER_CHILD_ENV) else {
+        return;
+    };
+    if role == "work" {
+        let mut mem = vec![1u8; RUN_METER_PEAK_BYTES];
+        std::hint::black_box(&mut mem);
+        let start = own_cpu_ms();
+        let mut acc = 0u64;
+        while own_cpu_ms().saturating_sub(start) < 1000 {
+            for i in 0..100_000u64 {
+                acc = acc.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(i);
+            }
+            std::hint::black_box(acc);
+        }
+        assert_eq!(mem[0], 1);
+        assert_eq!(mem[RUN_METER_PEAK_BYTES - 1], 1);
+        return;
+    }
+
+    let meter = phase::runner::RunMeter::attach_current().expect("RunMeter::attach_current");
+
+    // 1. Direct child outside run_shell (like todo and its task checks).
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "run_meter_child_process",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(RUN_METER_CHILD_ENV, "work")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "work child failed: {status:?}");
+
+    // 2. Contained run_shell nests its own kill-on-close Job Object inside RunMeter.
+    let nested = run_shell("echo nested-ok", &RunOptions::new()).unwrap();
+    assert!(nested.success(), "nested stderr: {}", nested.stderr);
+    assert_eq!(nested.stdout.trim(), "nested-ok");
+
+    // 3. A keep-survivors child must live on after RunMeter drops and this process exits.
+    let survivor = run_shell(
+        "start \"\" /b ping -n 22 127.0.0.1&& echo survivor-ok",
+        &RunOptions::new().keep_survivors(true),
+    )
+    .unwrap();
+    assert!(survivor.success(), "survivor stdout: {}", survivor.stdout);
+    assert!(survivor.stdout.contains("survivor-ok"));
+
+    let (cpu_ms, peak_bytes) = meter.usage();
+    println!(
+        "METER cpu_ms={} peak_bytes={}",
+        cpu_ms.expect("cpu_ms"),
+        peak_bytes.expect("peak_memory_bytes")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn run_meter_measures_children_nests_and_keeps_survivors() {
+    use std::process::{Command, Stdio};
+
+    let pattern = "-n 22 127.0.0.1";
+    let before = ping_pids(pattern);
+    let started = Instant::now();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "run_meter_child_process",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(RUN_METER_CHILD_ENV, "parent")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    let survivors: Vec<u32> = ping_pids(pattern).difference(&before).copied().collect();
+    let _cleanup = KillOnDrop(survivors.clone());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "child failed: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with("METER "))
+        .unwrap_or_else(|| panic!("missing METER line: {stdout}"));
+    let mut cpu_ms = None;
+    let mut peak_bytes = None;
+    for part in line.split_whitespace().skip(1) {
+        if let Some(v) = part.strip_prefix("cpu_ms=") {
+            cpu_ms = v.parse::<u64>().ok();
+        } else if let Some(v) = part.strip_prefix("peak_bytes=") {
+            peak_bytes = v.parse::<u64>().ok();
+        }
+    }
+    assert!(
+        cpu_ms.is_some_and(|ms| ms >= 950),
+        "expected >= 950 ms CPU time, got {cpu_ms:?} ({line})"
+    );
+    assert!(
+        peak_bytes.is_some_and(|b| b >= RUN_METER_PEAK_BYTES as u64),
+        "expected >= {RUN_METER_PEAK_BYTES} peak bytes, got {peak_bytes:?} ({line})"
+    );
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "caller waited {elapsed:?}; survivor held output pipe"
+    );
+    assert!(
+        !survivors.is_empty(),
+        "survivor was killed when RunMeter dropped or process exited"
+    );
+}

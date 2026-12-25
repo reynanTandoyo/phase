@@ -11,7 +11,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::aot::Shell;
 use phase::cli::{
     AgentsAction, BaselineAction, Cli, Command, ConfigAction, Harness, HooksAction, PhaseName,
-    RunTarget, Runner, SkillAction,
+    RunTarget, RunTestArgs, Runner, SkillAction,
 };
 use serde_json::Value;
 
@@ -230,12 +230,40 @@ fn start_scope_flags_take_commas_and_repeats() -> TestResult {
 
 #[test]
 fn run_takes_test_build_or_live_check() -> TestResult {
-    assert!(matches!(command(&["run", "test"])?, Command::Run(a) if a.target == RunTarget::Test));
+    assert!(matches!(
+        command(&["run", "test"])?,
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: false })
+    ));
+    assert!(matches!(
+        command(&["run", "test", "--alone"])?,
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true })
+    ));
+    assert!(matches!(
+        command(&["run", "test", "--alone", "--no-wait"])?,
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true }) && a.no_wait
+    ));
+    assert!(matches!(
+        command(&["run", "--no-wait", "test", "--alone"])?,
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true }) && a.no_wait
+    ));
     assert!(matches!(command(&["run", "build"])?, Command::Run(a) if a.target == RunTarget::Build));
     assert!(
         matches!(command(&["run", "live-check"])?, Command::Run(a) if a.target == RunTarget::LiveCheck)
     );
     Ok(())
+}
+
+#[test]
+fn alone_is_refused_for_build_live_check_and_clean() {
+    for args in [
+        &["run", "build", "--alone"][..],
+        &["run", "live-check", "--alone"],
+        &["run", "clean", "--alone"],
+        &["run", "--alone", "build"],
+        &["run", "--alone", "live-check"],
+    ] {
+        assert!(parse(args).is_err(), "arguments {args:?} should not parse");
+    }
 }
 
 #[test]
@@ -498,6 +526,9 @@ fn invalid_arguments_are_rejected_by_the_parser() {
         &["status", "--bogus"],
         &["run"],
         &["run", "deploy"],
+        &["run", "build", "--alone"],
+        &["run", "live-check", "--alone"],
+        &["run", "clean", "--alone"],
         &["defer"],
         &["defer", "T-001"],
         &["defer", "--reason", "x"],
@@ -624,6 +655,9 @@ fn invalid_arguments_exit_with_code_two() -> TestResult {
         &["bogus"],
         &["status", "--bogus"],
         &["run", "deploy"],
+        &["run", "build", "--alone"],
+        &["run", "live-check", "--alone"],
+        &["run", "clean", "--alone"],
         &["defer", "T-001"],
         &["dispatch", "T-001", "--runner", "gemini"],
         &["set", "finished"],
