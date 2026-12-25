@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1 (2026-12-25)
+
+M41: GitHub #30 and #31.
+
+- `phase test-changed`: find a Rust binary's dep-info file under cargo 1.100's `build/<package>/<hash>/out` layout (matched by file ID or identical content, keeping the older layout beside the binary), so packages with binaries skip unchanged units again (T-284, #30).
+- `phase test-changed`: pass the `CARGO_*` runtime environment variables (`CARGO`, `CARGO_MANIFEST_*`, `CARGO_PKG_*`, and `CARGO_BIN_EXE_<name>` for integration tests and benches) to directly started Rust units, so integration tests that start the package's own binary pass as under `cargo test` (T-286, #30).
+- `phase run live-check`: open the keep-survivors log file with `write(true)` instead of `append(true)` so Git for Windows `bash` scripts can write to it, and warn in human and JSON output when a failed live check printed nothing (T-285, #31).
+
 ## 1.3.0 (2026-12-25)
 
 M40: no test runs twice in `phase run test` (GitHub #29, DEC-071).
