@@ -83,6 +83,8 @@ pub enum Command {
     Agents(AgentsArgs),
     /// Show the audit journal.
     Log(LogArgs),
+    /// Show the record of all cycles: what was done and how long it took.
+    History(HistoryArgs),
     /// Show what runs and what waits in the machine-wide queue.
     Queue(QueueArgs),
     /// Print a playbook, such as `orchestrator` or `worker`.
@@ -143,6 +145,7 @@ impl Command {
                 AgentsAction::Check(_) => "agents check",
             },
             Self::Log(_) => "log",
+            Self::History(_) => "history",
             Self::Queue(args) => match args.action {
                 None => "queue",
                 Some(QueueAction::FreeScreen(_)) => "queue free-screen",
@@ -547,6 +550,23 @@ pub struct LogArgs {
     /// List recent cycles with their time per phase, total and run counts.
     #[arg(long)]
     pub cycles: bool,
+}
+
+/// Arguments of `phase history`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct HistoryArgs {
+    /// Everything about one cycle: `last`, a cycle ID, or a task or milestone
+    /// ID (every cycle that worked on it). Omit to list the cycles.
+    #[arg(value_name = "WHICH", conflicts_with_all = ["limit", "all"])]
+    pub which: Option<String>,
+
+    /// List at most this many of the newest cycles (default 10).
+    #[arg(long, value_name = "N", conflicts_with = "all")]
+    pub limit: Option<usize>,
+
+    /// List every cycle.
+    #[arg(long)]
+    pub all: bool,
 }
 
 /// Arguments of `phase queue`.

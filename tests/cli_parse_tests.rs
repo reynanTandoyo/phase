@@ -51,6 +51,7 @@ const VALID: &[(&[&str], &str)] = &[
     (&["agents", "install"], "agents install"),
     (&["agents", "check"], "agents check"),
     (&["log"], "log"),
+    (&["history"], "history"),
     (&["queue"], "queue"),
     (&["queue", "free-screen"], "queue free-screen"),
     (&["help"], "help"),
@@ -123,6 +124,7 @@ fn every_top_level_subcommand_is_covered() {
         "skill",
         "agents",
         "log",
+        "history",
         "queue",
         "help",
         "completions",
@@ -599,6 +601,7 @@ fn top_level_help_lists_every_subcommand() -> TestResult {
         "skill",
         "agents",
         "log",
+        "history",
         "queue",
         "help",
         "completions",
@@ -626,6 +629,9 @@ fn invalid_arguments_exit_with_code_two() -> TestResult {
         &["set", "finished"],
         &["hooks", "install", "--harness", "vim"],
         &["log", "--limit", "many"],
+        &["history", "--limit", "many"],
+        &["history", "--limit", "5", "--all"],
+        &["history", "last", "--all"],
         &["completions", "tcsh"],
     ];
     for args in cases {
@@ -783,5 +789,26 @@ fn every_command_answers_json_with_one_consistent_envelope() -> TestResult {
             assert!(value["error"]["message"].is_string(), "{name}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn history_takes_which_limit_and_all() -> TestResult {
+    assert!(matches!(
+        command(&["history"])?,
+        Command::History(a) if a.which.is_none() && a.limit.is_none() && !a.all
+    ));
+    assert!(matches!(
+        command(&["history", "T-001"])?,
+        Command::History(a) if a.which.as_deref() == Some("T-001")
+    ));
+    assert!(matches!(
+        command(&["history", "--limit", "3"])?,
+        Command::History(a) if a.limit == Some(3)
+    ));
+    assert!(matches!(
+        command(&["history", "--all"])?,
+        Command::History(a) if a.all
+    ));
     Ok(())
 }
