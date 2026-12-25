@@ -143,7 +143,10 @@ impl Command {
                 AgentsAction::Check(_) => "agents check",
             },
             Self::Log(_) => "log",
-            Self::Queue(_) => "queue",
+            Self::Queue(args) => match args.action {
+                None => "queue",
+                Some(QueueAction::FreeScreen(_)) => "queue free-screen",
+            },
             Self::Help(_) => "help",
             Self::Completions(_) => "completions",
             Self::Version(_) => "version",
@@ -543,7 +546,22 @@ pub struct LogArgs {
 
 /// Arguments of `phase queue`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Args)]
-pub struct QueueArgs {}
+pub struct QueueArgs {
+    /// What to do with the queue (omit to show it).
+    #[command(subcommand)]
+    pub action: Option<QueueAction>,
+}
+
+/// The `phase queue` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum QueueAction {
+    /// Free the screen, whatever project has it (owner only).
+    FreeScreen(FreeScreenArgs),
+}
+
+/// Arguments of `phase queue free-screen`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FreeScreenArgs {}
 
 /// Arguments of `phase help`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]

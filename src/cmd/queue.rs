@@ -1,16 +1,23 @@
-//! `phase queue`: shows what runs and what waits in the machine-wide queue
-//! (DEC-068).
+//! `phase queue`: shows who has the screen and what runs and what waits in the
+//! machine-wide queue (DEC-068, DEC-069).
 //!
-//! Read-only: it creates, removes and locks nothing, and works in any folder,
-//! also outside a git repository and without `todo` or `dossier`.
+//! Without a subcommand it is read-only: it creates, removes and locks nothing.
+//! `phase queue free-screen` is owner-only and removes the screen claim. Both
+//! work in any folder, also outside a git repository and without `todo` or
+//! `dossier`.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde_json::json;
 
-use crate::cli::QueueArgs;
+use crate::cli::{QueueAction, QueueArgs};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
-use crate::queue::{Entry, LaneSnapshot, Queue, Snapshot, spoken_duration};
+use crate::owner::require_owner;
+use crate::queue::{Entry, LaneSnapshot, Queue, Snapshot, Target, spoken_duration};
+
+/// The command the owner runs to free the screen.
+pub const FREE_SCREEN_COMMAND: &str = "phase queue free-screen";
 
 /// One running or waiting command in the machine-wide queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,6 +45,9 @@ pub struct LaneView {
     pub busy: bool,
     /// The running command, when known.
     pub holder: Option<QueueEntry>,
+    /// The project that has the screen. Only the Live lane has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim: Option<QueueEntry>,
     /// Waiters in order of arrival.
     pub waiting: Vec<QueueEntry>,
 }
@@ -48,6 +58,10 @@ impl LaneView {
             busy: lane.busy,
             holder: lane
                 .holder
+                .as_ref()
+                .map(|entry| QueueEntry::from_entry(entry, now)),
+            claim: lane
+                .claim
                 .as_ref()
                 .map(|entry| QueueEntry::from_entry(entry, now)),
             waiting: lane
@@ -77,8 +91,36 @@ impl QueueData {
 }
 
 /// Runs `phase queue` against the queue of this PC.
-pub fn run(_args: &QueueArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    run_for(&Queue::from_env())
+pub fn run(args: &QueueArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
+    match args.action {
+        None => run_for(&Queue::from_env()),
+        Some(QueueAction::FreeScreen(_)) => {
+            require_owner("free-screen", FREE_SCREEN_COMMAND)?;
+            free_screen(&Queue::from_env())
+        }
+    }
+}
+
+/// Removes the screen claim of `queue`. The owner gate is in [`run`].
+pub fn free_screen(queue: &Queue) -> Result<Report, PhaseError> {
+    let freed = queue.remove_screen_claim()?;
+    let now = Utc::now();
+    let freed = freed.map(|entry| QueueEntry::from_entry(&entry, now));
+    let human = freed.as_ref().map_or_else(
+        || "The screen is free; nothing changed.".to_owned(),
+        |claim| {
+            let project = &claim.entry.project;
+            format!(
+                "Freed the screen that {project} had for {}. {project} stays in LIVE_TEST and gets the screen back with its next phase run live-check.",
+                spoken_duration(claim.elapsed_ms)
+            )
+        },
+    );
+    Ok(Report::new(
+        "queue free-screen",
+        json!({ "freed": freed }),
+        human,
+    ))
 }
 
 /// Runs `phase queue` against `queue`.
@@ -116,11 +158,30 @@ pub fn format_holder(holder: &QueueEntry) -> String {
     )
 }
 
+/// Formats `<project> (live-test, running <elapsed>[; live-check running <elapsed>])`.
+fn format_claim(claim: &QueueEntry, holder: Option<&QueueEntry>) -> String {
+    let check = holder
+        .filter(|holder| holder.entry.target == Target::LiveCheck)
+        .map_or_else(String::new, |holder| {
+            format!(
+                "; live-check running {}",
+                spoken_duration(holder.elapsed_ms)
+            )
+        });
+    format!(
+        "{} ({}, running {}{check})",
+        claim.entry.project,
+        claim.entry.target.as_str(),
+        spoken_duration(claim.elapsed_ms)
+    )
+}
+
 fn render_lane(label: &str, lane: &LaneView) -> Vec<String> {
-    let head = match &lane.holder {
-        Some(holder) => format!("{label}: {}", format_holder(holder)),
-        None if lane.busy => format!("{label}: busy (another phase run)"),
-        None => format!("{label}: free"),
+    let head = match (&lane.claim, &lane.holder) {
+        (Some(claim), holder) => format!("{label}: {}", format_claim(claim, holder.as_ref())),
+        (None, Some(holder)) => format!("{label}: {}", format_holder(holder)),
+        (None, None) if lane.busy => format!("{label}: busy (another phase run)"),
+        (None, None) => format!("{label}: free"),
     };
     let mut lines = vec![head];
     for (index, waiter) in lane.waiting.iter().enumerate() {
@@ -130,6 +191,12 @@ fn render_lane(label: &str, lane: &LaneView) -> Vec<String> {
             index + 1,
             waiter.entry.project,
             waiter.entry.target.as_str()
+        ));
+    }
+    // The waiters are waiting for the claim, which has no time limit.
+    if lane.claim.is_some() && !lane.waiting.is_empty() {
+        lines.push(format!(
+            "  The owner can free the screen with: {FREE_SCREEN_COMMAND}"
         ));
     }
     lines

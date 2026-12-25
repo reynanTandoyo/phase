@@ -52,6 +52,7 @@ const VALID: &[(&[&str], &str)] = &[
     (&["agents", "check"], "agents check"),
     (&["log"], "log"),
     (&["queue"], "queue"),
+    (&["queue", "free-screen"], "queue free-screen"),
     (&["help"], "help"),
     (&["completions", "bash"], "completions"),
     (&["version"], "version"),

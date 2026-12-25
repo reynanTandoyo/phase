@@ -40,7 +40,7 @@ use crate::git::Repo;
 use crate::integrity;
 use crate::levels;
 use crate::next;
-use crate::queue::{self, Lane, Snapshot, spoken_duration};
+use crate::queue::{self, Lane, Snapshot, Target, spoken_duration};
 use crate::state::{
     Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord,
     RunRecords, Stamp, StampOutcome, StateStore,
@@ -110,8 +110,9 @@ pub struct StatusQueueData {
     /// The lane this repository needs in its current phase (`compute` in TEST
     /// and BUILD, `live` in LIVE_TEST, `None` otherwise).
     pub needed_lane: Option<Lane>,
-    /// True when this repository runs or waits, or when another project holds
-    /// `needed_lane`.
+    /// True when this repository runs, waits or has the screen, when another
+    /// project holds `needed_lane`, and in BUILD with a passing build stamp
+    /// when another project has the screen.
     pub relevant: bool,
     /// One-line summary printed after `Queue: ` when `relevant` is true.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -583,7 +584,17 @@ where
             .ok()
             .and_then(|entries| timing::cycle_times(&entries, now).pop())
     };
-    let queue = queue_status_from_snapshot(&queue::snapshot(), repo.root(), state.phase, now);
+    let build_passed = stamps
+        .build
+        .as_ref()
+        .is_some_and(|stamp| stamp.fresh && stamp.outcome == StampOutcome::Pass);
+    let queue = queue_status_from_snapshot(
+        &queue::snapshot(),
+        repo.root(),
+        state.phase,
+        build_passed,
+        now,
+    );
 
     let data = StatusData {
         phase: state.phase,
@@ -1637,17 +1648,21 @@ fn needed_lane(phase: PhaseKind) -> Option<Lane> {
 }
 
 /// Builds [`StatusQueueData`] for `repo_root` in `phase` from `snapshot` at `now`.
+/// `build_passed` says whether the build stamp is fresh and passing.
 pub fn queue_status_from_snapshot(
     snapshot: &Snapshot,
     repo_root: &Path,
     phase: PhaseKind,
+    build_passed: bool,
     now: DateTime<Utc>,
 ) -> StatusQueueData {
     let lanes = QueueData::from_snapshot(snapshot, now);
     let needed = needed_lane(phase);
     let mut parts = Vec::new();
     for (lane, view) in [(Lane::Compute, &lanes.compute), (Lane::Live, &lanes.live)] {
-        if let Some(part) = lane_summary_for_repo(lane, view, repo_root, needed) {
+        // The next `phase advance` of a built repository takes the screen.
+        let wants_screen = lane == Lane::Live && phase == PhaseKind::Build && build_passed;
+        if let Some(part) = lane_summary_for_repo(lane, view, repo_root, needed, wants_screen) {
             parts.push(part);
         }
     }
@@ -1666,7 +1681,36 @@ fn lane_summary_for_repo(
     view: &LaneView,
     repo_root: &Path,
     needed: Option<Lane>,
+    wants_screen: bool,
 ) -> Option<String> {
+    let own_claim = view
+        .claim
+        .as_ref()
+        .filter(|claim| same_project(&claim.entry.repo_root, repo_root));
+    if let Some(claim) = own_claim {
+        let check = view
+            .holder
+            .as_ref()
+            .filter(|holder| holder.entry.target == Target::LiveCheck)
+            .map_or_else(String::new, |holder| {
+                format!(
+                    ", running live-check ({})",
+                    spoken_duration(holder.elapsed_ms)
+                )
+            });
+        return Some(format!(
+            "this repository has the screen for {}{check}",
+            spoken_duration(claim.elapsed_ms)
+        ));
+    }
+    let claimed_by = view.claim.as_ref().map(|claim| {
+        format!(
+            "{} (for {})",
+            claim.entry.project,
+            spoken_duration(claim.elapsed_ms)
+        )
+    });
+
     if let Some(holder) = view
         .holder
         .as_ref()
@@ -1696,16 +1740,29 @@ fn lane_summary_for_repo(
         } else {
             format!("{ahead} ahead")
         };
-        let held_by = match &view.holder {
-            Some(holder) => format!(", held by {}", queue_cmd::format_holder(holder)),
-            None if view.busy => ", held by another phase run".to_owned(),
-            None => String::new(),
+        let held_by = match (&claimed_by, &view.holder) {
+            (Some(owner), _) => format!(", screen held by {owner}"),
+            (None, Some(holder)) => format!(", held by {}", queue_cmd::format_holder(holder)),
+            (None, None) if view.busy => ", held by another phase run".to_owned(),
+            (None, None) => String::new(),
         };
         return Some(format!(
             "waiting for {} on {} lane ({waited}; {position}{held_by})",
             waiter.entry.target.as_str(),
             lane.as_str()
         ));
+    }
+
+    if wants_screen && let Some(owner) = &claimed_by {
+        return Some(format!(
+            "screen held by {owner}; the next phase advance would wait"
+        ));
+    }
+
+    if needed == Some(lane)
+        && let Some(owner) = &claimed_by
+    {
+        return Some(format!("screen held by {owner}"));
     }
 
     if needed == Some(lane) && view.busy {
@@ -1725,6 +1782,17 @@ fn lane_summary_for_repo(
     }
 
     None
+}
+
+/// [`same_repo`], or two worktrees of one repository, which share the phase
+/// state and so the screen claim.
+fn same_project(a: &Path, b: &Path) -> bool {
+    let common_dir = |root: &Path| {
+        Repo::discover(root)
+            .ok()
+            .map(|repo| repo.common_dir().to_path_buf())
+    };
+    same_repo(a, b) || common_dir(a).is_some_and(|dir| common_dir(b) == Some(dir))
 }
 
 fn same_repo(a: &Path, b: &Path) -> bool {

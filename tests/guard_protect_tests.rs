@@ -188,6 +188,14 @@ fn owner_only_commands_are_denied_in_every_phase() {
         ("phase baseline accept", true),
         ("phase hooks uninstall", true),
         ("phase hooks uninstall --harness claude", true),
+        ("phase queue free-screen", true),
+        ("phase --json queue free-screen", true),
+        (
+            "orca terminal send --terminal t1 --text \"phase queue free-screen\"",
+            true,
+        ),
+        ("phase queue", false),
+        ("phase queue --json", false),
         // Binary spelled with a path.
         ("./target/debug/phase off", true),
         ("C:\\tools\\phase.exe off", true),
@@ -285,6 +293,7 @@ fn owner_only_reason_tells_the_agent_to_hand_it_to_the_owner() {
         ("phase config accept", "phase config accept"),
         ("phase baseline accept", "phase baseline accept"),
         ("phase hooks uninstall", "phase hooks uninstall"),
+        ("phase queue free-screen", "phase queue free-screen"),
     ];
     for (command, label) in cases {
         let decision = env.eval(PhaseKind::Code, &shell(command));

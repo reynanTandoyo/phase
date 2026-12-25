@@ -100,3 +100,19 @@ fn piped_stdin_never_shows_the_confirmation_prompt() {
         "the gate prompted without a terminal: {stderr}"
     );
 }
+
+#[test]
+fn queue_free_screen_without_a_terminal_is_refused_with_the_owner_command() {
+    let dir = std::env::temp_dir();
+    let output = Command::new(env!("CARGO_BIN_EXE_phase"))
+        .args(["queue", "free-screen", "--json"])
+        .current_dir(&dir)
+        .env("PHASE_QUEUE_DIR", dir.join("phase-owner-test-no-queue"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("owner_required"), "{text}");
+    assert!(text.contains("phase queue free-screen"), "{text}");
+}

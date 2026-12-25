@@ -9,8 +9,8 @@
 //!
 //! 1. Owner-only commands: a shell command that runs `phase off`,
 //!    `phase set ... --force`, `phase repair`, `phase config accept`,
-//!    `phase baseline accept` or `phase hooks uninstall` is refused where it is
-//!    run, also when it runs
+//!    `phase baseline accept`, `phase hooks uninstall` or
+//!    `phase queue free-screen` is refused where it is run, also when it runs
 //!    through a wrapper such as `cmd /c`, `bash -c`, `Start-Process` or
 //!    `orca terminal send`. Text inside the argument of any other program, such
 //!    as a `todo add` description or a commit message, is allowed (DEC-036).
@@ -217,6 +217,7 @@ fn owner_command(words: &[String]) -> Option<&'static str> {
         "config" if next_word == Some("accept") => Some("phase config accept"),
         "baseline" if next_word == Some("accept") => Some("phase baseline accept"),
         "hooks" if next_word == Some("uninstall") => Some("phase hooks uninstall"),
+        "queue" if next_word == Some("free-screen") => Some("phase queue free-screen"),
         _ => None,
     }
 }
@@ -232,7 +233,8 @@ fn owner_refusal(owner_command: &str) -> Decision {
 }
 
 /// Denies `phase off`, `phase set --force`, `phase repair`,
-/// `phase config accept`, `phase baseline accept` and `phase hooks uninstall`
+/// `phase config accept`, `phase baseline accept`, `phase hooks uninstall` and
+/// `phase queue free-screen`
 /// anywhere in the text.
 ///
 /// This judges every word of `text`, so it is used only where the text cannot
