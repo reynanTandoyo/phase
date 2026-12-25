@@ -6193,15 +6193,15 @@
 - note (2026-12-25, phase-T-275-claude): done — phase land uses arrival tickets (LandLine in src/queue.rs) and waits without a time limit; land.lock stays the held lock, so an older phase still excludes it; after a wait the cycle and worktree are checked again; phase status shows a Land: line and JSON land. Tests written, not run in CODE.
 
 ### T-276 · The land check runs before the land lock and only when it matters
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-276-antigravity
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-274
 - why: cargo check takes 1 to 3 minutes and runs while every other worker waits, also for a task that changed no code (GitHub #28)
 - summary: Checking the code before a merge no longer makes the other workers wait, and is skipped when no code changed.
 - final: One design inside phase land; the parts only make sense together
 - depends: T-275
-- files: src/cmd/land.rs, src/presets.rs, src/config.rs, tests/land_tests.rs, tests/presets_tests.rs, README.md, CHANGELOG.md, src/assets/worker.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
+- files: src/cmd/land.rs, src/presets.rs, src/config.rs, tests/land_tests.rs, tests/presets_tests.rs, README.md, CHANGELOG.md, src/assets/worker.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, src/cmd/status.rs
 - read: src/git.rs, src/queue.rs, src/accepted.rs
 - steps:
   1. Before the worker joins the line: rebase onto the target and run the land check on that commit. Remember the target commit and the checked commit. A conflict or a failing check is refused as today, without taking the lock.
@@ -6212,6 +6212,10 @@
   6. Tests: the lock is free while the first check runs; a target that moved only in TODO.md causes no second check; one that moved in a .rs file does; a docs-only branch outside the packages skips the built-in check; a failing second check lands nothing.
 - accept: No worker waits for another worker's first land check; every landed commit has passed the check in a state that differs at most in files the check does not depend on; a task without code changes lands without the built-in check.
 - verify: cargo test --test land_tests --test presets_tests
+- commit: 1a37905726a9810370c5733f9fea4f38f6e3c004
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): Also raise the version to 1.2.0 in Cargo.toml and Cargo.lock and write the CHANGELOG entry 1.2.0 (M39, GitHub #28, the decision of 2026-12-25 on phase land in the dossier) for both tasks of the milestone. Correct the playbook sentences on phase land where they no longer hold.
 - note (2026-12-25, claude-opus-5.5): files added: Cargo.toml, Cargo.lock, src/assets/orchestrator.md — Needed for version 1.2.0 and the playbook sentences on phase land
+- note (2026-12-25, phase-T-276-antigravity): files added: src/cmd/status.rs — Readable Land line, asked by the orchestrator
+- note (2026-12-25, phase-T-276-antigravity): done — Land check runs before the land lock, skips built-in Rust check when no Cargo package or workspace file changed, repeats under lock only when target moved in relevant files, logs reason in output/JSON/journal, formats status Land line as 'for <dur>', bumps version to 1.2.0, and updates CHANGELOG, README and playbooks. Tests written and fmt/check/clippy clean; tests deferred to TEST.
