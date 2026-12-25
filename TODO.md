@@ -6602,8 +6602,8 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-294 · Every run records its CPU time and peak memory
-- status: done
-- owner: phase-T-294-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-293
 - why: The queue needs the memory a run usually takes before it lets a second one start, and the owner should see whether a run uses the cores at all
@@ -6619,11 +6619,12 @@
   5. Tests: a command that keeps one core busy for a second reports about that CPU time, also when a grandchild did the work; one that holds 200 MB reports at least that; a journal without the values still reads.
 - accept: A new test, build or baseline entry holds its CPU time and its peak memory, grandchildren included; a value that cannot be read is absent, never wrong.
 - verify: cargo test --test runner_tests --test run_tests
+- attempts: 1
 - commit: c5e3dae921b57613311326b2613c3a5b7003c2ca
-- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, phase-T-294-claude): files added: tests/select_dart_run_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs, tests/test_changed_tests.rs — They build RunOutcome literals, which must name the two new fields to compile
 - note (2026-12-25, phase-T-294-claude): done — run test, run build and baseline record cpu_ms and peak_memory_bytes from the Job Object. The keys are left out when unknown, which includes every run test in which todo itself ran a task check, because todo starts those outside src/runner.rs. Tests written, not run (CODE).
+- note (2026-12-25, phase): stuck — verify failed after done: run_meter_measures_children_nests_and_keeps_survivors | test result: FAILED. 30 passed; 1 failed; 3 ignored; 0 measured; 0 filtered out; finished in 4.38s | error: test failed, to rerun pass `--test runner_tests`
 
 ### T-295 · Measure the CPU use and the free memory of the whole PC
 - status: done
@@ -6642,14 +6643,15 @@
   4. Tests: idle, half and full use from given samples; a window that is too short gives None; a clock or counter that goes backwards gives None instead of a panic; the real calls answer plausible values on Windows.
 - accept: The meter answers the average CPU use of the last 15 seconds and the memory that is free, or None when it does not know.
 - verify: cargo test --test load_tests
+- verified: 2026-12-25
 - commit: 8604f595a22f80acc756b4a0f31f3ea9fdfdda23
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, phase-T-295-antigravity): done — Added src/load.rs with LoadMeter (GetSystemTimes 15s sliding window) and available_memory (GlobalMemoryStatusEx), plus tests/load_tests.rs; cargo fmt, check, and clippy clean
 
 ### T-296 · The compute lane has two seats, and the second is given only when the PC has room
-- status: done
-- owner: phase-T-296-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-293
 - why: One run at a time leaves most cores unused whenever a run compiles or tests on one core
@@ -6672,11 +6674,12 @@
   11. Tests: two repositories run together with room; the second waits with a busy CPU, too little memory, an unknown value, the same repository, alone on either side; a third always waits; order of arrival is kept; a killed run frees only its own seat; a nested run in seat two does not wait; the seat is given back when the conditions change; an old record without the new fields reads. Correct the existing tests that expect one holder.
 - accept: Two runs of different repositories share the compute lane only when CPU and memory were measured as free enough; in every other case, and whenever a value is unknown, the lane behaves as today and in order of arrival.
 - verify: cargo test --test queue_tests --test queue_cmd_tests
+- attempts: 1
 - commit: 609a6d7255706005c8509fe5eda2531efa09aec0
-- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, phase-T-296-claude): files added: src/cmd/run.rs, src/cmd/lifecycle.rs, tests/land_tests.rs, tests/lifecycle_tests.rs, tests/run_tests.rs, tests/queue_run_tests.rs — the new struct fields must be filled there so that it compiles
 - note (2026-12-25, phase-T-296-claude): done — Compute lane has two seats (compute.lock, compute.2.lock); the first in line starts beside a run only when the PC has room. Added on the coordinator's word: the neighbour must have run for the 15 s window, else the CPU use counts as unknown (WaitReason::Measuring). WaitReason has two more values than the brief: Measuring and Unknown. For T-297: src/queue.rs is not in its files, so the reason has to be printed in src/cmd/run.rs from WaitStatus.reason and WaitReason::as_str; WaitStatus::line is unchanged. With --no-wait a run never starts beside another one, because the CPU average is not known at once. An older phase that takes seat one beside a run in seat two checks no conditions and is not recorded as a neighbour. Tests written, not run (CODE); clippy clean.
+- note (2026-12-25, phase): stuck — verify failed after done: an_unknown_free_memory_at_the_start_counts_the_whole_peak | test result: FAILED. 49 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s | error: test failed, to rerun pass `--test queue_tests`
 
 ### T-297 · Runs pass on their needs, say who ran beside them, and phase run test --alone
 - status: done
@@ -6699,6 +6702,7 @@
   7. Tests with the real binary and a queue folder of their own: --alone waits and lets nobody in; the hint appears only after a shared failure; shared_with is written for the earlier and the later run.
 - accept: A shared run is recorded as shared on both sides, a shared failure names its neighbour and the command to repeat it alone, with --alone no other test or build runs at the same time, and a test run with task checks records CPU time and peak memory with the checks included.
 - verify: cargo test --test queue_run_tests --test run_tests --test baseline_tests --test cli_parse_tests
+- verified: 2026-12-25
 - commit: 5dcf60ea7378f0bfed5071422092fc072a702973
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6706,8 +6710,8 @@
 - note (2026-12-25, phase-T-297-antigravity): done — Whole-run accounting Job Object (runner::RunMeter, no kill-on-close) measures compute runs including todo task checks with RunUsage sum fallback; take_turn passes expected_peak_bytes from last passed run, prints wait reasons and running-beside notice; added --alone to phase run test (exit 2 on build/live-check/clean) and always-alone baseline; shared_with ([{project, target}]) recorded in run_test/run_build/build_bounce journal and JSON; failed shared run test adds neighbour hint and phase run test --alone to next. Tests written (CODE, not run); fmt/check/clippy clean.
 
 ### T-298 · phase queue and phase status show both running projects
-- status: done
-- owner: phase-T-298-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-293
 - why: With two runs at once, the owner must see both and why the next one still waits
@@ -6724,10 +6728,11 @@
   5. Tests: no, one and two holders, with and without a waiting run, for text and JSON.
 - accept: phase queue and phase status show every running test or build and the reason why the first in line waits.
 - verify: cargo test --test queue_cmd_tests --test queue_tests
+- attempts: 1
 - commit: 7da4544e652510e995960daf9d510a320ccb71b6
-- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, phase-T-298-claude): done — phase queue prints one Compute line per holder and the first waiter's reason; JSON has holders and reason; status finds either seat and names the neighbour. Tests written, not run (CODE); clippy clean.
+- note (2026-12-25, phase): stuck — verify failed after done: an_unknown_free_memory_at_the_start_counts_the_whole_peak | test result: FAILED. 49 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.56s | error: test failed, to rerun pass `--test queue_tests`
 
 ### T-299 · phase history shows the cores, the memory and the neighbour of each run
 - status: done
@@ -6747,6 +6752,7 @@
   4. JSON gets the same values. Tests with new, old and mixed entries.
 - accept: phase history shows cores, peak memory and neighbour of each new run, unknown for old ones, and the failures of shared and unshared test runs.
 - verify: cargo test --test history_tests --test history_cmd_tests
+- verified: 2026-12-25
 - commit: 550a6f0a4a49b565faeda670f1ca0a4b44004402
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6769,6 +6775,7 @@
   3. Changelog and version 1.5.0. Examples show real output of the built program or none.
 - accept: No text says any more that only one test or build runs at a time, and the version is 1.5.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- verified: 2026-12-25
 - commit: 462d6717f773f726c4eb5a2c658aa00dfeaef548
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6777,8 +6784,8 @@
 - note (2026-12-25, phase-T-300-antigravity): done — Updated README machine queue and history docs for two compute seats, DEC-074 numbers/memory rule, and --alone; updated orchestrator/worker playbooks and synced Claude/Antigravity skills; bumped version to 1.5.0 with CHANGELOG entry; updated DEC-068/DEC-069/DEC-073 references to DEC-074 across listed source/test files. fmt/check/clippy clean.
 
 ### T-301 · The memory check no longer counts twice what the running project already uses
-- status: done
-- owner: phase-T-301-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-293
 - why: The check asks for the whole usual peak of both runs as free memory, although the running one has already taken a part of it, so two larger builds would hardly ever share the PC
@@ -6795,8 +6802,9 @@
   5. Tests with a given meter: a running command that already took its peak leaves room for a run that the old rule refused; one that has taken nothing yet is counted in full; memory that became free since its start does not make the rest larger than the peak; an unknown start value counts the whole peak; too little memory still waits.
 - accept: The second run starts when the free memory covers its own usual peak, what the running one still needs up to its usual peak, and 2 GB; an unknown start value counts the whole peak.
 - verify: cargo test --test queue_tests
+- attempts: 1
 - commit: 9fa63912702a02d65d8fdcbc79668053e07b1b7a
-- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): The decision for this rule is DEC-074, which replaces DEC-073. Change the DEC-073 references in src/queue.rs and tests/queue_tests.rs to DEC-074.
 - note (2026-12-25, phase-T-301-claude): done — The compute record keeps the free memory at its start; check_room counts only what the running command still needs of its peak. Tests written, not run (CODE); clippy clean.
+- note (2026-12-25, phase): stuck — verify failed after done: an_unknown_free_memory_at_the_start_counts_the_whole_peak | test result: FAILED. 49 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s | error: test failed, to rerun pass `--test queue_tests`

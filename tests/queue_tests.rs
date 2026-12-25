@@ -1088,14 +1088,21 @@ fn memory_that_became_free_does_not_raise_the_need_above_the_peak() {
 #[test]
 fn an_unknown_free_memory_at_the_start_counts_the_whole_peak() {
     let pc = FakePc::with_room();
-    pc.set_load(Load {
-        free_memory: None,
-        ..ROOM
-    });
-    let one = pc.start(&large_run(&pc, "one"));
-    pc.set_age("compute", 60);
+    let start_one = || {
+        pc.set_load(Load {
+            free_memory: None,
+            ..ROOM
+        });
+        let one = pc.start(&large_run(&pc, "one"));
+        pc.set_age("compute", 60);
+        one
+    };
+    let one = start_one();
     pc.set_load(free(14 * GIB));
     drop(pc.start(&large_run(&pc, "two")));
+    drop(one);
+
+    let one = start_one();
     pc.set_load(free(14 * GIB - 1));
     pc.assert_waits(one, &large_run(&pc, "two"), WaitReason::LowMemory);
 }

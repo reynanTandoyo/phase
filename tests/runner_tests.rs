@@ -812,9 +812,10 @@ fn run_meter_measures_children_nests_and_keeps_survivors() {
         "child failed: {stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // The test harness prints the name of the test on the same line.
     let line = stdout
         .lines()
-        .find(|line| line.starts_with("METER "))
+        .find_map(|line| line.find("METER ").map(|at| &line[at..]))
         .unwrap_or_else(|| panic!("missing METER line: {stdout}"));
     let mut cpu_ms = None;
     let mut peak_bytes = None;
