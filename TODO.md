@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.9.0 -->
+<!-- todo-tool: 1.10.0 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -6331,8 +6331,8 @@
 - note (2026-12-25, phase-T-281-antigravity): done — measured task-check duration in output, JSON and journal (checks_ms), and added a single retry after timed-out wave checks; tests written, not run yet (CODE)
 
 ### T-282 · Docs, playbooks and version 1.3.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-282-claude
 - priority: P2 · difficulty: 2 · type: docs
 - milestone: T-277
 - why: A project only gains from the coverage report when its test script writes one, so it must be explained
@@ -6347,5 +6347,8 @@
   3. CHANGELOG 1.3.0 (M40, GitHub #29) and version 1.3.0 in Cargo.toml and Cargo.lock.
 - accept: The documents describe the new order and how a test script reports covered checks; phase --version prints 1.3.0.
 - verify: cargo test --test next_help_tests --test skill_tests --test init_tests
+- commit: 1b86fa4dd80f856d2b742d5911fdaf95a4ab8656
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): From T-278: the playbooks still say that the task checks run before test_cmd; correct that. PowerShell 5.1 may append UTF-16 with >>; phase reads that too. When test_cmd fails, the checks it reported stay pending and do not run.
+- note (2026-12-25, phase-T-282-claude): done — README, playbooks, skill and init template describe the new phase run test order and covered checks; CHANGELOG and version 1.3.0; tests not run yet (CODE)
