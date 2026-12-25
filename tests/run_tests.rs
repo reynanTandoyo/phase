@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ use phase::state::{
     Baseline, DispatchRecord, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
 use phase::steps::{StepResult, StepStatus};
-use phase::todo_cli::{TaskInfo, VerifyFailure, VerifyWaveOutcome};
+use phase::todo_cli::{PendingCheck, TaskInfo, VerifyFailure, VerifyWaveOutcome};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -42,6 +42,12 @@ struct FakeWave {
     retry_only: RefCell<Vec<Scope>>,
     /// The tasks todo knows: the done ones with a pending check (T-161).
     tasks: Vec<TaskInfo>,
+    /// The IDs and the note of each `mark_verified` call (DEC-071).
+    marked: RefCell<Vec<(Vec<String>, String)>>,
+    /// Makes `mark_verified` fail.
+    refuse_mark: bool,
+    /// A file that gets the line `retry` when `retry_given_back` runs.
+    retry_log: Option<PathBuf>,
 }
 
 impl FakeWave {
@@ -52,6 +58,9 @@ impl FakeWave {
             wave_only: RefCell::new(Vec::new()),
             retry_only: RefCell::new(Vec::new()),
             tasks: Vec::new(),
+            marked: RefCell::new(Vec::new()),
+            refuse_mark: false,
+            retry_log: None,
         }
     }
 
@@ -141,7 +150,37 @@ impl WaveVerifier for FakeWave {
         self.retry_only
             .borrow_mut()
             .push(only.map(<[String]>::to_vec));
+        if let Some(order) = &self.retry_log {
+            append_line(order, "retry");
+        }
         Ok(self.retry.clone())
+    }
+
+    fn pending_checks(&self) -> Result<Vec<PendingCheck>, PhaseError> {
+        Ok(self
+            .tasks
+            .iter()
+            .map(|task| PendingCheck {
+                task: task.id.clone(),
+                verify: format!("check \"{}\"", task.id),
+            })
+            .collect())
+    }
+
+    fn mark_verified(
+        &self,
+        agent: &str,
+        ids: &[String],
+        note: &str,
+    ) -> Result<Vec<String>, PhaseError> {
+        assert_eq!(agent, "phase");
+        if self.refuse_mark {
+            return Err(PhaseError::command_failed("TODO.md is locked"));
+        }
+        self.marked
+            .borrow_mut()
+            .push((ids.to_vec(), note.to_owned()));
+        Ok(ids.to_vec())
     }
 }
 
@@ -245,7 +284,7 @@ fn pass_stamp(sha: &str, command: &str) -> Stamp {
 }
 
 /// A `test_cmd` that creates `marker.txt` in the repo root, so a test can tell
-/// whether the command ran (DEC-030: the deferred checks run before it).
+/// whether the command ran.
 fn marker_cmd() -> &'static str {
     if cfg!(windows) {
         "type nul > marker.txt"
@@ -321,6 +360,7 @@ fn run_test_stamps_head_on_success() {
             "retried": [],
             "given_back": [],
             "without_check": 0,
+            "covered": [],
         })
     );
     assert!(
@@ -395,7 +435,7 @@ fn run_test_leaves_test_open_on_failure() {
     assert_eq!(
         wave.call_count(),
         1,
-        "the deferred wave runs before test_cmd, so it is called even when test_cmd fails"
+        "the deferred wave runs even when test_cmd fails"
     );
 
     let state = env.store.read_unlocked().unwrap();
@@ -595,13 +635,16 @@ fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
     assert!(err.to_string().contains("T-012"), "{err}");
     assert_eq!(err.fixes(), &["todo list".to_owned()]);
     assert!(
-        !env.repo.root().join("marker.txt").exists(),
-        "a refused wave must refuse before test_cmd runs"
+        env.repo.root().join("marker.txt").is_file(),
+        "test_cmd runs before the wave"
     );
 
     let state = env.store.read_unlocked().unwrap();
     assert_eq!(state.phase, PhaseKind::Test);
     assert!(state.test_stamp.is_none());
+    let record = state.runs.test.expect("the finished test run is recorded");
+    assert_eq!(record.outcome, StampOutcome::Fail);
+    assert_eq!(record.exit_code, 0);
 }
 
 #[test]
@@ -676,6 +719,7 @@ fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
             "retried": ["T-004"],
             "given_back": [],
             "without_check": 0,
+            "covered": [],
         })
     );
     assert!(
@@ -779,6 +823,7 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
             "retried": [],
             "given_back": [],
             "without_check": 0,
+            "covered": [],
         })
     );
     assert!(
@@ -840,6 +885,7 @@ fn run_test_reports_scope_tasks_without_a_check_and_given_back() {
             "retried": [],
             "given_back": ["T-002"],
             "without_check": 1,
+            "covered": [],
         })
     );
     assert!(
@@ -879,6 +925,7 @@ fn run_test_omits_without_check_parenthesis_when_scope_is_all() {
             "retried": [],
             "given_back": [],
             "without_check": null,
+            "covered": [],
         })
     );
     assert!(
@@ -1093,7 +1140,7 @@ fn run_test_skips_both_todo_steps_without_cycle_tasks() {
     );
     assert_eq!(
         report.data["deferred_checks"],
-        json!({ "checked": 0, "passed": [], "retried": [], "given_back": [], "without_check": 0 })
+        json!({ "checked": 0, "passed": [], "retried": [], "given_back": [], "without_check": 0, "covered": [] })
     );
     let state = env.store.read_unlocked().unwrap();
     assert!(state.test_stamp.is_some(), "test_stamp should be recorded");
@@ -2775,23 +2822,31 @@ fn touch_cmd(file: &str) -> String {
     }
 }
 
-/// A passing wave that appends `deferred` to `order.txt` in `root` when it runs.
+/// Appends `line` to the file `path`.
+fn append_line(path: &Path, line: &str) {
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+}
+
+/// A passing wave that appends `retry` and `deferred` to `order.txt` in `root`
+/// when its steps run.
 fn ordering_wave(root: &Path) -> FakeWave {
     let order = root.join("order.txt");
-    FakeWave::new(move |_| {
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&order)
-            .unwrap();
-        std::io::Write::write_all(&mut file, b"deferred\n").unwrap();
+    let retry_log = Some(order.clone());
+    let wave = FakeWave::new(move |_| {
+        append_line(&order, "deferred");
         Ok(VerifyWaveOutcome::Ran {
             checked: 1,
             passed: vec!["T-001".to_owned()],
             failed: Vec::new(),
             given_back: Vec::new(),
         })
-    })
+    });
+    FakeWave { retry_log, ..wave }
 }
 
 fn run_test_args() -> RunArgs {
@@ -2802,7 +2857,7 @@ fn run_test_args() -> RunArgs {
 }
 
 #[test]
-fn run_test_runs_the_stages_in_order_then_the_deferred_checks_then_test_cmd() {
+fn run_test_runs_the_stages_in_order_then_test_cmd_then_the_deferred_checks() {
     let env = TestRepo::new();
     env.write_accepted_config_with_stages(
         append_test_cmd(),
@@ -2819,7 +2874,7 @@ fn run_test_runs_the_stages_in_order_then_the_deferred_checks_then_test_cmd() {
     // Each stage sees its own PHASE_STAGE; test_cmd sees none.
     assert_eq!(
         env.file_lines("order.txt"),
-        ["quick", "full", "deferred", "test"]
+        ["quick", "full", "test", "retry", "deferred"]
     );
     assert_eq!(wave.call_count(), 1);
     assert_eq!(wave.retry_only_args().len(), 1, "the retry still runs");
@@ -3012,6 +3067,278 @@ fn without_stages_the_report_has_an_empty_stages_list_and_no_stage_lines() {
         report.human
     );
     assert!(!report.human.contains("stage "), "{}", report.human);
+}
+
+// ------------------------------------------------ covered task checks (DEC-071)
+
+/// A command that reports `ids` as covered and then runs `then`.
+fn covering_cmd(ids: &[&str], then: &str) -> String {
+    let (path, separator) = if cfg!(windows) {
+        ("%PHASE_COVERED_CHECKS_PATH%", "& ")
+    } else {
+        ("$PHASE_COVERED_CHECKS_PATH", "; ")
+    };
+    let mut parts: Vec<String> = ids
+        .iter()
+        .map(|id| format!("echo {id} >> {path}"))
+        .collect();
+    parts.push(then.to_owned());
+    parts.join(separator)
+}
+
+/// Puts the cycle in TEST with T-001, T-002 and T-003 in scope and returns a
+/// passing verifier that knows them, and T-009 from before the cycle, as pending.
+fn enter_test_with_pending_checks(env: &TestRepo) -> FakeWave {
+    env.set_state(|s| {
+        s.phase = PhaseKind::Test;
+        s.open_at_start = vec!["T-001".to_owned(), "T-002".to_owned(), "T-003".to_owned()];
+    });
+    FakeWave::passing(0, &[]).with_pending_tasks(
+        ["T-001", "T-002", "T-003", "T-009"]
+            .map(|id| done_in(id, "M1"))
+            .to_vec(),
+    )
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|id| (*id).to_owned()).collect()
+}
+
+/// The `run_test` details of the newest journal entry.
+fn last_run_details(env: &TestRepo) -> serde_json::Value {
+    let journal = env.store.read_journal().unwrap();
+    let last = journal.last().unwrap();
+    assert_eq!(last.action, "run_test");
+    last.details.clone()
+}
+
+#[test]
+fn covered_checks_are_marked_after_a_pass_and_do_not_run() {
+    let env = TestRepo::new();
+    let cmd = covering_cmd(&["t-001", "T-003", "T-001"], "exit 0");
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let wave = enter_test_with_pending_checks(&env);
+    let head = env.repo.head_sha().unwrap();
+
+    let report = run_test_report(&env, &wave);
+
+    let marked = wave.marked.borrow();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].0, ids(&["T-001", "T-003"]));
+    assert!(marked[0].1.contains("test_cmd"), "{}", marked[0].1);
+    assert!(marked[0].1.contains(&head), "{}", marked[0].1);
+    assert_eq!(wave.wave_only_args(), vec![Some(ids(&["T-002"]))]);
+    let covered = json!(["T-001", "T-003"]);
+    assert_eq!(report.data["deferred_checks"]["covered"], covered);
+    assert_eq!(
+        last_run_details(&env)["deferred_checks"]["covered"],
+        covered
+    );
+    assert_eq!(report.data["warnings"], json!([]));
+    assert!(
+        report
+            .human
+            .contains("task checks: 2 covered by test_cmd, 1 to run"),
+        "{}",
+        report.human
+    );
+    assert!(env.store.read_unlocked().unwrap().test_stamp.is_some());
+}
+
+#[test]
+fn no_wave_runs_when_test_cmd_covered_every_check() {
+    let env = TestRepo::new();
+    let cmd = covering_cmd(&["T-001", "T-002", "T-003"], "exit 0");
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let wave = enter_test_with_pending_checks(&env);
+
+    let report = run_test_report(&env, &wave);
+
+    assert_eq!(wave.call_count(), 0);
+    assert_eq!(wave.retry_only_args().len(), 1, "the retry still runs");
+    assert_eq!(report.data["outcome"], json!("pass"));
+}
+
+#[test]
+fn a_failed_test_cmd_marks_nothing_and_leaves_its_reported_checks_pending() {
+    let env = TestRepo::new();
+    let cmd = covering_cmd(&["T-001"], "exit 1");
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let wave = enter_test_with_pending_checks(&env);
+
+    let err = run_with_verifier(&run_test_args(), &env.ctx(), &wave).unwrap_err();
+
+    assert!(wave.marked.borrow().is_empty());
+    assert_eq!(wave.wave_only_args(), vec![Some(ids(&["T-002", "T-003"]))]);
+    assert!(
+        err.to_string().ends_with("stay pending: T-001"),
+        "the output names the checks that did not run: {err}"
+    );
+    assert_eq!(
+        last_run_details(&env)["deferred_checks"]["covered"],
+        json!([])
+    );
+}
+
+#[test]
+fn a_failed_test_cmd_leaves_its_reported_checks_out_of_a_wave_over_every_task() {
+    let env = TestRepo::new();
+    env.write_accepted_toml(&format!(
+        "test_cmd = '{}'\nbuild_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\ndeferred_checks = \"all\"\n",
+        covering_cmd(&["T-001", "T-009"], "exit 1")
+    ));
+    let wave = enter_test_with_pending_checks(&env);
+
+    run_with_verifier(&run_test_args(), &env.ctx(), &wave).unwrap_err();
+
+    assert!(wave.marked.borrow().is_empty());
+    assert_eq!(wave.retry_only_args(), vec![None]);
+    assert_eq!(wave.wave_only_args(), vec![Some(ids(&["T-002", "T-003"]))]);
+}
+
+#[test]
+fn an_excused_failure_marks_nothing_and_runs_every_check() {
+    let env = TestRepo::new();
+    let cmd = covering_cmd(&["T-001"], failing_steps_cmd());
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let wave = enter_test_with_pending_checks(&env);
+    let sha = env.repo.head_sha().unwrap();
+    env.set_state(|s| {
+        s.baseline = Some(make_baseline(
+            &sha,
+            &["lint", "e2e"],
+            Some("2026-01-01T00:05:00Z"),
+        ));
+    });
+
+    let report = run_test_report(&env, &wave);
+
+    assert_eq!(report.data["outcome"], json!("pass"));
+    assert!(wave.marked.borrow().is_empty());
+    assert_eq!(
+        wave.wave_only_args(),
+        vec![Some(ids(&["T-001", "T-002", "T-003"]))]
+    );
+    assert_eq!(report.data["deferred_checks"]["covered"], json!([]));
+}
+
+#[test]
+fn a_changed_head_marks_nothing_and_runs_every_check() {
+    let env = TestRepo::new();
+    let cmd = covering_cmd(&["T-001"], "git commit -q --allow-empty -m moved");
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let wave = enter_test_with_pending_checks(&env);
+    let before = env.repo.head_sha().unwrap();
+
+    let report = run_test_report(&env, &wave);
+
+    assert_ne!(env.repo.head_sha().unwrap(), before, "test_cmd moved HEAD");
+    assert!(wave.marked.borrow().is_empty());
+    assert_eq!(
+        wave.wave_only_args(),
+        vec![Some(ids(&["T-001", "T-002", "T-003"]))]
+    );
+    assert!(report.human.contains("HEAD changed"), "{}", report.human);
+}
+
+#[test]
+fn unknown_reported_ids_are_ignored_with_one_warning() {
+    let env = TestRepo::new();
+    // T-009 has a pending check but is not in the scope of this cycle.
+    let cmd = covering_cmd(&["T-777", "T-002", "T-009"], "exit 0");
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let wave = enter_test_with_pending_checks(&env);
+
+    let report = run_test_report(&env, &wave);
+
+    assert_eq!(wave.marked.borrow()[0].0, ids(&["T-002"]));
+    let warnings = report.data["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings[0].as_str().unwrap();
+    assert!(warning.ends_with("ignored: T-777, T-009"), "{warning}");
+    assert!(report.human.contains(warning), "{}", report.human);
+}
+
+#[test]
+fn a_report_of_an_earlier_run_does_not_count() {
+    let env = TestRepo::new();
+    let cmd = covering_cmd(&["T-001"], "exit 1");
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let wave = enter_test_with_pending_checks(&env);
+    run_with_verifier(&run_test_args(), &env.ctx(), &wave).unwrap_err();
+
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
+    let report = run_test_report(&env, &wave);
+
+    assert!(wave.marked.borrow().is_empty());
+    assert_eq!(
+        wave.wave_only_args().last(),
+        Some(&Some(ids(&["T-001", "T-002", "T-003"])))
+    );
+    assert_eq!(report.data["deferred_checks"]["covered"], json!([]));
+    assert!(
+        !report.human.contains("covered by test_cmd"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn covered_checks_run_when_todo_cannot_mark_them() {
+    let env = TestRepo::new();
+    let cmd = covering_cmd(&["T-001"], "exit 0");
+    env.write_accepted_config(&cmd, "exit 0", "exit 0");
+    let mut wave = enter_test_with_pending_checks(&env);
+    wave.refuse_mark = true;
+
+    let report = run_test_report(&env, &wave);
+
+    assert_eq!(
+        wave.wave_only_args(),
+        vec![Some(ids(&["T-001", "T-002", "T-003"]))]
+    );
+    assert_eq!(report.data["deferred_checks"]["covered"], json!([]));
+    assert!(
+        report.human.contains("TODO.md is locked"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn stages_and_test_cmd_get_the_pending_checks_of_the_cycle() {
+    let env = TestRepo::new();
+    let copy = |file: &str| {
+        if cfg!(windows) {
+            format!("type %PHASE_TASK_CHECKS_PATH% > {file}")
+        } else {
+            format!("cat $PHASE_TASK_CHECKS_PATH > {file}")
+        }
+    };
+    let stage = covering_cmd(&["T-002"], &copy("stage.txt"));
+    env.write_accepted_config_with_stages(&copy("test.txt"), &[("quick", &stage)]);
+    let wave = enter_test_with_pending_checks(&env);
+
+    run_test_report(&env, &wave);
+
+    for file in ["stage.txt", "test.txt"] {
+        let checks: Vec<serde_json::Value> = env
+            .file_lines(file)
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            checks,
+            ["T-001", "T-002", "T-003"]
+                .map(|id| json!({ "task": id, "verify": format!("check \"{id}\"") })),
+            "{file}"
+        );
+    }
+    assert_eq!(
+        wave.marked.borrow()[0].0,
+        ids(&["T-002"]),
+        "a stage may report too"
+    );
 }
 
 const QUIET_LIVE_PROBE_ENV: &str = "PHASE_RUN_QUIET_LIVE_PROBE";

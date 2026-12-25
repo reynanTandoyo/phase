@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::PhaseError;
 
@@ -44,6 +44,16 @@ pub struct TaskInfo {
     /// The todo dependencies (`depends`) that are not finished yet, in the
     /// order todo lists them. Empty when the task waits for nothing.
     pub waiting_on: Vec<String>,
+}
+
+/// A done task whose deferred verify check has not run yet. Serialized as one
+/// line of the file `phase run test` gives `test_cmd` (DEC-071).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingCheck {
+    /// Task identifier, e.g. `"T-042"`.
+    pub task: String,
+    /// The task's `verify` command.
+    pub verify: String,
 }
 
 /// Outcome of running `todo verify --wave --json --agent <agent>` (DEC-029).
@@ -190,10 +200,17 @@ impl TodoCli {
     }
 
     /// Returns the IDs of the done tasks whose deferred verify check has not
-    /// run yet, sorted (DEC-030). Such a task has a `verify` command other than
-    /// `false` and no `verified` value in `todo list --status done --json
-    /// --fields verify,verified`.
+    /// run yet, sorted (DEC-030). See [`TodoCli::pending_checks`].
     pub fn pending_deferred_checks(&self) -> Result<Vec<String>, PhaseError> {
+        let checks = self.pending_checks()?;
+        Ok(checks.into_iter().map(|check| check.task).collect())
+    }
+
+    /// Returns the done tasks whose deferred verify check has not run yet,
+    /// with their commands, sorted by ID. Such a task has a `verify` command
+    /// other than `false` and no `verified` value in `todo list --status done
+    /// --json --fields verify,verified`.
+    pub fn pending_checks(&self) -> Result<Vec<PendingCheck>, PhaseError> {
         let output = self.run(&[
             "list",
             "--status",
@@ -204,14 +221,13 @@ impl TodoCli {
         ])?;
         let env: TodoEnvelope<RawDeferredList> = parse_json_envelope(&output, None)?;
         let data = unwrap_envelope(env, None)?;
-        let mut ids: Vec<String> = data
+        let mut checks: Vec<PendingCheck> = data
             .tasks
             .into_iter()
-            .filter(RawDeferredRow::has_pending_check)
-            .map(|row| row.id)
+            .filter_map(RawDeferredRow::into_pending_check)
             .collect();
-        ids.sort();
-        Ok(ids)
+        checks.sort_by(|a, b| a.task.cmp(&b.task));
+        Ok(checks)
     }
 
     /// Runs deferred task verification checks via
@@ -287,6 +303,36 @@ impl TodoCli {
             only.as_str(),
         ])?;
         parse_verify(&output, "todo verify --retry-given-back")
+    }
+
+    /// Marks the checks of the listed done tasks as verified without running
+    /// them, via `todo verify --mark-verified --json --agent <agent> --only
+    /// <ids> --note <note>` (todo 1.6.0, DEC-071). Returns the IDs todo marked;
+    /// a listed task without a pending check is not among them. Empty `ids`
+    /// runs nothing.
+    pub fn mark_verified(
+        &self,
+        agent: &str,
+        ids: &[String],
+        note: &str,
+    ) -> Result<Vec<String>, PhaseError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let only = ids.join(",");
+        let output = self.run(&[
+            "verify",
+            "--mark-verified",
+            "--json",
+            "--agent",
+            agent,
+            "--only",
+            only.as_str(),
+            "--note",
+            note,
+        ])?;
+        let env: TodoEnvelope<RawMarkedData> = parse_json_envelope(&output, None)?;
+        Ok(unwrap_envelope(env, None)?.marked)
     }
 
     /// Finishes task `id` with the landed `commit` under `agent`, via
@@ -404,6 +450,12 @@ struct RawVerifyWaveData {
     given_back: Vec<String>,
 }
 
+/// The data of `todo verify --mark-verified --json`.
+#[derive(Deserialize)]
+struct RawMarkedData {
+    marked: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct RawListData {
     #[serde(default)]
@@ -426,19 +478,20 @@ struct RawDeferredRow {
 }
 
 impl RawDeferredRow {
-    /// True when the row has a verify command that has not run: `verify` is a
-    /// non-empty string other than `false`, and `verified` is null or missing.
-    fn has_pending_check(&self) -> bool {
-        let has_check = self
-            .values
-            .get("verify")
-            .and_then(|value| value.as_deref())
-            .is_some_and(|command| {
-                let command = command.trim();
-                !command.is_empty() && command != "false"
-            });
-        let not_verified = self.values.get("verified").is_none_or(Option::is_none);
-        has_check && not_verified
+    /// The row's check when it has a verify command that has not run: `verify`
+    /// is a non-empty string other than `false`, and `verified` is null or missing.
+    fn into_pending_check(mut self) -> Option<PendingCheck> {
+        if self.values.get("verified").is_some_and(Option::is_some) {
+            return None;
+        }
+        let verify = self.values.remove("verify").flatten()?.trim().to_owned();
+        if verify.is_empty() || verify == "false" {
+            return None;
+        }
+        Some(PendingCheck {
+            task: self.id,
+            verify,
+        })
     }
 }
 

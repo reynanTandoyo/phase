@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use phase::error::PhaseError;
-use phase::todo_cli::{TaskInfo, TodoCli, VerifyFailure, VerifyWaveOutcome};
+use phase::todo_cli::{PendingCheck, TaskInfo, TodoCli, VerifyFailure, VerifyWaveOutcome};
 use tempfile::TempDir;
 
 /// What the fake `todo` prints on stdout and stderr, and the code it exits with.
@@ -816,6 +816,39 @@ fn only_variants_with_no_ids_run_nothing() {
     );
 }
 
+const VERIFY_MARKED_SAMPLE: &str =
+    r#"{"schema":"todo.verify.v1","ok":true,"data":{"marked":["T-001"]},"warnings":[]}"#;
+
+#[test]
+fn mark_verified_passes_ids_and_note_and_returns_the_marked_tasks() {
+    let fake = FakeTodo::new(VERIFY_MARKED_SAMPLE, "", 0);
+    let ids = vec!["T-001".to_owned(), "T-002".to_owned()];
+    let marked = fake
+        .cli()
+        .mark_verified("phase", &ids, "covered by test_cmd")
+        .expect("parse the marked tasks");
+
+    assert_eq!(marked, ["T-001"], "only what todo marked counts");
+    assert_eq!(
+        fake.last_args().replace(['"', '\''], ""),
+        "verify --mark-verified --json --agent phase --only T-001,T-002 --note covered by test_cmd"
+    );
+}
+
+#[test]
+fn mark_verified_runs_nothing_without_ids_and_reports_a_refusal() {
+    let fake = FakeTodo::new(VERIFY_WAVE_OTHER_ERROR_SAMPLE, "", 4);
+    let marked = fake.cli().mark_verified("phase", &[], "note").unwrap();
+    assert!(marked.is_empty());
+    assert!(!fake.args_log.exists(), "todo must not run without IDs");
+
+    let err = fake
+        .cli()
+        .mark_verified("phase", &["T-001".to_owned()], "note")
+        .expect_err("a refusal is an error");
+    assert!(err.to_string().contains("TODO.md not found"), "{err}");
+}
+
 const DONE_OK_SAMPLE: &str =
     r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-113","status":"done"},"warnings":[]}"#;
 
@@ -898,6 +931,18 @@ fn pending_deferred_checks_lists_done_tasks_whose_check_has_not_run() {
         .expect("list pending deferred checks");
 
     assert_eq!(ids, vec!["T-010".to_owned(), "T-014".to_owned()]);
+    let checks = fake.cli().pending_checks().expect("list pending checks");
+    assert_eq!(
+        checks,
+        [
+            ("T-010", "cargo test --test a"),
+            ("T-014", "cargo test --test b")
+        ]
+        .map(|(task, verify)| PendingCheck {
+            task: task.to_owned(),
+            verify: verify.to_owned(),
+        })
+    );
     // The comma makes phase quote the value for the shell ("…" on Windows,
     // '…' elsewhere); todo receives it without the quotes.
     assert_eq!(

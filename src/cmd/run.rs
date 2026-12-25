@@ -3,14 +3,15 @@
 //!
 //! Executes the configured command from the frozen accepted `phase.toml`,
 //! streams output to the terminal while capturing it, runs the configured test
-//! stages first and stops at the first failing one (DEC-064), retries the tasks a failed
-//! check gave back and runs deferred task checks via `todo verify --wave` before
-//! `test_cmd` (DEC-030), stamps `HEAD` on completion, and bounces failed builds
-//! back to `CODE`.
+//! stages first and stops at the first failing one (DEC-064), then runs `test_cmd`,
+//! marks the task checks it reports as covered, retries the tasks a failed check
+//! gave back and runs the other deferred task checks via `todo verify --wave`
+//! (DEC-071), stamps `HEAD` on completion, and bounces failed builds back to
+//! `CODE`.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -30,11 +31,11 @@ use crate::state::{
     CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
 use crate::steps::{self, StepList, StepResult, StepStatus};
-use crate::todo_cli::{TodoCli, VerifyFailure, VerifyWaveOutcome};
+use crate::todo_cli::{PendingCheck, TodoCli, VerifyFailure, VerifyWaveOutcome};
 
-/// Runs the task checks that `phase run test` makes before `test_cmd` runs:
+/// Runs the task checks that `phase run test` makes after `test_cmd` ran:
 /// the retry of tasks a failed check gave back, then the deferred checks
-/// (DEC-029, DEC-030). `only` limits each step to the listed tasks (todo 1.6.0,
+/// (DEC-029, DEC-071). `only` limits each step to the listed tasks (todo 1.6.0,
 /// DEC-038); `None` means every task.
 ///
 /// Implemented for [`TodoCli`] in production; tests can supply a fake.
@@ -62,11 +63,42 @@ pub trait WaveVerifier {
     fn inspector(&self) -> Option<&dyn TodoInspector> {
         None
     }
+
+    /// The deferred checks that have not run yet, with their commands. The
+    /// default knows none, so `test_cmd` cannot cover any.
+    fn pending_checks(&self) -> Result<Vec<PendingCheck>, PhaseError> {
+        Ok(Vec::new())
+    }
+
+    /// Marks the checks of `ids` as verified without running them, because
+    /// `test_cmd` covered them (DEC-071), and returns the IDs that were marked.
+    /// The default marks none.
+    fn mark_verified(
+        &self,
+        _agent: &str,
+        _ids: &[String],
+        _note: &str,
+    ) -> Result<Vec<String>, PhaseError> {
+        Ok(Vec::new())
+    }
 }
 
 impl WaveVerifier for TodoCli {
     fn inspector(&self) -> Option<&dyn TodoInspector> {
         Some(self)
+    }
+
+    fn pending_checks(&self) -> Result<Vec<PendingCheck>, PhaseError> {
+        TodoCli::pending_checks(self)
+    }
+
+    fn mark_verified(
+        &self,
+        agent: &str,
+        ids: &[String],
+        note: &str,
+    ) -> Result<Vec<String>, PhaseError> {
+        TodoCli::mark_verified(self, agent, ids, note)
     }
 
     fn verify_wave(
@@ -558,6 +590,19 @@ fn with_failed_checks(checks: Value, failed: &[VerifyFailure]) -> Value {
     }
 }
 
+/// Adds the task checks `test_cmd` covered to the `deferred_checks` value
+/// (DEC-071). The plain `"off"` stays as it is when nothing was covered.
+fn with_covered_checks(checks: Value, covered: &[String]) -> Value {
+    match checks {
+        Value::Object(mut map) => {
+            map.insert("covered".to_owned(), json!(covered));
+            Value::Object(map)
+        }
+        other if covered.is_empty() => other,
+        other => json!({ "state": other, "covered": covered }),
+    }
+}
+
 /// The error of a `phase run test` that failed because task checks (the retry of
 /// given-back tasks or the deferred wave) failed, `test_cmd` having run as well
 /// (GitHub #19). `test_part` is `Ok(note)` when `test_cmd` passed, or
@@ -618,22 +663,22 @@ fn format_deferred_checks_line(
     }
 }
 
-/// Runs the retry of given-back tasks, then the deferred wave, both limited to
-/// `only` (`None` means every task), in that order (DEC-029, DEC-030, DEC-038).
-/// Returns the `deferred_checks` report value, its human line and the task
-/// checks that failed in either step. Failed checks do not stop the run:
-/// `test_cmd` still runs and the run then fails with both lists (GitHub #19). A
-/// todo that cannot run at all is still an error.
+/// Runs the retry of given-back tasks limited to `retry_only`, then the deferred
+/// wave limited to `only` (`None` means every task), in that order (DEC-029,
+/// DEC-038). `only` leaves out the checks that must not run in this run
+/// (DEC-071); when it is empty, the wave is skipped. Returns the
+/// `deferred_checks` report value, its human line and the task checks that
+/// failed in either step. A failed retry does not stop the wave (GitHub #19). A
+/// todo that cannot run at all is an error.
 fn run_deferred_checks<W>(
     ctx: &Ctx,
     verifier: &W,
+    retry_only: Option<&[String]>,
     only: Option<&[String]>,
 ) -> Result<(Value, String, Vec<VerifyFailure>), PhaseError>
 where
     W: WaveVerifier + ?Sized,
 {
-    let scope = scope_phrase(only);
-
     let pending_in_scope = match (only, verifier.inspector()) {
         (Some(ids), Some(todo)) => todo.pending_deferred_checks().ok().map(|pending| {
             ids.iter()
@@ -646,11 +691,12 @@ where
     echo_line(
         ctx,
         &format!(
-            "Retrying tasks given back by a failed check for {scope} with `todo verify --retry-given-back`..."
+            "Retrying tasks given back by a failed check for {} with `todo verify --retry-given-back`...",
+            scope_phrase(retry_only)
         ),
     );
     let mut failures: Vec<VerifyFailure> = Vec::new();
-    let (retried, retry_line) = match verifier.retry_given_back("phase", only)? {
+    let (retried, retry_line) = match verifier.retry_given_back("phase", retry_only)? {
         VerifyWaveOutcome::Ran {
             checked,
             passed,
@@ -676,11 +722,23 @@ where
         }
     };
 
-    echo_line(
-        ctx,
-        &format!("Running deferred task checks for {scope} with `todo verify --wave`..."),
-    );
-    let wave = verifier.verify_wave("phase", only)?;
+    let wave = if matches!(only, Some([])) {
+        VerifyWaveOutcome::Ran {
+            checked: 0,
+            passed: Vec::new(),
+            failed: Vec::new(),
+            given_back: Vec::new(),
+        }
+    } else {
+        echo_line(
+            ctx,
+            &format!(
+                "Running deferred task checks for {} with `todo verify --wave`...",
+                scope_phrase(only)
+            ),
+        );
+        verifier.verify_wave("phase", only)?
+    };
 
     let (deferred_checks, deferred_human) = match wave {
         VerifyWaveOutcome::Ran {
@@ -933,8 +991,185 @@ fn changed_list_options(
     Ok(options)
 }
 
+/// Variable with the path of the file that lists the pending task checks of the
+/// run, one JSON object per line (DEC-071).
+const TASK_CHECKS_PATH_VAR: &str = "PHASE_TASK_CHECKS_PATH";
+
+/// Variable with the path of the file where `test_cmd` appends the IDs of the
+/// tasks whose check it covered, one per line (DEC-071).
+const COVERED_CHECKS_PATH_VAR: &str = "PHASE_COVERED_CHECKS_PATH";
+
+/// True when `ids` holds `id`, ignoring case.
+fn has_id(ids: &[String], id: &str) -> bool {
+    ids.iter().any(|known| known.eq_ignore_ascii_case(id))
+}
+
+/// The entries of `ids` that are not in `excluded`.
+fn without_ids(ids: &[String], excluded: &[String]) -> Vec<String> {
+    ids.iter()
+        .filter(|id| !has_id(excluded, id))
+        .cloned()
+        .collect()
+}
+
+/// The pending checks of one `phase run test` and the file in which `test_cmd`
+/// reports the ones it covered (DEC-071).
+struct CheckReport {
+    /// The IDs of the tasks in scope with a pending check.
+    pending: Vec<String>,
+    /// The report file.
+    path: PathBuf,
+}
+
+impl CheckReport {
+    /// Writes the list of `checks` and an empty report file to `run_dir`, both
+    /// new for this run, and adds their paths to `options`.
+    fn create(
+        run_dir: &Path,
+        checks: &[PendingCheck],
+        options: RunOptions,
+    ) -> Result<(Self, RunOptions), PhaseError> {
+        let mut list = String::new();
+        for check in checks {
+            list.push_str(&json!(check).to_string());
+            list.push('\n');
+        }
+        let list_path = run_dir.join("task-checks.jsonl");
+        write_atomic_str(&list_path, &list)?;
+        let path = run_dir.join("covered-checks.txt");
+        write_atomic_str(&path, "")?;
+        let options = options
+            .env(TASK_CHECKS_PATH_VAR, list_path.as_os_str())
+            .env(COVERED_CHECKS_PATH_VAR, path.as_os_str());
+        let pending = checks.iter().map(|check| check.task.clone()).collect();
+        Ok((Self { pending, path }, options))
+    }
+
+    /// The reported IDs that are pending in this run, and the unknown ones. A
+    /// missing or unreadable report covers nothing.
+    fn read(&self) -> (Vec<String>, Vec<String>) {
+        // Windows PowerShell 5.1 appends UTF-16 with `>>`. IDs are ASCII, so
+        // dropping its zero and byte-order-mark bytes leaves the plain text.
+        let bytes: Vec<u8> = std::fs::read(&self.path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|byte| !matches!(byte, 0 | 0xFE | 0xFF))
+            .collect();
+        let text = String::from_utf8_lossy(&bytes);
+        let (mut known, mut unknown): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        for line in text.lines() {
+            let id = line.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+            if id.is_empty() {
+                continue;
+            }
+            let pending = self.pending.iter().find(|p| p.eq_ignore_ascii_case(id));
+            let (list, id) = match pending {
+                Some(task) => (&mut known, task.as_str()),
+                None => (&mut unknown, id),
+            };
+            if !has_id(list, id) {
+                list.push(id.to_owned());
+            }
+        }
+        (known, unknown)
+    }
+}
+
+/// How `test_cmd` ended, as far as its covered-checks report is concerned.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestResult {
+    /// It exited 0.
+    Passed,
+    /// It failed, but an accepted baseline excuses every failed step.
+    Excused,
+    /// It failed.
+    Failed,
+}
+
+/// What `phase run test` does with the covered-checks report (DEC-071).
+#[derive(Default)]
+struct Coverage {
+    /// The checks marked as verified; they do not run.
+    covered: Vec<String>,
+    /// The checks that neither run nor count as verified, because the
+    /// `test_cmd` that reported them failed.
+    left_pending: Vec<String>,
+    /// The human line about the report; `None` without a reported check.
+    line: Option<String>,
+    /// Warnings for the report of the run.
+    warnings: Vec<String>,
+}
+
+/// Reads the covered-checks report and marks its checks as verified, but only
+/// when `test_cmd` exited 0 and HEAD is still the commit the run started on
+/// (DEC-071). When todo cannot mark them, they run like the others.
+fn apply_coverage<W>(
+    report: &CheckReport,
+    result: TestResult,
+    head_changed: bool,
+    cmd: &str,
+    sha: &str,
+    verifier: &W,
+) -> Coverage
+where
+    W: WaveVerifier + ?Sized,
+{
+    let (reported, unknown) = report.read();
+    let mut coverage = Coverage::default();
+    if !unknown.is_empty() {
+        coverage.warnings.push(format!(
+            "warning: test_cmd reported covered task checks that are not pending in this run; ignored: {}",
+            unknown.join(", ")
+        ));
+    }
+    if reported.is_empty() {
+        return coverage;
+    }
+    let line = if head_changed {
+        "task checks: HEAD changed during the run, so none counts as covered by test_cmd".to_owned()
+    } else {
+        match result {
+            TestResult::Passed => {
+                let cmd = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+                let note = format!("covered by test_cmd `{cmd}`, which passed on commit {sha}");
+                match verifier.mark_verified("phase", &reported, &note) {
+                    Ok(marked) => {
+                        coverage.covered = reported
+                            .into_iter()
+                            .filter(|id| has_id(&marked, id))
+                            .collect();
+                    }
+                    Err(err) => coverage.warnings.push(format!(
+                        "warning: todo could not mark the covered task checks, so they run: {err}"
+                    )),
+                }
+                format!(
+                    "task checks: {} covered by test_cmd, {} to run",
+                    coverage.covered.len(),
+                    report.pending.len().saturating_sub(coverage.covered.len())
+                )
+            }
+            TestResult::Excused => {
+                "task checks: test_cmd passed only with its accepted baseline, so none counts as covered"
+                    .to_owned()
+            }
+            TestResult::Failed => {
+                coverage.left_pending = reported;
+                format!(
+                    "task checks: test_cmd failed, so the checks it reported did not run and stay pending: {}",
+                    coverage.left_pending.join(", ")
+                )
+            }
+        }
+    };
+    coverage.line = Some(line);
+    coverage
+}
+
 /// Every variable `phase run test` may give test_cmd or a test stage.
-const PHASE_RUN_VARS: [&str; 9] = [
+const PHASE_RUN_VARS: [&str; 11] = [
+    TASK_CHECKS_PATH_VAR,
+    COVERED_CHECKS_PATH_VAR,
     "PHASE_STAGE",
     "PHASE_RERUN_STEPS",
     "PHASE_CHANGED_SINCE",
@@ -1173,6 +1408,29 @@ where
         )?;
     }
 
+    // DEC-038: `phase run test` checks only the cycle's tasks unless
+    // deferred_checks = "all", which checks every task (`None`).
+    let scope = match config.deferred_checks() {
+        DeferredChecks::Cycle => Some(match verifier.inspector() {
+            Some(todo) => cycle_check_ids(state, todo),
+            None => state.cycle_task_ids(),
+        }),
+        DeferredChecks::All => None,
+    };
+
+    // DEC-071: the stages and test_cmd get the pending checks of this run and
+    // an empty file to report the covered ones. An unreadable todo lists none.
+    let mut checks = match scope.as_deref() {
+        Some([]) => Vec::new(),
+        _ => verifier.pending_checks().unwrap_or_default(),
+    };
+    if let Some(ids) = &scope {
+        checks.retain(|check| has_id(ids, &check.task));
+    }
+    let (check_report, options) =
+        CheckReport::create(&store.phase_dir().join("run"), &checks, options)?;
+    let head_before = repo.head_sha()?;
+
     // DEC-064: the test stages run first, in order, with test_cmd's
     // environment plus PHASE_STAGE. The first failing stage stops the run:
     // neither the task checks nor test_cmd run.
@@ -1208,42 +1466,6 @@ where
     for run in &stage_runs {
         merge_steps(&mut steps, run.steps.clone());
     }
-
-    // DEC-038: `phase run test` checks only the cycle's tasks unless
-    // deferred_checks = "all", which checks every task (`None`).
-    let scope = match config.deferred_checks() {
-        DeferredChecks::Cycle => Some(match verifier.inspector() {
-            Some(todo) => cycle_check_ids(state, todo),
-            None => state.cycle_task_ids(),
-        }),
-        DeferredChecks::All => None,
-    };
-    let (deferred_checks, deferred_human, deferred_failures) =
-        if matches!(scope.as_deref(), Some([])) {
-            // No task of this cycle to check: neither todo step runs, test_cmd still does.
-            echo_line(ctx, "No cycle tasks to check.");
-            (
-                json!({
-                    "checked": 0,
-                    "passed": [],
-                    "retried": [],
-                    "given_back": [],
-                    "without_check": 0,
-                }),
-                "No cycle tasks to check.".to_owned(),
-                Vec::new(),
-            )
-        } else {
-            run_deferred_checks(ctx, verifier, scope.as_deref())?
-        };
-    // With stages, the human report starts with their lines; without, it is unchanged.
-    let deferred_human = if stage_runs.is_empty() {
-        deferred_human
-    } else {
-        let mut lines: Vec<String> = stage_runs.iter().map(StageRun::line).collect();
-        lines.push(deferred_human);
-        lines.join("\n")
-    };
 
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &options)?;
@@ -1286,9 +1508,71 @@ where
         Vec::new()
     };
 
-    // GitHub #19: failed task checks fail the run, but only after test_cmd ran.
-    let test_passed = outcome.success() || !baseline_failures.is_empty();
-    let passed = test_passed && deferred_failures.is_empty();
+    // DEC-071: the task checks run after test_cmd, without the ones it covered.
+    let test_result = if outcome.success() {
+        TestResult::Passed
+    } else if baseline_failures.is_empty() {
+        TestResult::Failed
+    } else {
+        TestResult::Excused
+    };
+    let coverage = apply_coverage(
+        &check_report,
+        test_result,
+        sha != head_before,
+        cmd,
+        &sha,
+        verifier,
+    );
+    if let Some(line) = &coverage.line {
+        echo_line(ctx, line);
+    }
+    let deferred = if matches!(scope.as_deref(), Some([])) {
+        // No task of this cycle to check: neither todo step runs.
+        echo_line(ctx, "No cycle tasks to check.");
+        Ok((
+            json!({
+                "checked": 0,
+                "passed": [],
+                "retried": [],
+                "given_back": [],
+                "without_check": 0,
+            }),
+            "No cycle tasks to check.".to_owned(),
+            Vec::new(),
+        ))
+    } else {
+        let wave_only = match &scope {
+            Some(ids) => Some(without_ids(
+                &without_ids(ids, &coverage.covered),
+                &coverage.left_pending,
+            )),
+            // todo itself skips the checks that are marked by now.
+            None if coverage.left_pending.is_empty() => None,
+            None => Some(without_ids(&check_report.pending, &coverage.left_pending)),
+        };
+        run_deferred_checks(ctx, verifier, scope.as_deref(), wave_only.as_deref())
+    };
+    // When todo cannot run the checks, the finished test run is still recorded.
+    let (deferred_checks, deferred_human, deferred_failures, checks_error) = match deferred {
+        Ok((value, human, failures)) => (value, human, failures, None),
+        Err(err) => (
+            json!({ "state": "error", "message": err.to_string() }),
+            String::new(),
+            Vec::new(),
+            Some(err),
+        ),
+    };
+    let deferred_checks = with_covered_checks(deferred_checks, &coverage.covered);
+    // The human report starts with the stages, then the coverage, then the checks.
+    let mut lines: Vec<String> = stage_runs.iter().map(StageRun::line).collect();
+    lines.extend(coverage.line);
+    lines.push(deferred_human);
+    let deferred_human = lines.join("\n");
+
+    // GitHub #19: failed task checks fail the run, and one report lists both.
+    let test_passed = test_result != TestResult::Failed;
+    let passed = test_passed && deferred_failures.is_empty() && checks_error.is_none();
     let stamp_outcome = if passed {
         StampOutcome::Pass
     } else {
@@ -1302,12 +1586,13 @@ where
         outcome: stamp_outcome,
         steps: steps.clone(),
     };
-    let warnings = run_warnings(
+    let mut warnings = run_warnings(
         state.runs.test.as_ref(),
         &steps,
         run_ms,
         config.max_test_minutes(),
     );
+    warnings.extend(coverage.warnings);
 
     if !passed {
         let entry = JournalEntry::new(
@@ -1336,7 +1621,7 @@ where
             echo_line(ctx, warning);
         }
 
-        let test_message = if test_passed {
+        let mut test_message = if test_passed {
             String::new()
         } else if let Some(baseline) = accepted_baseline {
             let new_failures: Vec<&str> = failed_steps
@@ -1391,6 +1676,26 @@ where
                 outcome.exit_code
             )
         };
+
+        if !coverage.left_pending.is_empty() {
+            test_message.push_str(&format!(
+                "; the task checks test_cmd reported as covered did not run and stay pending: {}",
+                coverage.left_pending.join(", ")
+            ));
+        }
+
+        if let Some(error) = checks_error {
+            if test_passed {
+                return Err(error);
+            }
+            return Err(PhaseError::command_failed(format!(
+                "{test_message}; the task checks could not run: {error}"
+            ))
+            .with_hint(
+                "fix the failing tests and what todo reports, then run `phase run test` again",
+            )
+            .with_fix("phase run test"));
+        }
 
         if !deferred_failures.is_empty() {
             let test_part = if test_passed {
