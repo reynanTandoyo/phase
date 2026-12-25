@@ -6172,6 +6172,7 @@
 - milestone: T-274
 - why: cargo check takes 1 to 3 minutes and runs while every other worker waits, also for a task that changed no code (GitHub #28)
 - summary: Checking the code before a merge no longer makes the other workers wait, and is skipped when no code changed.
+- final: One design inside phase land; the parts only make sense together
 - depends: T-275
 - files: src/cmd/land.rs, src/presets.rs, src/config.rs, tests/land_tests.rs, tests/presets_tests.rs, README.md, CHANGELOG.md, src/assets/worker.md
 - read: src/git.rs, src/queue.rs, src/accepted.rs
