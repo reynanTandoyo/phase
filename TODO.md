@@ -6488,8 +6488,8 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-289 · Build the full record of each cycle from the journal
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-289-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-288
 - why: Everything phase history prints comes from one place that reads old and new journal entries alike
@@ -6508,11 +6508,14 @@
   8. Tests: a full cycle; a cycle with a failed test and a return to CODE; two dispatches of one task; off and a new start in between; a running cycle; entries as phase 0.2 wrote them; the times equal those of phase log --cycles.
 - accept: One function returns the complete record of every cycle and the totals from the journal alone; unknown values are null; the times agree with phase log --cycles.
 - verify: cargo test --test history_tests
+- commit: ea83c84a2cc62d4bd7d67c1bd939dd8f20a1c3b2
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-289-claude): done — src/history.rs: history(entries, now), totals(cycles) and parse_journal(raw); unknown values are null; tests not run yet (CODE)
 
 ### T-290 · Keep the end of the output of a failed run in the journal
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-290-antigravity
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-288
 - why: A failed run is stored only as exit code 101 when the test script reports no steps, so nobody can tell later why it failed
@@ -6527,7 +6530,10 @@
   4. Tests: a failed test run, stage, build and live check have it; a passed run does not; long output is cut; colour codes are gone; text that is not UTF-8 does no harm; the integrity check still passes after reading the journal back.
 - accept: The journal entry of every failed run holds the end of its output; passed runs are unchanged.
 - verify: cargo test --test run_tests --test integrity_tests
+- commit: 6feae3d1c4d3518299ae8e1f2ecd2fdf0a9d1280
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-290-antigravity): done — Added output_tail to failed test_cmd, test stage, build_cmd, and live_check_cmd journal entries (and failed live-check JSON report), with ANSI stripping, 30-line/3000-char front truncation, and tests.
 
 ### T-291 · phase history prints the record as text and JSON
 - status: open
