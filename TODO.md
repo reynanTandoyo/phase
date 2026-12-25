@@ -6210,3 +6210,4 @@
 - accept: No worker waits for another worker's first land check; every landed commit has passed the check in a state that differs at most in files the check does not depend on; a task without code changes lands without the built-in check.
 - verify: cargo test --test land_tests --test presets_tests
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): Also raise the version to 1.2.0 in Cargo.toml and Cargo.lock and write the CHANGELOG entry 1.2.0 (M39, GitHub #28, the decision of 2026-12-25 on phase land in the dossier) for both tasks of the milestone. Correct the playbook sentences on phase land where they no longer hold.
