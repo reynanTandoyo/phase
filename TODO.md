@@ -6442,10 +6442,11 @@
 ### T-287 · Changelog, README and version 1.3.1
 - status: open
 - owner: —
-- priority: P2 · difficulty: 1 · type: docs
+- priority: P2 · difficulty: 2 · type: docs
 - milestone: T-283
 - why: The fixes are released as 1.3.1
 - summary: The notes describe both fixes, and the version becomes 1.3.1.
+- final: Four small text changes that belong together
 - depends: T-285, T-286
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - read: src/select/rust_run.rs, src/runner.rs
