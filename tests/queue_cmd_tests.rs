@@ -414,12 +414,13 @@ fn status_queue_visibility_follows_phase_and_repo_rules() {
     ] {
         let q = status_cmd::queue_status_from_snapshot(&other_live, this_repo, phase, false, now);
         assert_eq!(q.relevant, expected_relevant, "live busy in {phase}");
+        assert!(!q.has_screen);
         assert_eq!(q.summary.is_some(), expected_relevant);
         if expected_relevant {
             assert_eq!(q.needed_lane, Some(Lane::Live));
             let text = q.summary.unwrap();
             assert!(
-                text.contains("live lane held by Zephium (live-check, running 20 s)"),
+                text.contains(", Zephium (live-check, running 20 s) has it; do not test by hand"),
                 "{text}"
             );
         }
@@ -436,8 +437,10 @@ fn status_queue_visibility_follows_phase_and_repo_rules() {
         PhaseKind::Done,
     ] {
         let q = status_cmd::queue_status_from_snapshot(&free, this_repo, phase, false, now);
-        assert!(!q.relevant, "free queue in {phase}");
-        assert!(q.summary.is_none());
+        // LIVE_TEST without the screen says so even when nobody has it.
+        let expected = phase == PhaseKind::LiveTest;
+        assert_eq!(q.relevant, expected, "free queue in {phase}");
+        assert_eq!(q.summary.is_some(), expected);
     }
 }
 
@@ -697,6 +700,80 @@ fn status_says_who_has_the_screen() {
             "waiting for live-test on live lane (15 s; 1 ahead, screen held by Zephium (for 12 min))"
         )
     );
+}
+
+const NO_SCREEN: &str = "this repository does not have the screen";
+const NO_SCREEN_ADVICE: &str =
+    "; do not test by hand; phase run live-check takes the screen when it is free";
+
+#[test]
+fn status_says_when_live_test_has_no_screen() {
+    let now = Utc::now();
+    let this_repo = Path::new("C:/repos/phase");
+    let status = |snapshot: &Snapshot, root: &Path| {
+        status_cmd::queue_status_from_snapshot(snapshot, root, PhaseKind::LiveTest, false, now)
+    };
+
+    // The claim is gone and nobody else has the screen.
+    let q = status(&Snapshot::default(), this_repo);
+    assert!(!q.has_screen);
+    assert_eq!(q.summary, Some(format!("{NO_SCREEN}{NO_SCREEN_ADVICE}")));
+
+    // Another project has it, as after `phase set live-test --force`.
+    let claim = claimed_snapshot(now, false, false);
+    let q = status(&claim, this_repo);
+    assert!(!q.has_screen);
+    assert_eq!(
+        q.summary,
+        Some(format!(
+            "{NO_SCREEN}, Zephium (for 12 min) has it{NO_SCREEN_ADVICE}"
+        ))
+    );
+
+    let q = status(&claim, Path::new("C:/repos/Zephium"));
+    assert!(q.has_screen);
+    assert_eq!(
+        q.summary.as_deref(),
+        Some("this repository has the screen for 12 min")
+    );
+
+    // Waiting in the Live lane has its own text.
+    let q = status(&claimed_snapshot(now, false, true), this_repo);
+    assert!(!q.has_screen);
+    let text = q.summary.unwrap();
+    assert!(text.starts_with("waiting for live-test"), "{text}");
+    assert!(!text.contains(NO_SCREEN), "{text}");
+}
+
+#[test]
+fn status_of_a_live_test_reports_the_screen_and_an_unusable_queue_folder() -> TestResult {
+    let (dir, repo) = temp_repo()?;
+    let store = StateStore::from_repo(&repo);
+    let journal = JournalEntry::new("test", "setup", json!({ "phase": PhaseKind::LiveTest }));
+    store.mutate_locked_with_journal(journal, |state| {
+        state.phase = PhaseKind::LiveTest;
+        state.cycle_id = Some("cycle-1".to_owned());
+        Ok(())
+    })?;
+
+    // A cycle that entered LIVE_TEST without a claim, before any queue exists.
+    let queue_dir = dir.path().join("queue");
+    let output = phase_bin(&["status", "--json"], repo.root(), &queue_dir)?;
+    let value: Value = serde_json::from_str(&stdout(&output))?;
+    assert_eq!(value["data"]["queue"]["has_screen"], false);
+    assert_eq!(
+        value["data"]["queue"]["summary"],
+        format!("{NO_SCREEN}{NO_SCREEN_ADVICE}")
+    );
+
+    // A file where the queue folder should be.
+    fs::write(&queue_dir, "")?;
+    let output = phase_bin(&["status", "--json"], repo.root(), &queue_dir)?;
+    let value: Value = serde_json::from_str(&stdout(&output))?;
+    assert_eq!(value["data"]["queue"]["has_screen"], false);
+    assert_eq!(value["data"]["queue"]["relevant"], false);
+    assert_eq!(value["data"]["queue"].get("summary"), None);
+    Ok(())
 }
 
 #[test]

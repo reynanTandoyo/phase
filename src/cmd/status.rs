@@ -113,9 +113,11 @@ pub struct StatusQueueData {
     /// and BUILD, `live` in LIVE_TEST, `None` otherwise).
     pub needed_lane: Option<Lane>,
     /// True when this repository runs, waits or has the screen, when another
-    /// project holds `needed_lane`, and in BUILD with a passing build stamp
-    /// when another project has the screen.
+    /// project holds `needed_lane`, in BUILD with a passing build stamp when
+    /// another project has the screen, and in LIVE_TEST without the screen.
     pub relevant: bool,
+    /// True when this repository has the screen claim.
+    pub has_screen: bool,
     /// One-line summary printed after `Queue: ` when `relevant` is true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -590,12 +592,13 @@ where
         .build
         .as_ref()
         .is_some_and(|stamp| stamp.fresh && stamp.outcome == StampOutcome::Pass);
-    let queue = queue_status_from_snapshot(
+    let queue = queue_status(
         &queue::snapshot(),
         repo.root(),
         state.phase,
         build_passed,
         now,
+        queue_folder_usable(),
     );
 
     let data = StatusData {
@@ -1672,8 +1675,25 @@ fn needed_lane(phase: PhaseKind) -> Option<Lane> {
     }
 }
 
+/// False when no queue folder is configured, or a file is in its way. A folder
+/// that does not exist yet can be used. It creates nothing.
+fn queue_folder_usable() -> bool {
+    let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let dir = non_empty(queue::QUEUE_DIR_ENV)
+        .map(PathBuf::from)
+        .or_else(|| {
+            non_empty("LOCALAPPDATA").map(|base| PathBuf::from(base).join("phase").join("queue"))
+        });
+    dir.is_some_and(|dir| {
+        dir.ancestors()
+            .find_map(|path| fs::metadata(path).ok())
+            .is_none_or(|meta| meta.is_dir())
+    })
+}
+
 /// Builds [`StatusQueueData`] for `repo_root` in `phase` from `snapshot` at `now`.
-/// `build_passed` says whether the build stamp is fresh and passing.
+/// `build_passed` says whether the build stamp is fresh and passing. The queue
+/// folder counts as usable.
 pub fn queue_status_from_snapshot(
     snapshot: &Snapshot,
     repo_root: &Path,
@@ -1681,13 +1701,42 @@ pub fn queue_status_from_snapshot(
     build_passed: bool,
     now: DateTime<Utc>,
 ) -> StatusQueueData {
+    queue_status(snapshot, repo_root, phase, build_passed, now, true)
+}
+
+fn queue_status(
+    snapshot: &Snapshot,
+    repo_root: &Path,
+    phase: PhaseKind,
+    build_passed: bool,
+    now: DateTime<Utc>,
+    usable: bool,
+) -> StatusQueueData {
     let lanes = QueueData::from_snapshot(snapshot, now);
     let needed = needed_lane(phase);
+    let has_screen = lanes
+        .live
+        .claim
+        .as_ref()
+        .is_some_and(|claim| same_project(&claim.entry.repo_root, repo_root));
+    // A run or a wait of this repository on the Live lane has its own text.
+    let in_live_lane = lanes
+        .live
+        .holder
+        .iter()
+        .chain(&lanes.live.waiting)
+        .any(|entry| same_repo(&entry.entry.repo_root, repo_root));
+    let lacks_screen = usable && phase == PhaseKind::LiveTest && !has_screen && !in_live_lane;
     let mut parts = Vec::new();
     for (lane, view) in [(Lane::Compute, &lanes.compute), (Lane::Live, &lanes.live)] {
         // The next `phase advance` of a built repository takes the screen.
         let wants_screen = lane == Lane::Live && phase == PhaseKind::Build && build_passed;
-        if let Some(part) = lane_summary_for_repo(lane, view, repo_root, needed, wants_screen) {
+        let part = if lane == Lane::Live && lacks_screen {
+            Some(no_screen_summary(view))
+        } else {
+            lane_summary_for_repo(lane, view, repo_root, needed, wants_screen)
+        };
+        if let Some(part) = part {
             parts.push(part);
         }
     }
@@ -1696,9 +1745,30 @@ pub fn queue_status_from_snapshot(
     StatusQueueData {
         needed_lane: needed,
         relevant,
+        has_screen,
         summary,
         lanes,
     }
+}
+
+/// What LIVE_TEST says without the screen. The project that has it is the one
+/// with the claim, else the one whose run holds the Live lane.
+fn no_screen_summary(view: &LaneView) -> String {
+    let owner = view
+        .claim
+        .as_ref()
+        .map(|claim| {
+            format!(
+                "{} (for {})",
+                claim.entry.project,
+                spoken_duration(claim.elapsed_ms)
+            )
+        })
+        .or_else(|| view.holder.as_ref().map(queue_cmd::format_holder));
+    let owner = owner.map_or_else(String::new, |owner| format!(", {owner} has it"));
+    format!(
+        "this repository does not have the screen{owner}; do not test by hand; phase run live-check takes the screen when it is free"
+    )
 }
 
 fn lane_summary_for_repo(
