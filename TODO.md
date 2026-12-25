@@ -6235,8 +6235,8 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-278 · test_cmd runs first and can report the task checks it covered
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-278-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-277
 - why: The deferred task checks run before test_cmd and mostly run the same tests that test_cmd runs again (GitHub #29)
@@ -6256,11 +6256,14 @@
   9. Tests: covered checks do not run and are verified after a pass; none is marked after a failure, an excused failure or a changed HEAD; unknown IDs are ignored with a warning; a stale report file is not used; without a report all checks run after test_cmd; the order of the steps.
 - accept: A task check that test_cmd reports as covered is not run again and is marked verified only after test_cmd passed with exit 0 on the same commit; all other checks still run; without a report nothing is skipped.
 - verify: cargo test --test run_tests --test todo_cli_tests
+- commit: 9df648e4793fe3c0134dc68b3283f4f386a4ecf2
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-278-claude): done — phase run test runs test_cmd before the task checks and marks the checks it reports as covered; tests written, not run yet (CODE)
 
 ### T-279 · Land checks run at below-normal priority
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-279-antigravity
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-277
 - why: Since 1.2.0 the land check runs before the land lock, so several workers can compile at once at normal priority, which slows down live tests and the owner's own programs
@@ -6275,11 +6278,14 @@
   4. Test with the real binary: a land_check_cmd that writes down its own priority class reports below normal, in phase land and in phase land --check.
 - accept: Every land check command runs at below-normal Windows priority; no land check waits for the machine-wide queue.
 - verify: cargo test --test land_tests --test queue_tests
+- commit: ac83b10068ca5bfcb80ece3d1ab7b719fd85da86
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-279-antigravity): done — Lower priority before land checks, remove unused LandGuard.waited, and add real-binary priority test
 
 ### T-280 · phase status says when a project in LIVE_TEST does not have the screen
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-280-claude
 - priority: P2 · difficulty: 2 · type: bug
 - milestone: T-277
 - why: After the owner frees the screen, the old project still says LIVE_TEST and its agent goes on testing by hand next to another project
@@ -6295,7 +6301,10 @@
   5. Tests for each case.
 - accept: phase status in LIVE_TEST always tells whether this repository has the screen, and how to get it when it does not.
 - verify: cargo test --test queue_cmd_tests
+- commit: 4d6a08881e28dd2724ff7c9f7fd71c64421b7357
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-280-claude): done — phase status says when LIVE_TEST lacks the screen; data.queue.has_screen added; tests written, run in TEST
 
 ### T-281 · Time of the task checks, and a second try after a timeout
 - status: open
