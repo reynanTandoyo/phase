@@ -6126,8 +6126,8 @@
 - note (2026-12-25, phase-T-272-claude): done — phase queue and status show who has the screen; owner-only phase queue free-screen added and guarded; tests written, not run in CODE
 
 ### T-273 · Docs, playbooks and skill for one live test at a time; version 1.1.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-273-antigravity
 - priority: P2 · difficulty: 2 · type: docs
 - milestone: T-269
 - why: Agents must know that phase advance can now wait for hours and must end LIVE_TEST promptly
@@ -6144,8 +6144,11 @@
   5. CHANGELOG 1.1.0 (M38, DEC-069) and version 1.1.0 in Cargo.toml and Cargo.lock.
 - accept: No document says that hands-on testing never waits; the playbooks tell agents to run the BUILD to LIVE_TEST advance in the background; phase --version prints 1.1.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- commit: 186a7a4133dc055da31bf04a4215a26096ae654d
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
 - note (2026-12-25, claude-opus-5.5): From T-271 and T-272: phase advance --no-wait exists (exit 3); phase queue free-screen exists and is owner-only; a project whose claim the owner removed stays in LIVE_TEST and claims the screen again with its next phase run live-check, after waiting its turn. waited_ms is in the advance journal entry and is left out of the BUILD time.
+- note (2026-12-25, phase-T-273-antigravity): done — Updated README, playbooks, skill, owner-only lists, DEC-069 references, CHANGELOG 1.1.0 and Cargo version 1.1.0; cargo fmt, clippy and land check passed (tests deferred to TEST)
 
 ### T-274 · [M39] GitHub #28: workers land in order of arrival and hold the land lock only briefly
 - status: open
