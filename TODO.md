@@ -6159,14 +6159,17 @@
 - note (2026-12-25, phase-T-273-antigravity): done — Updated README, playbooks, skill, owner-only lists, DEC-069 references, CHANGELOG 1.1.0 and Cargo version 1.1.0; cargo fmt, clippy and land check passed (tests deferred to TEST)
 
 ### T-274 · [M39] GitHub #28: workers land in order of arrival and hold the land lock only briefly
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: Waiting phase land calls get the land lock in order of arrival and wait as long as the holder is alive. phase status shows who lands and who waits. The land check no longer blocks the other workers: it runs before the lock is taken, runs again only when the target branch moved in a way that matters, and the built-in check is skipped when nothing it checks has changed. What lands is still always checked on top of the current target.
 - why: In Zephium one worker waited more than 15 minutes while later ones landed, and three more tasks could not start (GitHub #28).
 - summary: Finished work is merged in the order it was finished, and one slow check no longer makes every other worker wait.
+- commit: b0adf63
 - github: #28
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): done — Finished work is merged in the order it was finished, and one worker's check no longer makes the others wait. Checked with five workers at once in a throwaway project; 1645 tests passed.
 
 ### T-275 · phase land serves waiting workers in order of arrival
 - status: done
