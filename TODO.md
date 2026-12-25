@@ -6187,6 +6187,7 @@
   6. Tests: three waiters land in order of arrival; a killed waiter is skipped; a wait longer than the old limit does not end (with a short test limit, not a real 600 s wait).
 - accept: Waiting lands are served in order of arrival and no longer end after 600 s; phase status shows who lands and who waits.
 - verify: cargo test --test land_tests --test queue_tests
+- verified: 2026-12-25
 - commit: b6a4eba56ed69633efeb62fed41f41a0fd43077b
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
@@ -6212,6 +6213,7 @@
   6. Tests: the lock is free while the first check runs; a target that moved only in TODO.md causes no second check; one that moved in a .rs file does; a docs-only branch outside the packages skips the built-in check; a failing second check lands nothing.
 - accept: No worker waits for another worker's first land check; every landed commit has passed the check in a state that differs at most in files the check does not depend on; a task without code changes lands without the built-in check.
 - verify: cargo test --test land_tests --test presets_tests
+- verified: 2026-12-25
 - commit: 1a37905726a9810370c5733f9fea4f38f6e3c004
 - by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
