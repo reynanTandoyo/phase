@@ -27,7 +27,7 @@ use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
 use crate::queue::{self, QueueEvent, QueueGuard, Request, Target};
-use crate::runner::{self, RunOptions};
+use crate::runner::{self, RunOptions, RunOutcome};
 use crate::state::{
     CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
@@ -725,6 +725,8 @@ struct DeferredChecksOutcome {
     human: String,
     failures: Vec<CheckFailure>,
     checks_ms: u64,
+    /// Whether todo ran at least one check command.
+    any_ran: bool,
 }
 
 /// Runs the retry of given-back tasks limited to `retry_only`, then the deferred
@@ -808,6 +810,8 @@ where
         verifier.verify_wave("phase", only)?
     };
 
+    let any_ran = retry_checked > 0
+        || matches!(&wave, VerifyWaveOutcome::Ran { checked, .. } if *checked > 0);
     let (deferred_checks, deferred_human, checks_ms) = match wave {
         VerifyWaveOutcome::Ran {
             checked,
@@ -918,6 +922,7 @@ where
         human: deferred_human,
         failures,
         checks_ms,
+        any_ran,
     })
 }
 
@@ -1482,6 +1487,58 @@ fn tail_chars(text: &str, max_chars: usize) -> &str {
     }
 }
 
+/// The CPU time and peak memory of one run, added up over its commands. A value
+/// is `None` when any part of the run could not be measured, so a recorded value
+/// is never too small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunUsage {
+    /// CPU time (user plus kernel) of all commands together.
+    pub cpu_ms: Option<u64>,
+    /// The largest peak of the commands, which run one after another.
+    pub peak_memory_bytes: Option<u64>,
+}
+
+impl RunUsage {
+    /// The usage of a part of the run that phase cannot measure.
+    pub const UNKNOWN: Self = Self {
+        cpu_ms: None,
+        peak_memory_bytes: None,
+    };
+
+    /// The usage of one command.
+    pub fn of(outcome: &RunOutcome) -> Self {
+        Self {
+            cpu_ms: outcome.cpu_ms,
+            peak_memory_bytes: outcome.peak_memory_bytes,
+        }
+    }
+
+    /// This usage plus the one of a command that ran before or after it.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            cpu_ms: self
+                .cpu_ms
+                .zip(other.cpu_ms)
+                .map(|(a, b)| a.saturating_add(b)),
+            peak_memory_bytes: self
+                .peak_memory_bytes
+                .zip(other.peak_memory_bytes)
+                .map(|(a, b)| a.max(b)),
+        }
+    }
+
+    /// Adds the known values to the JSON object `target`.
+    pub(crate) fn add_to(self, target: &mut Value) {
+        if let Some(cpu_ms) = self.cpu_ms {
+            target["cpu_ms"] = json!(cpu_ms);
+        }
+        if let Some(bytes) = self.peak_memory_bytes {
+            target["peak_memory_bytes"] = json!(bytes);
+        }
+    }
+}
+
 /// The result of one `[[test_stages]]` command (DEC-064).
 struct StageRun {
     /// The stage's name.
@@ -1492,6 +1549,8 @@ struct StageRun {
     exit_code: i32,
     /// How long the command ran.
     duration_ms: u64,
+    /// The CPU time and peak memory of the command.
+    usage: RunUsage,
     /// The PHASE-STEP lines the command printed.
     steps: Vec<StepResult>,
     /// Tail of the output when the stage failed (T-290).
@@ -1568,6 +1627,7 @@ fn run_stages(
             cmd: cmd.to_owned(),
             exit_code: outcome.exit_code,
             duration_ms: outcome.duration_ms,
+            usage: RunUsage::of(&outcome),
             steps: steps::parse_steps(&outcome.stdout, &outcome.stderr),
             output_tail: (!outcome.success())
                 .then(|| output_tail(&outcome.stdout, &outcome.stderr))
@@ -1640,6 +1700,9 @@ fn stage_failure(
     });
     if !changed.is_empty() {
         details["changed_by_command"] = json!(changed);
+    }
+    if let Some(usage) = runs.iter().map(|run| run.usage).reduce(RunUsage::and) {
+        usage.add_to(&mut details);
     }
     if let Some(tail) = &failed.output_tail {
         details["output_tail"] = json!(tail);
@@ -1852,6 +1915,7 @@ where
             human: "No cycle tasks to check.".to_owned(),
             failures: Vec::new(),
             checks_ms: 0,
+            any_ran: false,
         })
     } else {
         let wave_only = match &scope {
@@ -1865,6 +1929,14 @@ where
         };
         run_deferred_checks(ctx, verifier, scope.as_deref(), wave_only.as_deref())
     };
+    // todo starts the check commands itself, so phase cannot measure them: a run
+    // with such a check, or with an unknown number of them, records no usage.
+    let checks_unmeasured = deferred.as_ref().map_or(true, |checks| checks.any_ran);
+    let usage = stage_runs
+        .iter()
+        .map(|run| run.usage)
+        .chain(checks_unmeasured.then_some(RunUsage::UNKNOWN))
+        .fold(RunUsage::of(&outcome), RunUsage::and);
     // When todo cannot run the checks, the finished test run is still recorded.
     let (deferred_checks, deferred_human, deferred_failures, checks_ms, checks_error) =
         match deferred {
@@ -1928,6 +2000,7 @@ where
             "steps": steps,
             "warnings": warnings,
         });
+        usage.add_to(&mut details);
         if !test_passed && let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
             details["output_tail"] = json!(tail);
         }
@@ -2057,6 +2130,7 @@ where
         "steps": steps,
         "warnings": warnings,
     });
+    usage.add_to(&mut journal_details);
     if !baseline_failures.is_empty() {
         journal_details["baseline_failures"] = json!(baseline_failures);
     }
@@ -2115,6 +2189,7 @@ where
         "steps": steps,
         "warnings": warnings,
     });
+    usage.add_to(&mut data);
     if !baseline_failures.is_empty() {
         data["baseline_failures"] = json!(baseline_failures);
     }
@@ -2139,6 +2214,7 @@ fn run_build(
 
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx))?;
+    let usage = RunUsage::of(&outcome);
     let after = repo.dirty_paths().unwrap_or_default();
     let changed = changed_by_command(&before, &after, config.clean_ignore());
 
@@ -2163,6 +2239,7 @@ fn run_build(
             "duration_ms": outcome.duration_ms,
             "waited_ms": turn.waited_ms,
         });
+        usage.add_to(&mut details);
         if let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
             details["output_tail"] = json!(tail);
         }
@@ -2201,18 +2278,16 @@ fn run_build(
         steps: Vec::new(),
     };
 
-    let entry = JournalEntry::new(
-        "orchestrator",
-        "run_build",
-        json!({
-            "sha": sha,
-            "command": cmd,
-            "exit_code": outcome.exit_code,
-            "outcome": StampOutcome::Pass,
-            "duration_ms": outcome.duration_ms,
-            "waited_ms": turn.waited_ms,
-        }),
-    );
+    let mut journal_details = json!({
+        "sha": sha,
+        "command": cmd,
+        "exit_code": outcome.exit_code,
+        "outcome": StampOutcome::Pass,
+        "duration_ms": outcome.duration_ms,
+        "waited_ms": turn.waited_ms,
+    });
+    usage.add_to(&mut journal_details);
+    let entry = JournalEntry::new("orchestrator", "run_build", journal_details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.build_stamp = Some(stamp.clone());
@@ -2234,6 +2309,7 @@ fn run_build(
         "waited_ms": turn.waited_ms,
         "stamp": stamp,
     });
+    usage.add_to(&mut data);
     let mut next = vec!["phase advance".to_string()];
     report_changed_files(&changed, &mut data, &mut human, &mut next);
 

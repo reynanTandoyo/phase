@@ -625,3 +625,60 @@ fn keep_survivors_concurrent_writers_lose_no_lines() {
         &missing[..missing.len().min(10)]
     );
 }
+
+/// A PowerShell command that computes until its process used one second of CPU
+/// time, so the result does not depend on how busy the PC is.
+#[cfg(windows)]
+const BURN_ONE_CPU_SECOND: &str = "powershell -NoProfile -Command \"$p = [Diagnostics.Process]::GetCurrentProcess(); while ($p.TotalProcessorTime.TotalMilliseconds -lt 1000) { $p.Refresh() }\"";
+
+/// Asserts about one second of CPU time; PowerShell's own start is included.
+#[cfg(windows)]
+fn assert_about_one_cpu_second(outcome: &phase::runner::RunOutcome) {
+    assert!(outcome.success(), "stderr: {}", outcome.stderr);
+    let cpu_ms = outcome.cpu_ms.expect("cpu_ms");
+    assert!((950..6000).contains(&cpu_ms), "cpu_ms: {cpu_ms}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_busy_command_reports_its_cpu_time() {
+    assert_about_one_cpu_second(&capture(BURN_ONE_CPU_SECOND).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn the_cpu_time_includes_a_grandchild_that_already_ended() {
+    let command = format!("cmd /D /C {BURN_ONE_CPU_SECOND}&& echo done");
+    let outcome = capture(&command).unwrap();
+    assert_eq!(outcome.stdout.trim(), "done");
+    assert_about_one_cpu_second(&outcome);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_command_that_holds_200_mb_reports_at_least_that_peak() {
+    let outcome = capture(
+        "powershell -NoProfile -Command \"$b = New-Object byte[] 209715200; Write-Output $b.Length\"",
+    )
+    .unwrap();
+    assert_eq!(outcome.stdout.trim(), "209715200", "{}", outcome.stderr);
+    let peak = outcome.peak_memory_bytes.expect("peak_memory_bytes");
+    assert!(peak >= 209_715_200, "peak: {peak}");
+}
+
+#[test]
+fn a_run_without_a_job_object_reports_no_usage() {
+    let options = RunOptions::new().keep_survivors(true);
+    let outcome = run_shell("echo hi", &options).unwrap();
+    assert!(outcome.success());
+    assert_eq!(outcome.cpu_ms, None);
+    assert_eq!(outcome.peak_memory_bytes, None);
+}
+
+#[test]
+fn an_outcome_without_usage_still_reads() {
+    let outcome: phase::runner::RunOutcome =
+        serde_json::from_str(r#"{"exit_code":0,"stdout":"","stderr":"","duration_ms":5}"#).unwrap();
+    assert_eq!(outcome.cpu_ms, None);
+    assert_eq!(outcome.peak_memory_bytes, None);
+}

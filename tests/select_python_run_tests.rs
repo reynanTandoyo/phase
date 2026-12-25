@@ -270,6 +270,8 @@ fn outcome(exit_code: i32) -> RunOutcome {
         stdout: String::new(),
         stderr: String::new(),
         duration_ms: 1500,
+        cpu_ms: None,
+        peak_memory_bytes: None,
     }
 }
 

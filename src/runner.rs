@@ -153,6 +153,15 @@ pub struct RunOutcome {
     pub stderr: String,
     /// Wall-clock time from start until the output was fully read.
     pub duration_ms: u64,
+    /// CPU time (user plus kernel) of the command's whole process tree,
+    /// including processes that already ended. `None` when it is not known:
+    /// no Job Object (Unix, keep-survivors runs) or a failed query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_ms: Option<u64>,
+    /// The most memory the whole process tree had committed at one time.
+    /// `None` in the same cases as `cpu_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_bytes: Option<u64>,
 }
 
 impl RunOutcome {
@@ -249,6 +258,8 @@ fn run_contained(
     let stderr_reader = child.stderr.take().map(|pipe| pump(pipe, err_sink));
 
     let status = wait(&mut child);
+    // Closing the job discards its accounting, so read it first.
+    let (cpu_ms, peak_memory_bytes) = tree.usage();
     // Kill whatever the command left behind before draining the pipes, so a
     // background grandchild holding them open cannot hang the run.
     tree.kill();
@@ -261,6 +272,8 @@ fn run_contained(
         stdout: String::from_utf8_lossy(&stdout?).into_owned(),
         stderr: String::from_utf8_lossy(&stderr?).into_owned(),
         duration_ms: elapsed_ms(started),
+        cpu_ms,
+        peak_memory_bytes,
     })
 }
 
@@ -322,6 +335,8 @@ fn run_keeping_survivors(
         stdout: String::from_utf8_lossy(&output?).into_owned(),
         stderr: String::new(),
         duration_ms: elapsed_ms(started),
+        cpu_ms: None,
+        peak_memory_bytes: None,
     })
 }
 
@@ -665,6 +680,21 @@ impl ProcessTree {
         Self {}
     }
 
+    /// The CPU time in milliseconds and the peak memory in bytes of the tree
+    /// so far. Each is `None` when it cannot be read.
+    #[cfg(windows)]
+    fn usage(&self) -> (Option<u64>, Option<u64>) {
+        match &self.job {
+            Some(job) => (job.cpu_ms(), job.peak_memory_bytes()),
+            None => (None, None),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn usage(&self) -> (Option<u64>, Option<u64>) {
+        (None, None)
+    }
+
     /// Kills every process still in the tree; the shell itself has exited.
     #[cfg(windows)]
     fn kill(self) {
@@ -699,9 +729,13 @@ mod job {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject,
     };
+
+    /// Job Object times count in units of 100 ns.
+    const TIME_UNITS_PER_MS: u64 = 10_000;
 
     /// An anonymous Job Object whose members die when it is dropped.
     pub(super) struct Job(HANDLE);
@@ -744,6 +778,52 @@ mod job {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
+        }
+
+        /// User plus kernel time of every process that is or was in the job.
+        pub(super) fn cpu_ms(&self) -> Option<u64> {
+            // SAFETY: the structure is plain data for which all zeroes is valid.
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let size = u32::try_from(size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>()).ok()?;
+            // SAFETY: the pointer and size describe `info`, which outlives the
+            // call; a null return length is allowed.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JobObjectBasicAccountingInformation,
+                    (&raw mut info).cast::<c_void>(),
+                    size,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            let user = u64::try_from(info.TotalUserTime).ok()?;
+            let kernel = u64::try_from(info.TotalKernelTime).ok()?;
+            Some(user.saturating_add(kernel) / TIME_UNITS_PER_MS)
+        }
+
+        /// The most memory all processes of the job had committed at one time.
+        pub(super) fn peak_memory_bytes(&self) -> Option<u64> {
+            // SAFETY: the structure is plain data for which all zeroes is valid.
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?;
+            // SAFETY: the pointer and size describe `info`, which outlives the
+            // call; a null return length is allowed.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JobObjectExtendedLimitInformation,
+                    (&raw mut info).cast::<c_void>(),
+                    size,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            u64::try_from(info.PeakJobMemoryUsed).ok()
         }
     }
 

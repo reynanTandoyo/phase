@@ -704,6 +704,8 @@ impl Tracer for FakeTracer {
             stdout,
             stderr: String::new(),
             duration_ms: 10,
+            cpu_ms: None,
+            peak_memory_bytes: None,
         };
         Ok((outcome, log))
     }
@@ -812,6 +814,8 @@ impl FakeUntraced {
                 stdout: format!("fake untraced run of {}\n", files.join(" ")),
                 stderr: String::new(),
                 duration_ms: 10,
+                cpu_ms: None,
+                peak_memory_bytes: None,
             })
         }
     }

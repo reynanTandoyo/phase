@@ -358,6 +358,8 @@ fn unit_result_folds_single_file_json_events() {
         stdout: pass_stream.to_string(),
         stderr: String::new(),
         duration_ms: 200,
+        cpu_ms: None,
+        peak_memory_bytes: None,
     };
     let res = runner.unit_result(&unit, &command, &pass_outcome, Echo::Silent);
     assert_eq!(res.id, "dart:app/test/a_test.dart");
@@ -376,6 +378,8 @@ fn unit_result_folds_single_file_json_events() {
         stdout: fail_stream.to_string(),
         stderr: String::new(),
         duration_ms: 100,
+        cpu_ms: None,
+        peak_memory_bytes: None,
     };
     let res = runner.unit_result(&unit, &command, &fail_outcome, Echo::Silent);
     assert!(!res.passed);
@@ -388,6 +392,8 @@ fn unit_result_folds_single_file_json_events() {
         stdout: String::new(),
         stderr: "dart crashed".to_string(),
         duration_ms: 350,
+        cpu_ms: None,
+        peak_memory_bytes: None,
     };
     let res = runner.unit_result(&unit, &command, &truncated_outcome, Echo::Silent);
     assert!(!res.passed);
@@ -399,6 +405,8 @@ fn unit_result_folds_single_file_json_events() {
         stdout: pass_stream.to_string(),
         stderr: String::new(),
         duration_ms: 200,
+        cpu_ms: None,
+        peak_memory_bytes: None,
     };
     let res = runner.unit_result(&unit, &command, &nonzero_outcome, Echo::Silent);
     assert!(!res.passed);

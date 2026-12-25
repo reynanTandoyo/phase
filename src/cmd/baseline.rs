@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::accepted;
 use crate::cli::{BaselineAction, BaselineArgs};
-use crate::cmd::run::take_turn;
+use crate::cmd::run::{RunUsage, take_turn};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
@@ -193,17 +193,16 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
         accepted_at: None,
     };
 
-    let entry = JournalEntry::new(
-        "orchestrator",
-        "baseline_record",
-        json!({
-            "sha": baseline.sha,
-            "failed_steps": baseline.failed_steps,
-            "step_count": baseline.step_count,
-            "duration_ms": baseline.duration_ms,
-            "waited_ms": turn.waited_ms,
-        }),
-    );
+    let usage = RunUsage::of(&outcome);
+    let mut details = json!({
+        "sha": baseline.sha,
+        "failed_steps": baseline.failed_steps,
+        "step_count": baseline.step_count,
+        "duration_ms": baseline.duration_ms,
+        "waited_ms": turn.waited_ms,
+    });
+    usage.add_to(&mut details);
+    let entry = JournalEntry::new("orchestrator", "baseline_record", details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.baseline = Some(baseline.clone());
@@ -236,11 +235,12 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
         )
     };
 
-    let data = json!({
+    let mut data = json!({
         "baseline": baseline,
         "exit_code": outcome.exit_code,
         "waited_ms": turn.waited_ms,
     });
+    usage.add_to(&mut data);
 
     Ok(Report::new("baseline", data, human).with_next(next))
 }
