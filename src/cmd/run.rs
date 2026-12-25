@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -332,7 +333,12 @@ fn last_duration_ms(store: &StateStore, target: Target) -> Option<u64> {
         .filter_map(|stage| stage["seconds"].as_f64())
         .sum();
     let command_ms = details["duration_ms"].as_u64()?;
-    Some(command_ms.saturating_add((stage_seconds * 1000.0) as u64))
+    let checks_ms = details["checks_ms"].as_u64().unwrap_or(0);
+    Some(
+        command_ms
+            .saturating_add((stage_seconds * 1000.0) as u64)
+            .saturating_add(checks_ms),
+    )
 }
 
 /// The configured `test_cmd`, or the refusal of `phase run test`.
@@ -512,18 +518,55 @@ fn report_changed_files(
     next.insert(0, format!("git restore {}", changed.join(" ")));
 }
 
-fn format_verify_failure(failure: &VerifyFailure) -> String {
+/// One failed task check of a `phase run test`, together with whether it came
+/// from the second try after a timeout in the wave (GitHub #29).
+struct CheckFailure {
+    failure: VerifyFailure,
+    after_timeout: bool,
+}
+
+impl CheckFailure {
+    fn plain(failure: VerifyFailure) -> Self {
+        Self {
+            failure,
+            after_timeout: false,
+        }
+    }
+
+    fn after_timeout(failure: VerifyFailure) -> Self {
+        Self {
+            failure,
+            after_timeout: true,
+        }
+    }
+
+    fn involves_timeout(&self) -> bool {
+        self.after_timeout || self.failure.timed_out
+    }
+}
+
+fn format_check_failure(item: &CheckFailure) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if failure.timed_out {
+    if item.after_timeout {
+        if item.failure.timed_out {
+            parts.push("timed out twice".to_owned());
+        } else {
+            parts.push("timed out and then failed".to_owned());
+            if let Some(code) = item.failure.exit_code {
+                parts.push(format!("exit {code}"));
+            }
+        }
+    } else if item.failure.timed_out {
         parts.push("timed out".to_owned());
-    } else if let Some(code) = failure.exit_code {
+    } else if let Some(code) = item.failure.exit_code {
         parts.push(format!("exit {code}"));
     }
-    let detail = failure.last_line.trim();
+    let detail = item.failure.last_line.trim();
     if !detail.is_empty() {
         parts.push(detail.to_owned());
     }
-    if let Some(log) = failure
+    if let Some(log) = item
+        .failure
         .log
         .as_deref()
         .map(str::trim)
@@ -532,52 +575,56 @@ fn format_verify_failure(failure: &VerifyFailure) -> String {
         parts.push(format!("log: {log}"));
     }
     if parts.is_empty() {
-        failure.task.clone()
+        item.failure.task.clone()
     } else {
-        format!("{} ({})", failure.task, parts.join(", "))
+        format!("{} ({})", item.failure.task, parts.join(", "))
     }
 }
 
 /// Task ids of `failed`, in order and without repeats.
-fn failed_task_ids(failed: &[VerifyFailure]) -> Vec<&str> {
+fn failed_task_ids(failed: &[CheckFailure]) -> Vec<&str> {
     let mut ids: Vec<&str> = Vec::new();
     for item in failed {
-        if !ids.contains(&item.task.as_str()) {
-            ids.push(item.task.as_str());
+        if !ids.contains(&item.failure.task.as_str()) {
+            ids.push(item.failure.task.as_str());
         }
     }
     ids
 }
 
 /// One line per failed task check: the task id and what its check printed.
-fn failed_checks_summary(failed: &[VerifyFailure]) -> String {
+fn failed_checks_summary(failed: &[CheckFailure]) -> String {
     failed
         .iter()
-        .map(format_verify_failure)
+        .map(format_check_failure)
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 /// The failed task checks as JSON, for the `deferred_checks` value.
-fn failures_json(failed: &[VerifyFailure]) -> Value {
+fn failures_json(failed: &[CheckFailure]) -> Value {
     Value::Array(
         failed
             .iter()
             .map(|item| {
-                json!({
-                    "task": item.task,
-                    "exit_code": item.exit_code,
-                    "last_line": item.last_line,
-                    "timed_out": item.timed_out,
-                    "log": item.log,
-                })
+                let mut obj = json!({
+                    "task": item.failure.task,
+                    "exit_code": item.failure.exit_code,
+                    "last_line": item.failure.last_line,
+                    "timed_out": item.failure.timed_out,
+                    "log": item.failure.log,
+                });
+                if item.after_timeout {
+                    obj["retried_after_timeout"] = json!(true);
+                }
+                obj
             })
             .collect(),
     )
 }
 
 /// Adds the failed task checks to the `deferred_checks` value (GitHub #19).
-fn with_failed_checks(checks: Value, failed: &[VerifyFailure]) -> Value {
+fn with_failed_checks(checks: Value, failed: &[CheckFailure]) -> Value {
     if failed.is_empty() {
         return checks;
     }
@@ -603,28 +650,37 @@ fn with_covered_checks(checks: Value, covered: &[String]) -> Value {
     }
 }
 
+/// Hint suffix when a failed check timed out (GitHub #29).
+const TIMEOUT_HINT_SUFFIX: &str =
+    "; raise verify_timeout_seconds in todo.toml if a slow check needs more time";
+
 /// The error of a `phase run test` that failed because task checks (the retry of
 /// given-back tasks or the deferred wave) failed, `test_cmd` having run as well
 /// (GitHub #19). `test_part` is `Ok(note)` when `test_cmd` passed, or
 /// `Err(message)` with the test failure message when it failed; the error then
 /// names both lists. TEST stays open either way.
-fn deferred_checks_failure(failed: &[VerifyFailure], test_part: Result<&str, &str>) -> PhaseError {
+fn deferred_checks_failure(failed: &[CheckFailure], test_part: Result<&str, &str>) -> PhaseError {
     let ids = failed_task_ids(failed);
     let summary = failed_checks_summary(failed);
     let fixes = ids.join(" ");
+    let timeout_suffix = if failed.iter().any(CheckFailure::involves_timeout) {
+        TIMEOUT_HINT_SUFFIX
+    } else {
+        ""
+    };
     let error = match test_part {
         Ok(note) => {
             PhaseError::command_failed(format!(
                 "deferred task checks failed: {summary}; {note}; TEST remains open"
             ))
-            .with_hint(DEFERRED_FAILURE_HINT)
+            .with_hint(format!("{DEFERRED_FAILURE_HINT}{timeout_suffix}"))
         }
         Err(test_message) => PhaseError::command_failed(format!(
             "deferred task checks failed for {} and {test_message}",
             ids.join(", ")
         ))
         .with_hint(format!(
-            "failed task checks: {summary}. Fix them and the failing tests, then run `phase run test` once more; it retries the tasks a failed check gave back"
+            "failed task checks: {summary}. Fix them and the failing tests, then run `phase run test` once more; it retries the tasks a failed check gave back{timeout_suffix}"
         )),
     };
     error
@@ -663,19 +719,29 @@ fn format_deferred_checks_line(
     }
 }
 
+/// Result of running the given-back retry and the deferred task checks.
+struct DeferredChecksOutcome {
+    value: Value,
+    human: String,
+    failures: Vec<CheckFailure>,
+    checks_ms: u64,
+}
+
 /// Runs the retry of given-back tasks limited to `retry_only`, then the deferred
 /// wave limited to `only` (`None` means every task), in that order (DEC-029,
 /// DEC-038). `only` leaves out the checks that must not run in this run
-/// (DEC-071); when it is empty, the wave is skipped. Returns the
-/// `deferred_checks` report value, its human line and the task checks that
-/// failed in either step. A failed retry does not stop the wave (GitHub #19). A
-/// todo that cannot run at all is an error.
+/// (DEC-071); when it is empty, the wave is skipped. Any wave failure with
+/// `timed_out` gets one second try via `todo verify --retry-given-back --only`
+/// right after the wave (GitHub #29). Returns the `deferred_checks` report
+/// value, its human lines, the task checks that failed, and the elapsed
+/// milliseconds of the retry and wave together. A failed retry does not stop
+/// the wave (GitHub #19). A todo that cannot run at all is an error.
 fn run_deferred_checks<W>(
     ctx: &Ctx,
     verifier: &W,
     retry_only: Option<&[String]>,
     only: Option<&[String]>,
-) -> Result<(Value, String, Vec<VerifyFailure>), PhaseError>
+) -> Result<DeferredChecksOutcome, PhaseError>
 where
     W: WaveVerifier + ?Sized,
 {
@@ -688,6 +754,7 @@ where
         _ => None,
     };
 
+    let checks_start = Instant::now();
     echo_line(
         ctx,
         &format!(
@@ -695,32 +762,33 @@ where
             scope_phrase(retry_only)
         ),
     );
-    let mut failures: Vec<VerifyFailure> = Vec::new();
-    let (retried, retry_line) = match verifier.retry_given_back("phase", retry_only)? {
-        VerifyWaveOutcome::Ran {
-            checked,
-            passed,
-            failed,
-            ..
-        } => {
-            let line = if checked == 0 {
-                "given-back retry: none".to_owned()
-            } else {
-                format!(
-                    "given-back retry: {checked} retried, {} passed",
-                    passed.len()
-                )
-            };
-            echo_line(ctx, &line);
-            failures.extend(failed);
-            (passed, line)
-        }
-        VerifyWaveOutcome::Off => {
-            let line = "given-back retry: none".to_owned();
-            echo_line(ctx, &line);
-            (Vec::new(), line)
-        }
-    };
+    let mut failures: Vec<CheckFailure> = Vec::new();
+    let (retry_checked, retried, retry_line) =
+        match verifier.retry_given_back("phase", retry_only)? {
+            VerifyWaveOutcome::Ran {
+                checked,
+                passed,
+                failed,
+                ..
+            } => {
+                let line = if checked == 0 {
+                    "given-back retry: none".to_owned()
+                } else {
+                    format!(
+                        "given-back retry: {checked} retried, {} passed",
+                        passed.len()
+                    )
+                };
+                echo_line(ctx, &line);
+                failures.extend(failed.into_iter().map(CheckFailure::plain));
+                (checked, passed, line)
+            }
+            VerifyWaveOutcome::Off => {
+                let line = "given-back retry: none".to_owned();
+                echo_line(ctx, &line);
+                (0, Vec::new(), line)
+            }
+        };
 
     let wave = if matches!(only, Some([])) {
         VerifyWaveOutcome::Ran {
@@ -740,13 +808,72 @@ where
         verifier.verify_wave("phase", only)?
     };
 
-    let (deferred_checks, deferred_human) = match wave {
+    let (deferred_checks, deferred_human, checks_ms) = match wave {
         VerifyWaveOutcome::Ran {
             checked,
-            passed,
+            mut passed,
             failed,
-            given_back,
+            mut given_back,
         } => {
+            // GitHub #29: a wave check that timed out gets one second try right
+            // after the wave; plain failures get no second try.
+            let mut timed_out_ids: Vec<String> = Vec::new();
+            for item in &failed {
+                if item.timed_out && !has_id(&timed_out_ids, &item.task) {
+                    timed_out_ids.push(item.task.clone());
+                }
+            }
+            let retry_outcome = if timed_out_ids.is_empty() {
+                None
+            } else {
+                let noun = if timed_out_ids.len() == 1 {
+                    "check"
+                } else {
+                    "checks"
+                };
+                echo_line(
+                    ctx,
+                    &format!(
+                        "Retrying {} timed-out task {noun} once with `todo verify --retry-given-back` ({})...",
+                        timed_out_ids.len(),
+                        timed_out_ids.join(", ")
+                    ),
+                );
+                Some(verifier.retry_given_back("phase", Some(&timed_out_ids))?)
+            };
+            match retry_outcome {
+                Some(VerifyWaveOutcome::Ran {
+                    passed: retry_passed,
+                    failed: retry_failed,
+                    ..
+                }) => {
+                    for id in &retry_passed {
+                        if !has_id(&passed, id) {
+                            passed.push(id.clone());
+                        }
+                        given_back.retain(|g| !g.eq_ignore_ascii_case(id));
+                    }
+                    for item in failed {
+                        if !item.timed_out {
+                            failures.push(CheckFailure::plain(item));
+                        } else if has_id(&retry_passed, &item.task) {
+                            // Passed on the second try: counts as passed, not a failure.
+                        } else if let Some(second) = retry_failed
+                            .iter()
+                            .find(|f| f.task.eq_ignore_ascii_case(&item.task))
+                        {
+                            failures.push(CheckFailure::after_timeout(second.clone()));
+                        } else {
+                            failures.push(CheckFailure::plain(item));
+                        }
+                    }
+                }
+                Some(VerifyWaveOutcome::Off) | None => {
+                    failures.extend(failed.into_iter().map(CheckFailure::plain));
+                }
+            }
+
+            let checks_ms = u64::try_from(checks_start.elapsed().as_millis()).unwrap_or(u64::MAX);
             let without_check = match (only, pending_in_scope) {
                 (Some(ids), Some(pending)) => {
                     let with_check = pending.max(checked);
@@ -757,7 +884,12 @@ where
             let wave_line =
                 format_deferred_checks_line(checked, passed.len(), given_back.len(), without_check);
             echo_line(ctx, &wave_line);
-            failures.extend(failed);
+            let total_checked = retry_checked.saturating_add(checked);
+            let time_line = format!(
+                "task checks: {total_checked} run in {}",
+                format_duration(checks_ms)
+            );
+            echo_line(ctx, &time_line);
             (
                 json!({
                     "checked": checked,
@@ -766,19 +898,27 @@ where
                     "given_back": given_back,
                     "without_check": without_check,
                 }),
-                format!("{retry_line}\n{wave_line}"),
+                format!("{retry_line}\n{wave_line}\n{time_line}"),
+                checks_ms,
             )
         }
         VerifyWaveOutcome::Off => {
+            let checks_ms = u64::try_from(checks_start.elapsed().as_millis()).unwrap_or(u64::MAX);
             echo_line(ctx, "deferred checks: off");
             (
                 json!("off"),
                 "deferred task checks are off in todo.toml".to_owned(),
+                checks_ms,
             )
         }
     };
     let deferred_checks = with_failed_checks(deferred_checks, &failures);
-    Ok((deferred_checks, deferred_human, failures))
+    Ok(DeferredChecksOutcome {
+        value: deferred_checks,
+        human: deferred_human,
+        failures,
+        checks_ms,
+    })
 }
 
 /// Most step names a rerun warning lists before it says `and N more` (T-167).
@@ -1324,6 +1464,7 @@ fn stage_failure(
         "exit_code": failed.exit_code,
         "outcome": StampOutcome::Fail,
         "duration_ms": duration_ms,
+        "checks_ms": 0,
         "waited_ms": turn.waited_ms,
         "stages": runs.iter().map(StageRun::to_json).collect::<Vec<_>>(),
         "failed_stage": failed.name,
@@ -1527,20 +1668,22 @@ where
     if let Some(line) = &coverage.line {
         echo_line(ctx, line);
     }
+    let checks_start = Instant::now();
     let deferred = if matches!(scope.as_deref(), Some([])) {
         // No task of this cycle to check: neither todo step runs.
         echo_line(ctx, "No cycle tasks to check.");
-        Ok((
-            json!({
+        Ok(DeferredChecksOutcome {
+            value: json!({
                 "checked": 0,
                 "passed": [],
                 "retried": [],
                 "given_back": [],
                 "without_check": 0,
             }),
-            "No cycle tasks to check.".to_owned(),
-            Vec::new(),
-        ))
+            human: "No cycle tasks to check.".to_owned(),
+            failures: Vec::new(),
+            checks_ms: 0,
+        })
     } else {
         let wave_only = match &scope {
             Some(ids) => Some(without_ids(
@@ -1554,15 +1697,23 @@ where
         run_deferred_checks(ctx, verifier, scope.as_deref(), wave_only.as_deref())
     };
     // When todo cannot run the checks, the finished test run is still recorded.
-    let (deferred_checks, deferred_human, deferred_failures, checks_error) = match deferred {
-        Ok((value, human, failures)) => (value, human, failures, None),
-        Err(err) => (
-            json!({ "state": "error", "message": err.to_string() }),
-            String::new(),
-            Vec::new(),
-            Some(err),
-        ),
-    };
+    let (deferred_checks, deferred_human, deferred_failures, checks_ms, checks_error) =
+        match deferred {
+            Ok(outcome) => (
+                outcome.value,
+                outcome.human,
+                outcome.failures,
+                outcome.checks_ms,
+                None,
+            ),
+            Err(err) => (
+                json!({ "state": "error", "message": err.to_string() }),
+                String::new(),
+                Vec::new(),
+                u64::try_from(checks_start.elapsed().as_millis()).unwrap_or(u64::MAX),
+                Some(err),
+            ),
+        };
     let deferred_checks = with_covered_checks(deferred_checks, &coverage.covered);
     // The human report starts with the stages, then the coverage, then the checks.
     let mut lines: Vec<String> = stage_runs.iter().map(StageRun::line).collect();
@@ -1604,6 +1755,7 @@ where
                 "exit_code": outcome.exit_code,
                 "outcome": StampOutcome::Fail,
                 "duration_ms": outcome.duration_ms,
+                "checks_ms": checks_ms,
                 "waited_ms": turn.waited_ms,
                 "stages": stages_json,
                 "deferred_checks": deferred_checks,
@@ -1729,6 +1881,7 @@ where
         "exit_code": outcome.exit_code,
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
+        "checks_ms": checks_ms,
         "waited_ms": turn.waited_ms,
         "stages": stages_json,
         "deferred_checks": deferred_checks,
@@ -1785,6 +1938,7 @@ where
         "exit_code": outcome.exit_code,
         "outcome": StampOutcome::Pass,
         "duration_ms": outcome.duration_ms,
+        "checks_ms": checks_ms,
         "waited_ms": turn.waited_ms,
         "stamp": stamp,
         "stages": stages_json,
