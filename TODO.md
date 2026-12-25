@@ -6379,8 +6379,8 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-284 · test-changed finds the compile inputs of a program under cargo 1.100
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-284-claude
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-283
 - why: One missing file list makes every unit of the package run always, so test-changed never skips anything (GitHub #30)
@@ -6396,11 +6396,15 @@
   5. Tests: a package with a lib, a program and an integration test, built with the installed cargo, has known inputs that hold src/main.rs and src/lib.rs; two hash folders with different programs pick the right one; no match stays unknown; the old layout with the .d file beside the program still works (made by hand in a temp folder).
 - accept: With cargo 1.100, a second phase test-changed without a change skips the units of a package that has a program; a change of src/main.rs selects them; the old layout works as before.
 - verify: cargo test --test select_rust_run_tests
+- commit: 817360e8759a688683f05088d8209846bdbe019f
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-284-claude): done — find_dep_info finds a program's .d file in build/<package>/<hash>/out by file ID, else by identical content; ambiguous or no match stays unknown. Tests written, not run (CODE).
 
 ### T-285 · run live-check works with bash scripts and says when a failed check printed nothing
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-285-antigravity
+- claimed: 2026-12-25T11:18+01:00
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-283
 - why: The bash of Git for Windows cannot write to a file that is opened for appending only, so the script ends at its first output and even its error message is lost (GitHub #31)
