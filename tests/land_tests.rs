@@ -2459,7 +2459,8 @@ fn builtin_rust_check_reuses_outside_packages_and_catches_breaking_rs_move() {
 /// Windows priority class.
 const PRIORITY_OUT_ENV: &str = "PHASE_LAND_TEST_PRIORITY_OUT";
 
-/// Minimal fake `todo` binary for real-binary `phase land` tests.
+/// Stands in for `todo` and `dossier` in real-binary `phase land` tests: both
+/// are ready, and `todo done` succeeds.
 const FAKE_TODO_BIN: &str = r##"
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2467,22 +2468,29 @@ fn main() {
         println!("usage: todo done [--defer-verify]");
         return;
     }
+    if args.first().is_some_and(|arg| arg == "where") {
+        println!(r#"{{"ok":true,"data":{{"running_version":"1.8.0"}}}}"#);
+        return;
+    }
     let done = r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-001"},"warnings":[]}"#;
     println!("{done}");
 }
 "##;
 
-/// Builds a tiny cached `todo` binary into `CARGO_TARGET_TMPDIR` so real-binary
-/// `phase land` runs find it on `PATH` on every platform without needing `.cmd`
+/// Builds a tiny cached `todo` and `dossier` into `CARGO_TARGET_TMPDIR` so real-binary
+/// `phase land` runs find them on `PATH` on every platform without needing `.cmd`
 /// resolution.
 fn fake_todo_bin_dir() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("land_fake_todo");
         let source = bin.join("fake_todo.rs");
-        let todo = bin.join(format!("todo{}", std::env::consts::EXE_SUFFIX));
-        let is_built =
-            fs::read_to_string(&source).is_ok_and(|text| text == FAKE_TODO_BIN) && todo.exists();
+        let tool = |name| bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let (todo, dossier) = (tool("todo"), tool("dossier"));
+        // The source is written last, so it vouches for both programs.
+        let is_built = fs::read_to_string(&source).is_ok_and(|text| text == FAKE_TODO_BIN)
+            && todo.exists()
+            && dossier.exists();
         if !is_built {
             fs::create_dir_all(&bin).unwrap();
             let work = TempDir::new().unwrap();
@@ -2497,6 +2505,7 @@ fn fake_todo_bin_dir() -> &'static Path {
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
+            fs::copy(&todo, &dossier).unwrap();
             fs::copy(&new_source, &source).unwrap();
         }
         bin
