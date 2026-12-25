@@ -2,7 +2,7 @@
 # DEC-069 · Machine-wide queue: one test or build at a time, and one project at a time in LIVE_TEST
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-25T08:40:47+01:00
 - author: reyna
 - via: reyna - claude
@@ -15,8 +15,11 @@
 - supersedes: DEC-068
 - revisit-if: a project often keeps the screen for hours while others wait, or most projects no longer need the monitor in LIVE_TEST
 - code: src/queue.rs
+- valid-until: 2026-12-25T17:05:45+01:00
+- superseded-by: DEC-073
 - history: 2026-12-25T08:40:47+01:00 reyna via reyna - claude: created
 - history: 2026-12-25T08:40:47+01:00 reyna via reyna - claude: approved
+- history: 2026-12-25T17:05:45+01:00 reyna via reyna - claude: superseded — by DEC-073
 
 ## Decision
 
