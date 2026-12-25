@@ -2467,7 +2467,8 @@ fn main() {
         println!("usage: todo done [--defer-verify]");
         return;
     }
-    println!(r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-001"},"warnings":[]}"#);
+    let done = r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-001"},"warnings":[]}"#;
+    println!("{done}");
 }
 "##;
 

@@ -2584,7 +2584,9 @@ fn run_test_sets_no_changed_file_variable_without_a_start_commit() {
             "SINCE_TRUNCATED=UNSET",
         ]
     );
-    assert!(!env.store.phase_dir().join("run").exists());
+    let run_dir = env.store.phase_dir().join("run");
+    assert!(!run_dir.join("changed-files.txt").exists());
+    assert!(!run_dir.join("changed-since-last-run.txt").exists());
     assert!(
         report.data.get("changed_files").is_none(),
         "{}",

@@ -1032,3 +1032,33 @@ fn live_check_claims_screen_when_missing_or_freed_and_skips_unavailable_or_neste
     inner.assert_live_check_passed();
     assert_eq!(Queue::at(nested_queue.path()).snapshot().live.claim, None);
 }
+
+#[test]
+fn status_of_a_live_test_reports_the_screen_and_an_unusable_queue_folder() {
+    // A cycle that entered LIVE_TEST without a claim, before any queue exists.
+    let project = Project::new(PhaseKind::LiveTest);
+    let queue_dir = project.dir.path().join("queue");
+    let queue_status = || {
+        let output = project
+            .command(&queue_dir, &["status", "--json"])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], true, "{report}");
+        report["data"]["queue"].clone()
+    };
+
+    let status = queue_status();
+    assert_eq!(status["has_screen"], false);
+    assert_eq!(
+        status["summary"],
+        "this repository does not have the screen; do not test by hand; phase run live-check takes the screen when it is free"
+    );
+
+    // A file where the queue folder should be.
+    fs::write(&queue_dir, "").unwrap();
+    let status = queue_status();
+    assert_eq!(status["has_screen"], false);
+    assert_eq!(status["relevant"], false);
+    assert_eq!(status.get("summary"), None);
+}

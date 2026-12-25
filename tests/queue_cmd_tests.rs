@@ -362,13 +362,22 @@ fn status_queue_visibility_follows_phase_and_repo_rules() {
         live: LaneSnapshot::default(),
     };
 
+    // LIVE_TEST needs the screen, not Compute, and says that it lacks it.
+    let q = status_cmd::queue_status_from_snapshot(
+        &other_compute,
+        this_repo,
+        PhaseKind::LiveTest,
+        false,
+        now,
+    );
+    assert_eq!(q.summary, Some(format!("{NO_SCREEN}{NO_SCREEN_ADVICE}")));
+
     // Another project holds Compute: shown in TEST and BUILD only.
     for (phase, expected_relevant) in [
         (PhaseKind::Off, false),
         (PhaseKind::Code, false),
         (PhaseKind::Test, true),
         (PhaseKind::Build, true),
-        (PhaseKind::LiveTest, false),
         (PhaseKind::Done, false),
     ] {
         let q =
@@ -743,37 +752,6 @@ fn status_says_when_live_test_has_no_screen() {
     let text = q.summary.unwrap();
     assert!(text.starts_with("waiting for live-test"), "{text}");
     assert!(!text.contains(NO_SCREEN), "{text}");
-}
-
-#[test]
-fn status_of_a_live_test_reports_the_screen_and_an_unusable_queue_folder() -> TestResult {
-    let (dir, repo) = temp_repo()?;
-    let store = StateStore::from_repo(&repo);
-    let journal = JournalEntry::new("test", "setup", json!({ "phase": PhaseKind::LiveTest }));
-    store.mutate_locked_with_journal(journal, |state| {
-        state.phase = PhaseKind::LiveTest;
-        state.cycle_id = Some("cycle-1".to_owned());
-        Ok(())
-    })?;
-
-    // A cycle that entered LIVE_TEST without a claim, before any queue exists.
-    let queue_dir = dir.path().join("queue");
-    let output = phase_bin(&["status", "--json"], repo.root(), &queue_dir)?;
-    let value: Value = serde_json::from_str(&stdout(&output))?;
-    assert_eq!(value["data"]["queue"]["has_screen"], false);
-    assert_eq!(
-        value["data"]["queue"]["summary"],
-        format!("{NO_SCREEN}{NO_SCREEN_ADVICE}")
-    );
-
-    // A file where the queue folder should be.
-    fs::write(&queue_dir, "")?;
-    let output = phase_bin(&["status", "--json"], repo.root(), &queue_dir)?;
-    let value: Value = serde_json::from_str(&stdout(&output))?;
-    assert_eq!(value["data"]["queue"]["has_screen"], false);
-    assert_eq!(value["data"]["queue"]["relevant"], false);
-    assert_eq!(value["data"]["queue"].get("summary"), None);
-    Ok(())
 }
 
 #[test]
