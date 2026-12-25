@@ -2,7 +2,7 @@
 # DEC-068 · Machine-wide queue with a compute lane and a live lane; compute runs at below-normal priority
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-24T17:40:08+01:00
 - author: reyna
 - via: reyna - claude
@@ -13,8 +13,11 @@
 - topic: concurrency
 - revisit-if: live checks fail or time out while another project builds, or disk load turns out to be the bottleneck
 - code: src/queue.rs
+- valid-until: 2026-12-25T08:40:47+01:00
+- superseded-by: DEC-069
 - history: 2026-12-24T17:40:08+01:00 reyna via reyna - claude: created
 - history: 2026-12-24T17:40:08+01:00 reyna via reyna - claude: approved
+- history: 2026-12-25T08:40:47+01:00 reyna via reyna - claude: superseded — by DEC-069
 
 ## Decision
 

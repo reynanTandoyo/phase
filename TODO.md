@@ -6027,3 +6027,107 @@
 - note (2026-12-24, claude-opus-5.5): added
 - note (2026-12-24, claude-opus-5.5): files added: DOSSIER/ — the bug's finding FND-050 was recorded in the same commit
 - note (2026-12-24, claude-opus-5.5): done — Decimal numbers are read back exactly as written; the journal of this repository is ok again without a repair; 1599 tests passed; released as 1.0.1
+
+### T-269 · [M38] Only one project at a time is in LIVE_TEST
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: The monitor, mouse and keyboard belong to one project at a time. A project takes the screen when phase advance enters LIVE_TEST and keeps it through the live check and the hands-on testing. It is free again when that project reaches DONE, goes back to CODE or is switched off. The next project stays in BUILD and advances by itself when the screen is free, first come first served. CODE, tests and builds of other projects go on. phase queue shows who has the screen, for how long, and who waits. There is no time limit; the owner can free the screen with an owner-only command. No phase.toml setting. Released as v1.1.0.
+- why: Hands-on testing needs the monitor, so two projects in LIVE_TEST would fight over it (owner, 2026-12-25).
+- summary: Only one project on the computer tests by hand at a time, because there is one monitor. The next one waits and starts by itself.
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-270 · The Live lane can be kept by a project for its whole LIVE_TEST
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-269
+- why: A command's file lock ends with the command, but hands-on testing spans many commands, so the queue needs a claim that outlives them
+- summary: The waiting line learns that a project can keep the screen between commands, and notices by itself when it no longer needs it.
+- final: Needs an understanding of the queue and a few decisions inside the task; the parts share one file and one design
+- files: src/queue.rs, tests/queue_tests.rs
+- read: src/lock.rs, src/state.rs, src/integrity.rs, src/cmd/run.rs, src/cmd/queue.rs, src/cmd/status.rs
+- steps:
+  1. Add the screen claim (the dossier decision that replaces DEC-068 is binding): one record live.hold.json in the queue folder with the project name, repo root, git common dir, cycle id and since. Write it with write_atomic.
+  2. A claim is valid only while the state file in that common dir says LIVE_TEST with the same cycle id. Judge this on every read, so DONE, back, off, a new cycle, a crash and a deleted repository all free the screen without any release code. A missing state file or folder means free; a state file that exists but cannot be read or parsed right now means still claimed. Never write, lock or create anything in another repository.
+  3. Add Target::LiveTest (live-test, Live lane) for the wait of phase advance.
+  4. On the Live lane, acquire must also wait while another project has a valid claim. Check the claim before and again after taking live.lock, and give the lock back when the second check fails.
+  5. The project that owns the valid claim skips earlier tickets and waits only for live.lock. Otherwise its live check would wait behind a project that waits for this claim, and both would wait forever. Test exactly this case.
+  6. The claim is written while live.lock is held, through a method on QueueGuard, for example claim_screen(common_dir, cycle_id). It counts from the moment the state says LIVE_TEST, so a crash between the two leaves the screen free. A guard without a lane (nested in another run, or queue unavailable) writes no claim and does not fail.
+  7. Add a function that removes the claim whatever project owns it, for the owner's command; it returns the entry it removed.
+  8. snapshot: the Live lane is busy while a claim is valid. Expose the claim as its own Entry (target live-test, since = start of the claim) next to the running command, so reports can show both. Keep compiling the present callers in src/cmd; do not change their output here.
+  9. WaitStatus counts the claiming project as one ahead and names it: Waiting for Zephium (live-test, running 6 min); 1 ahead of you.
+  10. Tests: a claim blocks another project and not its own; each way a claim ends; own live check with a foreign waiter in line; two waiters keep their order; an unreadable state still blocks; removing the claim lets the waiter in; the compute lane is not affected.
+- accept: While one project's state says LIVE_TEST and it claimed the screen, no other project gets the Live lane; the owner of the claim never waits behind others; the claim ends by itself with the phase; the Compute lane behaves as before.
+- verify: cargo test --test queue_tests
+- note (2026-12-25, claude-opus-5.5): added
+
+### T-271 · phase advance waits for the screen before LIVE_TEST
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-269
+- why: LIVE_TEST begins with phase advance, so that is where a project has to wait for the monitor
+- summary: A project whose build is done waits for the screen and then starts its live test by itself.
+- final: One change in advance and live-check that only makes sense together
+- depends: T-270
+- files: src/cmd/lifecycle.rs, src/cmd/run.rs, src/cli.rs, tests/lifecycle_tests.rs, tests/cycle_time_tests.rs, tests/queue_run_tests.rs, tests/run_tests.rs, tests/cli_parse_tests.rs
+- read: src/queue.rs, src/timing.rs, src/gates.rs, src/cmd/mod.rs
+- steps:
+  1. phase advance from BUILD to LIVE_TEST: check the gates first, so a refused advance never waits. Then wait for the Live lane as Target::LiveTest with the same Waiting and Your turn lines as phase run. After the wait read the state and check the gates again. Never wait while holding the state lock.
+  2. With the lane lock still held: write the screen claim, change the state to LIVE_TEST, then free the lane lock. When the state change is refused, remove the claim again. Take the highest todo task ID after the wait.
+  3. Advance does not lower the process priority. Every other advance (CODE to TEST, TEST to BUILD, LIVE_TEST to DONE) never waits, and back, off and finish need no change, because the claim ends with the phase.
+  4. Add --no-wait to phase advance: exit 3 at once when another project has the screen, and the state stays BUILD.
+  5. Add waited_ms to the advance journal entry and its JSON. src/timing.rs already leaves waited_ms out of the phase in which the entry was written; prove with a test that the wait does not count as BUILD time.
+  6. phase run live-check takes the lane as before and claims the screen for its own cycle when it has no valid claim (a cycle that entered LIVE_TEST with an older phase, or whose claim the owner removed). The claim stays after the command ends. An unavailable queue or a nested run claims nothing and prints no error.
+  7. phase set live-test --force (owner) never waits: it claims the screen when it is free, and otherwise prints one note that names the project that has it.
+  8. In-process callers without a Ctx, and Ctx.quiet, do not queue and claim nothing, as in phase run.
+  9. Test with the real binary and two repositories: the second advance waits while the first is in LIVE_TEST, also between its live check and its end, and goes on by itself when the first reaches DONE, and also after phase back; the first project's own live check runs while the second waits; a test or build of a third runs meanwhile; --no-wait gives exit 3; a killed waiter leaves BUILD unchanged. Follow the helper style of tests/queue_run_tests.rs (fake todo and dossier built once, 300 s deadline, wait for events instead of sleeping).
+- accept: Two repositories are never in LIVE_TEST together through phase advance; the waiting one stays in BUILD and advances by itself; a project's own live check never waits for a project that waits for it; the wait is in the journal and not in the BUILD time.
+- verify: cargo test --test lifecycle_tests --test cycle_time_tests --test queue_run_tests --test run_tests --test cli_parse_tests
+- note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): The hint for the owner: when the wait of phase advance or run live-check is caused by a screen claim, print once, after the first Waiting line: 'The owner can free the screen with: phase queue free-screen'. T-272 adds that command at the same time.
+
+### T-272 · phase queue shows who has the screen, and the owner can free it
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-269
+- why: There is no time limit, so a project that forgets its live test must be easy to see and to move aside
+- summary: One command shows which project is using the screen and since when. The owner can free it if that project got stuck.
+- final: One small command and its display
+- depends: T-270
+- files: src/cmd/queue.rs, src/cmd/status.rs, src/cmd/mod.rs, src/cli.rs, src/owner.rs, src/guard/protect.rs, tests/queue_cmd_tests.rs, tests/guard_protect_tests.rs, tests/owner_tests.rs, tests/cli_parse_tests.rs
+- read: src/queue.rs, src/cmd/baseline.rs
+- steps:
+  1. phase queue: the Live line names the project that has the screen, for how long, and its running live check when there is one, for example: Live: Zephium (live-test, running 12 min; live-check running 40 s). Then the waiters as before. Add the claim to the JSON; keep the present fields.
+  2. phase status: the Queue line says when this repository has the screen and since when, when it waits for it, and in BUILD with a passing build stamp also when another project has it, because the next phase advance would wait. In BUILD the Compute lane is still reported as today.
+  3. Add phase queue free-screen, owner-only through owner::require_owner (phase queue without a subcommand stays as it is). It removes the claim whatever project owns it and says whose it was and that this project stays in LIVE_TEST and gets the screen back with its next phase run live-check. With no claim it says that the screen is free and changes nothing. It works in any folder.
+  4. phase guard refuses phase queue free-screen for agents like the other owner-only commands (see the list in src/guard/protect.rs), and phase queue stays allowed. Update the doc comments that list the owner-only commands.
+  5. While a wait is caused by a claim, the first Waiting output is followed once by a line that says the owner can free it with phase queue free-screen. Do this in phase queue output; the wait output itself belongs to T-271.
+  6. Tests: rendering with claim only, claim plus live check, and waiters; status in each case; free-screen without a terminal is refused with the owner's command; the guard refuses it and allows phase queue.
+- accept: phase queue shows the project that has the screen and since when; phase status tells a project that it has or waits for the screen; only the owner can free it.
+- verify: cargo test --test queue_cmd_tests --test guard_protect_tests --test owner_tests --test cli_parse_tests
+- note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): phase queue output prints the hint 'The owner can free the screen with: phase queue free-screen' only when a claim makes others wait. The hint in the live wait output of phase advance is part of T-271, not of this task.
+
+### T-273 · Docs, playbooks and skill for one live test at a time; version 1.1.0
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: docs
+- milestone: T-269
+- why: Agents must know that phase advance can now wait for hours and must end LIVE_TEST promptly
+- summary: The instructions for people and agents explain that live tests take turns, and the version becomes 1.1.0.
+- final: Texts in several files that must agree
+- depends: T-271, T-272
+- files: README.md, CHANGELOG.md, AGENTS.md, CLAUDE.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, src/assets/worker.md, src/assets/SKILL.md, src/queue.rs, src/cmd/queue.rs, src/cmd/run.rs, src/cmd/status.rs, src/guard/protect.rs, tests/next_help_tests.rs, tests/skill_tests.rs
+- read: src/cli.rs, src/cmd/lifecycle.rs
+- steps:
+  1. README Machine queue: the Live lane is the whole LIVE_TEST phase of one project; what starts and ends it; waiting projects stay in BUILD; no time limit; phase queue free-screen; phase advance --no-wait. Correct every sentence that says testing by hand never waits, and the command tables.
+  2. src/assets/orchestrator.md and SKILL.md: from BUILD start phase advance in the background, because it can wait for another project's live test; never kill a waiting advance; do not start the app or test by hand before LIVE_TEST has begun; finish LIVE_TEST without pauses, and when a question to the owner would keep the screen for long, tell the owner that other projects wait.
+  3. Add phase queue free-screen to every list of owner-only commands, also in AGENTS.md and CLAUDE.md, and only outside the managed blocks.
+  4. Replace DEC-068 by DEC-069 in code comments and docs where the text states the present rule; leave the old changelog entries as they are.
+  5. CHANGELOG 1.1.0 (M38, DEC-069) and version 1.1.0 in Cargo.toml and Cargo.lock.
+- accept: No document says that hands-on testing never waits; the playbooks tell agents to run the BUILD to LIVE_TEST advance in the background; phase --version prints 1.1.0.
+- verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-25, claude-opus-5.5): added
