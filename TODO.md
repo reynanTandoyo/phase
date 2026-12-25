@@ -6169,10 +6169,8 @@
 - note (2026-12-25, claude-opus-5.5): added
 
 ### T-275 · phase land serves waiting workers in order of arrival
-- status: claimed
+- status: done
 - owner: phase-T-275-claude
-- claimed: 2026-12-25T09:16+01:00
-- session: e0c3d2d7-10a9-454b-85bd-958489d37348
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-274
 - why: The land lock is retried at random moments and gives up after 600 s, so a worker can be overtaken again and again (GitHub #28)
@@ -6189,7 +6187,10 @@
   6. Tests: three waiters land in order of arrival; a killed waiter is skipped; a wait longer than the old limit does not end (with a short test limit, not a real 600 s wait).
 - accept: Waiting lands are served in order of arrival and no longer end after 600 s; phase status shows who lands and who waits.
 - verify: cargo test --test land_tests --test queue_tests
+- commit: b6a4eba56ed69633efeb62fed41f41a0fd43077b
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, phase-T-275-claude): done — phase land uses arrival tickets (LandLine in src/queue.rs) and waits without a time limit; land.lock stays the held lock, so an older phase still excludes it; after a wait the cycle and worktree are checked again; phase status shows a Land: line and JSON land. Tests written, not run in CODE.
 
 ### T-276 · The land check runs before the land lock and only when it matters
 - status: open
