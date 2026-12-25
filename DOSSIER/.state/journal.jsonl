@@ -209,3 +209,5 @@
 {"time":"2026-12-24T18:53:23+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"found","id":"FND-050","event":"created","detail":"approved"}
 {"time":"2026-12-25T08:40:47+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-069","event":"created","detail":"approved"}
 {"time":"2026-12-25T08:40:47+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-068","event":"superseded","detail":"by DEC-069"}
+{"time":"2026-12-25T09:14:08+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"digest","id":"DIG-017","event":"created","detail":"draft"}
+{"time":"2026-12-25T09:14:08+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-017","event":"approved","detail":""}

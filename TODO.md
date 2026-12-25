@@ -6029,13 +6029,16 @@
 - note (2026-12-24, claude-opus-5.5): done — Decimal numbers are read back exactly as written; the journal of this repository is ok again without a repair; 1599 tests passed; released as 1.0.1
 
 ### T-269 · [M38] Only one project at a time is in LIVE_TEST
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: The monitor, mouse and keyboard belong to one project at a time. A project takes the screen when phase advance enters LIVE_TEST and keeps it through the live check and the hands-on testing. It is free again when that project reaches DONE, goes back to CODE or is switched off. The next project stays in BUILD and advances by itself when the screen is free, first come first served. CODE, tests and builds of other projects go on. phase queue shows who has the screen, for how long, and who waits. There is no time limit; the owner can free the screen with an owner-only command. No phase.toml setting. Released as v1.1.0.
 - why: Hands-on testing needs the monitor, so two projects in LIVE_TEST would fight over it (owner, 2026-12-25).
 - summary: Only one project on the computer tests by hand at a time, because there is one monitor. The next one waits and starts by itself.
+- commit: c6edab7
+- by: Reynan Henry Tandoyo
 - note (2026-12-25, claude-opus-5.5): added
+- note (2026-12-25, claude-opus-5.5): done — Only one project on the computer is in its live test at a time; the next one waits and starts by itself. Checked with three throwaway projects; 1625 tests passed.
 
 ### T-270 · The Live lane can be kept by a project for its whole LIVE_TEST
 - status: done
