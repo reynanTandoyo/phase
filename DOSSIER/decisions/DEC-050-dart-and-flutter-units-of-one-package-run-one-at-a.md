@@ -2,7 +2,7 @@
 # DEC-050 · Dart and Flutter units of one package run one at a time
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-17T07:55:00+01:00
 - author: reyna
 - via: reyna - claude
@@ -10,8 +10,11 @@
 - valid-from: 2026-12-17T07:55:00+01:00
 - tags: test-select,dart,flutter
 - topic: testing,concurrency
+- valid-until: 2026-12-26T21:12:01+01:00
+- superseded-by: DEC-078
 - history: 2026-12-17T07:55:00+01:00 reyna via reyna - claude: created
 - history: 2026-12-17T07:55:00+01:00 reyna via reyna - claude: approved
+- history: 2026-12-26T21:12:01+01:00 reyna via reyna - claude: superseded — by DEC-078
 
 ## Decision
 

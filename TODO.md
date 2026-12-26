@@ -7405,3 +7405,257 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-325-claude): done — Documented clean_cmd, max_build_cache_gb and the DEC-077 clean rule in README, playbook, skill and init template; version 1.8.0 with CHANGELOG. Tests deferred to TEST.
+
+### T-326 · [M47] GitHub #44 and #45: Flutter test files share one traced call, and cargo options for phase test-changed
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: The selected Flutter test files of a package run in one flutter test call with a trace, a result and a pass record per file (DEC-078). [test_select] rust_args passes cargo options such as --all-features to every cargo call of phase test-changed. --explain names the import path to a Dart file. Released as v1.9.0.
+- why: phase test-changed is slower than a whole Flutter run today, and projects with a cargo feature cannot use it. Both must work before it is enforced (GitHub #46).
+- summary: Choosing only the needed tests becomes fast for Flutter apps and possible for Rust projects that need special build options.
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-327 · [test_select] rust_args reaches every cargo call of phase test-changed
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-326
+- why: GitHub #45. The tests of the todo repository need --all-features, which phase test-changed cannot pass, so it runs the whole suite.
+- summary: A Rust project can name the build options its tests need, and phase uses them everywhere when it picks and runs tests.
+- final: One option that has to reach every cargo call
+- files: src/config.rs, src/accepted.rs, src/cmd/init.rs, src/select/mod.rs, src/select/rust.rs, src/select/rust_run.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs, tests/select_rust_tests.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- read: src/select/store.rs, src/select/engine.rs, src/cmd/test_changed.rs, src/presets.rs
+- steps:
+  1. New key [test_select] rust_args: a list of strings, empty by default, one argument per entry. RustGraph and RustRunner get it from the registry in src/select/mod.rs; RustBuild gets it too (src/cmd/test_changed.rs calls RustBuild::build, so give it the arguments through the runner or a parameter without a wider change there; add the file with todo set --add-files if needed).
+  2. Refuse at config load, with the reason, what would change which tests run or where the output goes: an empty entry, --, -p, --package, --workspace, --all, --exclude, --lib, --bin(s), --test(s), --example(s), --bench(es), --all-targets, --doc, --no-run, --message-format, --manifest-path, --target-dir, and any entry that does not start with - unless it is the value of the option before it (--features a,b).
+  3. Pass them to every cargo test call: the build with --no-run (traced and untraced), the single unit run, the doc tests and the list of the lib tests. Pass to cargo metadata only what it accepts: --features / -F with the value, --all-features, --no-default-features, --locked, --offline, --frozen, also in the = form.
+  4. The toolchain line of a Rust project names the options when there are any, so that a changed rust_args makes every old pass record of the project invalid. Without options the line stays byte for byte as it is today, so existing records stay valid.
+  5. When several builds of one test exist in target/, use the dep-info of the executable that this build reported (see the note in rust_run.rs); check the same for the local crates.
+  6. Classify a change of rust_args as Neutral like python_runner, except that dropping --all-features, or a feature from --features, or adding --no-default-features is Loosening, because fewer tests exist then.
+  7. phase init: a commented line in the [test_select] part of the template.
+  8. Tests: a small crate with #[cfg(feature = "x")] tests in the lib and in tests/, and one source file that only the feature code uses. With --all-features the tests are found, run and recorded; a change of that source file selects them; without the option nothing changes; a changed rust_args selects every unit; each refused argument.
+- accept: With rust_args = ["--all-features"] tests behind a feature are found, run and recorded, a change in feature-only code selects them, and without the option phase behaves as before.
+- verify: cargo test --test select_rust_tests --test select_rust_run_tests --test config_tests --test accepted_tests --test init_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-328 · The tracer splits a shared flutter test call into one trace per test file
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-326
+- why: GitHub #44, DEC-078. One call for many files is only useful when phase still knows what each file read.
+- summary: phase can tell which running test program belongs to which test file, so many files can run together and still be told apart.
+- final: Hook, log format and reader must be changed together
+- files: tracer/windows/hook.cpp, src/select/trace_windows.rs, src/select/trace.rs, tests/select_trace_windows_tests.rs, tests/select_trace_tests.rs
+- read: tracer/windows/launch.cpp, build.rs, src/cmd/test_changed.rs, src/select/dart_run.rs
+- steps:
+  1. Measured on 2026-12-26 with Flutter 3.50.4: flutter test starts one flutter_tester.exe per test file as a child of one dartvm.exe. Its last argument is %TEMP%\flutter_tools.X\flutter_test_listener.Y\listener.dart.dill. The listener.dart beside it exists while the process runs and holds one line: import 'file:///C:/path/a_test.dart' as test; (percent-encoded URI). The folder is deleted when the file is finished, so the hook has to read it.
+  2. hook.cpp: when the DLL starts in a process whose executable is flutter_tester.exe, take the last command line argument, drop .dill, read that file (at most 64 KB, UTF-8) and write one line T <pid> <uri> after the P line. Any problem (no such argument, no file, no such import, more than one) writes no T line and never disturbs the process. The read itself must not appear in the log.
+  3. trace_windows.rs: ParsedTrace keeps the log of each process beside the merged one, plus the T lines. The merged log stays as it is today for every existing caller.
+  4. Tracer trait: a new method that runs a command and returns the outcome and a split trace: the log of each test file (its tester process and all processes below it, by the parent ids of the P lines) and the shared log (all other processes). The default for other tracers puts everything in the shared log and says why it could not split. Untraceable reasons of a process stay with the part it belongs to; a process that cannot be placed goes to the shared log. A tester process without a T line, two testers for one file, or a reused process id makes the split unusable, with the reason.
+  5. Tests with recorded log folders (no Flutter needed): three testers with children, a missing T line, a killed tester, a path with a space and an umlaut in the URI, a reused id. One test runs the real hook in a small program copied to flutter_tester.exe with a listener.dart beside its argument; look at how the existing tests start the tracer. One ignored test for a real flutter test call.
+- accept: For a traced flutter test call with several files phase gets one log for each test file and one shared log, and every case that cannot be split says why; the merged trace of all other runs is unchanged.
+- verify: cargo test --test select_trace_windows_tests --test select_trace_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-329 · phase test-changed runs the selected Flutter files of a package in one traced call
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-326
+- why: GitHub #44, DEC-078: six small files take 77 s one by one and 18 s in one call.
+- summary: Flutter tests that were picked run together in one go, and each file still gets its own result and its own record.
+- final: Scheduling, attribution and the retry rules depend on each other
+- depends: T-327,T-328
+- files: src/select/mod.rs, src/select/dart_run.rs, src/cmd/test_changed.rs, src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/select_dart_run_tests.rs, tests/test_changed_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
+- read: src/select/trace.rs, src/select/trace_windows.rs, src/select/dart.rs, src/select/engine.rs, src/select/store.rs
+- steps:
+  1. Key [test_select] dart_batch = true by default (Neutral change). false gives the behaviour of 1.8.0.
+  2. StackRunner: an optional command for several units of one project (default: none). DartRunner gives it only for packages that use Flutter; dart test packages keep one run per file. The results come from the JSON stream per file (fold_outcome); for a shared call the seconds of a file are from its first test start to its last test end, not the sum.
+  3. Split a long list into several calls that stay below the 8191 characters of cmd.exe with a margin for the wrapper. Files with different run arguments do not share a call. A single file, and every unit marked serial, runs alone as today.
+  4. In the pool a shared call counts as one Dart job of its project, so two calls of one package never run at the same time.
+  5. What a file observed: the log of its own tester processes, plus the shared log. From the shared log drop, for one file, a .dart file of the repository that is in the import graph (Deps::Files) of another file of the call and not in its own; keep a .dart file that is in nobody's graph. A unit with Deps::Global keeps everything. When the trace could not be split, every file gets everything the call observed (nothing dropped), and clash detection is skipped for that call.
+  6. Each file that passed gets its own traced pass record and PHASE-STEP line. A failed file goes through the present ladder: alone with the tracer, then alone without; one that passes alone is marked serial. A file that does not compile must not change the result of the others. A run without a done event records no pass; its files then run one by one.
+  7. Clash detection compares the per-file traces inside a call and with the other jobs of the batch, without the shared part, which every file has.
+  8. --audit and --all use the same way. The untraced run (tracer off) already uses one call; split it for the length limit too.
+  9. Tests with a fake runner and tracer: one call for six files, one record per file; a fixture read by one file selects only that file next time; a failing file and a file with a compile error do not touch the others; an unusable split falls back; a serial file runs alone; long lists are split; dart_batch = false; dart packages are unchanged.
+- accept: Six selected Flutter files run in one flutter test call, each with its own PHASE-STEP line and pass record; a fixture that one file reads selects only that file next time; a broken file does not change the result of the others.
+- verify: cargo test --test select_dart_run_tests --test test_changed_tests --test config_tests --test accepted_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-330 · phase test-changed names the import path that makes a Dart test depend on a file
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-326
+- why: GitHub #44: one settings file selected all 161 test files through flutter_test_config.dart, and the output only said a dependency of the unit.
+- summary: When one changed file starts surprisingly many tests, phase shows the chain of imports that causes it.
+- final: Graph and output of one small feature
+- depends: T-329
+- files: src/select/mod.rs, src/select/dart.rs, src/cmd/test_changed.rs, tests/select_dart_tests.rs, tests/test_changed_tests.rs
+- read: src/select/engine.rs, src/select/rust.rs
+- steps:
+  1. StackGraph: an optional method that gives the shortest import path from a unit to one of its files (default: none). DartGraph implements it with the walk of collect_unit_deps, flutter_test_config.dart included.
+  2. --explain <path> shows it for a unit whose import graph holds the path, for example: via test/flutter_test_config.dart -> lib/library_access.dart -> lib/settings.dart. Also as a list in the JSON. Compute it only for the units of --explain.
+  3. --dry-run: when a changed file selects every unit of a Dart project and reaches at least one of them only through flutter_test_config.dart, print one hint line that names the config file and the import to look at; the same in the JSON.
+  4. Tests: a direct import, a path over three files, a path over flutter_test_config.dart, the hint, no hint for an ordinary shared file, other stacks unchanged.
+- accept: --explain names the chain of imports for Dart files, and --dry-run points to flutter_test_config.dart when it makes one file select all tests.
+- verify: cargo test --test select_dart_tests --test test_changed_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-331 · Docs for shared Flutter calls and rust_args; version 1.9.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-326
+- why: GitHub #44 and #45: projects need to know the new keys and what changed.
+- summary: The guides explain the faster Flutter runs, the Rust build options and the new hints.
+- final: Small text changes that must say the same thing
+- depends: T-330
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, .claude/skills/phase/SKILL.md, .agents/skills/phase/SKILL.md, docs/musicdownloader-example.toml
+- read: src/config.rs, src/accepted.rs, src/cmd/test_changed.rs, src/select/dart_run.rs, src/cli.rs
+- steps:
+  1. README: the parts about phase test-changed and the [test_select] keys: rust_args (which arguments are refused, what a change does to old records, when it needs the owner), dart_batch, how one call is traced per file and the fallback (DEC-078), dart test packages stay one by one, the import path in --explain and the hint. Replace every statement that Dart files run one at a time or DEC-050.
+  2. Playbook and both SKILL.md copies only where they say something that changed; the copies stay identical to what phase writes.
+  3. Version 1.9.0 in Cargo.toml and Cargo.lock; CHANGELOG in the style of 1.8.0 with #44 and #45.
+- accept: The README describes rust_args, dart_batch and the shared Flutter calls as they work, and nothing says the old rule any more.
+- verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-332 · [M48] GitHub #46: phase test-changed is enforced, exceptions only from the owner
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: In a cycle a passing test run gives a stamp only when phase test-changed ran for every supported stack with tests, unless the owner accepted an exception with a reason and an end (DEC-079). phase status and phase history show how many tests were picked. A whole run stays possible with phase run test --all. phase init sets it up from the first cycle. Released as v1.10.0.
+- why: None of the six repositories on this PC uses phase test-changed in its cycle. One project spent 2 h 45 min on 11 whole runs in four cycles.
+- summary: Projects can no longer run all their tests after every small fix without the owner agreeing to it.
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-333 · Config: [test_select] enforce and [[test_select.exception]], and phase init sets test_cmd
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-332
+- why: GitHub #46, DEC-079: the rule is on by default, and only the owner may switch it off or make an exception.
+- summary: The settings for the new rule: on by default, with exceptions that need a reason and an end date.
+- final: Keys, their checks and their owner rule belong together
+- depends: T-331
+- files: src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
+- read: src/select/mod.rs, src/cmd/config.rs, src/presets.rs
+- steps:
+  1. [test_select] enforce = true by default. false is Loosening, back to true is Stricter.
+  2. [[test_select.exception]] with stack (rust, python, js, dart), reason (not empty) and until: a phase version (1.9.0) or a date (2027-01-31). All three are required; a second exception for one stack is an error. A method tells whether an exception is expired for a given version and date: from the version or the day in until on.
+  3. Classification: an added exception, a later until and a change between version and date are Loosening; a removed exception or an earlier until is Stricter; a new reason is Neutral.
+  4. phase init: when the project has a preset whose stack phase test-changed supports, write test_cmd = "phase test-changed" as a real line, not a comment, and put the lint commands as a commented [[test_stages]] example. Comments explain enforce and exception.
+  5. Tests for every rule above.
+- accept: phase.toml knows enforce and exceptions with a checked reason and end, only the owner can loosen them, and phase init writes test_cmd = "phase test-changed" for a supported stack.
+- verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-334 · phase test-changed leaves a mark that phase run test records
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-332
+- why: GitHub #46: phase knows for sure whether phase test-changed ran; the text of a command does not say it.
+- summary: A test run remembers how many tests were picked and how many were skipped.
+- final: Writer, reader and record of one small file
+- depends: T-333
+- files: src/select/mark.rs, src/select/mod.rs, src/cmd/test_changed.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/state.rs, tests/test_changed_tests.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/state_tests.rs
+- read: src/cmd/retry_alone.rs, src/select/store.rs, src/integrity.rs
+- steps:
+  1. phase run test gives the stages and test_cmd the path of a fresh empty file in PHASE_TEST_SELECTION_PATH (add it to PHASE_RUN_VARS, which phase takes out of the environment of its own children where needed).
+  2. phase test-changed, when it runs tests (not --dry-run, not --explain) and the variable is set, appends one JSON line after the run: the repository root, whether it ran with --all or --audit, whether it was traced, and for each stack found the number of units, picked and skipped. An unwritable file is a warning, never a failure.
+  3. phase run test reads the lines of its own repository (several are joined for each stack) and puts them as selection in the RunRecord, in the journal entry and in the JSON. A plain run in DONE and OFF does the same. The new state fields are left out when empty, so older states keep their hash.
+  4. The human report says for example: tests: 21 of 161 picked, 140 skipped.
+  5. The second run of failed steps (DEC-075) adds to the same record without counting units twice.
+  6. phase test-changed --audit writes the time, the commit, the number of units and the missed ones to a file last-audit.json next to the pass store.
+  7. Tests: a direct call, a call inside a script, two calls for two stacks, no call, a line of another repository, a broken line, --all, a plain run, the audit file.
+- accept: After phase run test the record says which stacks phase test-changed handled and how many tests it picked and skipped, also when a script called it.
+- verify: cargo test --test test_changed_tests --test run_tests --test plain_run_tests --test state_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-335 · A cycle gets no test stamp and no start without phase test-changed
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-332
+- why: GitHub #46, DEC-079: agents ignored the advice and the warning.
+- summary: phase refuses a cycle that would run all tests every time, and says exactly which line to change.
+- final: One rule seen from start, run and stamp
+- depends: T-334
+- files: src/select/rule.rs, src/select/mod.rs, src/cmd/lifecycle.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/test_changed.rs, src/state.rs, src/cmd/status.rs, tests/test_rule_tests.rs, tests/lifecycle_tests.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/e2e_lifecycle.rs, tests/state_tests.rs
+- read: src/config.rs, src/accepted.rs, src/select/mark.rs, src/guard/shell.rs, src/guard/whole_suite.rs, src/cmd/baseline.rs
+- steps:
+  1. New src/select/rule.rs. A stack counts as found when the registry of src/select/mod.rs finds a project of it with at least one test unit that [test_select] ignore does not leave out; a stack whose search fails counts as found when files of it exist, with the reason in the message.
+  2. phase start, with enforce = true: refuse (gate_refused) when a found stack has no valid exception and neither test_cmd nor a test stage starts phase test-changed. Look at the command starts of src/guard/shell.rs, and when a command names a file of the repository, in the text of that file. Refuse also a test_cmd that starts phase test-changed --all. The message names the stacks and gives as fixes the exact line test_cmd = "phase test-changed", the hint to move lint and format to [[test_stages]], and [[test_select.exception]] for the owner. Refuse too when an exception of a found stack is expired, naming its until and reason.
+  3. phase start stores in the state that this cycle is under the rule (left out when false, so old states keep their hash). A cycle started by an older phase has no such field: there everything stays as it was, with one warning.
+  4. phase run test in a cycle under the rule: the same check before anything runs. After test_cmd passed, compare the mark with the found stacks: a stack without a mark and without an exception, or a mark with --all, makes the run fail: no stamp, TEST stays open, the message says what was missing and which line to write. An exception that was valid at phase start stays valid for the cycle.
+  5. phase test-changed leaves out the units of a stack with an accepted exception and says so in one line, because the project runs them itself.
+  6. Plain runs in DONE and OFF never fail for this; they print the same text as a warning. phase baseline is not touched.
+  7. The old warning of config_warnings goes away where the rule applies and stays for enforce = false. test_scope keeps its meaning for the guard only and does not switch the rule off.
+  8. phase status shows a refusal that waits (test_cmd or an expired exception) as a warning in DONE and OFF, from the cheap text check only, without searching the stacks when no preset of a supported stack is set.
+  9. Tests: whole suite written directly, hidden in a script, a script that calls phase test-changed, two stacks with one missing, exception valid, expired by version and by date, --all, a repository without tests, an old running cycle, enforce = false, a plain run.
+- accept: A whole-suite test_cmd, direct or hidden in a script, gets no test stamp and names the line to write; an expired exception stops phase start; a running cycle of an older version is not touched.
+- verify: cargo test --test test_rule_tests --test lifecycle_tests --test run_tests --test plain_run_tests --test e2e_lifecycle --test state_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-336 · phase run test --all runs every test on request
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-332
+- why: GitHub #46: a whole run must stay possible, for example before a release.
+- summary: The owner can still ask for a run of all tests, and anyone can between two cycles.
+- final: One option with its owner check
+- depends: T-335
+- files: src/cli.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/test_changed.rs, src/select/rule.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/cli_parse_tests.rs, tests/owner_tests.rs, tests/test_changed_tests.rs
+- read: src/cmd/baseline.rs, src/owner.rs, src/guard/protect.rs, src/guard/rules.rs
+- steps:
+  1. phase run test --all: phase test-changed inside this run selects every unit (through an environment variable of phase, also in a script). It is recorded as a run with all tests and gives a stamp in a cycle.
+  2. In a cycle it needs the owner in an interactive terminal, like the other owner commands; the guard blocks it for agents there. In DONE and OFF anyone may run it.
+  3. It may be used together with --alone. The report and the journal say that all tests ran.
+  4. Tests: refused without a terminal in TEST, allowed in DONE, every unit runs, a script passes it on, the guard blocks it only in a cycle.
+- accept: phase run test --all runs every test: in a cycle only for the owner, in DONE and OFF for anyone.
+- verify: cargo test --test run_tests --test plain_run_tests --test cli_parse_tests --test owner_tests --test test_changed_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-337 · phase status and phase history show how many tests were picked
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-332
+- why: GitHub #46: the owner should see at once when a project runs everything.
+- summary: Reports show how many tests were picked and skipped, which exceptions are open and when the selection was last checked.
+- final: Two reports from the same record
+- depends: T-336
+- files: src/cmd/status.rs, src/history.rs, src/cmd/history.rs, tests/history_tests.rs, tests/history_cmd_tests.rs, tests/cycle_time_tests.rs, tests/test_rule_tests.rs
+- read: src/state.rs, src/select/mark.rs, src/config.rs, src/timing.rs
+- steps:
+  1. phase status, short and full: after a test run tests: 21 of 161 picked, 140 skipped (for each stack when there are several). Open exceptions with stack, reason and until, and whether they are expired. One line about the last audit when there is one; when the project uses the selection and ten or more cycles finished since the last audit (or there was none), a hint to run phase test-changed --audit in DONE.
+  2. phase history: the share for each cycle in the list, and for each run in the detail view; runs with all tests are marked. Cycles from before this version show nothing, not zero.
+  3. All of it in the JSON too, with keys left out when there is nothing.
+  4. Tests for each line, for old journals and for several stacks.
+- accept: phase status and phase history say how many tests each run picked and skipped, and phase status lists open exceptions and the last audit.
+- verify: cargo test --test history_tests --test history_cmd_tests --test cycle_time_tests --test test_rule_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-338 · One clear rule in README, playbooks, skill and AGENTS.md block; version 1.10.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-332
+- why: GitHub #46: the playbook offered several ways, and agents picked the wrong one.
+- summary: Every guide now gives one clear instruction for tests instead of several options.
+- final: Small text changes that must say the same thing
+- depends: T-337
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, AGENTS.md, src/assets/orchestrator.md, src/assets/worker.md, src/cmd/agents.rs, .claude/skills/phase/SKILL.md, .agents/skills/phase/SKILL.md, tests/agents_completions_tests.rs, tests/skill_tests.rs, tests/next_help_tests.rs
+- read: src/select/rule.rs, src/select/mark.rs, src/config.rs, src/cli.rs, src/cmd/status.rs
+- steps:
+  1. Playbook, skill and the block phase writes to AGENTS.md: one sentence in place of the options: Tests are chosen by phase test-changed. Never write your own selection and never set a whole-suite test_cmd. Remove the advice to build a selection from PHASE_CHANGED_FILES; the variables stay documented in the README for stages.
+  2. README: a section about the rule: when phase start and phase run test refuse, how a script is judged, exceptions (owner, reason, until), enforce, phase run test --all, the marks in status and history, the audit hint, and that a running cycle keeps its old rules. The [test_select] table and the command table. A short list for moving an existing project: lint and format to [[test_stages]], test_cmd = "phase test-changed", phase test-changed --all once in DONE, phase test-changed --audit once, phase config accept by the owner.
+  3. Update AGENTS.md of this repository through phase agents install or the same text.
+  4. Version 1.10.0 in Cargo.toml and Cargo.lock; CHANGELOG in the style of 1.9.0 with #46, with a clear note that phase start now refuses projects that run whole suites.
+- accept: Every guide gives the same single rule, and the README explains exceptions, the whole run and how to move a project.
+- verify: cargo test --test agents_completions_tests --test skill_tests --test next_help_tests
+- note (2026-12-26, claude-opus-5.5): added
