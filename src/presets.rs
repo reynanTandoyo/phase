@@ -306,6 +306,8 @@ struct CargoFileSet {
     exact_files: BTreeSet<String>,
     /// Build scripts, each with the directory of the package it belongs to.
     build_scripts: BTreeSet<(String, String)>,
+    /// Directories of the packages whose library is a procedural macro.
+    macro_packages: BTreeSet<String>,
     /// Directories of targets outside their package, each with the directory of
     /// that package, which is `CARGO_MANIFEST_DIR` for their code.
     external_target_dirs: BTreeSet<(String, String)>,
@@ -398,18 +400,30 @@ fn rust_land_check_dependency(root: &Path, non_ignored: &[String]) -> LandCheckD
 
 /// How Rust code reaches files outside its own package, for example
 /// `include_str!("../../README.md")`, `#[path = "../../shared/mod.rs"]` or a
-/// build script that climbs with `.parent()`. Only files with one of these are
-/// searched for references.
+/// build script that climbs with `.parent()`. Only package files with one of
+/// these are searched for references.
+///
+/// Paths put together with `.parent()` and `.join()` count only in code that
+/// runs while cargo compiles: build scripts and macro crates. In any other Rust
+/// file they are read when a program or a test runs, not by `cargo check`.
 const ESCAPE_MARKERS: [&str; 4] = ["../", "..\\", ".parent()", ".ancestors()"];
 
 /// What one Rust file that can leave its package names outside of it.
+#[derive(Default)]
 struct EscapingSource {
     /// The Rust file, relative to the repository root.
     file: String,
-    /// The repository paths its string literals with `..` resolve to.
+    /// The repository paths its string literals resolve to, and the folders of
+    /// the modules that a named Rust file outside the packages can declare.
     targets: Vec<String>,
-    /// Every path part of every string literal; filled for build scripts only.
+    /// Every path part of every string literal; filled only for code that runs
+    /// while cargo compiles.
     parts: BTreeSet<String>,
+    /// The folder of a build script, whose Rust files can be its modules.
+    module_dir: Option<String>,
+    /// True when it names a Rust file in the repository root, so the Rust files
+    /// next to that one can be its modules.
+    names_root_module: bool,
 }
 
 impl EscapingSource {
@@ -422,6 +436,15 @@ impl EscapingSource {
             .targets
             .iter()
             .any(|target| path_under_dir(path, target))
+        {
+            return true;
+        }
+        if path.ends_with(".rs")
+            && ((self.names_root_module && !path.contains('/'))
+                || self
+                    .module_dir
+                    .as_ref()
+                    .is_some_and(|dir| path_under_dir(path, dir)))
         {
             return true;
         }
@@ -440,31 +463,69 @@ fn referenced_from_packages(
     file_set: &CargoFileSet,
     outside: &[String],
 ) -> Result<Vec<ReferencedPath>, String> {
-    let mut sources = Vec::new();
+    let mut search = SourceSearch {
+        root,
+        package_dirs: &file_set.package_dirs,
+        sources: Vec::new(),
+        pending: Vec::new(),
+        seen_files: BTreeSet::new(),
+    };
     for (script, package) in &file_set.build_scripts {
-        if join_path(root, script).is_file() {
-            read_escaping_source(root, script, &[package], true, &mut sources)?;
+        let context = SourceContext {
+            manifest_dirs: vec![package.clone()],
+            runs_in_build: true,
+        };
+        let folder = parent_dir(script);
+        let mut files = Vec::new();
+        if path_under_dir(package, folder) {
+            // The script lies next to the manifest or above it.
+            if join_path(root, script).is_file() {
+                files.push(script.clone());
+            }
+        } else {
+            // The script has a folder of its own, which holds its modules too.
+            if join_path(root, folder).is_dir() {
+                collect_rust_files(root, folder, &|_| true, &mut files)?;
+            }
+            search.sources.push(EscapingSource {
+                file: script.clone(),
+                module_dir: Some(folder.to_owned()),
+                ..EscapingSource::default()
+            });
         }
+        search.read_package_files(&files, &context)?;
     }
     for dir in &file_set.package_dirs {
         // A deleted package is caught by its manifest or workspace pattern.
         if join_path(root, dir).is_dir() {
-            let mut manifest_dirs = vec![dir.as_str()];
+            let mut manifest_dirs = vec![dir.clone()];
             manifest_dirs.extend(
                 file_set
                     .external_target_dirs
                     .iter()
                     .filter(|(target_dir, _)| target_dir == dir)
-                    .map(|(_, package)| package.as_str()),
+                    .map(|(_, package)| package.clone()),
             );
-            read_escaping_sources(root, dir, &manifest_dirs, &mut sources)?;
+            let context = SourceContext {
+                runs_in_build: manifest_dirs
+                    .iter()
+                    .any(|package| file_set.macro_packages.contains(package)),
+                manifest_dirs,
+            };
+            let mut files = Vec::new();
+            collect_rust_files(root, dir, &|_| true, &mut files)?;
+            search.read_package_files(&files, &context)?;
         }
     }
+    search.follow_outside_files()?;
     Ok(outside
         .iter()
         .filter_map(|path| {
             let normalized = normalize_rel(path);
-            let source = sources.iter().find(|source| source.names(&normalized))?;
+            let source = search
+                .sources
+                .iter()
+                .find(|source| source.names(&normalized))?;
             Some(ReferencedPath {
                 path: path.clone(),
                 named_by: source.file.clone(),
@@ -473,12 +534,153 @@ fn referenced_from_packages(
         .collect())
 }
 
-/// Reads every Rust file below `root/rel` that can leave its package.
-fn read_escaping_sources(
+/// How the code of a Rust file is compiled. A file outside the packages is
+/// compiled as part of the file that names it, so it takes over its context.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SourceContext {
+    /// The folders that `CARGO_MANIFEST_DIR` can stand for.
+    manifest_dirs: Vec<String>,
+    /// True for build scripts and macro crates: they run while cargo compiles
+    /// and can read files whose path they put together from parts.
+    runs_in_build: bool,
+}
+
+/// Reads the Rust files of the packages and those outside that they name.
+struct SourceSearch<'a> {
+    root: &'a Path,
+    package_dirs: &'a BTreeSet<String>,
+    sources: Vec<EscapingSource>,
+    /// Named Rust files outside the packages that are still to be read.
+    pending: Vec<(String, SourceContext)>,
+    /// Outside files already read. A file is read once per context, so files
+    /// that name each other end the search.
+    seen_files: BTreeSet<(String, SourceContext)>,
+}
+
+impl SourceSearch<'_> {
+    /// Reads `files` of one package or build script. Code that runs in the build
+    /// can climb in one file and name the parts in another, so there one file
+    /// that can leave the package is enough for all of them.
+    fn read_package_files(
+        &mut self,
+        files: &[String],
+        context: &SourceContext,
+    ) -> Result<(), String> {
+        let mut texts = Vec::with_capacity(files.len());
+        let mut any_escapes = false;
+        for file in files {
+            let text = read_lossy(self.root, file)?;
+            let escapes = ESCAPE_MARKERS.iter().any(|marker| text.contains(marker));
+            any_escapes |= escapes;
+            if escapes || context.runs_in_build {
+                texts.push((file, text));
+            }
+        }
+        if any_escapes {
+            for (file, text) in texts {
+                self.add_source(file, &text, context, false);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the pending outside files and the modules they can declare, until
+    /// no new file is found.
+    fn follow_outside_files(&mut self) -> Result<(), String> {
+        let mut seen_targets = BTreeSet::new();
+        while let Some((target, context)) = self.pending.pop() {
+            if !seen_targets.insert((target.clone(), context.clone())) {
+                continue;
+            }
+            let folder = parent_dir(&target);
+            let mut files = Vec::new();
+            if folder.is_empty() {
+                let modules = target.trim_end_matches(".rs");
+                let enter = |dir: &str| path_under_dir(dir, modules);
+                collect_rust_files(self.root, "", &enter, &mut files)?;
+            } else if join_path(self.root, folder).is_dir() {
+                // The packages below the folder are read on their own.
+                let enter = |dir: &str| !self.package_dirs.contains(dir);
+                collect_rust_files(self.root, folder, &enter, &mut files)?;
+            }
+            for file in files {
+                if self.seen_files.insert((file.clone(), context.clone())) {
+                    let text = read_lossy(self.root, &file)?;
+                    self.add_source(&file, &text, &context, true);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds what the Rust file `file` names. A literal is resolved against the
+    /// folder of the file, as `include_str!` does, and against the manifest
+    /// folders, because `concat!(env!("CARGO_MANIFEST_DIR"), "/../x")` starts
+    /// there. A file outside the packages needs no `..` to name another one.
+    fn add_source(&mut self, file: &str, text: &str, context: &SourceContext, is_outside: bool) {
+        let mut source = EscapingSource {
+            file: file.to_owned(),
+            ..EscapingSource::default()
+        };
+        for literal in string_literals(text) {
+            let literal = literal.replace('\\', "/");
+            if context.runs_in_build {
+                source.parts.extend(
+                    literal
+                        .split('/')
+                        .filter(|part| !part.is_empty())
+                        .map(str::to_owned),
+                );
+            }
+            let climbs = literal.contains("..");
+            if !climbs && !is_outside {
+                continue;
+            }
+            let relative = literal.trim_start_matches('/');
+            let manifest_dirs = context.manifest_dirs.iter().filter(|_| climbs);
+            for base in std::iter::once(parent_dir(file)).chain(manifest_dirs.map(String::as_str)) {
+                // The repository root would name every file.
+                if let Some(target) = resolve_rel(base, relative).filter(|path| !path.is_empty()) {
+                    self.add_target(&mut source, target, context);
+                }
+            }
+        }
+        if !source.targets.is_empty() || !source.parts.is_empty() {
+            self.sources.push(source);
+        }
+    }
+
+    /// Adds `target` to `source`. A Rust file outside the packages stands for
+    /// its whole folder, because the modules it declares live there, and is read
+    /// later. In the repository root only the Rust files next to it and the
+    /// folder with its name count.
+    fn add_target(&mut self, source: &mut EscapingSource, target: String, context: &SourceContext) {
+        if let Some(modules) = target.strip_suffix(".rs")
+            && !self
+                .package_dirs
+                .iter()
+                .any(|dir| path_under_dir(&target, dir))
+        {
+            let folder = parent_dir(&target);
+            if folder.is_empty() {
+                source.names_root_module = true;
+                source.targets.push(modules.to_owned());
+            } else {
+                source.targets.push(folder.to_owned());
+            }
+            self.pending.push((target.clone(), context.clone()));
+        }
+        source.targets.push(target);
+    }
+}
+
+/// Collects the Rust files in `root/rel` and in every folder below it that
+/// `enter` accepts.
+fn collect_rust_files(
     root: &Path,
     rel: &str,
-    manifest_dirs: &[&str],
-    out: &mut Vec<EscapingSource>,
+    enter: &dyn Fn(&str) -> bool,
+    out: &mut Vec<String>,
 ) -> Result<(), String> {
     let unreadable = |err| format!("cannot read directory {}: {err}", display_rel(rel));
     for entry in fs::read_dir(join_path(root, rel)).map_err(unreadable)? {
@@ -488,69 +690,30 @@ fn read_escaping_sources(
             continue;
         };
         let child = join_rel(rel, name);
+        let is_rust = name.ends_with(".rs");
+        if !is_rust && !enter(&child) {
+            continue;
+        }
         let meta = fs::symlink_metadata(entry.path())
             .map_err(|err| format!("cannot read {child}: {err}"))?;
         if is_link_or_junction(&meta) {
             return Err(format!("{child} is a link"));
         }
         if meta.is_dir() {
-            if !WALK_SKIP_DIRS.contains(&name) {
-                read_escaping_sources(root, &child, manifest_dirs, out)?;
+            if !WALK_SKIP_DIRS.contains(&name) && enter(&child) {
+                collect_rust_files(root, &child, enter, out)?;
             }
-        } else if name.ends_with(".rs") {
-            read_escaping_source(root, &child, manifest_dirs, false, out)?;
+        } else if is_rust {
+            out.push(child);
         }
     }
     Ok(())
 }
 
-/// Reads the Rust file `rel` and adds what it names when it can leave its
-/// package. A literal is resolved against the folder of the file, as
-/// `include_str!` does, and against `manifest_dirs`, because
-/// `concat!(env!("CARGO_MANIFEST_DIR"), "/../x")` starts there.
-fn read_escaping_source(
-    root: &Path,
-    rel: &str,
-    manifest_dirs: &[&str],
-    is_build_script: bool,
-    out: &mut Vec<EscapingSource>,
-) -> Result<(), String> {
+fn read_lossy(root: &Path, rel: &str) -> Result<String, String> {
     let bytes =
         fs::read(join_path(root, rel)).map_err(|err| format!("cannot read {rel}: {err}"))?;
-    let text = String::from_utf8_lossy(&bytes);
-    if !ESCAPE_MARKERS.iter().any(|marker| text.contains(marker)) {
-        return Ok(());
-    }
-    let mut source = EscapingSource {
-        file: rel.to_owned(),
-        targets: Vec::new(),
-        parts: BTreeSet::new(),
-    };
-    for literal in string_literals(&text) {
-        let literal = literal.replace('\\', "/");
-        if is_build_script {
-            source.parts.extend(
-                literal
-                    .split('/')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_owned),
-            );
-        }
-        if literal.contains("..") {
-            let relative = literal.trim_start_matches('/');
-            source.targets.extend(
-                std::iter::once(parent_dir(rel))
-                    .chain(manifest_dirs.iter().copied())
-                    .filter_map(|base| resolve_rel(base, relative))
-                    // The repository root would name every file.
-                    .filter(|target| !target.is_empty()),
-            );
-        }
-    }
-    if !source.targets.is_empty() || !source.parts.is_empty() {
-        out.push(source);
-    }
-    Ok(())
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The contents of all normal and raw string literals of Rust source `text`, as
@@ -760,6 +923,9 @@ fn inspect_cargo_manifest(
 
     if let Some(pkg) = pkg_table {
         set.package_dirs.insert(dir.to_owned());
+        if table.get("lib").is_some_and(is_macro_library) {
+            set.macro_packages.insert(dir.to_owned());
+        }
         set.build_scripts
             .insert((join_rel(dir, "build.rs"), dir.to_owned()));
         if dir.is_empty() {
@@ -838,6 +1004,18 @@ fn inspect_cargo_manifest(
     }
 
     Ok(())
+}
+
+/// True when the `[lib]` table `lib` describes a procedural macro crate.
+fn is_macro_library(lib: &toml::Value) -> bool {
+    ["proc-macro", "proc_macro"]
+        .iter()
+        .any(|key| lib.get(key).and_then(toml::Value::as_bool) == Some(true))
+        || ["crate-type", "crate_type"].iter().any(|key| {
+            lib.get(key)
+                .and_then(toml::Value::as_array)
+                .is_some_and(|types| types.iter().any(|kind| kind.as_str() == Some("proc-macro")))
+        })
 }
 
 /// Adds `Cargo.toml`, `Cargo.lock` and ancestor `.cargo/config(.toml)` and

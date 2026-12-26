@@ -457,7 +457,7 @@ fn rust_land_check_depends_on_files_that_packages_read_from_outside() {
 
     let module = "#[path = \"../../../shared/mod.rs\"]\nmod shared;\n";
     assert_eq!(judge(module, "shared/mod.rs"), named("shared/mod.rs"));
-    assert_eq!(judge(module, "shared/sub.rs"), independent("shared/sub.rs"));
+    assert_eq!(judge(module, "shared/sub.rs"), named("shared/sub.rs"));
 
     let folder = "static D: Dir = include_dir!(\"../../../proto/\");\n";
     assert_eq!(judge(folder, "proto/v1/a.proto"), named("proto/v1/a.proto"));
@@ -544,6 +544,187 @@ fn a_build_script_that_joins_path_parts_references_the_file_name_and_the_first_f
             &default_clean_ignore()
         ),
         referenced("proto/v1/api.proto", "scripts/gen.rs")
+    );
+}
+
+/// Judges one changed file in a repository without a root manifest that holds
+/// `files`.
+fn judge_files(files: &[(&str, &str)], changed: &str) -> LandCheckDependency {
+    let dir = TempDir::new().unwrap();
+    for (rel, content) in files {
+        write_file(dir.path(), rel, content);
+    }
+    StackPreset::Rust.land_check_dependency(
+        dir.path(),
+        &strings(&[changed]),
+        &default_clean_ignore(),
+    )
+}
+
+const APP_MANIFEST: (&str, &str) = (
+    "crates/app/Cargo.toml",
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+);
+
+#[test]
+fn a_shared_rust_file_references_its_folder_and_is_read_as_a_source() {
+    let files = [
+        APP_MANIFEST,
+        (
+            "crates/app/src/lib.rs",
+            "#[path = \"../../../shared/mod.rs\"]\nmod shared;\n",
+        ),
+        (
+            "shared/mod.rs",
+            "mod sub;\nconst A: &str = include_str!(\"../ui/a.json\");\n",
+        ),
+        (
+            "shared/sub.rs",
+            "const B: &str = include_str!(\"../web/b.json\");\n",
+        ),
+    ];
+    for (changed, named_by) in [
+        ("shared/mod.rs", "crates/app/src/lib.rs"),
+        ("shared/sub.rs", "crates/app/src/lib.rs"),
+        ("shared/deep/x.rs", "crates/app/src/lib.rs"),
+        ("ui/a.json", "shared/mod.rs"),
+        ("web/b.json", "shared/sub.rs"),
+    ] {
+        assert_eq!(judge_files(&files, changed), referenced(changed, named_by));
+    }
+    for changed in ["ui/b.json", "other/sub.rs"] {
+        assert_eq!(judge_files(&files, changed), independent(changed));
+    }
+}
+
+#[test]
+fn shared_rust_files_that_name_each_other_end_the_search() {
+    let files = [
+        APP_MANIFEST,
+        (
+            "crates/app/src/lib.rs",
+            "#[path = \"../../../one/a.rs\"]\nmod a;\n",
+        ),
+        ("one/a.rs", "#[path = \"../two/b.rs\"]\nmod b;\n"),
+        (
+            "two/b.rs",
+            "#[path = \"../one/a.rs\"]\nmod a;\nconst C: &str = include_str!(\"../ui/c.json\");\n",
+        ),
+    ];
+    assert_eq!(
+        judge_files(&files, "two/sub.rs"),
+        referenced("two/sub.rs", "one/a.rs")
+    );
+    assert_eq!(
+        judge_files(&files, "ui/c.json"),
+        referenced("ui/c.json", "two/b.rs")
+    );
+    assert_eq!(judge_files(&files, "ui/d.json"), independent("ui/d.json"));
+}
+
+#[test]
+fn a_shared_rust_file_in_the_repository_root_references_only_its_modules() {
+    let files = [
+        APP_MANIFEST,
+        (
+            "crates/app/src/lib.rs",
+            "#[path = \"../../../common.rs\"]\nmod common;\n",
+        ),
+        (
+            "common.rs",
+            "const A: &str = include_str!(\"ui/a.json\");\n",
+        ),
+    ];
+    for changed in ["common.rs", "sub.rs", "common/sub.rs"] {
+        assert_eq!(
+            judge_files(&files, changed),
+            referenced(changed, "crates/app/src/lib.rs")
+        );
+    }
+    assert_eq!(
+        judge_files(&files, "ui/a.json"),
+        referenced("ui/a.json", "common.rs")
+    );
+    for changed in ["README.md", "other/sub.rs", "ui/b.json"] {
+        assert_eq!(judge_files(&files, changed), independent(changed));
+    }
+}
+
+#[test]
+fn a_macro_crate_follows_the_rule_of_build_scripts() {
+    let climbs = "fn f(d: &std::path::Path) { d.parent().unwrap().join(crate::parts::DIR); }\n";
+    let parts = "pub const DIR: &str = \"proto\";\n";
+    let judge = |lib: &str| {
+        let manifest = format!("{}{lib}", APP_MANIFEST.1);
+        judge_files(
+            &[
+                (APP_MANIFEST.0, manifest.as_str()),
+                ("crates/app/src/lib.rs", climbs),
+                ("crates/app/src/parts.rs", parts),
+            ],
+            "proto/v1/a.proto",
+        )
+    };
+    for lib in [
+        "[lib]\nproc-macro = true\n",
+        "[lib]\nproc_macro = true\n",
+        "[lib]\ncrate-type = [\"proc-macro\"]\n",
+    ] {
+        assert_eq!(
+            judge(lib),
+            referenced("proto/v1/a.proto", "crates/app/src/parts.rs"),
+            "{lib}"
+        );
+    }
+    assert_eq!(
+        judge("[lib]\nproc-macro = false\n"),
+        independent("proto/v1/a.proto")
+    );
+}
+
+#[test]
+fn all_files_in_the_folder_of_a_build_script_count_as_build_script() {
+    let main = "mod paths;\nfn main() { paths::root().parent().unwrap().join(paths::DIR); }\n";
+    let paths = "pub const DIR: &str = \"proto\";\n";
+    let judge = |build: &str, folder: &str, changed: &str| {
+        let manifest = format!("{}build = \"{build}\"\n", APP_MANIFEST.1);
+        judge_files(
+            &[
+                (APP_MANIFEST.0, manifest.as_str()),
+                (&format!("{folder}/main.rs"), main),
+                (&format!("{folder}/paths.rs"), paths),
+            ],
+            changed,
+        )
+    };
+    assert_eq!(
+        judge("build/main.rs", "crates/app/build", "proto/a.proto"),
+        referenced("proto/a.proto", "crates/app/build/paths.rs")
+    );
+    assert_eq!(
+        judge("build/main.rs", "crates/app/build", "web/a.proto"),
+        independent("web/a.proto")
+    );
+
+    // Outside the package the modules of the script count as well.
+    let outside = |changed: &str| judge("../../scripts/main.rs", "scripts", changed);
+    assert_eq!(
+        outside("proto/a.proto"),
+        referenced("proto/a.proto", "scripts/paths.rs")
+    );
+    assert_eq!(
+        outside("scripts/paths.rs"),
+        referenced("scripts/paths.rs", "scripts/main.rs")
+    );
+    assert_eq!(outside("scripts/run.sh"), independent("scripts/run.sh"));
+}
+
+#[test]
+fn a_test_file_that_joins_path_parts_references_nothing() {
+    let source = "#[test]\nfn reads() { std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).parent().unwrap().join(\"proto\").join(\"a.proto\"); }\n";
+    assert_eq!(
+        judge_source("tests/reads.rs", source, "proto/a.proto"),
+        independent("proto/a.proto")
     );
 }
 
