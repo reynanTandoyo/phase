@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.11.0 -->
+<!-- todo-tool: 1.12.0 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -6821,13 +6821,16 @@
 - note (2026-12-25, phase): done — verify passed again after give-back
 
 ### T-302 · [M44] GitHub #32, #33, #36 to #39: landing without needless checks, a guard that judges only real work orders, and short output
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase land runs the built-in Rust check only when a changed file can really affect it, and fresh worktrees share the compiled dependencies. A task that was dispatched again or landed by the orchestrator can be finished. The guard refuses a direct worker start only while a cycle runs and only for a real work order, and its refusals are short. phase status is short in DONE and OFF. phase help <command> works. Released as v1.6.0.
 - why: Six reports from the projects that use phase 1.5.0. In Zephium 3,510 of 3,584 files outside the Rust packages force a full Rust check at every land, although only about 166 can matter.
 - summary: Fixes six reported problems: slow landings, tasks that could not be finished after a restart, a wrong refusal, and output that is too long.
+- commit: 6ff60a8
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, claude-opus-5.5): done — Landings check Rust code only when it matters, restarted and hand-made landings can be finished, the guard only stops real work orders, and the output is short. 1827 tests and 22 live checks passed.
 
 ### T-303 · phase land skips the Rust check unless a Rust file really names the changed file
 - status: done
