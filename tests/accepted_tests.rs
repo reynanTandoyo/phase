@@ -1125,3 +1125,69 @@ fn probe_limit_raise_refuses_start_and_lower_is_accepted_automatically() {
     assert_eq!(outcome.config.probe_minutes(), 0.0);
     assert_eq!(outcome.config.probes_per_cycle(), 2);
 }
+
+#[test]
+fn classify_test_select_enforce_off_loosens_and_on_tightens() {
+    let on = base_config();
+    let mut off = on.clone();
+    off.test_select.enforce = false;
+    for (old, new, kind) in [
+        (&on, &off, ChangeKind::Loosening),
+        (&off, &on, ChangeKind::Stricter),
+    ] {
+        let changes = classify(old, new);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].key, "test_select.enforce");
+        assert_eq!(changes[0].kind, kind);
+    }
+}
+
+/// The base config with one `[[test_select.exception]]` for Rust.
+fn with_exception(reason: &str, until: &str) -> PhaseConfig {
+    let text = format!(
+        "{BASE_TOML}\n[[test_select.exception]]\nstack = \"rust\"\nreason = \"{reason}\"\nuntil = \"{until}\"\n"
+    );
+    PhaseConfig::from_toml(&text, "phase.toml").expect("parse exception")
+}
+
+#[test]
+fn classify_test_select_exception_added_loosens_and_removed_tightens() {
+    let none = base_config();
+    let one = with_exception("why", "1.9.0");
+    for (old, new, kind) in [
+        (&none, &one, ChangeKind::Loosening),
+        (&one, &none, ChangeKind::Stricter),
+    ] {
+        let changes = classify(old, new);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].key, "test_select.exception.rust");
+        assert_eq!(changes[0].kind, kind);
+    }
+}
+
+#[test]
+fn classify_test_select_exception_end_and_reason() {
+    for (old, new, kind) in [
+        ("1.9.0", "1.10.0", ChangeKind::Loosening),
+        ("1.10.0", "1.9.0", ChangeKind::Stricter),
+        ("2027-01-31", "2027-02-01", ChangeKind::Loosening),
+        ("2027-02-01", "2027-01-31", ChangeKind::Stricter),
+        ("1.9.0", "2027-01-31", ChangeKind::Loosening),
+        ("2027-01-31", "1.9.0", ChangeKind::Loosening),
+    ] {
+        let changes = classify(&with_exception("why", old), &with_exception("why", new));
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].key, "test_select.exception.rust");
+        assert_eq!(changes[0].kind, kind, "{old} -> {new}");
+    }
+
+    let old = with_exception("why", "1.9.0");
+    let changes = classify(&old, &with_exception("other", "1.9.0"));
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+
+    // A new reason does not hide a later end.
+    let changes = classify(&old, &with_exception("other", "2.0.0"));
+    let kinds: Vec<ChangeKind> = changes.iter().map(|change| change.kind).collect();
+    assert_eq!(kinds, [ChangeKind::Loosening, ChangeKind::Neutral]);
+}

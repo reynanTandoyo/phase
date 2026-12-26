@@ -246,6 +246,65 @@ fn commands_are_placeholders_until_the_owner_sets_them() {
 }
 
 #[test]
+fn every_preset_gets_phase_test_changed_as_test_cmd_and_a_lint_stage_example() {
+    for preset in StackPreset::ALL {
+        let text = with_live_check(&render_config(&[preset]));
+        let config = PhaseConfig::from_toml(&text, "phase.toml").expect("valid config");
+        assert_eq!(config.test_cmd.as_deref(), Some("phase test-changed"));
+        assert!(
+            config.test_stages.is_empty(),
+            "the stage is only an example"
+        );
+
+        let uncommented = text
+            .replace("# [[test_stages]]", "[[test_stages]]")
+            .replace("# name = ", "name = ")
+            .replace("# cmd = ", "cmd = ");
+        let config = PhaseConfig::from_toml(&uncommented, "phase.toml")
+            .expect("the uncommented stage example should parse");
+        assert_eq!(config.test_stages.len(), 1);
+        assert_eq!(
+            config.test_stages[0].name,
+            format!("lint-{}", preset.name())
+        );
+    }
+
+    let text = render_config(&StackPreset::ALL);
+    assert_eq!(text.matches("\ntest_cmd = ").count(), 1, "{text}");
+    assert_eq!(text.matches("\n# [[test_stages]]\n").count(), 4, "{text}");
+    assert!(
+        text.contains("# cmd = \"cargo fmt --check && cargo clippy --all-targets -- -D warnings\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn init_documents_enforce_and_exception_as_comments_that_uncomment() {
+    let text = with_live_check(&render_config(&[StackPreset::Node]));
+    let config = PhaseConfig::from_toml(&text, "phase.toml").expect("valid config");
+    assert!(config.test_select.enforce);
+    assert!(config.test_select.exception.is_empty());
+
+    let uncommented = text
+        .replace("# [test_select]", "[test_select]")
+        .replace("# enforce = true", "enforce = false")
+        .replace("# [[test_select.exception]]", "[[test_select.exception]]")
+        .replace("# stack = ", "stack = ")
+        .replace("# reason = ", "reason = ")
+        .replace("# until = ", "until = ");
+    let config = PhaseConfig::from_toml(&uncommented, "phase.toml")
+        .expect("the uncommented example should parse");
+    assert!(!config.test_select.enforce);
+    assert_eq!(config.test_select.exception.len(), 1);
+    assert_eq!(config.test_select.exception[0].stack.name(), "js");
+    assert_eq!(
+        config.test_select.exception[0].until.to_string(),
+        "2027-01-31"
+    );
+    assert!(config.agents.enforce, "[agents] keeps its own enforce");
+}
+
+#[test]
 fn init_leaves_the_worker_models_to_the_built_in_list() {
     let checkout = git_checkout();
     init(checkout.path(), false).expect("init should succeed");

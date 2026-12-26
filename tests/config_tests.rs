@@ -16,6 +16,7 @@ use phase::config::{
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::git::Repo;
 use phase::presets::{LIVE_TEST_EDIT_ALLOWLIST, StackPreset};
+use phase::select::Stack;
 
 /// The smallest valid configuration: only the required key.
 const MINIMAL: &str = "live_check_cmd = \"cargo run -- --help\"\n";
@@ -1542,6 +1543,8 @@ fn test_select_defaults_when_the_table_is_missing() {
         PhaseConfig::default().test_select,
         TestSelectConfig::default()
     );
+    assert!(config.test_select_enforced());
+    assert!(config.raw.test_select.exception.is_empty());
     assert!(config.test_select_ignore().is_empty());
     assert!(config.test_select_global().is_empty());
     assert_eq!(config.js_runner(), None);
@@ -1557,6 +1560,139 @@ fn test_select_defaults_when_the_table_is_missing() {
     assert_eq!(config.test_jobs(), expected_jobs);
     assert_eq!(config.raw.test_select.tracer, TracerMode::Auto);
     assert_eq!(config.raw.test_select.jobs, expected_jobs);
+}
+
+/// One `[[test_select.exception]]` table with the values as TOML text.
+fn exception(stack: &str, reason: &str, until: &str) -> String {
+    format!("[[test_select.exception]]\nstack = {stack}\nreason = {reason}\nuntil = {until}\n")
+}
+
+#[test]
+fn test_select_enforce_and_exceptions_are_read() {
+    let config = ok(&format!("{MINIMAL}[test_select]\nenforce = false\n"));
+    assert!(!config.test_select_enforced());
+
+    let text = format!(
+        "{MINIMAL}{}{}{}{}",
+        exception("\"rust\"", "\"a\"", "\"1.9.0\""),
+        exception("\"python\"", "\"b\"", "\"2027-01-31\""),
+        exception("\"js\"", "\"c\"", "\"2.0.10\""),
+        exception("\"dart\"", "\"d\"", "\"2028-02-29\""),
+    );
+    let config = ok(&text);
+    assert!(config.test_select_enforced());
+    for (stack, reason, until) in [
+        (Stack::Rust, "a", "1.9.0"),
+        (Stack::Python, "b", "2027-01-31"),
+        (Stack::Js, "c", "2.0.10"),
+        (Stack::Dart, "d", "2028-02-29"),
+    ] {
+        let found = config.test_select_exception(stack).expect("exception");
+        assert_eq!(found.reason, reason);
+        assert_eq!(found.until.to_string(), until);
+    }
+    assert!(ok(MINIMAL).test_select_exception(Stack::Rust).is_none());
+
+    let written = serde_json::to_string(&config.raw).expect("serialize");
+    let read: PhaseConfig = serde_json::from_str(&written).expect("read back");
+    assert_eq!(read, config.raw);
+}
+
+#[test]
+fn test_select_exception_needs_all_three_valid_keys() {
+    for missing in ["stack", "reason", "until"] {
+        let table: String = exception("\"rust\"", "\"why\"", "\"1.9.0\"")
+            .lines()
+            .filter(|line| !line.starts_with(missing))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let message = failure(&format!("{MINIMAL}{table}"));
+        assert!(message.contains(missing), "{missing}: {message}");
+    }
+
+    let message = failure(&format!(
+        "{MINIMAL}{}",
+        exception("\"go\"", "\"why\"", "\"1.9.0\"")
+    ));
+    assert!(message.contains("go"), "{message}");
+
+    let message = failure(&format!(
+        "{MINIMAL}{}",
+        exception("\"rust\"", "\"  \"", "\"1.9.0\"")
+    ));
+    assert!(message.contains("empty reason"), "{message}");
+    assert!(message.contains("line 2"), "{message}");
+
+    for until in [
+        "",
+        "soon",
+        "1.9",
+        "1.9.0.1",
+        "v1.9.0",
+        "1.9.0-dev",
+        "1..0",
+        "+1.9.0",
+        "2027-13-01",
+        "2027-02-29",
+        "27-01-31",
+        "2027-1-31",
+        "2027-001-1",
+        "2027/01/31",
+    ] {
+        let message = failure(&format!(
+            "{MINIMAL}{}",
+            exception("\"rust\"", "\"why\"", &format!("\"{until}\""))
+        ));
+        assert!(
+            message.contains("must be a phase version"),
+            "{until}: {message}"
+        );
+    }
+}
+
+#[test]
+fn test_select_refuses_a_second_exception_for_one_stack() {
+    let message = failure(&format!(
+        "{MINIMAL}{}{}",
+        exception("\"js\"", "\"one\"", "\"1.9.0\""),
+        exception("\"js\"", "\"two\"", "\"2027-01-31\""),
+    ));
+    assert!(message.contains("`js` is set more than once"), "{message}");
+    assert!(message.contains("line 6"), "{message}");
+}
+
+#[test]
+fn test_select_exception_expires_from_its_version_or_day_on() {
+    let day = |text: &str| text.parse::<chrono::NaiveDate>().expect("date");
+    let config = ok(&format!(
+        "{MINIMAL}{}{}",
+        exception("\"rust\"", "\"a\"", "\"1.10.0\""),
+        exception("\"js\"", "\"b\"", "\"2027-01-31\""),
+    ));
+
+    let by_version = config.test_select_exception(Stack::Rust).expect("rust");
+    for (version, expired) in [
+        ("1.9.0", false),
+        ("1.9.99", false),
+        ("1.10.0-dev", true),
+        ("1.10.0", true),
+        ("1.10.1", true),
+        ("2.0.0", true),
+        ("unknown", true),
+    ] {
+        let found = by_version.is_expired(version, day("2099-01-01"));
+        assert_eq!(found, expired, "{version}");
+    }
+
+    let by_date = config.test_select_exception(Stack::Js).expect("js");
+    for (today, expired) in [
+        ("2026-12-31", false),
+        ("2027-01-30", false),
+        ("2027-01-31", true),
+        ("2027-02-01", true),
+    ] {
+        assert_eq!(by_date.is_expired("99.0.0", day(today)), expired, "{today}");
+    }
 }
 
 #[test]

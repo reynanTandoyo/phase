@@ -16,6 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::NaiveDate;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,7 @@ use crate::levels;
 use crate::presets::{
     ANTIGRAVITY_EDIT_TOOLS, CLAUDE_CODE_EDIT_TOOLS, LIVE_TEST_EDIT_ALLOWLIST, StackPreset,
 };
+use crate::select::Stack;
 
 /// Name of the configuration file at the repository root.
 pub const CONFIG_FILE_NAME: &str = "phase.toml";
@@ -180,12 +182,115 @@ pub fn default_test_jobs() -> usize {
         .unwrap_or(1)
 }
 
+/// The end of a `[[test_select.exception]]` (DEC-079), written as a phase
+/// version (`"1.9.0"`) or a date (`"2027-01-31"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum ExceptionEnd {
+    /// The exception ends with this phase version: major, minor, patch.
+    Version(u64, u64, u64),
+    /// The exception ends on this day.
+    Date(NaiveDate),
+}
+
+impl ExceptionEnd {
+    /// True from the version or the day of this end on. `version` is a phase
+    /// version; a suffix such as `-dev` is ignored, and a text that is no
+    /// version counts as expired.
+    pub fn is_expired(&self, version: &str, today: NaiveDate) -> bool {
+        match *self {
+            Self::Version(major, minor, patch) => {
+                let core = version.split(['-', '+']).next().unwrap_or(version);
+                numbers(core, '.').is_none_or(|current| current >= [major, minor, patch])
+            }
+            Self::Date(end) => today >= end,
+        }
+    }
+}
+
+impl TryFrom<String> for ExceptionEnd {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if let Some([major, minor, patch]) = numbers(&text, '.') {
+            return Ok(Self::Version(major, minor, patch));
+        }
+        // Exactly YYYY-MM-DD, so a short year such as 27-01-31 is refused.
+        let date = numbers(&text, '-')
+            .filter(|_| text.len() == 10 && text.find('-') == Some(4) && text.rfind('-') == Some(7))
+            .and_then(|[year, month, day]| {
+                NaiveDate::from_ymd_opt(
+                    i32::try_from(year).ok()?,
+                    u32::try_from(month).ok()?,
+                    u32::try_from(day).ok()?,
+                )
+            });
+        date.map(Self::Date).ok_or_else(|| {
+            format!(
+                "until `{text}` must be a phase version such as \"1.9.0\" or a date such as \"2027-01-31\""
+            )
+        })
+    }
+}
+
+impl From<ExceptionEnd> for String {
+    fn from(end: ExceptionEnd) -> Self {
+        end.to_string()
+    }
+}
+
+impl fmt::Display for ExceptionEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Version(major, minor, patch) => write!(f, "{major}.{minor}.{patch}"),
+            Self::Date(date) => write!(f, "{date}"),
+        }
+    }
+}
+
+/// The three numbers of `text` between `separator`, or `None` for any other shape.
+fn numbers(text: &str, separator: char) -> Option<[u64; 3]> {
+    let parts = text
+        .split(separator)
+        .map(|part| {
+            part.bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| part.parse().ok())
+                .flatten()
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    parts.try_into().ok()
+}
+
+/// One `[[test_select.exception]]` table (DEC-079): a stack whose tests may run
+/// without `phase test-changed` until the end the owner accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestSelectException {
+    /// The stack the exception is for; one exception per stack.
+    pub stack: Stack,
+    /// Why the stack cannot use `phase test-changed`. Must not be empty.
+    pub reason: String,
+    /// The phase version or date from which on the exception no longer holds.
+    pub until: ExceptionEnd,
+}
+
+impl TestSelectException {
+    /// True when the exception no longer holds for this phase version and
+    /// date ([`ExceptionEnd::is_expired`]).
+    pub fn is_expired(&self, version: &str, today: NaiveDate) -> bool {
+        self.until.is_expired(version, today)
+    }
+}
+
 /// The `[test_select]` table: paths that never or always trigger tests, the
 /// command of each stack's tests, extra Python import roots (M23), the tracer
 /// and the number of parallel unit runs (M25).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestSelectConfig {
+    /// Whether a cycle needs `phase test-changed` for its test stamp (DEC-079).
+    pub enforce: bool,
     /// Glob-like path patterns that never trigger tests, added to the built-in ignore list.
     pub ignore: Vec<String>,
     /// Glob-like path patterns whose change triggers every test of the project.
@@ -216,11 +321,14 @@ pub struct TestSelectConfig {
     pub tracer: TracerMode,
     /// How many units run at the same time, at least 1.
     pub jobs: usize,
+    /// The `[[test_select.exception]]` tables: stacks left out of `enforce` (DEC-079).
+    pub exception: Vec<TestSelectException>,
 }
 
 impl Default for TestSelectConfig {
     fn default() -> Self {
         Self {
+            enforce: true,
             ignore: Vec::new(),
             global: Vec::new(),
             python_runner: None,
@@ -232,6 +340,7 @@ impl Default for TestSelectConfig {
             separate: Vec::new(),
             tracer: TracerMode::default(),
             jobs: default_test_jobs(),
+            exception: Vec::new(),
         }
     }
 }
@@ -548,7 +657,7 @@ impl PhaseConfig {
     /// not empty.
     fn validate_test_stages(&self, src: &Source<'_>) -> Result<(), PhaseError> {
         for (index, stage) in self.test_stages.iter().enumerate() {
-            let line = src.stage_line(index);
+            let line = src.table_line("test_stages", index);
             let position = index + 1;
             if stage.name.trim().is_empty() {
                 return Err(src
@@ -662,6 +771,29 @@ impl PhaseConfig {
                 .with_hint(
                     "set jobs to the number of units to run at the same time (1 for one at a time), or remove it for the CPU count",
                 ));
+        }
+        for (index, exception) in select.exception.iter().enumerate() {
+            let line = src.table_line("test_select.exception", index);
+            let stack = exception.stack;
+            if exception.reason.trim().is_empty() {
+                return Err(src
+                    .error(
+                        line,
+                        format!("the test_select.exception for `{stack}` has an empty reason"),
+                    )
+                    .with_hint("say why this stack cannot use phase test-changed"));
+            }
+            if select.exception[..index]
+                .iter()
+                .any(|earlier| earlier.stack == stack)
+            {
+                return Err(src
+                    .error(
+                        line,
+                        format!("test_select.exception for `{stack}` is set more than once"),
+                    )
+                    .with_hint("keep one [[test_select.exception]] table per stack"));
+            }
         }
         Ok(())
     }
@@ -1092,6 +1224,21 @@ impl CompiledConfig {
         dirs
     }
 
+    /// Whether a cycle needs `phase test-changed` for its test stamp:
+    /// `[test_select] enforce` (DEC-079).
+    pub fn test_select_enforced(&self) -> bool {
+        self.raw.test_select.enforce
+    }
+
+    /// The `[[test_select.exception]]` of `stack`, expired or not (DEC-079).
+    pub fn test_select_exception(&self, stack: Stack) -> Option<&TestSelectException> {
+        self.raw
+            .test_select
+            .exception
+            .iter()
+            .find(|exception| exception.stack == stack)
+    }
+
     /// The `[test_select] ignore` patterns: paths that never trigger tests, on
     /// top of the built-in list.
     pub fn test_select_ignore(&self) -> &[String] {
@@ -1275,21 +1422,21 @@ impl Source<'_> {
             .or_else(|| self.key_line(key))
     }
 
-    /// The line of the `index`-th (0-based) `[[test_stages]]` header, else the
-    /// line of a `test_stages = [...]` key.
-    fn stage_line(&self, index: usize) -> Option<usize> {
+    /// The line of the `index`-th (0-based) `[[table]]` header, else the line
+    /// of the key that sets the same list inline, such as `test_stages = [...]`.
+    fn table_line(&self, table: &str, index: usize) -> Option<usize> {
         self.text
             .lines()
             .enumerate()
             .filter(|(_, line)| {
                 line.trim_start()
                     .strip_prefix("[[")
-                    .and_then(|rest| rest.trim_start().strip_prefix("test_stages"))
+                    .and_then(|rest| rest.trim_start().strip_prefix(table))
                     .is_some_and(|rest| rest.trim_start().starts_with("]]"))
             })
             .nth(index)
             .map(|(number, _)| number + 1)
-            .or_else(|| self.key_line("test_stages"))
+            .or_else(|| self.key_line(table.rsplit('.').next().unwrap_or(table)))
     }
 
     /// The line of the table or key that names `level` under `agents.levels`.

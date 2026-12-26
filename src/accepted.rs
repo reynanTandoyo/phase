@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic;
 use crate::config::{
-    self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks, PhaseConfig, TestScope,
-    TestStage, TracerMode,
+    self, CompiledConfig, DEFAULT_LAUNCH_TEMPLATE, DeferredChecks, ExceptionEnd, PhaseConfig,
+    TestScope, TestSelectException, TestStage, TracerMode,
 };
 use crate::error::PhaseError;
 use crate::git::Repo;
@@ -509,6 +509,25 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         }
     }
 
+    // Without enforce a cycle may skip `phase test-changed` (DEC-079).
+    if old.test_select.enforce != new.test_select.enforce {
+        let (kind, summary) = if new.test_select.enforce {
+            (ChangeKind::Stricter, "turned on".to_string())
+        } else {
+            (ChangeKind::Loosening, "turned off".to_string())
+        };
+        changes.push(Change {
+            key: "test_select.enforce".to_string(),
+            kind,
+            summary,
+        });
+    }
+    classify_exceptions(
+        &mut changes,
+        &old.test_select.exception,
+        &new.test_select.exception,
+    );
+
     // [test_select] (M23): an added ignore pattern or a removed global pattern
     // loosens test selection; the opposite tightens it.
     classify_set_diff(
@@ -760,6 +779,74 @@ fn classify_rust_args(old: &[String], new: &[String]) -> Change {
                 ""
             }
         ),
+    }
+}
+
+/// Classifies the `[[test_select.exception]]` differences (DEC-079), keyed
+/// `test_select.exception.<stack>`. An added exception, a later end and a
+/// change between version and date are Loosening; a removed exception and an
+/// earlier end are Stricter; a new reason is Neutral. The order means nothing.
+fn classify_exceptions(
+    out: &mut Vec<Change>,
+    old: &[TestSelectException],
+    new: &[TestSelectException],
+) {
+    let mut push = |exception: &TestSelectException, kind, summary| {
+        out.push(Change {
+            key: format!("test_select.exception.{}", exception.stack),
+            kind,
+            summary,
+        });
+    };
+    for exception in new {
+        let Some(known) = old.iter().find(|known| known.stack == exception.stack) else {
+            push(
+                exception,
+                ChangeKind::Loosening,
+                format!(
+                    "added exception until {}: {}",
+                    exception.until, exception.reason
+                ),
+            );
+            continue;
+        };
+        if known.until != exception.until {
+            let earlier = match (known.until, exception.until) {
+                (ExceptionEnd::Version(a, b, c), ExceptionEnd::Version(x, y, z)) => {
+                    (x, y, z) < (a, b, c)
+                }
+                (ExceptionEnd::Date(before), ExceptionEnd::Date(after)) => after < before,
+                _ => false,
+            };
+            push(
+                exception,
+                if earlier {
+                    ChangeKind::Stricter
+                } else {
+                    ChangeKind::Loosening
+                },
+                format!("until changed from {} to {}", known.until, exception.until),
+            );
+        }
+        if known.reason != exception.reason {
+            push(
+                exception,
+                ChangeKind::Neutral,
+                format!(
+                    "reason changed from `{}` to `{}`",
+                    known.reason, exception.reason
+                ),
+            );
+        }
+    }
+    for exception in old {
+        if !new.iter().any(|kept| kept.stack == exception.stack) {
+            push(
+                exception,
+                ChangeKind::Stricter,
+                format!("removed exception until {}", exception.until),
+            );
+        }
     }
 }
 

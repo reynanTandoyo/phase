@@ -16,7 +16,8 @@ use crate::git::Repo;
 use crate::presets::StackPreset;
 
 /// The commented phase.toml that `phase init` writes. `{presets}`,
-/// `{presets_note}` and `{clean_cmd_line}` are replaced by [`render_config`];
+/// `{presets_note}`, `{test_cmd_line}`, `{lint_stages}` and `{clean_cmd_line}`
+/// are replaced by [`render_config`];
 /// every other line is fixed.
 const TEMPLATE: &str = r#"# phase.toml: repository configuration of phase (DEC-004).
 # Written by `phase init`. Review it and commit it. `phase start` copies it to
@@ -30,7 +31,7 @@ presets = [{presets}]{presets_note}
 target_branch = "main"
 
 # Commands for `phase run test` and `phase run build`. Set both before TEST and BUILD.
-# test_cmd = "<command that runs the tests>"
+{test_cmd_line}
 # test_cmd runs before the task checks and may report the ones it covered in PHASE_COVERED_CHECKS_PATH (DEC-071).
 # build_cmd = "<command that builds the project>"
 
@@ -73,6 +74,7 @@ live_check_cmd = ""
 
 # Test selection for `phase test-changed` (M23). Uncomment the header and the keys you need.
 # [test_select]
+# enforce = true  # a cycle gets no test stamp unless phase test-changed ran for every stack with tests; only the owner accepts false (DEC-079)
 # ignore = ["docs/**"]  # extra paths that never trigger tests, added to the built-in list
 # global = ["schema/**"]  # paths whose change triggers every test of the project
 # python_runner = "pytest -q"  # Python test command (default: uv run pytest with uv.lock, else python -m pytest)
@@ -84,14 +86,18 @@ live_check_cmd = ""
 # separate = ["mobile/"]  # folders kept apart: files on one side are not inputs of projects on the other
 # tracer = "auto"  # "auto" traces each run where the system has a tracer (Windows); "off" runs every unit
 # jobs = 1  # units run at the same time, at least 1; default: the number of logical CPUs
+# An exception lets one stack run its tests without phase test-changed for a while. All three keys are required,
+# one block per stack; the owner accepts a new or a longer one, and an expired one stops the next phase start (DEC-079).
+# [[test_select.exception]]
+# stack = "js"  # rust, python, js or dart
+# reason = "<why phase test-changed cannot run these tests>"
+# until = "2027-01-31"  # a date or a phase version such as "1.9.0"; the exception ends when that day or version is reached
 
 # Test stages for `phase run test` (DEC-064). The stages run one after another, in the order written,
 # before test_cmd and the deferred task checks, with test_cmd's environment plus PHASE_STAGE=<name>.
 # The first failing stage stops the run, so quick checks fail fast before the long suites in test_cmd.
 # Names use letters, digits, '-' and '_'. Uncomment a block per stage; a change needs the owner's accept.
-# [[test_stages]]
-# name = "quick"
-# cmd = "<quick checks: fmt, lint, typecheck>"
+{lint_stages}
 
 # Workers per todo difficulty level. The models are built into phase, so a phase update changes
 # them in every repository (DEC-067); `phase status` lists them. Level 5 tasks must be split.
@@ -133,6 +139,21 @@ pub fn detect_presets(root: &Path) -> Vec<StackPreset> {
         .collect()
 }
 
+/// The lint command shown for `preset` in the commented `[[test_stages]]` example.
+fn lint_cmd(preset: StackPreset) -> &'static str {
+    match preset {
+        StackPreset::Python => "ruff check .",
+        StackPreset::Rust => "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
+        StackPreset::Flutter => "flutter analyze",
+        StackPreset::Node => "npm run lint",
+    }
+}
+
+/// One commented `[[test_stages]]` block.
+fn stage_example(name: &str, cmd: &str) -> String {
+    format!("# [[test_stages]]\n# name = \"{name}\"\n# cmd = \"{cmd}\"")
+}
+
 /// The text of a new phase.toml for `presets`. It parses with
 /// `PhaseConfig::from_toml` once `live_check_cmd` is set to a command.
 pub fn render_config(presets: &[StackPreset]) -> String {
@@ -151,7 +172,25 @@ pub fn render_config(presets: &[StackPreset]) -> String {
         Some(cmd) => format!("# clean_cmd = \"{cmd}\"  # preset default (DEC-077)"),
         None => "# clean_cmd = \"<command>\"".to_string(),
     };
+    // `phase test-changed` supports the stack of every preset (DEC-079).
+    let (test_cmd_line, lint_stages) = if presets.is_empty() {
+        (
+            "# test_cmd = \"<command that runs the tests>\"".to_string(),
+            stage_example("quick", "<quick checks: fmt, lint, typecheck>"),
+        )
+    } else {
+        (
+            "# phase test-changed runs only the tests a change can reach; lint and format belong in [[test_stages]] below (DEC-079).\ntest_cmd = \"phase test-changed\"".to_string(),
+            presets
+                .iter()
+                .map(|preset| stage_example(&format!("lint-{}", preset.name()), lint_cmd(*preset)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    };
     TEMPLATE
+        .replace("{test_cmd_line}", &test_cmd_line)
+        .replace("{lint_stages}", &lint_stages)
         .replace("{presets}", &names)
         .replace("{presets_note}", presets_note)
         .replace("{clean_cmd_line}", &clean_cmd_line)
