@@ -1046,6 +1046,32 @@ impl CompiledConfig {
         dirs
     }
 
+    /// The build-cache folders of the checkout `root`, relative to it: the
+    /// folders of [`Self::build_cache_dirs`] and, with the rust preset, the
+    /// `target` of every Cargo folder one or two levels below `root` (DEC-077).
+    /// No folder is listed twice or lies inside another one of the list.
+    pub fn build_cache_dirs_in(&self, root: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self
+            .build_cache_dirs()
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let rust = self
+            .raw
+            .presets
+            .iter()
+            .any(|name| StackPreset::from_name(name) == Some(StackPreset::Rust));
+        if rust {
+            for folder in cargo_folders_below(root) {
+                let target = folder.join("target");
+                if !dirs.iter().any(|dir| target.starts_with(dir)) {
+                    dirs.push(target);
+                }
+            }
+        }
+        dirs
+    }
+
     /// The `[test_select] ignore` patterns: paths that never trigger tests, on
     /// top of the built-in list.
     pub fn test_select_ignore(&self) -> &[String] {

@@ -14,15 +14,15 @@
 //! orchestrator always gets an answer. [`collect`] returns the structured
 //! data so next-step logic can build on it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeDelta, Utc};
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
-use crate::atomic;
+use crate::build_cache::{build_cache_status, format_bytes, format_gb};
 use crate::cli::StatusArgs;
 use crate::cmd::lifecycle::{
     config_warnings, cycle_check_ids_among, format_cycle_times, is_active, scope_text,
@@ -30,8 +30,7 @@ use crate::cmd::lifecycle::{
 use crate::cmd::queue::{self as queue_cmd, LaneView, QueueData};
 use crate::cmd::{Ctx, Report};
 use crate::config::{
-    self, AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_MAX_BUILD_CACHE_GB,
-    DeferredChecks, PhaseConfig,
+    self, AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DeferredChecks, PhaseConfig,
 };
 use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
@@ -48,6 +47,9 @@ use crate::state::{
 use crate::steps::{StepList, StepResult};
 use crate::timing::{self, CycleTimes};
 use crate::todo_cli::{TaskInfo, TodoCli};
+
+/// `BuildCacheStatus` lives in `build_cache`; this path stays for existing callers.
+pub use crate::build_cache::BuildCacheStatus;
 
 /// Everything `phase status` reports.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -222,20 +224,6 @@ fn clear_commands(before_cycle: &[String]) -> Vec<String> {
             )
         })
         .collect()
-}
-
-/// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct BuildCacheStatus {
-    /// Total size in bytes of the preset build-cache folders across all worktrees.
-    pub bytes: u64,
-    /// Configured warning limit in GB (`0` disables the check).
-    pub limit_gb: f64,
-    /// True when `limit_gb > 0` and `bytes` exceeds the limit.
-    pub over: bool,
-    /// When `bytes` was measured (RFC 3339); earlier than now when a recent
-    /// measurement was reused. `None` when no measurement was needed.
-    pub measured_at: Option<String>,
 }
 
 /// The frozen cycle scope.
@@ -1767,197 +1755,9 @@ fn model_lines(config: &ConfigStatus) -> Vec<String> {
     lines
 }
 
-/// Bytes in one gigabyte (SI).
-const BYTES_PER_GB: f64 = 1_000_000_000.0;
-
 /// Environment variable that forces `phase status` to walk the build-cache
 /// folders again instead of reusing a recent measurement.
 pub const REFRESH_CACHE_ENV: &str = "PHASE_REFRESH_CACHE";
-
-/// File in `<git-common-dir>/phase/` holding the last build-cache measurement.
-/// It is a cache, not state: it sits outside the hash chain and may be deleted.
-const BUILD_CACHE_FILE: &str = "build-cache.json";
-
-/// A stored measurement this many seconds old or older is measured again.
-const BUILD_CACHE_MAX_AGE_SECS: i64 = 600;
-
-/// The stored build-cache measurement (`build-cache.json`).
-#[derive(Debug, Serialize, Deserialize)]
-struct StoredBuildCache {
-    /// When the walk started (RFC 3339).
-    measured_at: String,
-    /// One entry per checked folder: its path and top-level modification time.
-    /// A new or removed checkout, or a clean of a folder, changes it.
-    fingerprint: Vec<String>,
-    /// The measured total in bytes.
-    bytes: u64,
-}
-
-/// Sums the preset build-cache folders across the main checkout and every
-/// linked worktree (DEC-024). Never fails `phase status`; unreadable entries
-/// and symlinks/junctions are skipped. A measurement younger than 10 minutes
-/// for the same set of checkouts is reused unless `refresh` is set (T-063).
-fn build_cache_status(
-    repo: &Repo,
-    config: Option<&CompiledConfig>,
-    refresh: bool,
-) -> BuildCacheStatus {
-    let limit_gb = config.map_or(
-        DEFAULT_MAX_BUILD_CACHE_GB,
-        CompiledConfig::max_build_cache_gb,
-    );
-    let dirs = config
-        .map(CompiledConfig::build_cache_dirs)
-        .unwrap_or_default();
-    if limit_gb <= 0.0 || dirs.is_empty() {
-        return BuildCacheStatus {
-            bytes: 0,
-            limit_gb,
-            over: false,
-            measured_at: None,
-        };
-    }
-
-    let roots: BTreeSet<PathBuf> = match repo.worktrees() {
-        Ok(worktrees) => worktrees
-            .into_iter()
-            .filter(|wt| !wt.bare && !wt.prunable)
-            .map(|wt| wt.path)
-            .collect(),
-        Err(_) => BTreeSet::from([repo.root().to_path_buf()]),
-    };
-
-    let now = Utc::now();
-    let fingerprint = cache_fingerprint(&roots, &dirs);
-    let cache_path = repo.phase_dir().join(BUILD_CACHE_FILE);
-
-    let reused = if refresh {
-        None
-    } else {
-        load_recent_measurement(&cache_path, &fingerprint, now)
-    };
-    let (bytes, measured_at) = match reused {
-        Some(stored) => (stored.bytes, stored.measured_at),
-        None => {
-            let mut total: u64 = 0;
-            for root in &roots {
-                for dir in &dirs {
-                    total = total.saturating_add(dir_size_no_follow(&root.join(dir)));
-                }
-            }
-            let stored = StoredBuildCache {
-                measured_at: now.to_rfc3339(),
-                fingerprint,
-                bytes: total,
-            };
-            // A cache that cannot be written only costs a walk next time.
-            if let Ok(json) = serde_json::to_string(&stored) {
-                let _ = atomic::write_atomic_str(&cache_path, &json);
-            }
-            (stored.bytes, stored.measured_at)
-        }
-    };
-
-    let over = (bytes as f64) > limit_gb * BYTES_PER_GB;
-    BuildCacheStatus {
-        bytes,
-        limit_gb,
-        over,
-        measured_at: Some(measured_at),
-    }
-}
-
-/// One entry per checked folder: its path and top-level modification time.
-fn cache_fingerprint(roots: &BTreeSet<PathBuf>, dirs: &[&str]) -> Vec<String> {
-    let mut entries = Vec::new();
-    for root in roots {
-        for dir in dirs {
-            let path = root.join(dir);
-            let mtime = fs::symlink_metadata(&path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or_else(|| "-".to_owned(), |age| age.as_nanos().to_string());
-            entries.push(format!("{}\t{mtime}", path.display()));
-        }
-    }
-    entries
-}
-
-/// The stored measurement when it is readable, younger than the limit, not
-/// from the future and taken for the same `fingerprint`; otherwise `None`.
-fn load_recent_measurement(
-    path: &Path,
-    fingerprint: &[String],
-    now: DateTime<Utc>,
-) -> Option<StoredBuildCache> {
-    let text = fs::read_to_string(path).ok()?;
-    let stored: StoredBuildCache = serde_json::from_str(&text).ok()?;
-    if stored.fingerprint != fingerprint {
-        return None;
-    }
-    let measured = DateTime::parse_from_rfc3339(&stored.measured_at).ok()?;
-    let age = now.signed_duration_since(measured);
-    (age >= TimeDelta::zero() && age < TimeDelta::seconds(BUILD_CACHE_MAX_AGE_SECS))
-        .then_some(stored)
-}
-
-/// Walks `root` iteratively and sums regular file sizes without following
-/// symlinks or Windows junctions. Unreadable entries are skipped.
-fn dir_size_no_follow(root: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(root) else {
-        return 0;
-    };
-    if is_link_or_junction(&meta) {
-        return 0;
-    }
-    if meta.is_file() {
-        return meta.len();
-    }
-    if !meta.is_dir() {
-        return 0;
-    }
-
-    let mut total: u64 = 0;
-    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if is_link_or_junction(&meta) {
-                continue;
-            }
-            if meta.is_file() {
-                total = total.saturating_add(meta.len());
-            } else if meta.is_dir() {
-                stack.push(path);
-            }
-        }
-    }
-    total
-}
-
-/// True for a symlink or, on Windows, any reparse point (including junctions).
-fn is_link_or_junction(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
 
 fn build_cache_lines(cache: &BuildCacheStatus) -> Vec<String> {
     let size = format_bytes(cache.bytes);
@@ -1976,30 +1776,6 @@ fn build_cache_lines(cache: &BuildCacheStatus) -> Vec<String> {
         ));
     }
     lines
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1_000.0;
-    const MB: f64 = 1_000_000.0;
-    const GB: f64 = 1_000_000_000.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.2} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.2} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn format_gb(gb: f64) -> String {
-    if gb.fract() == 0.0 {
-        format!("{gb:.0}")
-    } else {
-        format!("{gb}")
-    }
 }
 
 /// The lane a repository needs in `phase`, if any (DEC-074).

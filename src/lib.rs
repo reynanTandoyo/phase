@@ -3,6 +3,7 @@
 
 pub mod accepted;
 pub mod atomic;
+pub mod build_cache;
 pub mod cli;
 pub mod cmd;
 pub mod config;

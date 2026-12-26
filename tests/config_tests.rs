@@ -2024,3 +2024,49 @@ fn preset_test_runners_match_test_commands_and_allow_builds() {
         );
     }
 }
+
+// ------------------------------------------------- build_cache_dirs_in (T-323)
+
+fn cargo_folder(root: &Path, folder: &str) {
+    let dir = root.join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+}
+
+fn cache_dirs(presets: &str, root: &Path) -> Vec<std::path::PathBuf> {
+    ok(&format!("presets = [{presets}]\n{MINIMAL}")).build_cache_dirs_in(root)
+}
+
+#[test]
+fn build_cache_dirs_in_adds_the_target_of_every_cargo_folder() {
+    let root = tempfile::tempdir().unwrap();
+    cargo_folder(root.path(), "crates");
+    cargo_folder(root.path(), "app/src-tauri");
+    let expected = [
+        Path::new("target").to_path_buf(),
+        Path::new("app/src-tauri/target").to_path_buf(),
+        Path::new("crates/target").to_path_buf(),
+    ];
+    assert_eq!(cache_dirs("\"rust\"", root.path()), expected);
+
+    // A Cargo.toml at the root changes nothing.
+    cargo_folder(root.path(), "");
+    assert_eq!(cache_dirs("\"rust\"", root.path()), expected);
+}
+
+#[test]
+fn build_cache_dirs_in_lists_no_folder_inside_another() {
+    let root = tempfile::tempdir().unwrap();
+    cargo_folder(root.path(), "build");
+    assert_eq!(
+        cache_dirs("\"flutter\", \"rust\"", root.path()),
+        ["build", ".dart_tool", "target"].map(std::path::PathBuf::from)
+    );
+}
+
+#[test]
+fn build_cache_dirs_in_is_empty_for_python_and_node() {
+    let root = tempfile::tempdir().unwrap();
+    cargo_folder(root.path(), "crates");
+    assert!(cache_dirs("\"python\", \"node\"", root.path()).is_empty());
+}
