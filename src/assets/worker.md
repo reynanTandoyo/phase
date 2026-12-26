@@ -28,6 +28,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 - Write production code and tests only.
 - Static checks are allowed (`cargo check`, `cargo clippy`, `cargo fmt`, `tsc --noEmit`, `eslint`, `ruff`, `mypy`, `flutter analyze`, `dart analyze`).
 - NEVER run test runners or build commands (`cargo test`, `cargo build`, `pytest`, `npm test`, `npm run build`, etc.); `phase guard` blocks them. Tests run later in `TEST`.
+- Only when a number decides the design, measure it with `phase run probe --reason "<what is measured>" -- <command>` (also in `TEST`; time and count are limited, no stamp, DEC-076). Test runners and the configured commands are refused; a `cargo build` that names an example or a bench is allowed (`cargo build --release --example probe`).
 
 ### TEST
 - Run tests through `phase run test` (or fix failing tests and re-run).

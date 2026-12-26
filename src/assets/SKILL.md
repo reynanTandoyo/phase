@@ -28,6 +28,18 @@ run, and every refusal lists the fixes in `error.fixes`.
 | LIVE_TEST | This project holds the screen until DONE, `phase back` or `phase off`. Run `phase run live-check` without editing source and finish without pauses. File each failure with `todo add`, then record it with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The DONE gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027). | `phase advance` to reach DONE |
 | DONE | The cycle is complete. | `phase start` opens the next cycle |
 
+## Plain runs and probes
+
+After fixes outside a cycle (DONE or OFF), use `phase run test`, `phase run build`
+and `phase run live-check` instead of the commands themselves: they are recorded, give
+no stamp and open no gate. When a test run in a cycle reports steps that passed only
+when alone (DEC-075), file a task for each with the `todo add` commands in `next`.
+`phase run probe --reason "<why>" -- <command>` runs one short measurement in CODE or
+TEST with a time limit and no stamp (DEC-076). Use it only for a number that decides
+the design. It refuses test runners and the configured commands; a `cargo build` that
+names an example or a bench is allowed, such as
+`cargo build --release --example probe`.
+
 ## The machine queue
 
 Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through

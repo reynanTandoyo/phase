@@ -419,3 +419,14 @@ fn help_refuses_an_unknown_topic_and_names_a_similar_command() {
         }
     }
 }
+
+#[test]
+fn playbooks_describe_plain_runs_and_probes() {
+    for text in [ORCHESTRATOR_PLAYBOOK, WORKER_PLAYBOOK] {
+        assert!(text.contains("phase run probe"));
+        assert!(text.contains("decides the design"));
+        assert!(text.contains("cargo build --release --example probe"));
+    }
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("outside a cycle"));
+    assert!(ORCHESTRATOR_PLAYBOOK.contains("PHASE_RETRY_ALONE"));
+}

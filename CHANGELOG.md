@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.7.0 (2026-12-26)
+
+M45: GitHub #34, #35 and #40: runs after DONE are recorded, tests that fail only under load are told apart, and short measurements are possible (DEC-075, DEC-076).
+
+- `phase run test`, `build` and `live-check` work in DONE and OFF as plain runs: they use the accepted commands, give no stamp, open no gate and run no task checks (T-314, #40).
+- `phase status` shows them on a `Since the cycle:` line, `phase history` as later runs of the last cycle, and `phase start` names a passed plain test run (T-315, #40).
+- New opt-in `retry_failed_alone` in `phase.toml`: inside a cycle, failed steps of `test_cmd` run once more, alone, with `PHASE_RETRY_ALONE=1`, and count as passed when they pass then. Turning it on needs `phase config accept` (T-316, #35).
+- `phase status` and `phase history` show the steps that passed only when alone (T-317, #35).
+- Commands started by phase can have a time limit (T-318).
+- New `phase run probe --reason <text> -- <command>`: one short measurement in CODE or TEST, limited by `probe_minutes` (10) and `probes_per_cycle` (5), with no stamp. A `cargo build` that names an example or a bench is allowed (T-319, #34).
+- Updated README, `AGENTS.md`, playbooks and phase skill (T-320).
+
 ## 1.6.0 (2026-12-26)
 
 M44: landing without needless checks, a guard that judges only real work orders, and short output (GitHub #32, #33, #36 to #39).

@@ -254,3 +254,11 @@ fn skill_text_mentions_phase_history() {
     assert!(SKILL_MD.contains("how long things take"));
     assert!(SKILL_MD.contains("failed before"));
 }
+
+#[test]
+fn skill_text_describes_plain_runs_and_probes() {
+    assert!(SKILL_MD.contains("## Plain runs and probes"));
+    assert!(SKILL_MD.contains("phase run probe"));
+    assert!(SKILL_MD.contains("passed only"));
+    assert!(SKILL_MD.contains("cargo build --release --example probe"));
+}

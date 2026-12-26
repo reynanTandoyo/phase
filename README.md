@@ -10,7 +10,7 @@ CODE  ->  TEST  ->  BUILD  ->  LIVE_TEST  ->  DONE
 - **TEST**: `phase run test` first retries the tasks a failed check gave back (`todo verify --retry-given-back`, todo 1.5.0), then runs the deferred task checks of the cycle's tasks (`todo verify --wave --only`, todo 1.6.0), then `test_cmd`, which receives the changed files and the steps to rerun (see [Test runs](#test-runs)). Fix until green. A pass is stamped with the exact git `HEAD` SHA. Failures that were already there before the cycle can be accepted by the owner as a [baseline](#baseline).
 - **BUILD**: build only when the test stamp is fresh. A failed build bounces back to CODE.
 - **LIVE_TEST**: run the project for real without editing source code. File every bug with `todo add` and record it as a linked dossier finding with `dossier found --task <id>`; the `LIVE_TEST -> DONE` gate refuses until every task filed during LIVE_TEST has a linked finding (DEC-027).
-- **DONE**: the cycle is complete. `phase start` opens the next one.
+- **DONE**: the cycle is complete. `phase start` opens the next one. Tests, builds and the live check after fixes still go through `phase run`, as [plain runs](#plain-runs-in-done-and-off).
 
 State is shared across all linked git worktrees, so parallel agents see the same phase. A fast `PreToolUse` hook (`phase guard`) for Claude Code and Antigravity blocks out-of-phase commands and edits before they run. The gates behind `phase advance` do not depend on the hook: they check stamps, merged branches, open tasks and dispatch records.
 
@@ -107,7 +107,8 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 | `land <id> [--note ..] [--check] [--already-landed <commit>]` | A worker's finish in CODE: rebase onto the target and run `land_check_cmd` before joining the arrival-order land line, wait without a time limit, rebase again under the lock and repeat the check only when the target moved in files the check depends on (skipping the built-in Rust check when no changed file can affect it), fast-forward and push the target, and run `todo done` for the task (DEC-037, DEC-070). With `--check`, run only `land_check_cmd` on the worktree's current state without rebasing, landing or recording anything (DEC-063). With `--already-landed`, record a landing made by hand (see [The land check](#the-land-check)). |
 | `adopt <id> --reason <text>` | Adopt an in-scope task that the orchestrator finished by hand (`todo done --defer-verify`), so it passes the dispatch-record gate with the recorded reason instead of being reopened (CODE or TEST, DEC-062). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
-| `run test [--alone]\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). `--alone` runs `test` without a neighbour in the [machine queue](#machine-queue). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. |
+| `run test [--alone]\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). `--alone` runs `test` without a neighbour in the [machine queue](#machine-queue). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. In DONE and OFF each of the three is a [plain run](#plain-runs-in-done-and-off) that gives no stamp. |
+| `run probe --reason <text> -- <command>` | Run one short measurement in CODE or TEST with a time limit and no stamp (see [Probes](#probes)). |
 | `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
 | `queue` | Show who has the screen, what runs and what waits in the [machine queue](#machine-queue). Read-only, works in any folder. |
 | `queue free-screen` | Owner only: free the screen in the machine queue, whatever project has it (see [Machine queue](#machine-queue)). |
@@ -145,11 +146,11 @@ The built-in Rust check is skipped when the branch changed no file at all, only 
 
 | Phase | Allowed | Blocked by the guard |
 | --- | --- | --- |
-| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify`. | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. A command listed in `allowed_in_code` is the exception. |
-| TEST | `phase run test` (runs the `[[test_stages]]`, then `test_cmd`, then retries given-back tasks and runs `todo verify --wave` for the checks `test_cmd` did not cover), fixing code. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
+| CODE | Writing code and tests, static checks (`cargo check`, `clippy`, `fmt`, `tsc --noEmit`, `ruff`, ...), short measurements with `phase run probe`, landing tasks with `phase land` and removing their worktrees with `phase leave`, closing tasks with `--defer-verify`. | Test runners, builds (`blocked_in_code`), `todo verify`, and `todo done` without `--defer-verify` or `--no-verify`. A command listed in `allowed_in_code` is the exception. |
+| TEST | `phase run test` (runs the `[[test_stages]]`, then `test_cmd`, then retries given-back tasks and runs `todo verify --wave` for the checks `test_cmd` did not cover), fixing code, `phase run probe`. | Release and app builds (`blocked_in_test`); whole-suite test commands under `test_scope = "changed"` (see [Whole-suite test commands](#whole-suite-test-commands)). |
 | BUILD | `phase run build`. | Builds while the test stamp is stale. |
 | LIVE_TEST | `phase run live-check`, editing `live_edit_allowlist` paths. | Source edits. File bugs with `todo add` and `dossier found --task <id>`; DONE refuses until each filed task has a linked finding (DEC-027). |
-| DONE | Reading. `phase finish` to clean up, `phase start` for the next cycle. | |
+| DONE | Reading, plain runs (`phase run test\|build\|live-check`), `phase finish` to clean up, `phase start` for the next cycle. No cycle runs, so the guard does not block; OFF is the same. | |
 
 ### Cleaning up after DONE
 
@@ -193,6 +194,9 @@ enforce = true
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. Processes started by `live_check_cmd` keep running after the command ends; stop them yourself (or in the next `live_check_cmd`). The command's stdout and stderr go to a log file in the temp folder (`phase-run`), which phase reads until the command ends and no longer reads afterwards: a started process keeps writing there, never blocks the caller's output and never gets a broken pipe when phase exits. phase deletes the log once no started process holds it. |
 | `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those added or dispatched during the cycle (DEC-039), with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so the owner accepts it (`phase config accept`). |
 | `test_scope` | `"changed"` | `"changed"` makes the guard refuse whole-suite test commands in TEST (see [Whole-suite test commands](#whole-suite-test-commands)). `"all"` allows them. Changing it to `"all"` loosens the rules, so the owner accepts it (`phase config accept`) (DEC-041). |
+| `retry_failed_alone` | `false` | Whether `phase run test` runs the failed steps of `test_cmd` once more, alone, and counts the ones that pass then as passed (see [Failed steps run once more, alone](#failed-steps-run-once-more-alone), DEC-075). Turning it on loosens the rules, so the owner accepts it (`phase config accept`). |
+| `probe_minutes` | `10` | Time limit in minutes of each [`phase run probe`](#probes) (DEC-076). `0` switches probes off. Raising it needs the owner. |
+| `probes_per_cycle` | `5` | How many probes one cycle allows (DEC-076). `0` allows none. Raising it needs the owner. |
 | `max_test_minutes` | unset | `phase run test` warns when a run takes longer than this many minutes. It must be a positive number. The warning never changes the outcome, and changing this key needs no owner acceptance (DEC-040). |
 | `land_check_cmd` | the preset default, else unset | The command `phase land` runs in the worker's worktree after rebasing and before joining the land line (repeating under the lock only when the target moved in files the check depends on, DEC-070; `phase land <id> --check` runs it early on the worktree's current state, DEC-063). It receives `PHASE_TASK`, `PHASE_CHANGED_FILES`, `PHASE_CHANGED_FILES_PATH` (a file under `<git-common-dir>/phase/run/` named for the task) and `PHASE_CHANGED_FILES_TRUNCATED` (set to `1` when the space-joined list exceeds 8000 characters). An owner-configured `land_check_cmd` always runs on the branch itself and repeats under the lock whenever the target moved outside `clean_ignore`. Because it runs inside `phase`, the guard does not judge its inner commands; the owner chooses what it runs (for example `cargo fmt --check`, `cargo clippy` and the unit tests of the changed crates). Presets: `cargo check --all-targets` for Rust (skipped when no changed file can affect it), `flutter analyze` for Flutter. Changing it needs the owner (DEC-037). |
 | `open_tasks_cmd` | built-in `todo list --json` check | Replaces the open-task check of CODE -> TEST. It passes only when it exits 0 and prints nothing on stdout. Anything on stdout is shown as the blocker, so write progress and summaries to stderr. `phase status` runs it only with `--gates`; `phase advance` always runs it (DEC-031, DEC-032). |
@@ -286,7 +290,7 @@ launch = "claude --model {model} --print \"Read and follow {brief}\""
 
 ### Changing phase.toml
 
-Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, or changing the workers of a level. `phase config diff` shows the difference.
+Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, turning `retry_failed_alone` on, raising `probe_minutes` or `probes_per_cycle`, or changing the workers of a level. `phase config diff` shows the difference.
 
 ## Test runs
 
@@ -301,6 +305,51 @@ Between cycles, `phase start` accepts a changed `phase.toml` by itself when ever
 3. the retry of tasks a failed check gave back, then the deferred task checks that `test_cmd` did not cover.
 
 A failing `test_cmd` does not stop the task checks: the one run lists the failing tests and the failing checks together.
+
+### Failed steps run once more, alone
+
+Some tests fail only when the PC is busy. With `retry_failed_alone = true` (DEC-075, GitHub #35), when `test_cmd` fails and reports failed steps that no accepted [baseline](#baseline) excuses, `phase run test` runs `test_cmd` a second time without a neighbour in the [machine queue](#machine-queue). This happens only inside a cycle, not for plain runs in DONE and OFF. Failing [test stages](#test-stages) are not run again.
+
+The second run gets the variables of the first one, `PHASE_RERUN_STEPS` with the failed steps and `PHASE_RETRY_ALONE=1`. **The test script has to act on them**: when `PHASE_RETRY_ALONE` is `1`, run only the steps named in `PHASE_RERUN_STEPS`, print a `PHASE-STEP` line for each of them, and exit 0 when they pass. For example, in a PowerShell test script:
+
+```powershell
+$only = if ($env:PHASE_RETRY_ALONE -eq '1') { $env:PHASE_RERUN_STEPS -split ',' }
+$failed = 0
+foreach ($name in 'api', 'parser') {
+    if ($only -and $name -notin $only) { continue }
+    cargo test --test $name
+    $result = if ($LASTEXITCODE) { $failed = 1; 'failed' } else { 'ok' }
+    Write-Output "PHASE-STEP $name $result 0"
+}
+exit $failed
+```
+
+- A step reported `ok` in the second run passed only when alone. When every failed step does, the run counts as passed and can stamp `HEAD`. The report says `Passed only when alone: <steps> (second run: <time>)`, warns that they are sensitive to load, and puts one `todo add` command per step in `next`.
+- A step that fails again, is skipped or is not reported counts as failed twice. The run also fails when another step fails only in the second run, when the second run exits non-zero without a failed step, or when `HEAD`, tracked files, the cycle or its accepted `phase.toml` changed since the first run started.
+- `phase status` and `phase history` show the steps that passed only when alone.
+
+### Plain runs in DONE and OFF
+
+With no cycle running, `phase run test`, `phase run build` and `phase run live-check` still run the accepted commands and take their turn in the machine queue. Use them after fixes made outside a cycle, instead of the commands themselves, so the result is on record.
+
+- A plain run gives no stamp, opens no gate, runs no task checks, never runs failed steps a second time and never changes the phase. `run test` runs the test stages and `test_cmd`.
+- The result is kept in the state and in the journal. `phase status` shows it on a `Since the cycle:` line, `phase history` as `Later runs` of the last cycle, and `phase start` says when a plain test run passed on the commit it starts from.
+- A `phase.toml` that differs from the accepted one is not used; the run warns about it, and the next `phase start` accepts the new commands.
+- A run that cannot start because a cycle began while it waited is refused.
+
+### Probes
+
+A design choice can hang on a number that only a run gives. `phase run probe` (DEC-076, GitHub #34) runs one short measurement in CODE or TEST:
+
+```sh
+phase run probe --reason "time of the parser on a large file" -- cargo build --release --example probe
+```
+
+- `--reason` is required. The command is everything after `--` and runs in the folder the probe is started in, also a task worktree.
+- Each probe has a time limit of `probe_minutes` (10; waiting in the queue does not count) and a cycle allows `probes_per_cycle` of them (5). A probe that fails or times out counts too; a refused one does not.
+- It takes its turn in the compute lane like a test. It never records a stamp or changes the phase. The journal and `phase history` list every probe.
+- Refused: test runners of the presets, `phase test-changed`, `phase baseline`, `todo verify`, a nested `phase run`, a command that cannot be split, and commands that contain `test_cmd`, `build_cmd` or `live_check_cmd`. The one exception for `build_cmd` is a `cargo build` that names an example or a bench (`--example` or `--bench`), such as the command above, also when `build_cmd` is `cargo build --release`.
+- Use a probe only for a number that decides the design, not to check that code works; tests run in TEST.
 
 ### Task checks covered by test_cmd
 
@@ -381,6 +430,7 @@ PHASE-STEP lint skipped 0
 | `PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED` | `1` when the list was too long for `PHASE_CHANGED_SINCE_LAST_RUN`. Not set otherwise. |
 | `PHASE_CHANGED_SINCE` | The SHA of the last `phase run test`. Set only when there is an earlier run. |
 | `PHASE_RERUN_STEPS` | The names of the failed steps of the last `phase run test`, separated by commas. Empty when there are none; always set. |
+| `PHASE_RETRY_ALONE` | `1` in the [second run of failed steps](#failed-steps-run-once-more-alone) only. Not set otherwise. |
 | `PHASE_TASK_CHECKS_PATH` | A file that lists the pending task checks of this run, one JSON object (`task`, `verify`) per line (see [Task checks covered by test_cmd](#task-checks-covered-by-test_cmd)). |
 | `PHASE_COVERED_CHECKS_PATH` | An empty file where `test_cmd` appends the IDs of the tasks whose check it covered, one per line. |
 
@@ -411,7 +461,7 @@ Heavy commands and `LIVE_TEST` phases of all repositories on one PC coordinate t
 
 | Lane | What takes turns |
 | --- | --- |
-| Compute | `phase run test`, `phase run build`, `phase baseline`, `phase test-changed` (up to two projects at once when the PC has room; `phase run test --alone` and `phase baseline` run without a neighbour) |
+| Compute | `phase run test`, `phase run build`, `phase run probe`, `phase baseline`, `phase test-changed` (up to two projects at once when the PC has room; `phase run test --alone` and `phase baseline` run without a neighbour) |
 | Live | The whole `LIVE_TEST` phase of one project: `phase advance` from `BUILD` into `LIVE_TEST`, `phase run live-check`, and hands-on testing (one project at a time) |
 
 The Compute lane has two seats. A second run starts beside a running one only when all of these hold:

@@ -14,15 +14,17 @@ Run these from the repository root. Which of them you may run depends on the pha
 | `cargo test` | Unit and integration tests in `src/` and `tests/`. Runs in `TEST` only. |
 | `cargo build --release` | Release binary at `target/release/phase`. Runs in `BUILD` only. |
 | `cargo install --path .` | Put the release binary on `PATH`. |
+| `phase run probe --reason "<why>" -- <command>` | One short measurement with a time limit and no stamp, only for a number that decides the design. Runs in `CODE` and `TEST` (DEC-076). |
 
-When a cycle runs in a repository with a `phase.toml`, run tests, builds and the live check through `phase run test`, `phase run build` and `phase run live-check` so the HEAD stamps are recorded.
+When a cycle runs in a repository with a `phase.toml`, run tests, builds and the live check through `phase run test`, `phase run build` and `phase run live-check` so the HEAD stamps are recorded. With no cycle running (`DONE` or `OFF`), use the same three commands after fixes: these plain runs are recorded, give no stamp and open no gate.
 
 ## Rules per phase
 
-- **CODE**: write code and tests. Never run `cargo test`, `cargo build`, `cargo nextest` or any other test runner or build; `phase guard` blocks them. `cargo check`, `cargo clippy` and `cargo fmt` are always allowed.
-- **TEST**: run the tests through `phase run test`, fix failures and run it again until it is green.
+- **CODE**: write code and tests. Never run `cargo test`, `cargo build`, `cargo nextest` or any other test runner or build; `phase guard` blocks them. `cargo check`, `cargo clippy` and `cargo fmt` are always allowed. A short measurement runs through `phase run probe`; a `cargo build` that names an example or a bench is allowed there.
+- **TEST**: run the tests through `phase run test`, fix failures and run it again until it is green. `phase run probe` is allowed too. File a task for each step that passed only when alone.
 - **BUILD**: build through `phase run build`. A failed build returns the cycle to `CODE`.
-- **LIVE_TEST**: run `phase run live-check`. Do not edit source code; file every bug with `todo add`.
+- **LIVE_TEST**: run `phase run live-check`. Do not edit source code; file every bug with `todo add`. No probes.
+- **DONE and OFF**: run tests, builds and the live check as plain runs (`phase run test`, `phase run build`, `phase run live-check`). `phase run probe` is refused.
 - **Owner-only** (run only from an interactive terminal; an agent prints the command for the owner): `phase off`, `phase set <phase> --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`.
 
 ## House style
