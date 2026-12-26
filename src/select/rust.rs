@@ -626,6 +626,8 @@ struct PackageGraph {
     lib_crate_name: Option<String>,
     /// Lib target graph, if the package has a lib target.
     lib: Option<TargetGraph>,
+    /// Whether `cargo test` runs the lib target's unit tests (`test = true`).
+    lib_test: bool,
     /// Whether the lib target has doctests enabled.
     lib_doctest: bool,
     /// Bin targets: (bin_name, has_test_flag, target_graph).
@@ -710,6 +712,7 @@ fn analyze_workspace(
         }
 
         let mut lib: Option<TargetGraph> = None;
+        let mut lib_test = false;
         let mut lib_doctest = false;
         let mut bins: Vec<(String, bool, TargetGraph)> = Vec::new();
         let mut tests: Vec<(String, TargetGraph)> = Vec::new();
@@ -720,6 +723,7 @@ fn analyze_workspace(
                 continue;
             };
             if is_lib_target(target) {
+                lib_test = target.test;
                 lib_doctest = target.doctest;
                 lib = Some(walk_target(root, &src_rel, universe, true));
             } else if target.kind.iter().any(|k| k == "bin") {
@@ -737,6 +741,7 @@ fn analyze_workspace(
             name: pkg.name.clone(),
             lib_crate_name: lib_crate_names[idx].clone(),
             lib,
+            lib_test,
             lib_doctest,
             bins,
             tests,
@@ -816,11 +821,30 @@ fn analyze_workspace(
             });
         }
 
-        // 4. Lib unit tests per module with #[cfg(test)]: `rust:<pkg>:lib:<module::path>`
-        if let Some(lib_graph) = &pkg.lib {
+        // 4. Lib unit tests: the rest unit `rust:<pkg>:lib` and one unit per module
+        // with #[cfg(test)], `rust:<pkg>:lib:<module::path>`. The rest unit runs every
+        // test that belongs to no module unit, such as the tests of a module that a
+        // macro declares. The source does not show those, so any file may matter.
+        if let Some(lib_graph) = &pkg.lib
+            && pkg.lib_test
+        {
+            units.push(TestUnit {
+                id: format!("rust:{pkg_id}:lib"),
+                stack: Stack::Rust,
+                project_dir: ws_dir.to_string(),
+                run: RunSpec {
+                    kind: "lib".to_string(),
+                    package: pkg.name.clone(),
+                    target: String::new(),
+                    args: Vec::new(),
+                },
+                deps: Deps::Global,
+            });
             let mut seen_mod_paths: BTreeSet<String> = BTreeSet::new();
             for test_mod in &lib_graph.lib_test_mods {
-                if !seen_mod_paths.insert(test_mod.mod_path.clone()) {
+                // Top-level tests of the crate root belong to the rest unit.
+                if test_mod.mod_path.is_empty() || !seen_mod_paths.insert(test_mod.mod_path.clone())
+                {
                     continue;
                 }
                 let deps = resolve_lib_unit_test(
@@ -830,13 +854,8 @@ fn analyze_workspace(
                     lib_graph,
                     &test_mod.root_files,
                 );
-                let unit_id = if test_mod.mod_path.is_empty() {
-                    format!("rust:{pkg_id}:lib")
-                } else {
-                    format!("rust:{pkg_id}:lib:{}", id_path(&test_mod.mod_path))
-                };
                 units.push(TestUnit {
-                    id: unit_id,
+                    id: format!("rust:{pkg_id}:lib:{}", id_path(&test_mod.mod_path)),
                     stack: Stack::Rust,
                     project_dir: ws_dir.to_string(),
                     run: RunSpec {

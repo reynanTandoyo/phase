@@ -37,9 +37,9 @@ use crate::select::trace;
 use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// The longest list of exact lib test names (in bytes, with separators) a
-/// traced lib unit passes on its command line; a longer list is replaced by
-/// a module-prefix filter, so the command stays below the 8191-character
-/// limit of `cmd.exe`.
+/// lib unit passes on its command line; [`LibTests::filter_args`] replaces a
+/// longer list, so the command stays below the 8191-character limit of
+/// `cmd.exe`.
 pub const MAX_EXACT_FILTER_LEN: usize = 6000;
 
 /// Windows process creation flag that stops a console window from opening.
@@ -68,39 +68,8 @@ impl StackRunner for RustRunner {
         units: &[&TestUnit],
         echo: Echo,
     ) -> Result<Vec<UnitResult>, PhaseError> {
-        if units.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let cwd = project_cwd(root, project);
-
-        // Step 1: Build selected non-doc targets once per package with `--no-run`.
-        let failed_packages = build_selected_targets(&cwd, units, &self.rust_args, echo)?;
-
-        // Cache `--lib -- --list --format terse` output per package so multiple
-        // lib module units in the same package only list tests once.
-        let mut lib_test_cache: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
-        // Step 2: Run each selected unit and report its result.
-        let mut results = Vec::with_capacity(units.len());
-        for unit in units {
-            if let Some(&build_seconds) = failed_packages.get(&unit.run.package) {
-                let result = UnitResult {
-                    id: unit.id.clone(),
-                    passed: false,
-                    seconds: build_seconds,
-                };
-                emit_step(&result, echo);
-                results.push(result);
-                continue;
-            }
-
-            let result = run_unit(&cwd, unit, &self.rust_args, &mut lib_test_cache, echo)?;
-            emit_step(&result, echo);
-            results.push(result);
-        }
-
-        Ok(results)
+        self.run_with_findings(root, project, units, echo)
+            .map(|(results, _)| results)
     }
 
     /// Builds `unit`'s target (untraced) and returns the command that runs
@@ -120,6 +89,64 @@ impl StackRunner for RustRunner {
         }
         let build = RustBuild::build(root, project, &[unit], &self.rust_args, Echo::Silent)?;
         Ok(build.unit_command(unit))
+    }
+}
+
+impl RustRunner {
+    /// [`StackRunner::run`], with what the run learned about its lib units.
+    pub fn run_with_findings(
+        &self,
+        root: &Path,
+        project: &Project,
+        units: &[&TestUnit],
+        echo: Echo,
+    ) -> Result<(Vec<UnitResult>, LibFindings), PhaseError> {
+        let mut findings = LibFindings::default();
+        if units.is_empty() {
+            return Ok((Vec::new(), findings));
+        }
+
+        let cwd = project_cwd(root, project);
+
+        // Step 1: Build selected non-doc targets once per package with `--no-run`.
+        let failed_packages = build_selected_targets(&cwd, units, &self.rust_args, echo)?;
+
+        // Cache `--lib -- --list --format terse` output per package so multiple
+        // lib module units in the same package only list tests once.
+        let mut lib_test_cache: BTreeMap<String, LibTests> = BTreeMap::new();
+
+        // Step 2: Run each selected unit and report its result.
+        let mut results = Vec::with_capacity(units.len());
+        for unit in units {
+            if let Some(&build_seconds) = failed_packages.get(&unit.run.package) {
+                let result = UnitResult {
+                    id: unit.id.clone(),
+                    passed: false,
+                    seconds: build_seconds,
+                };
+                emit_step(&result, echo);
+                results.push(result);
+                continue;
+            }
+
+            let result = run_unit(
+                &cwd,
+                project,
+                unit,
+                &self.rust_args,
+                &mut lib_test_cache,
+                echo,
+            )?;
+            if unit.run.kind == "lib"
+                && let Some(tests) = lib_test_cache.get(&unit.run.package)
+            {
+                findings.add(unit, tests);
+            }
+            emit_step(&result, echo);
+            results.push(result);
+        }
+
+        Ok((results, findings))
     }
 }
 
@@ -174,9 +201,9 @@ struct PackageBuild {
     shared: BTreeSet<PathBuf>,
     /// Why `shared` is incomplete; `None` when it is complete.
     untraceable: Option<String>,
-    /// The test names of the lib executable, or why listing them failed;
+    /// The tests of the lib executable by unit, or why listing them failed;
     /// `None` when no lib unit was built.
-    lib_tests: Option<Result<Vec<String>, String>>,
+    lib_tests: Option<Result<LibTests, String>>,
     /// The programs built with the tests, by package `Cargo.toml` and target
     /// name (as in `Cargo.toml`).
     programs: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
@@ -228,7 +255,8 @@ impl RustBuild {
             }
             build.collect(&cwd, &read_artifacts(&outcome.stdout));
             if targets.lib {
-                build.lib_tests = Some(build.list_lib_tests()?);
+                let listed = build.list_lib_tests()?;
+                build.lib_tests = Some(listed.map(|all| LibTests::of_package(all, project, &pkg)));
             }
             packages.insert(pkg, build);
         }
@@ -257,8 +285,8 @@ impl RustBuild {
     /// package folder. Its environment holds `CARGO`, `CARGO_MANIFEST_DIR`,
     /// `CARGO_MANIFEST_PATH` and the `CARGO_PKG_*` variables as `cargo test`
     /// sets them, and for an integration test `CARGO_BIN_EXE_<name>` of every
-    /// program of the package. A lib unit runs only the tests of its module (see
-    /// [`lib_filter_args`]); the unit's own `args` follow. `None` for a doc
+    /// program of the package. A lib unit runs only its own tests (see
+    /// [`LibTests::filter_args`]); the unit's own `args` follow. `None` for a doc
     /// unit, a failed build, a missing executable or a lib executable whose
     /// tests could not be listed: such a unit runs through
     /// [`StackRunner::run`].
@@ -270,10 +298,10 @@ impl RustBuild {
         let binary = package.binaries.get(&unit_key(unit)?)?;
         let mut args = Vec::new();
         if unit.run.kind == "lib" {
-            let Some(Ok(all)) = &package.lib_tests else {
+            let Some(Ok(tests)) = &package.lib_tests else {
                 return None;
             };
-            args = lib_filter_args(all, &unit.run.target);
+            args = tests.filter_args(&unit.run.target);
         }
         args.extend(unit.run.args.iter().cloned());
         let mut env = self.env.get(&binary.manifest).cloned().unwrap_or_default();
@@ -295,6 +323,20 @@ impl RustBuild {
             report: None,
             env,
         })
+    }
+
+    /// What the build shows about the lib units among `units`; nothing about a
+    /// unit whose library failed to build or to list its tests.
+    pub fn lib_findings(&self, units: &[&TestUnit]) -> LibFindings {
+        let mut findings = LibFindings::default();
+        for unit in units.iter().filter(|unit| unit.run.kind == "lib") {
+            if let Some(package) = self.packages.get(&unit.run.package)
+                && let Some(Ok(tests)) = &package.lib_tests
+            {
+                findings.add(unit, tests);
+            }
+        }
+        findings
     }
 
     /// The compile-time inputs of `unit`: its executable, every file its
@@ -418,12 +460,7 @@ impl PackageBuild {
                 outcome.stderr.trim()
             )));
         }
-        Ok(Ok(outcome
-            .stdout
-            .lines()
-            .filter_map(|line| line.trim().strip_suffix(": test"))
-            .map(str::to_string)
-            .collect()))
+        Ok(Ok(parse_test_list(&outcome.stdout)))
     }
 }
 
@@ -446,36 +483,159 @@ fn join_reasons(first: Option<String>, second: Option<String>) -> Option<String>
     }
 }
 
-/// The libtest arguments that run exactly the tests of module `mod_path`
-/// out of `all` (the lib executable's test names; an empty `mod_path` is the
-/// crate root, see [`filter_lib_tests`]):
-///
-/// - `--exact` and every matching name, while they fit in
-///   [`MAX_EXACT_FILTER_LEN`] (always for the crate root);
-/// - else the filter `<mod_path>::` with a `--skip` for every other test
-///   whose name contains it without starting with it;
-/// - with no matching test, `--exact <mod_path>::`, which matches no test
-///   name, so the run passes with 0 tests.
-pub fn lib_filter_args(all: &[String], mod_path: &str) -> Vec<String> {
-    let matching = filter_cached_lib_tests(all, mod_path);
-    let prefix = format!("{mod_path}::");
-    if matching.is_empty() {
-        return vec!["--exact".to_string(), prefix];
+/// The tests of one library, each assigned to exactly one unit (T-352).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibTests {
+    /// Every test name on the list of the built test program.
+    all: Vec<String>,
+    /// The test names of each module unit by its module path, and those of
+    /// the rest unit under the empty path.
+    by_module: BTreeMap<String, Vec<String>>,
+}
+
+impl LibTests {
+    /// Assigns every name in `all` to the unit with the longest path in
+    /// `modules` that the test lies in, else to the rest unit. `modules` must
+    /// hold the module paths of all units of the library, not only of the
+    /// selected ones, or the rest unit runs the tests of the others too.
+    pub fn assign(all: Vec<String>, modules: &BTreeSet<String>) -> Self {
+        let mut by_module: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for name in &all {
+            let mut path = name.as_str();
+            let mut owner = "";
+            while let Some((parent, _)) = path.rsplit_once("::") {
+                if modules.contains(parent) {
+                    owner = parent;
+                    break;
+                }
+                path = parent;
+            }
+            by_module
+                .entry(owner.to_string())
+                .or_default()
+                .push(name.clone());
+        }
+        Self { all, by_module }
     }
-    let len: usize = matching.iter().map(|name| name.len() + 3).sum();
-    if mod_path.is_empty() || len <= MAX_EXACT_FILTER_LEN {
-        let mut args = vec!["--exact".to_string()];
-        args.extend(matching);
-        return args;
+
+    /// [`LibTests::assign`] with the module paths of every lib unit that
+    /// `project` has for `package`.
+    fn of_package(all: Vec<String>, project: &Project, package: &str) -> Self {
+        let modules = project
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.run.kind == "lib" && unit.run.package == package && !unit.run.target.is_empty()
+            })
+            .map(|unit| unit.run.target.clone())
+            .collect();
+        Self::assign(all, &modules)
     }
-    let mut args = vec![prefix.clone()];
-    for name in all {
-        if name.contains(prefix.as_str()) && !name.starts_with(prefix.as_str()) {
+
+    /// The tests of the unit with module path `mod_path` (empty for the rest
+    /// unit).
+    pub fn of(&self, mod_path: &str) -> &[String] {
+        self.by_module.get(mod_path).map_or(&[], Vec::as_slice)
+    }
+
+    /// The libtest arguments that run the tests of the unit with module path
+    /// `mod_path` (empty for the rest unit):
+    ///
+    /// - `--exact` and every name, while they fit in [`MAX_EXACT_FILTER_LEN`];
+    /// - else, for the rest unit, no filter: the whole test program runs;
+    /// - else the filter `<mod_path>::` with a `--skip` for the tests of other
+    ///   units that contain it, as many as fit and only where the `--skip`
+    ///   leaves out no test of this unit;
+    /// - with no test, `--exact <mod_path>::`, which matches no test name, so
+    ///   the run passes with 0 tests.
+    ///
+    /// A long list may so run a test of another unit twice, but never leaves
+    /// one out.
+    pub fn filter_args(&self, mod_path: &str) -> Vec<String> {
+        let own = self.of(mod_path);
+        let prefix = format!("{mod_path}::");
+        if own.is_empty() {
+            return vec!["--exact".to_string(), prefix];
+        }
+        let len: usize = own.iter().map(|name| name.len() + 3).sum();
+        if len <= MAX_EXACT_FILTER_LEN {
+            let mut args = vec!["--exact".to_string()];
+            args.extend(own.iter().cloned());
+            return args;
+        }
+        if mod_path.is_empty() {
+            return Vec::new();
+        }
+        let own_names: BTreeSet<&str> = own.iter().map(String::as_str).collect();
+        let mut len = prefix.len() + 3;
+        let mut args = vec![prefix.clone()];
+        for name in &self.all {
+            if !name.contains(prefix.as_str())
+                || own_names.contains(name.as_str())
+                || own.iter().any(|own| own.contains(name.as_str()))
+            {
+                continue;
+            }
+            len += "--skip ".len() + name.len() + 3;
+            if len > MAX_EXACT_FILTER_LEN {
+                break;
+            }
             args.push("--skip".to_string());
             args.push(name.clone());
         }
+        args
     }
-    args
+}
+
+/// What a run learned about the lib units it ran (T-352).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibFindings {
+    /// The rest units that ran tests which lie in a module, with the names of
+    /// those tests.
+    pub rest: Vec<(String, Vec<String>)>,
+    /// The ids of the module units that no test belongs to.
+    pub unmatched: Vec<String>,
+}
+
+impl LibFindings {
+    /// Adds what `tests`, the tests of `unit`'s library, say about `unit`.
+    fn add(&mut self, unit: &TestUnit, tests: &LibTests) {
+        let own = tests.of(&unit.run.target);
+        if !unit.run.target.is_empty() {
+            if own.is_empty() {
+                self.unmatched.push(unit.id.clone());
+            }
+            return;
+        }
+        let in_modules: Vec<String> = own
+            .iter()
+            .filter(|name| name.contains("::"))
+            .cloned()
+            .collect();
+        if !in_modules.is_empty() {
+            self.rest.push((unit.id.clone(), in_modules));
+        }
+    }
+
+    /// Adds the findings of `other`.
+    pub fn extend(&mut self, other: LibFindings) {
+        self.rest.extend(other.rest);
+        self.unmatched.extend(other.unmatched);
+    }
+}
+
+/// The test names in the output of `--list --format terse`. A benchmark counts
+/// as a test, because `cargo test` runs it once.
+pub fn parse_test_list(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_suffix(": test")
+                .or_else(|| line.strip_suffix(": benchmark"))
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// The shell command that runs `binary` with `args`.
@@ -956,30 +1116,6 @@ pub fn format_step_line(result: &UnitResult) -> String {
     format!("PHASE-STEP {} {status} {seconds:.3}", result.id)
 }
 
-/// Parses test names from `cargo test --lib -- --list --format terse` output
-/// and filters them to those belonging to `mod_path`.
-///
-/// - When `mod_path` is empty, returns top-level tests (names without `::`).
-/// - When `mod_path` is non-empty, returns tests whose name starts with
-///   `"{mod_path}::"`.
-pub fn filter_lib_tests(list_stdout: &str, mod_path: &str) -> Vec<String> {
-    let prefix = if mod_path.is_empty() {
-        None
-    } else {
-        Some(format!("{mod_path}::"))
-    };
-
-    list_stdout
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(": test"))
-        .filter(|name| match &prefix {
-            None => !name.contains("::"),
-            Some(pfx) => name.starts_with(pfx.as_str()),
-        })
-        .map(str::to_string)
-        .collect()
-}
-
 fn project_cwd(root: &Path, project: &Project) -> PathBuf {
     if project.dir.is_empty() {
         root.to_path_buf()
@@ -1070,9 +1206,10 @@ fn build_selected_targets(
 
 fn run_unit(
     cwd: &Path,
+    project: &Project,
     unit: &TestUnit,
     rust_args: &[String],
-    lib_test_cache: &mut BTreeMap<String, Vec<String>>,
+    lib_test_cache: &mut BTreeMap<String, LibTests>,
     echo: Echo,
 ) -> Result<UnitResult, PhaseError> {
     let started = Instant::now();
@@ -1101,7 +1238,7 @@ fn run_unit(
             args.extend(unit.run.args.iter().cloned());
             run_cargo(cwd, &args, echo)?.success
         }
-        "lib" => run_lib_unit(cwd, unit, rust_args, lib_test_cache, echo)?,
+        "lib" => run_lib_unit(cwd, project, unit, rust_args, lib_test_cache, echo)?,
         other => {
             return Err(PhaseError::invalid_args(format!(
                 "unsupported Rust test unit kind `{other}` for `{}`",
@@ -1119,12 +1256,13 @@ fn run_unit(
 
 fn run_lib_unit(
     cwd: &Path,
+    project: &Project,
     unit: &TestUnit,
     rust_args: &[String],
-    lib_test_cache: &mut BTreeMap<String, Vec<String>>,
+    lib_test_cache: &mut BTreeMap<String, LibTests>,
     echo: Echo,
 ) -> Result<bool, PhaseError> {
-    let all_tests = if let Some(cached) = lib_test_cache.get(&unit.run.package) {
+    let tests = if let Some(cached) = lib_test_cache.get(&unit.run.package) {
         cached
     } else {
         let mut list_args = cargo_test(rust_args);
@@ -1143,20 +1281,13 @@ fn run_lib_unit(
             echo_bytes(echo, &list_out.stderr, true);
             return Ok(false);
         }
-        let parsed: Vec<String> = list_out
-            .stdout
-            .lines()
-            .filter_map(|line| line.trim().strip_suffix(": test"))
-            .map(str::to_string)
-            .collect();
-        lib_test_cache.insert(unit.run.package.clone(), parsed);
+        let all = parse_test_list(&list_out.stdout);
         lib_test_cache
-            .get(&unit.run.package)
-            .ok_or_else(|| PhaseError::command_failed("lib test cache entry missing"))?
+            .entry(unit.run.package.clone())
+            .or_insert(LibTests::of_package(all, project, &unit.run.package))
     };
 
-    let matching: Vec<String> = filter_cached_lib_tests(all_tests, &unit.run.target);
-    if matching.is_empty() {
+    if tests.of(&unit.run.target).is_empty() {
         return Ok(true);
     }
 
@@ -1164,28 +1295,10 @@ fn run_lib_unit(
     push_pkg(&mut args, &unit.run.package);
     args.push("--lib".to_string());
     args.push("--".to_string());
-    args.push("--exact".to_string());
-    args.extend(matching);
+    args.extend(tests.filter_args(&unit.run.target));
     args.extend(unit.run.args.iter().cloned());
 
     Ok(run_cargo(cwd, &args, echo)?.success)
-}
-
-fn filter_cached_lib_tests(all_tests: &[String], mod_path: &str) -> Vec<String> {
-    if mod_path.is_empty() {
-        all_tests
-            .iter()
-            .filter(|name| !name.contains("::"))
-            .cloned()
-            .collect()
-    } else {
-        let prefix = format!("{mod_path}::");
-        all_tests
-            .iter()
-            .filter(|name| name.starts_with(prefix.as_str()))
-            .cloned()
-            .collect()
-    }
 }
 
 /// The start of every `cargo test` call: `test` and the configured options.

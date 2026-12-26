@@ -31,7 +31,11 @@
 //! directly under the tracer. A compiled test binary reads no source files,
 //! so the files its dep-info lists (with its executable and the manifests,
 //! [`RustBuild::unit_inputs`]) are added to its trace as read. A failed build
-//! fails every selected unit of its package; doc tests run untraced.
+//! fails every selected unit of its package; doc tests run untraced. Every
+//! unit test of a library belongs to one unit: the unit of its module, else
+//! the rest unit `rust:<pkg>:lib` (T-352). The report names the tests of the
+//! rest unit that lie in a module, and with `--all` and `--audit` the module
+//! units that no test belongs to.
 //!
 //! First run (DEC-054): a unit without a pass record that did not fail runs
 //! only when one of its static inputs changed since the base (the cycle's
@@ -105,7 +109,7 @@ use crate::select::engine::{
 };
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::rule;
-use crate::select::rust_run::{RustBuild, UnitInputs, format_step_line};
+use crate::select::rust_run::{LibFindings, RustBuild, RustRunner, UnitInputs, format_step_line};
 use crate::select::store::{
     PassRecord, PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now,
 };
@@ -115,8 +119,7 @@ use crate::select::trace::{
 };
 use crate::select::{
     self, Choice, Deps, FileUniverse, Project, Reason, Selection, SharedCommand, Stack, StackEntry,
-    StackRunner, TestUnit, UnitCommand, UnitResult, default_ignore, digest, in_dir, is_ignored,
-    is_left_out,
+    TestUnit, UnitCommand, UnitResult, default_ignore, digest, in_dir, is_ignored, is_left_out,
 };
 use crate::state::{CycleState, PhaseKind, StateStore};
 
@@ -143,6 +146,10 @@ pub const TRACER_ONLY_FAILURE_REASON: &str = "fails only under the tracer";
 /// Note printed when every unit is selected because older pass records lack a
 /// stored environment variable map and carry a different digest (T-340).
 pub const OLD_ENV_DIGEST_NOTE: &str = "Note: pass records from before the update have another environment digest, so every unit runs once.";
+
+/// The most names one line of the report about lib units holds; `--json` has
+/// all of them.
+const MAX_NAMES: usize = 10;
 
 /// How often the pass store is saved at most while traced units finish; it is
 /// always saved at the end.
@@ -1151,14 +1158,13 @@ fn run_selected(
         echo_line(ctx, &step_line(&choice.id, "skipped", 0.0));
     }
 
-    let (results, warnings) = execute(repo, ctx, plan, tracers, untraced, jobs)?;
+    let outcome = execute(repo, ctx, plan, tracers, untraced, jobs)?;
     leave_mark(ctx, plan, all, false);
-    Ok(run_report(plan, all, &results, &warnings))
+    Ok(run_report(plan, all, &outcome))
 }
 
 /// Runs the selected units of `plan` (traced when the tracer works), records
-/// every result in the pass store and returns the results and the warnings
-/// of the retry ladder.
+/// every result in the pass store and returns what the run gave back.
 fn execute(
     repo: &Repo,
     ctx: &Ctx,
@@ -1166,7 +1172,7 @@ fn execute(
     tracers: &TracerFactory,
     untraced: &UntracedRunner,
     jobs: usize,
-) -> Result<(Vec<UnitResult>, Vec<String>), PhaseError> {
+) -> Result<Executed, PhaseError> {
     let mut recorder = Recorder::new(repo, plan);
     let outcome = if plan.tracing.traced() {
         run_traced(repo, ctx, plan, tracers, untraced, jobs, &mut recorder)
@@ -1179,7 +1185,20 @@ fn execute(
         return Err(error);
     }
     recorder.store.save()?;
-    Ok((recorder.results, recorder.warnings))
+    Ok(Executed {
+        results: recorder.results,
+        warnings: recorder.warnings,
+        lib_findings: recorder.lib_findings,
+    })
+}
+
+/// What a run of the selected units gave back.
+struct Executed {
+    results: Vec<UnitResult>,
+    /// The warnings of the retry ladder.
+    warnings: Vec<String>,
+    /// What the run learned about its Rust lib units.
+    lib_findings: LibFindings,
 }
 
 // ---------------------------------------------------------------- audit
@@ -1208,9 +1227,9 @@ fn run_audit(
     );
     select_skipped(&mut plan.selection, |_| true, &Reason::All);
 
-    let (results, warnings) = execute(repo, ctx, &plan, tracers, untraced, jobs)?;
+    let outcome = execute(repo, ctx, &plan, tracers, untraced, jobs)?;
     leave_mark(ctx, &plan, false, true);
-    let missed = missed_units(&chosen, &results);
+    let missed = missed_units(&chosen, &outcome.results);
     let audit = LastAudit {
         at: timestamp_now(),
         commit: repo.head_sha().unwrap_or_default(),
@@ -1223,7 +1242,7 @@ fn run_audit(
             &format!("warning: the result of the audit could not be saved: {error}"),
         );
     }
-    Ok(audit_report(&plan, &chosen, &results, &missed, &warnings))
+    Ok(audit_report(&plan, &chosen, &outcome, &missed))
 }
 
 /// Tells the `phase run test` around this run, if any, what ran (DEC-079).
@@ -1262,13 +1281,10 @@ fn missed_units<'a>(chosen: &Selection, results: &'a [UnitResult]) -> Vec<&'a st
     missed
 }
 
-fn audit_report(
-    plan: &Plan,
-    chosen: &Selection,
-    results: &[UnitResult],
-    missed: &[&str],
-    warnings: &[String],
-) -> Report {
+fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&str]) -> Report {
+    let Executed {
+        results, warnings, ..
+    } = outcome;
     let mut failed_selected: Vec<&str> = results
         .iter()
         .filter(|result| !result.passed && !missed.contains(&result.id.as_str()))
@@ -1316,6 +1332,7 @@ fn audit_report(
         "ok": missed.is_empty() && failed_selected.is_empty(),
     });
     let mut human = lines.join("\n");
+    report_lib_findings(&outcome.lib_findings, true, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if !missed.is_empty() {
@@ -1370,6 +1387,7 @@ struct Recorder {
     store: PassStore,
     results: Vec<UnitResult>,
     warnings: Vec<String>,
+    lib_findings: LibFindings,
     sha: String,
     at: String,
     last_save: Instant,
@@ -1381,6 +1399,7 @@ impl Recorder {
             store: plan.store.clone(),
             results: Vec::new(),
             warnings: Vec::new(),
+            lib_findings: LibFindings::default(),
             sha: repo.head_sha().unwrap_or_default(),
             at: timestamp_now(),
             last_save: Instant::now(),
@@ -1409,7 +1428,7 @@ fn run_untraced(
         let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
             continue;
         };
-        for result in run_project(repo, ctx, entry.runner.as_ref(), project, &units)? {
+        for result in run_project(repo, ctx, plan, entry, project, &units, recorder)? {
             if let Some(choice) = plan.selection.get(&result.id) {
                 recorder
                     .store
@@ -1423,16 +1442,30 @@ fn run_untraced(
     Ok(())
 }
 
-/// Runs `units` of `project` with `runner` in one go and returns one result
-/// per unit, in the order of `units`.
+/// Runs `units` of `project` with the runner of `entry` in one go and returns
+/// one result per unit, in the order of `units`. What a Rust run learned about
+/// its lib units goes to `recorder`.
 fn run_project(
     repo: &Repo,
     ctx: &Ctx,
-    runner: &dyn StackRunner,
+    plan: &Plan,
+    entry: &StackEntry,
     project: &Project,
     units: &[&TestUnit],
+    recorder: &mut Recorder,
 ) -> Result<Vec<UnitResult>, PhaseError> {
-    let reported = runner.run(repo.root(), project, units, ctx.echo())?;
+    let reported = if entry.stack == Stack::Rust {
+        let (results, findings) = RustRunner::new(plan.rust_args.clone()).run_with_findings(
+            repo.root(),
+            project,
+            units,
+            ctx.echo(),
+        )?;
+        recorder.lib_findings.extend(findings);
+        results
+    } else {
+        entry.runner.run(repo.root(), project, units, ctx.echo())?
+    };
     Ok(units
         .iter()
         .map(|unit| {
@@ -1552,13 +1585,9 @@ fn run_traced(
         };
         // Rust units run their test executables, built once per project.
         let rust_build = if project.stack == Stack::Rust {
-            Some(RustBuild::build(
-                root,
-                project,
-                &units,
-                &plan.rust_args,
-                echo,
-            )?)
+            let build = RustBuild::build(root, project, &units, &plan.rust_args, echo)?;
+            recorder.lib_findings.extend(build.lib_findings(&units));
+            Some(build)
         } else {
             None
         };
@@ -1660,7 +1689,7 @@ fn run_traced(
             "the {} runner cannot run one unit alone under the tracer yet",
             project.stack
         );
-        for result in run_project(repo, ctx, entry.runner.as_ref(), project, &units)? {
+        for result in run_project(repo, ctx, plan, entry, project, &units, recorder)? {
             if let Some(unit) = units.iter().find(|unit| unit.id == result.id) {
                 let input = TracedPassInput {
                     unit,
@@ -2586,7 +2615,62 @@ fn missing_result(unit: &TestUnit, ctx: &Ctx) -> UnitResult {
     }
 }
 
-fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String]) -> Report {
+/// Adds what the run learned about the Rust lib units to a report: one line of
+/// `human` per rest unit that ran tests in modules, and the `rest_tests` key of
+/// `data`. With `every_unit` also the module units that no test belongs to
+/// (`units_without_tests`).
+fn report_lib_findings(
+    findings: &LibFindings,
+    every_unit: bool,
+    data: &mut Value,
+    human: &mut String,
+) {
+    data["rest_tests"] = findings
+        .rest
+        .iter()
+        .map(|(unit, tests)| json!({ "unit": unit, "tests": tests }))
+        .collect();
+    for (unit, tests) in &findings.rest {
+        human.push_str(&format!(
+            "\n{unit} also runs {} {} in modules that phase does not see in the source: {}",
+            tests.len(),
+            if tests.len() == 1 { "test" } else { "tests" },
+            short_list(tests)
+        ));
+    }
+    if !every_unit {
+        return;
+    }
+    let unmatched = &findings.unmatched;
+    data["units_without_tests"] = json!(unmatched);
+    if !unmatched.is_empty() {
+        human.push_str(&format!(
+            "\n{} module {} matched no test: {}",
+            unmatched.len(),
+            if unmatched.len() == 1 {
+                "unit"
+            } else {
+                "units"
+            },
+            short_list(unmatched)
+        ));
+    }
+}
+
+/// The first [`MAX_NAMES`] of `names`, then `and N more`.
+fn short_list(names: &[String]) -> String {
+    let shown: Vec<&str> = names.iter().take(MAX_NAMES).map(String::as_str).collect();
+    let mut text = shown.join(", ");
+    if names.len() > MAX_NAMES {
+        text.push_str(&format!(" and {} more", names.len() - MAX_NAMES));
+    }
+    text
+}
+
+fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
+    let Executed {
+        results, warnings, ..
+    } = outcome;
     let selection = &plan.selection;
     let passed = results.iter().filter(|result| result.passed).count();
     let failed: Vec<&str> = results
@@ -2658,6 +2742,7 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
     }
+    report_lib_findings(&outcome.lib_findings, all, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if failed.is_empty() {

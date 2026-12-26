@@ -871,3 +871,76 @@ fn rust_args_are_part_of_the_toolchain_line_only_when_set() {
     let offline = toolchain(&["--features", "x", "--offline"]);
     assert!(offline.contains("--features"), "{offline}");
 }
+
+// ------------------------------------------------- the rest unit (T-352)
+
+fn lib_ids(project: &Project) -> Vec<&str> {
+    project
+        .units
+        .iter()
+        .filter(|unit| unit.run.kind == "lib")
+        .map(|unit| unit.id.as_str())
+        .collect()
+}
+
+#[test]
+fn every_library_has_a_rest_unit_that_depends_on_the_whole_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = discover_one(
+        tmp.path(),
+        &[
+            ("Cargo.toml", &package_manifest("demo")),
+            (
+                "src/lib.rs",
+                "macro_rules! declare {\n    ($name:ident) => {\n        mod $name;\n    };\n}\ndeclare!(report);\n",
+            ),
+            (
+                "src/report.rs",
+                "#[cfg(test)]\nmod tests {\n    #[test]\n    fn it_works() {}\n}\n",
+            ),
+        ],
+    );
+    assert_eq!(lib_ids(&project), ["rust:demo:lib"]);
+    let rest = find_unit(&project, "rust:demo:lib");
+    assert_eq!(rest.run.target, "");
+    assert_eq!(rest.deps, Deps::Global);
+}
+
+#[test]
+fn top_level_tests_of_the_crate_root_give_no_second_rest_unit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = discover_one(
+        tmp.path(),
+        &[
+            ("Cargo.toml", &package_manifest("demo")),
+            ("src/lib.rs", "mod a;\n\n#[test]\nfn top() {}\n"),
+            (
+                "src/a.rs",
+                "#[test]\nfn plain() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        lib_ids(&project),
+        ["rust:demo:lib", "rust:demo:lib:a::tests"]
+    );
+}
+
+#[test]
+fn a_library_with_test_false_has_no_lib_unit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = format!("{}\n[lib]\ntest = false\n", package_manifest("demo"));
+    let project = discover_one(
+        tmp.path(),
+        &[
+            ("Cargo.toml", &manifest),
+            (
+                "src/lib.rs",
+                "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+            ),
+            ("tests/it.rs", "#[test]\nfn it() {}\n"),
+        ],
+    );
+    assert!(lib_ids(&project).is_empty(), "{:?}", project.units);
+    find_unit(&project, "rust:demo:test:it");
+}
