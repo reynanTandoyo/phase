@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.0 (2026-12-26)
+
+M47: GitHub #44 and #45: Flutter test files of a package share one traced call, `[test_select] rust_args` passes cargo options, and `--explain` names the Dart import path (DEC-078).
+
+- New `[test_select] rust_args` passes cargo options such as `--all-features` to `cargo metadata`, `cargo test --no-run` and doc tests in `phase test-changed`, refusing options that change which tests run or where output goes. Changing it invalidates old Rust pass records, and reducing features requires `phase config accept` (T-327, #45).
+- The Windows tracer splits a shared `flutter test` call into one trace per test file by matching each `flutter_tester` process to its file, falling back to the full call trace when a file cannot be matched (T-328, #44, DEC-078).
+- `phase test-changed` runs the selected Flutter test files of a package in one traced `flutter test` call while keeping per-file results, traces and pass records, retrying failing files alone and keeping `dart test` packages one file at a time; `[test_select] dart_batch = false` switches shared calls off. Dart sources that only other tests of the package import do not count for the files of the call (T-329, T-339, #44, DEC-078).
+- `phase test-changed --explain` prints the shortest Dart import path (`via ...` and JSON `import_path`), including `flutter_test_config.dart`, and `--dry-run` prints a hint when a changed file selects every unit of a Dart project only through `flutter_test_config.dart` (T-330, #44).
+- Documented `rust_args`, `dart_batch`, shared Flutter calls and `--explain` import paths in the README, the orchestrator playbook and the phase skill (T-331, #44, #45).
+
 ## 1.8.0 (2026-12-26)
 
 M46: GitHub #42 and #43: `phase finish` keeps the build cache until it is over the limit (DEC-077).

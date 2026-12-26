@@ -212,7 +212,7 @@ enforce = true
 | `block_edits_in_live_test` | `true` | Whether the guard blocks source edits in LIVE_TEST. |
 | `live_edit_allowlist` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that may be edited in LIVE_TEST. A trailing `/` names a directory. |
 | `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. A generated file that a build or test command rewrites can go here, so its change does not stale the stamp; adding an entry loosens the rules, so the owner accepts it (`phase config accept`). |
-| `[test_select]` | unset | Test selection for `phase test-changed`: `ignore`, `global`, `separate`, `python_roots`, `python_runner`, `js_runner`, `dart_integration_tests`, `tracer` and `jobs` (see [Test selection](#test-selection)). |
+| `[test_select]` | unset | Test selection for `phase test-changed`: `ignore`, `global`, `separate`, `rust_args`, `python_roots`, `python_runner`, `js_runner`, `dart_integration_tests`, `dart_batch`, `tracer` and `jobs` (see [Test selection](#test-selection)). |
 | `[agents] enforce` | `true` | Whether an advance refuses a finished task that has no matching dispatch record. |
 | `[[agents.levels.N]]` | built-in list | Replaces the built-in workers of todo difficulty level `N` (1 to 4) in this repository (see [Agent levels](#agent-levels)). |
 | `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |
@@ -295,7 +295,7 @@ launch = "claude --model {model} --print \"Read and follow {brief}\""
 
 ### Changing phase.toml
 
-Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, turning `retry_failed_alone` on, raising `probe_minutes` or `probes_per_cycle`, or changing the workers of a level. `phase config diff` shows the difference.
+Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, turning `retry_failed_alone` on, raising `probe_minutes` or `probes_per_cycle`, reducing features in `[test_select] rust_args`, or changing the workers of a level. `phase config diff` shows the difference.
 
 ## Test runs
 
@@ -548,7 +548,9 @@ With a working tracer, a unit's inputs are what its last passing run observed:
 
 Python's `.pyc` reads count as reads of their source files, and other `__pycache__` paths are dropped. Paths under the system temp folder and the git folder are dropped. A git-ignored or outside file is compared by size and modification time first and by a SHA-256 of its content when those differ, so a file rewritten with the same content does not count as changed (files above 64 MiB are compared by size and time only). A path that cannot be placed (named in the reason, such as `unresolved path: NtCreateFile \??\PhysicalDrive0`), or a child process the tracer could not follow, makes the trace untraceable, and the unit then always runs. Console host processes (`conhost.exe`) that Windows adds for console children are not followed and need not be. A process that is killed keeps what it logged, because every access is logged before the call returns to the program.
 
-pytest runs with `-p no:cacheprovider`, so per-file runs do not read each other's `.pytest_cache`. Dart and Flutter units of one package run one at a time, because parallel `flutter test` processes share the package's `build/` folder; units of other stacks and other packages still run in parallel. Rust units get the same `CARGO_*` variables as under `cargo test`, `CARGO_BIN_EXE_<name>` included.
+pytest runs with `-p no:cacheprovider`, so per-file runs do not read each other's `.pytest_cache`. Rust units get the same `CARGO_*` variables as under `cargo test`, `CARGO_BIN_EXE_<name>` included.
+
+**Shared Flutter calls (DEC-078).** Under the tracer, the selected test files of a Flutter package share one `flutter test` call (split into multiple calls only if the command line would be too long), so start and compile time are paid once while each file still gets its own result, trace and pass record. The tracer matches each `flutter_tester` process to the test file it runs (from the `listener.dart` beside its argument): what that process and its children observed belongs to that file, while what the shared tool and compiler processes observed belongs to every file of the call, except the repository's Dart sources, which belong to a file by its import graph. When a file cannot be matched to its process, every file of the call gets everything the call observed as a fallback, so no needed test is ever skipped. A file that fails in the shared call runs again alone; a file marked serial or an integration test under `integration_test/` never joins a shared call. Two calls of one package never run at the same time; units of other stacks and other packages still run in parallel. Plain `dart test` packages (without Flutter) run all files in one process, so they stay one traced run per file. Set `[test_select] dart_batch = false` to trace every Flutter test file in its own call instead.
 
 A unit that fails under the tracer is retried alone under the tracer, then alone without it. One that fails only under the tracer is recorded as `fails only under the tracer`, always runs and gets a warning. Two units whose traces clash (one wrote a path that the other opened, listed or looked up) are marked to run one at a time.
 
@@ -594,7 +596,8 @@ phase test-changed --audit                           # run every unit traced; re
 
 - A run prints `PHASE-STEP <unit> ok|failed <seconds>` for each selected unit and `PHASE-STEP <unit> skipped 0` for each skipped one. It exits with 1 when any unit failed.
 - `--dry-run` and `--explain` are allowed in every phase. A run that executes tests, `--audit` included, is refused in CODE.
-- `--explain <path>...` prints, for each path, every unit that has it as an input, whether the unit is selected or skipped and why, and what the unit's last traced pass observed of it: `read it`, `listed its folder`, `looked for it while it was missing`, `compiled it` (Rust), `wrote it` or `static import`. Units without a traced pass take the path as a plain input. It then lists the units that always run and why (`no traced pass yet`, `untraceable: <reason>`). A path outside the checkout or on the ignore list is reported as such.
+- When a changed file selects every unit of a Dart project and reaches at least one of them only through `flutter_test_config.dart`, `--dry-run` prints a `hint: <file> selects all <n> test units ... via <import chain>` line naming the config file and its import (and `data.hints` in JSON).
+- `--explain <path>...` prints, for each path, every unit that has it as an input, whether the unit is selected or skipped and why, and what the unit's last traced pass observed of it: `read it`, `listed its folder`, `looked for it while it was missing`, `compiled it` (Rust), `wrote it` or `static import`. When the stack computes an import path (Dart/Flutter), it also prints the shortest chain (`via a -> b -> c`, including `flutter_test_config.dart`; `import_path` in JSON). Units without a traced pass take the path as a plain input. It then lists the units that always run and why (`no traced pass yet`, `untraceable: <reason>`). A path outside the checkout or on the ignore list is reported as such.
 - `--audit` computes the selection, then runs every unit traced and records the results like a normal run. A unit that failed although the selection would have skipped it is printed as `MISSED <unit>`. A selected unit that failed is printed as `failed <unit>  (it was selected)`. Either makes the exit code 1. With no missed unit it prints `audit: no failing unit was outside the selection (<n> selected, <m> skipped)`. It runs every unit, so use it to check a project's selection, not for routine runs. `--audit` conflicts with `--dry-run`, `--explain` and `--all`.
 - `--all` selects every unit. Under the default `test_scope = "changed"`, the guard refuses `phase test-changed --all` when an agent runs it in TEST, whatever the presets are (see [Whole-suite test commands](#whole-suite-test-commands)).
 
@@ -605,15 +608,20 @@ phase test-changed --audit                           # run every unit traced; re
 ignore = ["docs/**/*.txt"]        # see "Ignore, global and separate": never selects a unit; its folders yield no project
 global = ["codegen/schema.json"]  # see "Ignore, global and separate": a change selects every unit of the project
 separate = ["mobile/"]            # see "Ignore, global and separate": shapes only the inputs of untraced units
+rust_args = ["--all-features"]    # cargo options passed to every cargo call, one argument per entry
 python_roots = ["src"]            # extra Python import roots
 python_runner = "uv run pytest"   # command that runs the Python tests (default: uv run pytest with a uv.lock, else python -m pytest)
 js_runner = "npx vitest"          # base command of the JS/TS runner (default: detected from the project)
 dart_integration_tests = true     # also select integration_test/**/*_test.dart
+dart_batch = true                 # run the selected Flutter test files of a package in one traced call (DEC-078); false traces each file alone
 tracer = "auto"                   # "auto" traces every run where the system has a tracer; "off" runs every unit untraced
 jobs = 8                          # units that run at the same time (default: the number of CPUs; 1 runs them one at a time)
 ```
 
 `separate` entries must be repository-relative folders such as `"mobile/"`. An empty entry, or an absolute path or the root itself, is a configuration error. `jobs` must be at least 1.
+
+- **`rust_args`**: passes cargo options (such as `["--all-features"]` or `["--features", "a,b"]`) to every cargo call of `phase test-changed` (`cargo metadata`, `cargo test --no-run` and doc tests; `cargo metadata` gets only the options it accepts: `--features`/`-F`, `--all-features`, `--no-default-features`, `--locked`, `--offline`, `--frozen`), one argument per entry. Refused as a configuration error: empty entries, bare non-option arguments (which cargo would take as a test-name filter), `--` (which would pass arguments to the test binary), options that change which tests run (`-p`, `--package`, `--workspace`, `--all`, `--exclude`, `--lib`, `--bin`, `--bins`, `--test`, `--tests`, `--example`, `--examples`, `--bench`, `--benches`, `--all-targets`, `--doc`, `--no-run`, `--help`, `--version`, `--list`), options that change where phase finds the project or its output (`--message-format`, `--manifest-path`, `--target-dir`), unknown short options (use the long form; only `-F`, `-j`, `-Z`, `-v`, `-q`, `-r` are allowed), and value-taking options (`--features`/`-F`, `--jobs`/`-j`, `--profile`, `--target`, `--config`, `--color`, `--lockfile-path`, `-Z`) missing their value. `rust_args` is folded into the Rust project's toolchain line, so changing it invalidates old Rust pass records and reruns those units as `toolchain changed`. Reducing features—dropping `--all-features` or a named feature, or adding `--no-default-features` without `--all-features`—selects fewer tests and needs the owner (`phase config accept`); adding features or changing other options is neutral.
+- **`dart_batch`**: defaults to `true` (DEC-078), running the selected test files of a Flutter package in one traced `flutter test` call. Setting it to `false` traces each file in its own call (neutral change). Plain `dart test` packages always run one file per call.
 
 ### test_cmd per stack
 
@@ -621,10 +629,10 @@ Set `test_cmd = "phase test-changed"` and the preset of your stack. Each stack r
 
 | Stack | Preset | What `phase test-changed` starts for the selected units |
 | --- | --- | --- |
-| Rust | `rust` | `cargo test --no-run` once for the selected targets, then each selected unit on its own |
+| Rust | `rust` | `cargo test --no-run` (with `[test_select] rust_args` if set) once for the selected targets, then each selected unit on its own |
 | Python | `python` | pytest with the selected test files: on Windows one traced process tree per file, elsewhere once per project |
 | JS/TS | `node` | Vitest or Jest with the selected test files: on Windows one traced process tree per file, elsewhere once per project |
-| Dart/Flutter | `flutter` | `flutter test` (or `dart test` for a package without Flutter) with the selected test files: on Windows one traced process tree per file, elsewhere once per package |
+| Dart/Flutter | `flutter` | `flutter test` with the selected test files in one traced call per Flutter package (DEC-078; `dart_batch = false` for one call per file), or `dart test` one traced file at a time for plain Dart packages; elsewhere once per package |
 
 ```toml
 # Rust
