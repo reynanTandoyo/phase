@@ -8,10 +8,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use phase::error::PhaseError;
+use phase::runner::{RunOptions, RunOutcome};
 use phase::select::FileUniverse;
 use phase::select::trace::{
-    ABSENT, DIR, DigestContext, MAX_CONTENT_HASH_BYTES, OUTPUT, Observation, Observed, TraceLog,
-    TraceRoots, digest, digest_all, digest_matches, env_digest, is_run_variable, normalize,
+    ABSENT, CANNOT_SPLIT_REASON, DIR, DigestContext, MAX_CONTENT_HASH_BYTES, NoTracer, OUTPUT,
+    Observation, Observed, SplitTrace, TraceLog, TraceRoots, Tracer, digest, digest_all,
+    digest_matches, env_digest, is_run_variable, normalize,
 };
 
 fn set(paths: &[&str]) -> BTreeSet<String> {
@@ -99,6 +102,113 @@ fn merge_unions_every_set_and_keeps_each_reason_once() {
     log.mark_untraceable("x");
     assert_eq!(log.untraceable.as_deref(), Some("x"));
     assert!(!log.is_empty());
+}
+
+#[test]
+fn add_keeps_each_reason_once_when_both_logs_have_several() {
+    let mut log = TraceLog {
+        opened: set(&["a"]),
+        untraceable: Some("one; two".to_string()),
+        ..TraceLog::default()
+    };
+    log.add(&TraceLog {
+        opened: set(&["b"]),
+        written: set(&["w"]),
+        listed: set(&["d"]),
+        absent: set(&["m"]),
+        untraceable: Some("two; three; one".to_string()),
+    });
+    assert_eq!(
+        log,
+        TraceLog {
+            opened: set(&["a", "b"]),
+            written: set(&["w"]),
+            listed: set(&["d"]),
+            absent: set(&["m"]),
+            untraceable: Some("one; two; three".to_string()),
+        }
+    );
+}
+
+// ---- SplitTrace --------------------------------------------------------
+
+/// A tracer that only knows [`Tracer::run`].
+struct WholeRunTracer(TraceLog);
+
+impl Tracer for WholeRunTracer {
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn run(
+        &self,
+        command: &str,
+        _options: &RunOptions,
+        _log_dir: &Path,
+    ) -> Result<(RunOutcome, TraceLog), PhaseError> {
+        let outcome = RunOutcome {
+            exit_code: 7,
+            stdout: command.to_string(),
+            stderr: String::new(),
+            duration_ms: 1,
+            cpu_ms: None,
+            peak_memory_bytes: None,
+            timed_out: false,
+        };
+        Ok((outcome, self.0.clone()))
+    }
+}
+
+#[test]
+fn a_tracer_without_its_own_split_shares_everything_and_says_why() {
+    let log = TraceLog {
+        opened: set(&["a_test.dart", "b_test.dart"]),
+        untraceable: Some("child not traced".to_string()),
+        ..TraceLog::default()
+    };
+    let tracer: Box<dyn Tracer> = Box::new(WholeRunTracer(log.clone()));
+    let (outcome, split) = tracer
+        .run_split("flutter test", &RunOptions::new(), Path::new("."))
+        .unwrap();
+    assert_eq!(outcome.exit_code, 7);
+    assert_eq!(outcome.stdout, "flutter test");
+    assert!(split.files.is_empty());
+    assert_eq!(split.shared, log);
+    assert_eq!(split.unusable.as_deref(), Some(CANNOT_SPLIT_REASON));
+    assert_eq!(split.whole(), log);
+
+    let error = NoTracer
+        .run_split("flutter test", &RunOptions::new(), Path::new("."))
+        .unwrap_err();
+    assert_eq!(error.code(), "command_failed");
+}
+
+#[test]
+fn the_whole_of_a_split_run_is_the_shared_log_and_every_file() {
+    let split = SplitTrace {
+        files: [
+            ("a_test.dart".to_string(), opened(&["a", "both"])),
+            (
+                "b_test.dart".to_string(),
+                TraceLog {
+                    written: set(&["out"]),
+                    untraceable: Some("child 7 was not traced".to_string()),
+                    ..opened(&["b", "both"])
+                },
+            ),
+        ]
+        .into(),
+        shared: opened(&["tool"]),
+        unusable: None,
+    };
+    assert_eq!(
+        split.whole(),
+        TraceLog {
+            written: set(&["out"]),
+            untraceable: Some("child 7 was not traced".to_string()),
+            ..opened(&["a", "b", "both", "tool"])
+        }
+    );
 }
 
 #[test]

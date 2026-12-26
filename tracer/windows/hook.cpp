@@ -1817,6 +1817,182 @@ void write_process_header() {
     write_raw_line(line);
 }
 
+// A listener.dart is about 3 KB; a file above this size is not one.
+constexpr LONGLONG kMaxListenerBytes = 64 * 1024;
+
+bool is_flutter_tester(const std::wstring& exe) {
+    size_t slash = exe.find_last_of(L"\\/");
+    size_t name = (slash == std::wstring::npos) ? 0 : slash + 1;
+    return _wcsicmp(exe.c_str() + name, L"flutter_tester.exe") == 0;
+}
+
+// The last argument of a command line, split by the rules of the C runtime.
+// CommandLineToArgvW does the same, but it is in shell32.dll, which must not be
+// loaded from DllMain. Returns false when only the program name is there.
+bool last_argument(const wchar_t* p, std::wstring& out) {
+    auto is_blank = [](wchar_t ch) { return ch == L' ' || ch == L'\t'; };
+
+    // In the program name a backslash is always an ordinary character.
+    bool in_quotes = false;
+    while (*p != L'\0' && (in_quotes || !is_blank(*p))) {
+        if (*p == L'"') {
+            in_quotes = !in_quotes;
+        }
+        ++p;
+    }
+
+    bool found = false;
+    for (;;) {
+        while (is_blank(*p)) {
+            ++p;
+        }
+        if (*p == L'\0') {
+            return found;
+        }
+        found = true;
+        out.clear();
+        in_quotes = false;
+        while (*p != L'\0' && (in_quotes || !is_blank(*p))) {
+            size_t backslashes = 0;
+            while (*p == L'\\') {
+                ++backslashes;
+                ++p;
+            }
+            if (*p != L'"') {
+                out.append(backslashes, L'\\');
+                if (*p != L'\0' && (in_quotes || !is_blank(*p))) {
+                    out.push_back(*p);
+                    ++p;
+                }
+                continue;
+            }
+            // Before a quote two backslashes mean one, and a single one left
+            // over makes the quote an ordinary character.
+            out.append(backslashes / 2, L'\\');
+            if (backslashes % 2 != 0) {
+                out.push_back(L'"');
+            } else if (in_quotes && p[1] == L'"') {
+                out.push_back(L'"');
+                ++p;
+            } else {
+                in_quotes = !in_quotes;
+            }
+            ++p;
+        }
+    }
+}
+
+// Reads a UTF-8 file of at most kMaxListenerBytes. It shares every access, so
+// flutter test can delete the file at any time.
+bool read_listener(const std::wstring& path, std::string& out) {
+    HANDLE file = CreateFileW(
+        path.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER size = {};
+    bool ok = GetFileType(file) == FILE_TYPE_DISK && GetFileSizeEx(file, &size) &&
+        size.QuadPart > 0 && size.QuadPart <= kMaxListenerBytes;
+    if (ok) {
+        out.assign(static_cast<size_t>(size.QuadPart), '\0');
+        size_t filled = 0;
+        while (ok && filled < out.size()) {
+            DWORD read = 0;
+            ok = ReadFile(
+                     file,
+                     &out[filled],
+                     static_cast<DWORD>(out.size() - filled),
+                     &read,
+                     nullptr) &&
+                read > 0;
+            filled += read;
+        }
+    }
+    CloseHandle(file);
+    return ok &&
+        MultiByteToWideChar(
+            CP_UTF8,
+            MB_ERR_INVALID_CHARS,
+            out.data(),
+            static_cast<int>(out.size()),
+            nullptr,
+            0) > 0;
+}
+
+// The URI in the line `import '<uri>' as test;`, which flutter test writes for
+// the one test file a listener.dart runs. Returns false when there is no such
+// line or more than one.
+bool find_test_import(const std::string& text, std::string& uri) {
+    constexpr char kPrefix[] = "import '";
+    constexpr char kSuffix[] = "' as test;";
+    constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+    constexpr size_t kSuffixLen = sizeof(kSuffix) - 1;
+
+    size_t found = 0;
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        size_t len = end - start;
+        if (len > 0 && text[start + len - 1] == '\r') {
+            --len;
+        }
+        if (len > kPrefixLen + kSuffixLen &&
+            text.compare(start, kPrefixLen, kPrefix) == 0 &&
+            text.compare(start + len - kSuffixLen, kSuffixLen, kSuffix) == 0) {
+            ++found;
+            uri = text.substr(start + kPrefixLen, len - kPrefixLen - kSuffixLen);
+        }
+        start = end + 1;
+    }
+    return found == 1;
+}
+
+// Writes `T <pid> <uri>` when this process is a flutter_tester.exe: the test
+// file it runs (DEC-078). flutter test starts one tester per test file, with
+// <folder>\listener.dart.dill as the last argument, and deletes the folder when
+// the file is finished, so it must be read here. Any problem writes no line;
+// the parser then does not split the run.
+//
+// Call this before attach_hooks, so that the read is not in the log.
+void write_test_file_line() {
+    try {
+        if (!is_flutter_tester(get_module_path(nullptr))) {
+            return;
+        }
+        std::wstring path;
+        if (!last_argument(GetCommandLineW(), path)) {
+            return;
+        }
+        constexpr wchar_t kDill[] = L".dill";
+        constexpr size_t kDillLen = sizeof(kDill) / sizeof(kDill[0]) - 1;
+        if (path.size() <= kDillLen ||
+            _wcsicmp(path.c_str() + path.size() - kDillLen, kDill) != 0) {
+            return;
+        }
+        path.resize(path.size() - kDillLen);
+
+        std::string text;
+        std::string uri;
+        if (!read_listener(path, text) || !find_test_import(text, uri)) {
+            return;
+        }
+        char prefix[32];
+        sprintf_s(prefix, "T %lu ", static_cast<unsigned long>(GetCurrentProcessId()));
+        write_raw_line(prefix + uri + '\n');
+    } catch (...) {
+        // Out of memory: the traced process must not notice.
+    }
+}
+
 // The `E` line is for information only: a killed process never writes it, and
 // its log is still complete (see write_log_line_locked).
 void write_end_marker(TracerState* state, bool use_try_lock) {
@@ -2035,6 +2211,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 
                     if (open_process_log(state)) {
                         write_process_header();
+                        write_test_file_line();
                         attach_hooks();
                     }
                 }

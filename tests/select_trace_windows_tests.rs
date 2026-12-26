@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 use phase::runner::RunOptions;
-use phase::select::trace::Tracer;
-use phase::select::trace_windows::{WindowsTracer, parse_log_dir};
+use phase::select::trace::{TraceLog, Tracer};
+use phase::select::trace_windows::{ParsedTrace, TesterFile, WindowsTracer, parse_log_dir};
 use tempfile::TempDir;
 
 fn contains_path_ending_with(paths: &BTreeSet<String>, suffix: &str) -> bool {
@@ -889,4 +889,566 @@ fn traced_child_with_custom_environment_is_traced() {
         "expected a P line for the child cmd.exe, got processes: {:?}",
         parsed.processes
     );
+}
+
+// ---- one flutter test call, split by test file (DEC-078) ----------------
+
+const TESTER: &str = r"C:\flutter\bin\cache\artifacts\engine\windows-x64\flutter_tester.exe";
+
+fn write_logs(logs: &[(&str, &str)]) -> TempDir {
+    let log_dir = TempDir::new().unwrap();
+    for (name, content) in logs {
+        fs::write(log_dir.path().join(name), content).unwrap();
+    }
+    log_dir
+}
+
+/// A recorded `flutter test` call: cmd 100 starts dart 110, which starts the
+/// compiler 120 and the testers 200, 300 and 400. Tester 200 has a child and a
+/// grandchild, tester 300 has a child.
+fn three_testers() -> Vec<(&'static str, String)> {
+    let tester = |pid: u32, name: &str, rest: &str| {
+        format!(
+            "P {pid} 110 {TESTER}\nT {pid} file:///C:/repo/test/{name}_test.dart\n\
+             O C:\\repo\\test\\fixtures\\{name}.json\nO C:\\flutter\\icudtl.dat\n{rest}E {pid}\n"
+        )
+    };
+    vec![
+        (
+            "launch.log",
+            "C 100\nJ 100\nJ 110\nJ 120\nJ 200\nJ 210\nJ 211\nJ 300\nJ 310\nJ 400\n".to_string(),
+        ),
+        (
+            "100.log",
+            "P 100 1 C:\\Windows\\System32\\cmd.exe\nC 110\nE 100\n".to_string(),
+        ),
+        (
+            "110.log",
+            "P 110 100 C:\\flutter\\dartvm.exe\nO C:\\repo\\pubspec.yaml\nC 120\nC 200\nC 300\nC 400\nE 110\n"
+                .to_string(),
+        ),
+        (
+            "120.log",
+            "P 120 110 C:\\flutter\\dartaotruntime.exe\nO C:\\repo\\lib\\a.dart\nW C:\\repo\\build\\x.dill\nE 120\n"
+                .to_string(),
+        ),
+        ("200.log", tester(200, "a", "C 210\n")),
+        (
+            "210.log",
+            "P 210 200 C:\\Windows\\System32\\cmd.exe\nC 211\nL C:\\repo\\test\\golden\nE 210\n".to_string(),
+        ),
+        (
+            "211.log",
+            "P 211 210 C:\\tools\\git.exe\nA C:\\repo\\missing.txt\nE 211\n".to_string(),
+        ),
+        ("300.log", tester(300, "b", "C 310\n")),
+        (
+            "310.log",
+            "P 310 300 C:\\tools\\sqlite.exe\nW C:\\repo\\test\\b.db\nE 310\n".to_string(),
+        ),
+        ("400.log", tester(400, "c", "")),
+    ]
+}
+
+/// Parses `three_testers` after `change` edited it (log name -> content).
+fn parse_three_testers(change: impl Fn(&mut Vec<(&'static str, String)>)) -> ParsedTrace {
+    let mut logs = three_testers();
+    change(&mut logs);
+    let logs: Vec<(&str, &str)> = logs
+        .iter()
+        .map(|(name, content)| (*name, content.as_str()))
+        .collect();
+    parse_log_dir(write_logs(&logs).path()).unwrap()
+}
+
+fn append(logs: &mut [(&'static str, String)], name: &str, lines: &str) {
+    let (_, content) = logs.iter_mut().find(|(log, _)| *log == name).unwrap();
+    content.push_str(lines);
+}
+
+fn paths(list: &[&str]) -> BTreeSet<String> {
+    list.iter().map(|path| (*path).to_string()).collect()
+}
+
+/// Checks that nothing was split and that nothing was lost.
+fn assert_not_split(parsed: &ParsedTrace, reason: &str) {
+    let split = parsed.split();
+    assert_eq!(split.unusable.as_deref(), Some(reason));
+    assert!(split.files.is_empty(), "{:?}", split.files);
+    assert_eq!(split.shared, parsed.log);
+}
+
+#[test]
+fn split_gives_each_test_file_its_tester_and_all_processes_below_it() {
+    let parsed = parse_three_testers(|_| {});
+    assert_eq!(parsed.log.untraceable, None);
+    assert_eq!(parsed.process_logs.len(), 9);
+    assert_eq!(
+        parsed.process_logs[&310].written,
+        paths(&[r"C:\repo\test\b.db"])
+    );
+
+    let split = parsed.split();
+    assert_eq!(split.unusable, None);
+    let files: Vec<&str> = split.files.keys().map(String::as_str).collect();
+    assert_eq!(
+        files,
+        [
+            r"C:\repo\test\a_test.dart",
+            r"C:\repo\test\b_test.dart",
+            r"C:\repo\test\c_test.dart"
+        ]
+    );
+    assert_eq!(
+        split.files[r"C:\repo\test\a_test.dart"],
+        TraceLog {
+            opened: paths(&[
+                TESTER,
+                r"C:\repo\test\fixtures\a.json",
+                r"C:\flutter\icudtl.dat",
+                r"C:\Windows\System32\cmd.exe",
+                r"C:\tools\git.exe",
+            ]),
+            listed: paths(&[r"C:\repo\test\golden"]),
+            absent: paths(&[r"C:\repo\missing.txt"]),
+            ..TraceLog::default()
+        }
+    );
+    assert_eq!(
+        split.files[r"C:\repo\test\b_test.dart"],
+        TraceLog {
+            opened: paths(&[
+                TESTER,
+                r"C:\repo\test\fixtures\b.json",
+                r"C:\flutter\icudtl.dat",
+                r"C:\tools\sqlite.exe",
+            ]),
+            written: paths(&[r"C:\repo\test\b.db"]),
+            ..TraceLog::default()
+        }
+    );
+    assert_eq!(
+        split.shared,
+        TraceLog {
+            opened: paths(&[
+                r"C:\Windows\System32\cmd.exe",
+                r"C:\flutter\dartvm.exe",
+                r"C:\flutter\dartaotruntime.exe",
+                r"C:\repo\pubspec.yaml",
+                r"C:\repo\lib\a.dart",
+            ]),
+            written: paths(&[r"C:\repo\build\x.dill"]),
+            ..TraceLog::default()
+        }
+    );
+    assert_eq!(split.whole(), parsed.log);
+}
+
+#[test]
+fn split_keeps_untraceable_reasons_with_their_part() {
+    let parsed = parse_three_testers(|logs| {
+        // Below tester 200: a path that did not resolve.
+        append(logs, "211.log", "U unresolved path: NtCreateFile x\n");
+        // Tester 300 started a child that was never traced.
+        append(logs, "300.log", "C 320\n");
+        append(logs, "launch.log", "J 320 C:\\tools\\odd.exe\n");
+    });
+    let split = parsed.split();
+    assert_eq!(split.unusable, None);
+    let reason = |name: &str| {
+        split.files[&format!(r"C:\repo\test\{name}_test.dart")]
+            .untraceable
+            .as_deref()
+    };
+    assert_eq!(reason("a"), Some("unresolved path: NtCreateFile x"));
+    assert_eq!(
+        reason("b"),
+        Some("child 320 was not traced; process 320 was started outside the traced path")
+    );
+    assert_eq!(reason("c"), None);
+    assert_eq!(split.shared.untraceable, None);
+}
+
+#[test]
+fn split_shares_what_cannot_be_placed() {
+    let parsed = parse_three_testers(|logs| {
+        // Nobody started 555; the parent of 600 is not in the trace.
+        append(
+            logs,
+            "launch.log",
+            "J 555 C:\\tools\\odd.exe\nU job object unavailable (error 5)\n",
+        );
+        logs.push((
+            "600.log",
+            "P 600 599 C:\\tools\\lost.exe\nO C:\\repo\\lost.txt\nU lost\nE 600\n".to_string(),
+        ));
+    });
+    let split = parsed.split();
+    assert_eq!(split.unusable, None);
+    assert!(split.files.values().all(|log| log.untraceable.is_none()));
+    assert!(split.shared.opened.contains(r"C:\repo\lost.txt"));
+    let reasons = split.shared.untraceable.as_deref().unwrap();
+    for reason in [
+        "job object unavailable (error 5)",
+        "process 555 was started outside the traced path",
+        "lost",
+    ] {
+        assert!(reasons.contains(reason), "{reason}: {reasons}");
+    }
+}
+
+#[test]
+fn split_accepts_a_killed_tester() {
+    // flutter test kills each tester, so there is no E line.
+    let parsed = parse_three_testers(|logs| {
+        for (_, content) in logs.iter_mut() {
+            *content = content.replace("E 300\n", "");
+        }
+    });
+    assert_eq!(parsed.ended_without_report, BTreeSet::from([300]));
+    let split = parsed.split();
+    assert_eq!(split.unusable, None);
+    let log = &split.files[r"C:\repo\test\b_test.dart"];
+    assert_eq!(log.untraceable, None);
+    assert!(log.opened.contains(r"C:\repo\test\fixtures\b.json"));
+}
+
+#[test]
+fn split_needs_the_test_file_of_every_tester() {
+    let parsed = parse_three_testers(|logs| {
+        for (_, content) in logs.iter_mut() {
+            *content = content.replace("T 300 file:///C:/repo/test/b_test.dart\n", "");
+        }
+    });
+    assert_eq!(parsed.tester_files.len(), 2);
+    assert_not_split(&parsed, "tester process 300 does not name its test file");
+}
+
+#[test]
+fn split_refuses_two_testers_for_one_file() {
+    let parsed = parse_three_testers(|logs| {
+        for (_, content) in logs.iter_mut() {
+            *content = content.replace(
+                "T 300 file:///C:/repo/test/b_test.dart",
+                "T 300 file:///c:/Repo/test/A_test.dart",
+            );
+        }
+    });
+    assert_not_split(
+        &parsed,
+        r"tester processes 200 and 300 ran the same test file C:\Repo\test\A_test.dart",
+    );
+}
+
+#[test]
+fn split_refuses_a_reused_process_id() {
+    // A second process with the ID of a finished one appends to its log.
+    let twice_traced = parse_three_testers(|logs| {
+        append(
+            logs,
+            "310.log",
+            "P 310 200 C:\\tools\\git.exe\nO C:\\repo\\late.txt\nE 310\n",
+        );
+    });
+    assert_eq!(twice_traced.reused_pids, BTreeSet::from([310]));
+    assert_not_split(
+        &twice_traced,
+        "process id 310 was used by several processes",
+    );
+
+    // The first process with the ID was never traced: only its C line is left.
+    let once_traced = parse_three_testers(|logs| append(logs, "400.log", "C 310\n"));
+    assert_not_split(&once_traced, "process id 310 was used by several processes");
+
+    // A Detours helper process had the ID before.
+    let helper = parse_three_testers(|logs| {
+        for (name, content) in logs.iter_mut() {
+            if *name == "211.log" {
+                content.insert_str(0, "H 211\n");
+            }
+        }
+    });
+    assert_not_split(&helper, "process id 211 was used by several processes");
+}
+
+#[test]
+fn split_gives_a_nested_tester_to_both_files() {
+    // The test in a_test.dart runs `flutter test` itself.
+    let parsed = parse_three_testers(|logs| {
+        logs.push((
+            "220.log",
+            format!(
+                "P 220 211 {TESTER}\nT 220 file:///C:/repo/test/inner_test.dart\nO C:\\repo\\inner.txt\nE 220\n"
+            ),
+        ));
+    });
+    let split = parsed.split();
+    assert_eq!(split.unusable, None);
+    for name in ["a", "inner"] {
+        let log = &split.files[&format!(r"C:\repo\test\{name}_test.dart")];
+        assert!(log.opened.contains(r"C:\repo\inner.txt"), "{name}");
+    }
+    assert!(!split.shared.opened.contains(r"C:\repo\inner.txt"));
+}
+
+fn split_one_tester(uri: &str) -> ParsedTrace {
+    let log = format!("P 200 1 {TESTER}\nT 200 {uri}\nE 200\n");
+    parse_log_dir(write_logs(&[("200.log", &log)]).path()).unwrap()
+}
+
+#[test]
+fn split_decodes_the_uri_of_the_test_file() {
+    for (uri, path) in [
+        (
+            "file:///C:/Users/J%C3%B6rg%20M/my%20app/test/%C3%BC%20b_test.dart",
+            "C:\\Users\\J\u{f6}rg M\\my app\\test\\\u{fc} b_test.dart",
+        ),
+        (
+            "file:///d:/app/a%23b%25_test.dart",
+            r"D:\app\a#b%_test.dart",
+        ),
+        (
+            "file://server/share/app/a_test.dart",
+            r"\\server\share\app\a_test.dart",
+        ),
+    ] {
+        let split = split_one_tester(uri).split();
+        assert_eq!(split.unusable, None, "{uri}");
+        let files: Vec<&str> = split.files.keys().map(String::as_str).collect();
+        assert_eq!(files, [path]);
+    }
+}
+
+#[test]
+fn split_refuses_a_uri_that_names_no_file() {
+    for uri in [
+        "package:app/a_test.dart",
+        "file:///home/u/a_test.dart",
+        "file:///C:/a%2_test.dart",
+        "file:///C:/%FF_test.dart",
+        "file://",
+    ] {
+        assert_not_split(
+            &split_one_tester(uri),
+            &format!("tester process 200 names a test file that is not a file URI: {uri}"),
+        );
+    }
+}
+
+/// Copies cmd.exe to `<work>\flutter_tester.exe`: a program with the name of
+/// the tester that reads files and starts processes when told to.
+fn install_fake_tester(work: &Path) {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let cmd = Path::new(&root).join("System32").join("cmd.exe");
+    fs::copy(cmd, work.join("flutter_tester.exe")).unwrap();
+}
+
+/// Writes `<work>\<folder>\listener.dart` as flutter test does and returns the
+/// last argument of the tester, with the `/` flutter test puts in it.
+fn write_listener(work: &Path, folder: &str, imports: &str) -> String {
+    let dir = work.join(folder);
+    fs::create_dir(&dir).unwrap();
+    let text = format!(
+        "// @dart=3.14\nimport 'dart:async';\nimport 'dart:convert';  // flutter_ignore\n\n{imports}\nvoid main() {{}}\n"
+    );
+    fs::write(dir.join("listener.dart"), text).unwrap();
+    format!("\"{}/listener.dart.dill\"", dir.display())
+}
+
+fn raw_logs(log_dir: &Path) -> String {
+    let mut all = String::new();
+    for entry in fs::read_dir(log_dir).unwrap() {
+        all.push_str(&String::from_utf8(fs::read(entry.unwrap().path()).unwrap()).unwrap());
+    }
+    all
+}
+
+#[test]
+fn traced_testers_name_their_test_files_and_split_the_run() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let logs = TempDir::new().unwrap();
+    let log_dir = logs.path().join("log");
+    install_fake_tester(work.path());
+    for name in ["a", "a_child", "b", "tool"] {
+        fs::write(work.path().join(format!("{name}.txt")), "x\r\n").unwrap();
+    }
+    fs::write(
+        work.path().join("a.cmd"),
+        "@type a.txt\r\n@cmd /d /c type a_child.txt\r\n",
+    )
+    .unwrap();
+    fs::write(work.path().join("b.cmd"), "@type b.txt\r\n").unwrap();
+    let a = write_listener(
+        work.path(),
+        "listener \u{fc} a",
+        "import 'file:///C:/my%20app/test/%C3%BC_test.dart' as test;\n\
+         import 'file:///C:/my%20app/test/flutter_test_config.dart' as test_config;\n",
+    );
+    let b = write_listener(
+        work.path(),
+        "listener_b",
+        "import 'file:///C:/my%20app/test/b_test.dart' as test;\r\n",
+    );
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+    let command = format!(
+        ".\\flutter_tester.exe /d /c .\\a.cmd {a} & .\\flutter_tester.exe /d /c .\\b.cmd {b} & type tool.txt"
+    );
+    let (outcome, split) = tracer
+        .run_split(&command, &RunOptions::new().cwd(work.path()), &log_dir)
+        .expect("traced run should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    assert_eq!(split.unusable, None);
+    assert_eq!(split.whole().untraceable, None);
+    let files: Vec<&str> = split.files.keys().map(String::as_str).collect();
+    let a_test = "C:\\my app\\test\\\u{fc}_test.dart";
+    let b_test = r"C:\my app\test\b_test.dart";
+    assert_eq!(files, [b_test, a_test]);
+
+    let has = |log: &TraceLog, name: &str| contains_path_ending_with(&log.opened, name);
+    for (log, own) in [
+        (&split.files[a_test], &["a.txt", "a_child.txt"][..]),
+        (&split.files[b_test], &["b.txt"][..]),
+        (&split.shared, &["tool.txt"][..]),
+    ] {
+        for name in ["a.txt", "a_child.txt", "b.txt", "tool.txt"] {
+            assert_eq!(has(log, name), own.contains(&name), "{name}: {log:?}");
+        }
+    }
+
+    // The hook's own read is not an observation.
+    let raw = raw_logs(&log_dir);
+    assert!(!raw.contains("listener.dart"), "{raw}");
+}
+
+#[test]
+fn traced_tester_without_a_readable_listener_runs_and_names_no_file() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let logs = TempDir::new().unwrap();
+    let log_dir = logs.path().join("log");
+    install_fake_tester(work.path());
+    fs::write(work.path().join("ok.cmd"), "@echo ran\r\n").unwrap();
+    let import = "import 'file:///C:/app/test/a_test.dart' as test;\n";
+    let two = write_listener(work.path(), "two", &import.repeat(2));
+    let none = write_listener(
+        work.path(),
+        "none",
+        "import 'file:///C:/app/test/flutter_test_config.dart' as test_config;\n",
+    );
+    let big = write_listener(
+        work.path(),
+        "big",
+        &format!("{import}// {}\n", "x".repeat(64 * 1024)),
+    );
+    let one = write_listener(work.path(), "one", import);
+    let not_a_dill = one.replace(".dill", "");
+    let invalid = write_listener(work.path(), "invalid", import);
+    let mut bytes = fs::read(work.path().join("invalid").join("listener.dart")).unwrap();
+    bytes.push(0xFF);
+    fs::write(work.path().join("invalid").join("listener.dart"), bytes).unwrap();
+
+    let arguments = [
+        two.as_str(),
+        none.as_str(),
+        big.as_str(),
+        invalid.as_str(),
+        not_a_dill.as_str(),
+        r".\missing\listener.dart.dill",
+        "",
+    ];
+    let command = arguments
+        .map(|argument| format!(".\\flutter_tester.exe /d /c .\\ok.cmd {argument}"))
+        .join(" & ");
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+    let (outcome, split) = tracer
+        .run_split(&command, &RunOptions::new().cwd(work.path()), &log_dir)
+        .expect("traced run should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    assert_eq!(outcome.stdout.matches("ran").count(), arguments.len());
+    let parsed = parse_log_dir(&log_dir).unwrap();
+    assert_eq!(parsed.tester_files, Vec::<TesterFile>::new());
+    assert_eq!(parsed.log.untraceable, None);
+    assert!(split.files.is_empty());
+    assert!(
+        split
+            .unusable
+            .as_deref()
+            .is_some_and(|reason| reason.contains("does not name its test file")),
+        "{:?}",
+        split.unusable
+    );
+    assert_eq!(split.shared, parsed.log);
+}
+
+#[test]
+#[ignore = "needs the Flutter SDK on PATH and takes about a minute; run it by hand"]
+fn real_flutter_test_call_is_split_by_test_file() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let logs = TempDir::new().unwrap();
+    // The space and the umlaut must survive the URI in listener.dart.
+    let app = work.path().join("my \u{fc} app");
+    let test_dir = app.join("test");
+    fs::create_dir_all(&test_dir).unwrap();
+    fs::write(
+        app.join("pubspec.yaml"),
+        "name: split_app\npublish_to: none\nenvironment:\n  sdk: ^3.0.0\n\
+         dependencies:\n  flutter:\n    sdk: flutter\n\
+         dev_dependencies:\n  flutter_test:\n    sdk: flutter\n",
+    )
+    .unwrap();
+    let names = ["a", "b", "c"];
+    for name in names {
+        fs::write(test_dir.join(format!("{name}.txt")), name).unwrap();
+        fs::write(
+            test_dir.join(format!("{name}_test.dart")),
+            format!(
+                "import 'dart:io';\nimport 'package:flutter_test/flutter_test.dart';\n\
+                 void main() {{\n  test('{name}', () {{\n    \
+                 expect(File('test/{name}.txt').readAsStringSync(), '{name}');\n  }});\n}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let options = RunOptions::new().cwd(&app);
+    let pub_get = phase::runner::run_shell("flutter pub get", &options).unwrap();
+    assert!(pub_get.success(), "{}{}", pub_get.stdout, pub_get.stderr);
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+    let (outcome, split) = tracer
+        .run_split(
+            "flutter test --reporter json test/a_test.dart test/b_test.dart test/c_test.dart",
+            &options,
+            &logs.path().join("log"),
+        )
+        .expect("traced run should succeed");
+
+    assert!(outcome.success(), "{}{}", outcome.stdout, outcome.stderr);
+    assert_eq!(split.unusable, None);
+    assert_eq!(split.files.len(), names.len(), "{:?}", split.files.keys());
+    for name in names {
+        let suffix = format!("my \u{fc} app\\test\\{name}_test.dart");
+        let (_, log) = split
+            .files
+            .iter()
+            .find(|(path, _)| path.ends_with(&suffix))
+            .unwrap_or_else(|| panic!("no log for {suffix}: {:?}", split.files.keys()));
+        assert_eq!(log.untraceable, None);
+        for other in names {
+            assert_eq!(
+                contains_path_ending_with(&log.opened, &format!("test\\{other}.txt")),
+                other == name,
+                "{name} and {other}.txt"
+            );
+        }
+    }
+    assert_eq!(split.shared.untraceable, None);
 }

@@ -63,6 +63,9 @@ pub const NO_TRACER_REASON: &str = "no tracer on this system yet (phase traces o
 /// Why the Windows tracer fails its check until it is built (T-202).
 pub const NOT_BUILT_REASON: &str = "not built yet";
 
+/// Why a tracer that only has [`Tracer::run`] gives no log per test file.
+pub const CANNOT_SPLIT_REASON: &str = "this tracer cannot tell the test files of one command apart";
+
 /// Runs a test command and reports what its whole process tree observed.
 ///
 /// A unit may be skipped only when its last passing run went through a
@@ -79,6 +82,19 @@ pub trait Tracer {
         options: &RunOptions,
         log_dir: &Path,
     ) -> Result<(RunOutcome, TraceLog), PhaseError>;
+
+    /// Runs `command`, which runs several test files, as [`Tracer::run`] does
+    /// and returns what it observed split by test file (DEC-078). A tracer
+    /// that cannot tell the files apart puts everything in the shared log.
+    fn run_split(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, SplitTrace), PhaseError> {
+        let (outcome, log) = self.run(command, options, log_dir)?;
+        Ok((outcome, SplitTrace::not_split(log, CANNOT_SPLIT_REASON)))
+    }
 }
 
 /// The tracer of a system that has none: its check always fails.
@@ -225,6 +241,18 @@ impl TraceLog {
         all
     }
 
+    /// Adds everything `other` observed, like [`TraceLog::merge`], but also
+    /// keeps each reason once when `other` has several.
+    pub fn add(&mut self, other: &TraceLog) {
+        self.opened.extend(other.opened.iter().cloned());
+        self.written.extend(other.written.iter().cloned());
+        self.listed.extend(other.listed.iter().cloned());
+        self.absent.extend(other.absent.iter().cloned());
+        for reason in other.untraceable.iter().flat_map(|all| all.split("; ")) {
+            self.mark_untraceable(reason);
+        }
+    }
+
     /// Marks the log untraceable for `reason` (added to any earlier reason).
     pub fn mark_untraceable(&mut self, reason: impl Into<String>) {
         self.untraceable = join_reasons(self.untraceable.take(), Some(reason.into()));
@@ -237,6 +265,42 @@ impl TraceLog {
             && self.listed.is_empty()
             && self.absent.is_empty()
             && self.untraceable.is_none()
+    }
+}
+
+/// What one traced run of several test files observed, split by test file
+/// (DEC-078).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SplitTrace {
+    /// Absolute OS path of a test file -> what the process that ran it and all
+    /// processes below that one observed. A file no process ran is missing:
+    /// nothing is known about it alone, only [`SplitTrace::whole`] holds it.
+    pub files: BTreeMap<String, TraceLog>,
+    /// What all other processes observed: it belongs to every file.
+    pub shared: TraceLog,
+    /// Why the run could not be split; `None` when it could. With a reason,
+    /// `files` is empty and `shared` holds everything the run observed.
+    pub unusable: Option<String>,
+}
+
+impl SplitTrace {
+    /// A run that could not be split because of `reason`: all of `log` is
+    /// shared.
+    pub fn not_split(log: TraceLog, reason: impl Into<String>) -> Self {
+        Self {
+            files: BTreeMap::new(),
+            shared: log,
+            unusable: Some(reason.into()),
+        }
+    }
+
+    /// Everything the run observed, in one log.
+    pub fn whole(&self) -> TraceLog {
+        let mut all = self.shared.clone();
+        for log in self.files.values() {
+            all.add(log);
+        }
+        all
     }
 }
 

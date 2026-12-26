@@ -4,7 +4,8 @@
 //! toolchain is present at build time) `phase_trace32.dll`, extracts them once
 //! to `<phase_dir>/tracer/<sha256-prefix>/` via atomic writes, runs commands
 //! through `runner::run_shell` wrapped in the launcher, and parses the per-PID
-//! `.log` files into a [`TraceLog`].
+//! `.log` files into a [`TraceLog`]. A run of several Flutter test files can
+//! also be split into one log per file ([`ParsedTrace::split`], DEC-078).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -17,7 +18,7 @@ use crate::atomic::write_atomic;
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{self, RunOptions, RunOutcome};
-use crate::select::trace::{TraceLog, Tracer};
+use crate::select::trace::{SplitTrace, TraceLog, Tracer};
 use crate::state::PHASE_DIR_NAME;
 
 #[cfg(has_trace_bins)]
@@ -31,6 +32,9 @@ const TRACE32_DLL: &[u8] = &[];
 
 /// Subdirectory under `<phase_dir>` where tracer binaries are unpacked.
 const TRACER_DIR_NAME: &str = "tracer";
+
+/// The program `flutter test` starts once per test file.
+const FLUTTER_TESTER_EXE: &str = "flutter_tester.exe";
 
 /// Extracted tracer binaries on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +60,16 @@ pub struct TracedProcess {
     pub exe: String,
 }
 
+/// The test file a `flutter_tester.exe` runs (`T <pid> <uri>`), recorded by
+/// the tracer DLL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TesterFile {
+    /// Process ID of the tester.
+    pub pid: u32,
+    /// Percent-encoded `file:` URI of the test file.
+    pub uri: String,
+}
+
 /// Parsed contents of a tracer log directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedTrace {
@@ -78,6 +92,105 @@ pub struct ParsedTrace {
     pub job_images: BTreeMap<u32, String>,
     /// Detours helper process IDs (`H`).
     pub helper_pids: BTreeSet<u32>,
+    /// The part of `log` that each traced process (`P`) observed. A child that
+    /// was not traced makes the log of the process that started it (`C`)
+    /// untraceable. Processes that had the same ID share one log.
+    pub process_logs: BTreeMap<u32, TraceLog>,
+    /// The part of `log` that belongs to no traced process, such as the
+    /// launcher's own reasons.
+    pub unplaced: TraceLog,
+    /// Test files (`T`) by the tester process that ran them.
+    pub tester_files: Vec<TesterFile>,
+    /// Process IDs that several processes of the run had, one after another.
+    pub reused_pids: BTreeSet<u32>,
+}
+
+impl ParsedTrace {
+    /// Applies `add` to the merged log and to the log of process `owner`
+    /// (`None`: to the unplaced log).
+    fn record(&mut self, owner: Option<u32>, add: impl Fn(&mut TraceLog)) {
+        add(&mut self.log);
+        add(match owner {
+            Some(pid) => self.process_logs.entry(pid).or_default(),
+            None => &mut self.unplaced,
+        });
+    }
+
+    /// Splits the run by Flutter test file (DEC-078): a file gets the logs of
+    /// its tester process and of all processes below it, by the parent IDs of
+    /// the `P` lines. Everything else is shared.
+    ///
+    /// The run is not split when a tester does not name its file, two testers
+    /// ran the same file, or a process ID was reused, because a log could then
+    /// go to the wrong file.
+    pub fn split(&self) -> SplitTrace {
+        let testers = match self.testers() {
+            Ok(testers) => testers,
+            Err(reason) => return SplitTrace::not_split(self.log.clone(), reason),
+        };
+        let parents: BTreeMap<u32, u32> = self
+            .processes
+            .iter()
+            .map(|process| (process.pid, process.parent_pid))
+            .collect();
+
+        let mut split = SplitTrace {
+            shared: self.unplaced.clone(),
+            ..SplitTrace::default()
+        };
+        for (pid, log) in &self.process_logs {
+            // A tester below another tester (a test that runs `flutter test`)
+            // belongs to both files.
+            let mut placed = false;
+            let mut seen: BTreeSet<u32> = BTreeSet::new();
+            let mut current = Some(*pid);
+            while let Some(ancestor) = current
+                && seen.insert(ancestor)
+            {
+                if let Some(path) = testers.get(&ancestor) {
+                    split.files.entry(path.clone()).or_default().add(log);
+                    placed = true;
+                }
+                current = parents.get(&ancestor).copied();
+            }
+            if !placed {
+                split.shared.add(log);
+            }
+        }
+        split
+    }
+
+    /// The test file of each tester process, or why the run cannot be split.
+    fn testers(&self) -> Result<BTreeMap<u32, String>, String> {
+        if let Some(pid) = self.reused_pids.first() {
+            return Err(format!("process id {pid} was used by several processes"));
+        }
+        let mut testers: BTreeMap<u32, String> = BTreeMap::new();
+        for TesterFile { pid, uri } in &self.tester_files {
+            let path = file_uri_to_path(uri).ok_or_else(|| {
+                format!("tester process {pid} names a test file that is not a file URI: {uri}")
+            })?;
+            if let Some((other, _)) = testers.iter().find(|(_, known)| same_path(known, &path)) {
+                return Err(format!(
+                    "tester processes {other} and {pid} ran the same test file {path}"
+                ));
+            }
+            if testers.insert(*pid, path).is_some() {
+                return Err(format!(
+                    "tester process {pid} names more than one test file"
+                ));
+            }
+        }
+        for process in &self.processes {
+            if is_flutter_tester(&process.exe) && !testers.contains_key(&process.pid) {
+                return Err(format!(
+                    "tester process {} does not name its test file",
+                    process.pid
+                ));
+            }
+        }
+        Ok(testers)
+    }
 }
 
 /// The Windows Detours tracer.
@@ -152,21 +265,14 @@ impl WindowsTracer {
             })
         }
     }
-}
 
-impl Tracer for WindowsTracer {
-    fn check(&self) -> Result<(), String> {
-        self.ensure_extracted()
-            .map(|_| ())
-            .map_err(|err| err.to_string())
-    }
-
-    fn run(
+    /// Runs `command` under the launcher and parses the logs it leaves.
+    fn run_parsed(
         &self,
         command: &str,
         options: &RunOptions,
         log_dir: &Path,
-    ) -> Result<(RunOutcome, TraceLog), PhaseError> {
+    ) -> Result<(RunOutcome, ParsedTrace), PhaseError> {
         let bins = self.ensure_extracted()?;
         fs::create_dir_all(log_dir)?;
 
@@ -193,7 +299,35 @@ impl Tracer for WindowsTracer {
         let _ = fs::remove_file(&command_file);
         let outcome = outcome?;
         let parsed = parse_log_dir(log_dir)?;
+        Ok((outcome, parsed))
+    }
+}
+
+impl Tracer for WindowsTracer {
+    fn check(&self) -> Result<(), String> {
+        self.ensure_extracted()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
+    fn run(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, TraceLog), PhaseError> {
+        let (outcome, parsed) = self.run_parsed(command, options, log_dir)?;
         Ok((outcome, parsed.log))
+    }
+
+    fn run_split(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, SplitTrace), PhaseError> {
+        let (outcome, parsed) = self.run_parsed(command, options, log_dir)?;
+        Ok((outcome, parsed.split()))
     }
 }
 
@@ -251,10 +385,14 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
 
     let mut parsed = ParsedTrace::default();
     let mut traced_pids: BTreeSet<u32> = BTreeSet::new();
+    // Child process -> the process whose log has its `C` line.
+    let mut starters: BTreeMap<u32, Option<u32>> = BTreeMap::new();
 
     for file in files {
         let bytes = fs::read(&file)?;
         let content = String::from_utf8_lossy(&bytes);
+        // The process whose lines follow; none in the launcher's log.
+        let mut owner: Option<u32> = None;
         for raw_line in content.lines() {
             let line = raw_line.trim_end_matches('\r');
             if line.is_empty() {
@@ -262,11 +400,25 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             }
             if let Some(rest) = line.strip_prefix("P ") {
                 if let Some(proc_info) = parse_process_line(rest) {
-                    traced_pids.insert(proc_info.pid);
-                    if !proc_info.exe.is_empty() {
-                        parsed.log.opened.insert(proc_info.exe.clone());
+                    if !traced_pids.insert(proc_info.pid) {
+                        parsed.reused_pids.insert(proc_info.pid);
                     }
+                    owner = Some(proc_info.pid);
+                    parsed.record(owner, |log| {
+                        if !proc_info.exe.is_empty() {
+                            log.opened.insert(proc_info.exe.clone());
+                        }
+                    });
                     parsed.processes.push(proc_info);
+                }
+            } else if let Some(rest) = line.strip_prefix("T ") {
+                if let Some((pid, uri)) = rest.split_once(' ')
+                    && let Ok(pid) = pid.parse::<u32>()
+                {
+                    parsed.tester_files.push(TesterFile {
+                        pid,
+                        uri: uri.to_string(),
+                    });
                 }
             } else if let Some(rest) = line.strip_prefix("E ") {
                 if let Ok(pid) = rest.trim().parse::<u32>() {
@@ -286,40 +438,55 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             } else if let Some(rest) = line.strip_prefix("C ") {
                 if let Ok(pid) = rest.trim().parse::<u32>() {
                     parsed.children.insert(pid);
+                    // Every start writes one `C` line, so a second one is a
+                    // new process, even when the first one was never traced.
+                    if starters.insert(pid, owner).is_some() {
+                        parsed.reused_pids.insert(pid);
+                    }
                 }
             } else if let Some(rest) = line.strip_prefix("O ") {
                 if !rest.is_empty() {
-                    parsed.log.opened.insert(rest.to_string());
+                    parsed.record(owner, |log| {
+                        log.opened.insert(rest.to_string());
+                    });
                 }
             } else if let Some(rest) = line.strip_prefix("W ") {
                 if !rest.is_empty() {
-                    parsed.log.written.insert(rest.to_string());
+                    parsed.record(owner, |log| {
+                        log.written.insert(rest.to_string());
+                    });
                 }
             } else if let Some(rest) = line.strip_prefix("A ") {
                 if !rest.is_empty() {
-                    parsed.log.absent.insert(rest.to_string());
+                    parsed.record(owner, |log| {
+                        log.absent.insert(rest.to_string());
+                    });
                 }
             } else if let Some(rest) = line.strip_prefix("L ") {
                 if !rest.is_empty() {
-                    parsed.log.listed.insert(rest.to_string());
+                    parsed.record(owner, |log| {
+                        log.listed.insert(rest.to_string());
+                    });
                 }
             } else if let Some(rest) = line.strip_prefix("U ")
                 && !rest.is_empty()
             {
                 // The text after `U ` is the reason --explain and --dry-run print,
                 // so the hook puts the API and the raw name in it (T-230).
-                parsed.log.mark_untraceable(rest);
+                parsed.record(owner, |log| log.mark_untraceable(rest));
             }
         }
     }
+    parsed
+        .reused_pids
+        .extend(parsed.helper_pids.intersection(&traced_pids));
 
-    for child_pid in &parsed.children {
-        if !traced_pids.contains(child_pid) {
-            parsed
-                .log
-                .mark_untraceable(format!("child {child_pid} was not traced"));
-        }
-    }
+    // Why each process without a log of its own makes the trace incomplete.
+    let mut untraced: Vec<(u32, String)> = parsed
+        .children
+        .difference(&traced_pids)
+        .map(|pid| (*pid, format!("child {pid} was not traced")))
+        .collect();
 
     // A process without an `E` line was killed: its log is still complete,
     // because the hook writes each line before it returns to its caller. A
@@ -343,14 +510,21 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             if is_conhost {
                 continue;
             }
-            parsed.log.mark_untraceable(format!(
-                "process {job_pid} was started outside the traced path"
+            untraced.push((
+                *job_pid,
+                format!("process {job_pid} was started outside the traced path"),
             ));
         }
     }
+    for (pid, reason) in untraced {
+        let starter = starters.get(&pid).copied().flatten();
+        parsed.record(starter, |log| log.mark_untraceable(reason.as_str()));
+    }
 
     if traced_pids.is_empty() && parsed.log.untraceable.is_none() {
-        parsed.log.mark_untraceable("no traced process wrote a log");
+        parsed.record(None, |log| {
+            log.mark_untraceable("no traced process wrote a log");
+        });
     }
 
     Ok(parsed)
@@ -378,6 +552,46 @@ fn system_conhost_path() -> Option<String> {
         return None;
     }
     Some(format!("{root}\\System32\\conhost.exe"))
+}
+
+/// True when `exe` is the path of a `flutter_tester.exe`.
+fn is_flutter_tester(exe: &str) -> bool {
+    exe.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(FLUTTER_TESTER_EXE))
+}
+
+/// The absolute path a `file:` URI names: `file:///C:/a%20b.dart` is
+/// `C:\a b.dart`, `file://server/share/a.dart` is `\\server\share\a.dart`.
+/// `None` for anything else.
+fn file_uri_to_path(uri: &str) -> Option<String> {
+    let path = percent_decode(uri.strip_prefix("file://")?)?.replace('/', "\\");
+    match path.strip_prefix('\\') {
+        Some(local) => {
+            let (drive, rest) = local.split_once(':')?;
+            let is_drive = drive.len() == 1 && drive.bytes().all(|b| b.is_ascii_alphabetic());
+            (is_drive && rest.starts_with('\\'))
+                .then(|| format!("{}:{rest}", drive.to_ascii_uppercase()))
+        }
+        None => path.contains('\\').then(|| format!("\\\\{path}")),
+    }
+}
+
+/// Replaces every `%XX`; `None` when one is malformed or the result is not
+/// UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    let hex = |byte: u8| char::from(byte).to_digit(16);
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let value = hex(bytes.next()?)? * 16 + hex(bytes.next()?)?;
+            decoded.push(u8::try_from(value).ok()?);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 /// Case-insensitive path comparison that treats `/` and `\` alike.
