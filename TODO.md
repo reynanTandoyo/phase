@@ -7822,3 +7822,21 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-342-claude): done — Added PHASE_TEST_ALL and PHASE_TEST_SELECTION_PATH to SESSION_ENV_RULES with a comment, reworded the three PHASE_* doc comments to 'Every other PHASE_* variable stays untouched', and added both names to session_vars in session_variables_of_every_group_are_left_out_case_insensitively; rustfmt --check and cargo check --all-targets pass, cargo test deferred to TEST.
+
+### T-343 · The PROMPT variable of cmd does not make every test run again
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-332
+- why: phase run test starts test_cmd through cmd.exe, which sets PROMPT. A direct phase test-changed from Git Bash has no PROMPT, so after phase test-changed --all the next phase run test runs every test again with 'environment changed: PROMPT'.
+- summary: Tests that passed in a direct run are no longer repeated in the next cycle only because Windows adds a harmless variable.
+- depends: T-342
+- files: src/select/trace.rs, tests/select_trace_tests.rs, README.md, CHANGELOG.md
+- steps:
+  1. In src/select/trace.rs, SESSION_ENV_RULES: directly after the line EnvRule::Exact("_"), add the comment line "// The prompt text that cmd.exe sets for everything it starts." and EnvRule::Exact("PROMPT").
+  2. In tests/select_trace_tests.rs, test session_variables_of_every_group_are_left_out_case_insensitively: add ("PROMPT", "$P$G") to session_vars, and "GIT_TERMINAL_PROMPT" to the list non_session.
+  3. In README.md, section "Moving an existing project", step 3 becomes: Run `phase test-changed --all` once in DONE, from the same kind of shell the cycles use (Git Bash and PowerShell give tests a different environment, so a change between them runs every test again).
+  4. In CHANGELOG.md, section 1.10.0, the line that ends with (T-340): change the end to (T-340, T-343) and add before it: This includes `PROMPT`, which cmd.exe adds.
+- accept: PROMPT does not count in the environment digest and is not passed on to the tests.
+- verify: cargo test --test select_trace_tests
+- note (2026-12-26, claude-opus-5.5): added
