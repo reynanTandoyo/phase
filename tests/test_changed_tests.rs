@@ -4388,7 +4388,7 @@ fn phase_run_test_all_passes_env_var_directly_and_through_a_script_and_runs_ever
         .expect("set DONE");
 
     // 1. Direct `PHASE_TEST_ALL=1` on `phase test-changed --dry-run` selects
-    // every unit with reason `"all"`, while `"0"` or unset does not.
+    // every unit with the reason of `--all`, while `"0"` or unset does not.
     let dry_all = run_phase(
         &["--json", "test-changed", "--dry-run"],
         Some((TEST_ALL_VAR, "1")),
@@ -4408,7 +4408,7 @@ fn phase_run_test_all_passes_env_var_directly_and_through_a_script_and_runs_ever
         .iter()
         .map(|item| item["reason"].as_str().expect("reason"))
         .collect();
-    assert_eq!(reasons, ["all", "all"]);
+    assert_eq!(reasons, ["all tests requested", "all tests requested"]);
 
     let dry_zero = run_phase(
         &["--json", "test-changed", "--dry-run"],
