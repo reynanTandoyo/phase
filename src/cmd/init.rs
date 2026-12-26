@@ -79,6 +79,7 @@ live_check_cmd = ""
 # rust_args = ["--all-features"]  # options for every cargo call, one argument per entry; none may pick packages or targets
 # js_runner = "npm test"  # JS/TS test command (default: detected from the project)
 # dart_integration_tests = false  # also select the tests under integration_test/
+# dart_batch = true  # run the selected files of a Flutter package in one traced call; false: one call per file
 # python_roots = ["src"]  # extra Python import roots, as repository-relative folders
 # separate = ["mobile/"]  # folders kept apart: files on one side are not inputs of projects on the other
 # tracer = "auto"  # "auto" traces each run where the system has a tracer (Windows); "off" runs every unit

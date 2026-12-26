@@ -12,7 +12,8 @@
 //!   each project with their file dependencies ([`Deps`]).
 //! - [`StackRunner`]: runs selected units of one project and reports a
 //!   [`UnitResult`] per unit, or gives the command that runs one unit alone
-//!   ([`UnitCommand`]) so `phase test-changed` can trace it (M25).
+//!   ([`UnitCommand`]) so `phase test-changed` can trace it (M25), or several
+//!   units in one call ([`SharedCommand`], DEC-078).
 //!
 //! [`engine`] turns units into inputs, digests and a [`engine::Selection`];
 //! [`store`] keeps the record of every unit's last pass.
@@ -203,6 +204,15 @@ pub struct UnitCommand {
     pub env: Vec<(OsString, OsString)>,
 }
 
+/// How to run several units of one project in one call (DEC-078).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedCommand<'a> {
+    /// The units the command runs, at least two.
+    pub units: Vec<&'a TestUnit>,
+    /// The command.
+    pub command: UnitCommand,
+}
+
 /// Runs selected units of one stack.
 pub trait StackRunner {
     /// Runs `units` (all from `project`) and reports one result per unit.
@@ -250,6 +260,33 @@ pub trait StackRunner {
             passed: outcome.success(),
             seconds: outcome.duration_ms as f64 / 1000.0,
         }
+    }
+
+    /// The commands that run several of `units` (all of `project`) in one
+    /// traced call each (DEC-078). A unit that is in none of them runs alone
+    /// ([`StackRunner::unit_command`]); the default has no such command.
+    fn shared_commands<'a>(
+        &self,
+        _root: &Path,
+        _project: &Project,
+        _units: &[&'a TestUnit],
+    ) -> Result<Vec<SharedCommand<'a>>, PhaseError> {
+        Ok(Vec::new())
+    }
+
+    /// The result of each of `units` after their shared `command` (from
+    /// [`StackRunner::shared_commands`]) ran with `outcome`. `None` when the
+    /// call failed as a whole (it died, or a failure belongs to no unit), so
+    /// it says nothing about a single unit.
+    fn shared_results(
+        &self,
+        units: &[&TestUnit],
+        command: &UnitCommand,
+        outcome: &RunOutcome,
+        echo: Echo,
+    ) -> Option<Vec<UnitResult>> {
+        let _ = (units, command, outcome, echo);
+        None
     }
 }
 
@@ -364,7 +401,7 @@ pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
     entries.push(StackEntry::new(
         Stack::Dart,
         dart::DartGraph::new(config.dart_integration_tests()),
-        dart_run::DartRunner::new(),
+        dart_run::DartRunner::new(config.dart_batch()),
     ));
 
     entries

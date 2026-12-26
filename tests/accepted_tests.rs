@@ -922,6 +922,20 @@ fn classify_test_select_dart_integration_tests_off_loosens_and_on_tightens() {
 }
 
 #[test]
+fn classify_test_select_dart_batch_is_neutral_both_ways() {
+    let on = base_config();
+    let mut off = on.clone();
+    off.test_select.dart_batch = false;
+    for (old, new, summary) in [(&on, &off, "true -> false"), (&off, &on, "false -> true")] {
+        let changes = classify(old, new);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].key, "test_select.dart_batch");
+        assert_eq!(changes[0].kind, ChangeKind::Neutral);
+        assert_eq!(changes[0].summary, summary);
+    }
+}
+
+#[test]
 fn classify_test_select_separate_added_loosens_and_removed_tightens() {
     let old = base_config();
 

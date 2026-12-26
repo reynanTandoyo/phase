@@ -1546,6 +1546,7 @@ fn test_select_defaults_when_the_table_is_missing() {
     assert!(config.test_select_global().is_empty());
     assert_eq!(config.js_runner(), None);
     assert!(!config.dart_integration_tests());
+    assert!(config.dart_batch());
     assert!(config.python_roots().is_empty());
     assert!(config.test_select_separate().is_empty());
     let expected_jobs = std::thread::available_parallelism()
@@ -1605,6 +1606,7 @@ fn test_select_table_is_read_field_by_field() {
          python_runner = \"pytest -q\"\n\
          js_runner = \"npm test --\"\n\
          dart_integration_tests = true\n\
+         dart_batch = false\n\
          python_roots = [\"backend/src\"]\n\
          separate = [\"mobile/\", \"native/ffi\"]\n"
     );
@@ -1622,6 +1624,7 @@ fn test_select_table_is_read_field_by_field() {
     assert_eq!(config.test_select_global(), strings(&["Cargo.lock"]));
     assert_eq!(config.js_runner(), Some("npm test --"));
     assert!(config.dart_integration_tests());
+    assert!(!config.dart_batch());
     assert_eq!(config.python_roots(), strings(&["backend/src"]));
     assert_eq!(
         config.test_select_separate(),

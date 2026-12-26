@@ -7,10 +7,15 @@
 //! file and [`evaluate_units`] maps the files back to the selected units. A
 //! `PHASE-STEP` line is printed for every unit.
 //!
-//! Traced (M25, T-206), every test file is one `flutter test` or `dart test`
-//! run of its own ([`StackRunner::unit_command`]), so the run's whole process
-//! tree belongs to that one unit, and [`StackRunner::unit_result`] folds that
-//! file's JSON event stream.
+//! Traced, the test files of a Flutter package share one `flutter test` call
+//! ([`StackRunner::shared_commands`], DEC-078): Flutter runs each file in a
+//! process of its own, so the trace can be split by file. A single file, an
+//! integration test and every file of a `dart test` package (which runs all
+//! files in one process) is one run of its own ([`StackRunner::unit_command`],
+//! T-206), so the run's whole process tree belongs to that one unit.
+//!
+//! A list of files that is too long for one command line becomes several calls
+//! ([`MAX_COMMAND_CHARS`]).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,16 +28,28 @@ use crate::error::PhaseError;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::dart::parse_pubspec;
 use crate::select::rust_run::format_step_line;
-use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
+use crate::select::{
+    Project, SharedCommand, StackRunner, TestUnit, UnitCommand, UnitResult, in_dir,
+};
+
+/// The longest command that runs several files, in UTF-16 units. `cmd.exe`
+/// refuses a line above 8,191; the rest is for what is put around the command:
+/// the `cmd /d /s /c` of the tracer, and the line in `flutter.bat` that starts
+/// Dart with four paths of the Flutter folder.
+pub const MAX_COMMAND_CHARS: usize = 6_000;
 
 /// Runs selected Dart and Flutter test files through the JSON reporter.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DartRunner;
+#[derive(Debug, Clone, Copy)]
+pub struct DartRunner {
+    /// Whether the traced files of a Flutter package share a call
+    /// (`[test_select] dart_batch`).
+    share_calls: bool,
+}
 
 impl DartRunner {
-    /// Creates the runner.
-    pub fn new() -> Self {
-        Self
+    /// Creates the runner with the `[test_select] dart_batch` setting.
+    pub fn new(share_calls: bool) -> Self {
+        Self { share_calls }
     }
 }
 
@@ -50,15 +67,18 @@ impl StackRunner for DartRunner {
 
         let cwd = project_cwd(root, project);
         let flutter = package_uses_flutter(&cwd, &project.dir);
-        let command = build_dart_command(flutter, &project.dir, units);
-
         // The JSON event stream is parsed, not echoed: it is not meant to be
         // read. Failures and stderr are printed below instead.
         let options = RunOptions::new().cwd(&cwd).echo(Echo::Silent);
-        let outcome = run_shell(&command, &options)?;
-        let results = fold_outcome(&project.dir, &cwd, units, &outcome, echo);
-        for result in &results {
-            emit_line(echo, &format_step_line(result));
+        let mut results = Vec::with_capacity(units.len());
+        for call in split_calls(flutter, &project.dir, units) {
+            let command = build_dart_command(flutter, &project.dir, &call);
+            let outcome = run_shell(&command, &options)?;
+            let (call_results, _) = fold_outcome(&project.dir, &cwd, &call, &outcome, echo);
+            for result in &call_results {
+                emit_line(echo, &format_step_line(result));
+            }
+            results.extend(call_results);
         }
 
         Ok(results)
@@ -75,13 +95,7 @@ impl StackRunner for DartRunner {
     ) -> Result<Option<UnitCommand>, PhaseError> {
         let cwd = project_cwd(root, project);
         let flutter = package_uses_flutter(&cwd, &project.dir);
-        let command = build_dart_command(flutter, &project.dir, &[unit]);
-        Ok(Some(UnitCommand {
-            command,
-            cwd,
-            report: None,
-            env: Vec::new(),
-        }))
+        Ok(Some(json_command(flutter, &project.dir, cwd, &[unit])))
     }
 
     /// Folds the JSON event stream of `unit`'s run into its [`UnitResult`].
@@ -92,28 +106,139 @@ impl StackRunner for DartRunner {
         outcome: &RunOutcome,
         echo: Echo,
     ) -> UnitResult {
-        let mut results = fold_outcome(&unit.project_dir, &command.cwd, &[unit], outcome, echo);
+        let (mut results, _) =
+            fold_outcome(&unit.project_dir, &command.cwd, &[unit], outcome, echo);
         results.pop().unwrap_or_else(|| UnitResult {
             id: unit.id.clone(),
             passed: false,
             seconds: outcome.duration_ms as f64 / 1000.0,
         })
     }
+
+    /// `flutter test` calls for the files of a Flutter package, unless
+    /// `[test_select] dart_batch` is off. An integration test runs in the app
+    /// on a device, not in a process the trace can match to its file, so it
+    /// stays alone.
+    fn shared_commands<'a>(
+        &self,
+        root: &Path,
+        project: &Project,
+        units: &[&'a TestUnit],
+    ) -> Result<Vec<SharedCommand<'a>>, PhaseError> {
+        let cwd = project_cwd(root, project);
+        if !self.share_calls || units.len() < 2 || !package_uses_flutter(&cwd, &project.dir) {
+            return Ok(Vec::new());
+        }
+        let units: Vec<&TestUnit> = units
+            .iter()
+            .copied()
+            .filter(|unit| !is_integration_test(&project.dir, unit))
+            .collect();
+        Ok(split_calls(true, &project.dir, &units)
+            .into_iter()
+            .filter(|call| call.len() > 1)
+            .map(|call| SharedCommand {
+                command: json_command(true, &project.dir, cwd.clone(), &call),
+                units: call,
+            })
+            .collect())
+    }
+
+    /// Folds the JSON event stream of a shared call into one [`UnitResult`]
+    /// per file.
+    fn shared_results(
+        &self,
+        units: &[&TestUnit],
+        command: &UnitCommand,
+        outcome: &RunOutcome,
+        echo: Echo,
+    ) -> Option<Vec<UnitResult>> {
+        let project_dir = &units.first()?.project_dir;
+        let (results, call_failed) = fold_outcome(project_dir, &command.cwd, units, outcome, echo);
+        (!call_failed).then_some(results)
+    }
+}
+
+/// The command that runs `units` in `cwd` with the JSON reporter.
+fn json_command(
+    flutter: bool,
+    project_dir: &str,
+    cwd: PathBuf,
+    units: &[&TestUnit],
+) -> UnitCommand {
+    UnitCommand {
+        command: build_dart_command(flutter, project_dir, units),
+        cwd,
+        report: None,
+        env: Vec::new(),
+    }
+}
+
+/// Splits `units` (all of one package) into calls of at most
+/// [`MAX_COMMAND_CHARS`]. Files with different run arguments do not share a
+/// call, and neither do integration tests and other tests, which `flutter
+/// test` refuses to run together. A file whose command is too long on its own
+/// is one call.
+fn split_calls<'a>(
+    flutter: bool,
+    project_dir: &str,
+    units: &[&'a TestUnit],
+) -> Vec<Vec<&'a TestUnit>> {
+    let may_share = |a: &TestUnit, b: &TestUnit| {
+        a.run.args == b.run.args
+            && (!flutter
+                || is_integration_test(project_dir, a) == is_integration_test(project_dir, b))
+    };
+    let mut groups: Vec<Vec<&TestUnit>> = Vec::new();
+    for &unit in units {
+        match groups
+            .iter_mut()
+            .find(|group| group.first().is_some_and(|first| may_share(first, unit)))
+        {
+            Some(group) => group.push(unit),
+            None => groups.push(vec![unit]),
+        }
+    }
+
+    let mut calls = Vec::new();
+    for group in groups {
+        let mut call: Vec<&TestUnit> = Vec::new();
+        for unit in group {
+            call.push(unit);
+            let command = build_dart_command(flutter, project_dir, &call);
+            if call.len() > 1 && command.encode_utf16().count() > MAX_COMMAND_CHARS {
+                call.pop();
+                calls.push(std::mem::replace(&mut call, vec![unit]));
+            }
+        }
+        calls.push(call);
+    }
+    calls
+}
+
+/// True when `unit` lies under `integration_test/` of its package.
+fn is_integration_test(project_dir: &str, unit: &TestUnit) -> bool {
+    in_dir(
+        project_relative_path(project_dir, &unit.run.target),
+        "integration_test",
+    )
 }
 
 /// Folds the JSON event stream in `outcome.stdout` into one [`UnitResult`] per
-/// unit in `units`, failing every unit when the stream has no `done` event and
-/// printing failure details when any unit failed.
+/// unit in `units`, and says whether the call failed as a whole, which fails
+/// every unit: the stream has no `done` event, or [`file_results`] says so.
+/// Prints failure details when any unit failed.
 fn fold_outcome(
     project_dir: &str,
     cwd: &Path,
     units: &[&TestUnit],
     outcome: &RunOutcome,
     echo: Echo,
-) -> Vec<UnitResult> {
+) -> (Vec<UnitResult>, bool) {
     let wall_seconds = outcome.duration_ms as f64 / 1000.0;
     let report = parse_dart_events(&outcome.stdout);
-    let mut results = evaluate_units(project_dir, cwd, units, &report, outcome.exit_code);
+    let (mut results, call_failed) =
+        file_results(project_dir, cwd, units, &report, outcome.exit_code);
     if report.done.is_none() {
         // No `done` event: the run died or never started, so nothing in
         // the stream can be trusted to be complete.
@@ -128,7 +253,7 @@ fn fold_outcome(
     if results.iter().any(|r| !r.passed) {
         emit_failure_details(echo, &report, &outcome.stderr, outcome.stdout.is_empty());
     }
-    results
+    (results, call_failed || report.done.is_none())
 }
 
 /// One test file (suite) folded from the JSON event stream.
@@ -140,6 +265,9 @@ pub struct DartSuiteResult {
     pub passed: bool,
     /// The summed duration of the suite's tests (loading included), in seconds.
     pub seconds: f64,
+    /// When the suite's first test started and its last one ended (loading
+    /// included), in seconds of the run; `None` when no test ended.
+    pub span: Option<(f64, f64)>,
     /// One line per failed test: its name and the first line of its error.
     pub failures: Vec<String>,
 }
@@ -203,6 +331,7 @@ pub fn parse_dart_events(output: &str) -> DartReport {
                     path,
                     passed: true,
                     seconds: 0.0,
+                    span: None,
                     failures: Vec::new(),
                 });
             }
@@ -258,11 +387,13 @@ pub fn parse_dart_events(output: &str) -> DartReport {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let ok = test.error.is_none() && (skipped || result == "success");
-                let elapsed = (event_time(&event) - test.start_ms).max(0.0) / 1000.0;
+                let start = test.start_ms / 1000.0;
+                let end = (event_time(&event) / 1000.0).max(start);
                 match suite_index.get(&test.suite) {
                     Some(&idx) => {
                         if let Some(suite) = suites.get_mut(idx) {
-                            suite.seconds += elapsed;
+                            suite.seconds += end - start;
+                            suite.span = join_spans(suite.span, Some((start, end)));
                             if !ok {
                                 suite.passed = false;
                                 suite.failures.push(failure_line(
@@ -318,6 +449,14 @@ fn event_time(event: &Value) -> f64 {
     event.get("time").and_then(Value::as_f64).unwrap_or(0.0)
 }
 
+/// The span from the earlier start to the later end of `a` and `b`.
+fn join_spans(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+        (a, b) => a.or(b),
+    }
+}
+
 fn failure_line(name: &str, error: Option<&str>, result: &str) -> String {
     match error {
         Some(error) if !error.is_empty() => format!("{name}: {error}"),
@@ -357,6 +496,10 @@ pub fn build_dart_command(flutter: bool, project_dir: &str, units: &[&TestUnit])
 /// the process exited non-zero and no unit failed, or a test outside every
 /// selected file failed, every unit fails so a real failure (such as a broken
 /// setup) is never ignored.
+///
+/// The tests of several files overlap in one call, so a file then takes from
+/// its first test start to its last test end; a file that ran alone takes the
+/// sum of its tests.
 pub fn evaluate_units(
     project_dir: &str,
     project_cwd: &Path,
@@ -364,6 +507,18 @@ pub fn evaluate_units(
     report: &DartReport,
     exit_code: i32,
 ) -> Vec<UnitResult> {
+    file_results(project_dir, project_cwd, units, report, exit_code).0
+}
+
+/// The results of [`evaluate_units`], and whether every unit failed only
+/// because of a failure that belongs to none of them.
+fn file_results(
+    project_dir: &str,
+    project_cwd: &Path,
+    units: &[&TestUnit],
+    report: &DartReport,
+    exit_code: i32,
+) -> (Vec<UnitResult>, bool) {
     let matchers: Vec<UnitMatcher> = units
         .iter()
         .map(|unit| UnitMatcher::new(project_dir, project_cwd, unit))
@@ -372,6 +527,7 @@ pub fn evaluate_units(
     let mut seen = vec![false; units.len()];
     let mut passed_flags = vec![true; units.len()];
     let mut seconds = vec![0.0_f64; units.len()];
+    let mut spans = vec![None; units.len()];
     let mut unmatched_failure = report.orphan_failure;
 
     for suite in &report.suites {
@@ -381,6 +537,7 @@ pub fn evaluate_units(
                 passed_flags[idx] = false;
             }
             seconds[idx] += suite.seconds;
+            spans[idx] = join_spans(spans[idx], suite.span);
         } else if !suite.passed {
             unmatched_failure = true;
         }
@@ -392,12 +549,19 @@ pub fn evaluate_units(
         }
     }
 
+    if units.len() > 1 {
+        for (seconds, span) in seconds.iter_mut().zip(&spans) {
+            *seconds = span.map_or(0.0, |(start, end)| end - start);
+        }
+    }
+
     let any_unit_failed = passed_flags.iter().any(|&p| !p);
-    if unmatched_failure || (exit_code != 0 && !any_unit_failed) {
+    let call_failed = unmatched_failure || (exit_code != 0 && !any_unit_failed);
+    if call_failed {
         passed_flags.fill(false);
     }
 
-    units
+    let results = units
         .iter()
         .enumerate()
         .map(|(idx, unit)| UnitResult {
@@ -405,7 +569,8 @@ pub fn evaluate_units(
             passed: passed_flags[idx],
             seconds: seconds[idx],
         })
-        .collect()
+        .collect();
+    (results, call_failed)
 }
 
 struct UnitMatcher {

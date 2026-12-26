@@ -595,6 +595,17 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
             summary,
         });
     }
+    // Shared Flutter calls run the same tests, only faster (Neutral).
+    if old.test_select.dart_batch != new.test_select.dart_batch {
+        changes.push(Change {
+            key: "test_select.dart_batch".to_string(),
+            kind: ChangeKind::Neutral,
+            summary: format!(
+                "{} -> {}",
+                old.test_select.dart_batch, new.test_select.dart_batch
+            ),
+        });
+    }
 
     // The tracer: "off" runs every unit (Stricter); back to "auto" selects by
     // the trace again (Loosening). The job count only changes speed (Neutral).

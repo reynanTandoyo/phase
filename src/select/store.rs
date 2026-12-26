@@ -190,7 +190,14 @@ struct StoreFile {
     units: BTreeMap<String, PassRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     failed: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    /// Called `serial` up to phase 1.8.0, which marked any two Flutter files of
+    /// a batch: every `flutter test` call writes the same build cache. A marked
+    /// file never joins a shared call, so those marks are not read (T-329).
+    #[serde(
+        default,
+        rename = "serial_units",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
     serial: BTreeSet<String>,
 }
 

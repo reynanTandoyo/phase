@@ -4,7 +4,7 @@
 //!
 //! Traced runs (M25, T-204) use a fake tracer that runs nothing: it writes
 //! the report the stack's runner reads and returns a fixed trace log, on
-//! temporary Python and JS/TS projects.
+//! temporary Python, JS/TS and Flutter projects.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -24,8 +24,11 @@ use phase::cmd::{Ctx, Report};
 use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::runner::{RunOptions, RunOutcome};
+use phase::select::dart_run::MAX_COMMAND_CHARS;
 use phase::select::store::{PassRecord, PassStore, TracedPass};
-use phase::select::trace::{NoTracer, Observation, TraceLog, Tracer, current_env_digest};
+use phase::select::trace::{
+    NoTracer, Observation, SplitTrace, TraceLog, Tracer, current_env_digest,
+};
 use phase::state::{JournalEntry, PhaseKind, StateStore};
 use serde_json::json;
 use tempfile::TempDir;
@@ -551,6 +554,21 @@ struct FakeState {
     failing: BTreeSet<String>,
     /// Test files whose run fails only when another unit runs concurrently.
     fail_when_concurrent: BTreeSet<String>,
+    /// Test files that fail only in a call with other test files.
+    fail_when_shared: BTreeSet<String>,
+    /// Test files without a process of their own: they do not compile when
+    /// they are in `failing` too, else they are skipped as a whole.
+    without_process: BTreeSet<String>,
+    /// Repository paths the tool and the compiler read in every call.
+    shared_reads: Vec<String>,
+    /// Repository paths the tool writes in every call.
+    shared_written: Vec<String>,
+    /// A call with several test files ends before it is done.
+    dies_when_shared: bool,
+    /// Why no call can be split by test file.
+    split_error: Option<String>,
+    /// A test file that a process of every call ran, although no call names it.
+    stray_file: Option<String>,
     /// How long each run takes.
     delay: Duration,
     /// This many first runs wait for each other, so they overlap for certain,
@@ -621,6 +639,19 @@ impl Tracer for FakeTracer {
         options: &RunOptions,
         log_dir: &Path,
     ) -> Result<(RunOutcome, TraceLog), PhaseError> {
+        let (outcome, split) = self.run_split(command, options, log_dir)?;
+        Ok((outcome, split.whole()))
+    }
+
+    /// Only a Flutter run is split. The test files and the Dart sources are in
+    /// its shared log, as the compiler reads them; everything else belongs to
+    /// its test file.
+    fn run_split(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, SplitTrace), PhaseError> {
         let state = &self.0;
         let now = state.active.fetch_add(1, Ordering::SeqCst) + 1;
         state.peak.fetch_max(now, Ordering::SeqCst);
@@ -656,27 +687,39 @@ impl Tracer for FakeTracer {
         });
 
         let files = Self::test_files(command);
+        let shared = files.len() > 1;
         let file_failed = |file: &str| {
             state.failing.contains(file)
                 || (concurrent && state.fail_when_concurrent.contains(file))
+                || (shared && state.fail_when_shared.contains(file))
         };
-        let failed = files.iter().any(|file| file_failed(file));
+        let died = shared && state.dies_when_shared;
+        let failed = died || files.iter().any(|file| file_failed(file));
         write_fake_report(command, &files, &file_failed);
 
-        let mut log = TraceLog::default();
+        let absolute = |rel: &str| under(&state.root, rel).to_string_lossy().into_owned();
+        let mut split = SplitTrace::default();
+        split
+            .shared
+            .opened
+            .extend(state.shared_reads.iter().map(|rel| absolute(rel)));
+        split
+            .shared
+            .written
+            .extend(state.shared_written.iter().map(|rel| absolute(rel)));
         for file in &files {
-            log.opened
-                .insert(under(&cwd, file).to_string_lossy().into_owned());
+            let test_file = under(&cwd, file).to_string_lossy().into_owned();
+            split.shared.opened.insert(test_file.clone());
+            let mut log = TraceLog::default();
             for read in state.reads.get(file).into_iter().flatten() {
-                log.opened
-                    .insert(under(&state.root, read).to_string_lossy().into_owned());
+                if read.ends_with(".dart") {
+                    split.shared.opened.insert(absolute(read));
+                } else {
+                    log.opened.insert(absolute(read));
+                }
             }
             for write_path in state.written.get(file).into_iter().flatten() {
-                log.written.insert(
-                    under(&state.root, write_path)
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+                log.written.insert(absolute(write_path));
             }
             for raw in state.raw_reads.get(file).into_iter().flatten() {
                 log.opened.insert(raw.clone());
@@ -685,20 +728,32 @@ impl Tracer for FakeTracer {
                 log.written.insert(raw.clone());
             }
             for folder in state.listed.get(file).into_iter().flatten() {
-                log.listed
-                    .insert(under(&state.root, folder).to_string_lossy().into_owned());
+                log.listed.insert(absolute(folder));
             }
             for missing in state.absent.get(file).into_iter().flatten() {
-                log.absent
-                    .insert(under(&state.root, missing).to_string_lossy().into_owned());
+                log.absent.insert(absolute(missing));
+            }
+            if !state.without_process.contains(file) {
+                split.files.insert(test_file, log);
             }
         }
+        if let Some(stray) = &state.stray_file {
+            split.files.insert(absolute(stray), TraceLog::default());
+        }
+        if let Some(reason) = &state.split_error {
+            split = SplitTrace::not_split(split.whole(), reason);
+        }
+        if !command.starts_with("flutter ") {
+            split = SplitTrace {
+                shared: split.whole(),
+                ..SplitTrace::default()
+            };
+        }
         state.active.fetch_sub(1, Ordering::SeqCst);
-        let stdout = if command.starts_with("dart ") || command.starts_with("flutter ") {
-            fake_dart_stdout(&files, &file_failed)
-        } else {
-            format!("fake run of {}\n", files.join(" "))
-        };
+        let mut stdout = fake_stdout(command, &files, &file_failed);
+        if died {
+            stdout = stdout.replace("\"type\":\"done\"", "\"type\":\"lost\"");
+        }
         let outcome = RunOutcome {
             exit_code: i32::from(failed),
             stdout,
@@ -708,7 +763,17 @@ impl Tracer for FakeTracer {
             peak_memory_bytes: None,
             timed_out: false,
         };
-        Ok((outcome, log))
+        Ok((outcome, split))
+    }
+}
+
+/// What a run of `files` prints: the JSON event stream of `dart test` and
+/// `flutter test`, one line for every other command.
+fn fake_stdout(command: &str, files: &[String], file_failed: &impl Fn(&str) -> bool) -> String {
+    if command.starts_with("dart ") || command.starts_with("flutter ") {
+        fake_dart_stdout(files, file_failed)
+    } else {
+        format!("fake run of {}\n", files.join(" "))
     }
 }
 
@@ -812,7 +877,7 @@ impl FakeUntraced {
             write_fake_report(command, &files, &file_failed);
             Ok(RunOutcome {
                 exit_code: i32::from(failed),
-                stdout: format!("fake untraced run of {}\n", files.join(" ")),
+                stdout: fake_stdout(command, &files, &file_failed),
                 stderr: String::new(),
                 duration_ms: 10,
                 cpu_ms: None,
@@ -2081,7 +2146,8 @@ fn retry_ladder_real_failure_fails_when_untraced_also_fails() {
 
 #[test]
 fn dart_units_of_one_package_never_overlap_while_python_runs_concurrently() {
-    // 1. Two Dart/Flutter units in one package with jobs = 4 never overlap.
+    // 1. Two Dart/Flutter units in one package with jobs = 4 never overlap,
+    // here with a call for each file.
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
     git(root, &["init", "-b", "main"]);
@@ -2097,7 +2163,7 @@ fn dart_units_of_one_package_never_overlap_while_python_runs_concurrently() {
     write(
         root,
         "phase.toml",
-        "live_check_cmd = \"true\"\n\n[test_select]\njobs = 4\n",
+        "live_check_cmd = \"true\"\n\n[test_select]\njobs = 4\ndart_batch = false\n",
     );
     git(root, &["add", "."]);
     git(root, &["commit", "-m", "initial commit"]);
@@ -2152,6 +2218,564 @@ fn dart_units_of_one_package_never_overlap_while_python_runs_concurrently() {
         py_calls.iter().any(|call| call.concurrent),
         "Python units did not run concurrently: {py_calls:?}"
     );
+}
+
+// ----------------------------- shared Flutter calls (T-329, DEC-078)
+
+const FLUTTER_PUBSPEC: &str = "dependencies:\n  flutter:\n    sdk: flutter\n";
+
+/// A temporary git repository with a Flutter package in its root. Each test
+/// file `test/<name>_test.dart` imports `lib/<name>.dart` and reads
+/// `test/fixtures/<name>.json`. No file imports `lib/registrant.dart`, which
+/// the compiler reads in every call.
+struct FlutterProject {
+    dir: TempDir,
+    repo: Repo,
+}
+
+impl FlutterProject {
+    /// `select` is the content of `[test_select]`.
+    fn new(names: &[&str], select: &str) -> Self {
+        Self::with_pubspec(names, select, FLUTTER_PUBSPEC)
+    }
+
+    fn with_pubspec(names: &[&str], select: &str, dependencies: &str) -> Self {
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path();
+        git(root, &["init", "-b", "main"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        git(root, &["config", "user.name", "Test User"]);
+        write(
+            root,
+            "phase.toml",
+            &format!("live_check_cmd = \"true\"\n\n[test_select]\n{select}\n"),
+        );
+        write(root, "lib/registrant.dart", "void register() {}\n");
+        let project = Self {
+            repo: Repo::discover(root).expect("discover repo"),
+            dir,
+        };
+        project.add_package("", names, dependencies);
+        project
+    }
+
+    /// Commits a package in folder `folder` (empty or ending with `/`).
+    fn add_package(&self, folder: &str, names: &[&str], dependencies: &str) {
+        let root = self.root();
+        write(
+            root,
+            &format!("{folder}pubspec.yaml"),
+            &format!("name: demo\n{dependencies}"),
+        );
+        for name in names {
+            write(
+                root,
+                &format!("{folder}lib/{name}.dart"),
+                "int value() => 1;\n",
+            );
+            write(
+                root,
+                &format!("{folder}test/{name}_test.dart"),
+                &format!("import 'package:demo/{name}.dart';\n\nvoid main() {{}}\n"),
+            );
+            write(root, &format!("{folder}test/fixtures/{name}.json"), "{}\n");
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "add a package"]);
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// What the runs of the test files `names` in the root package observe.
+    fn state(&self, names: &[&str]) -> FakeState {
+        FakeState {
+            root: self.repo.root().to_path_buf(),
+            reads: names
+                .iter()
+                .map(|name| {
+                    let reads = [
+                        format!("lib/{name}.dart"),
+                        format!("test/fixtures/{name}.json"),
+                    ];
+                    (test_file(name), reads.to_vec())
+                })
+                .collect(),
+            shared_reads: strings(&["pubspec.yaml", "lib/registrant.dart"]),
+            shared_written: strings(&["build/unit_test_assets/manifest.json"]),
+            ..FakeState::default()
+        }
+    }
+
+    fn run(&self, args: &TestChangedArgs, tracer: &FakeTracer, untraced: &FakeUntraced) -> Report {
+        let ctx = Ctx {
+            json: true,
+            dir: self.root().to_path_buf(),
+            quiet: true,
+        };
+        run_with_runners(args, &ctx, &tracer.factory(), &untraced.runner()).expect("run")
+    }
+
+    fn store(&self) -> PassStore {
+        PassStore::load(&self.repo.phase_dir()).expect("load store")
+    }
+
+    /// The repository files the last pass of `name` read.
+    fn reads(&self, name: &str) -> BTreeSet<String> {
+        let store = self.store();
+        let record = store
+            .get(&dart_id(name))
+            .unwrap_or_else(|| panic!("{name} has no pass record"));
+        let traced = record.trace.as_ref().expect("a traced pass");
+        assert_eq!(traced.untraceable, None, "{name}");
+        traced
+            .observations
+            .keys()
+            .filter_map(|observation| match observation {
+                Observation::Read(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The names of the test files marked serial.
+    fn serial(&self) -> Vec<String> {
+        let store = self.store();
+        let serial = store.serial().iter();
+        serial
+            .map(|id| {
+                let file = id.rsplit('/').next().unwrap_or(id);
+                file.trim_end_matches("_test.dart").to_string()
+            })
+            .collect()
+    }
+}
+
+fn test_file(name: &str) -> String {
+    format!("test/{name}_test.dart")
+}
+
+fn dart_id(name: &str) -> String {
+    format!("dart:{}", test_file(name))
+}
+
+fn dart_ids(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| dart_id(name)).collect()
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(ToString::to_string).collect()
+}
+
+fn files_of(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| test_file(name)).collect()
+}
+
+/// What a test file `name` read when its trace is exact.
+fn own_reads(name: &str) -> BTreeSet<String> {
+    BTreeSet::from([
+        "lib/registrant.dart".to_string(),
+        format!("lib/{name}.dart"),
+        "pubspec.yaml".to_string(),
+        test_file(name),
+        format!("test/fixtures/{name}.json"),
+    ])
+}
+
+/// The names of the test files of each traced call, in the order of the calls.
+fn calls_of(tracer: &FakeTracer) -> Vec<String> {
+    tracer
+        .calls()
+        .iter()
+        .map(|call| {
+            FakeTracer::test_files(&call.command)
+                .iter()
+                .map(|file| {
+                    file.trim_start_matches("test/")
+                        .trim_end_matches("_test.dart")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+#[test]
+fn flutter_files_share_one_traced_call_and_each_has_its_own_record() {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(project.state(&names));
+    let untraced = FakeUntraced::new(&[]);
+
+    let first = project.run(&args(), &tracer, &untraced);
+    assert!(first.failed.is_none(), "{}", first.human);
+    assert!(first.data["warning"].is_null(), "{}", first.data);
+    assert_eq!(calls_of(&tracer), ["a b c d e f"]);
+    let command = &tracer.calls()[0].command;
+    assert!(
+        command.starts_with("flutter test --reporter json test/a_test.dart "),
+        "{command}"
+    );
+    assert_eq!(ids(&first, "results"), dart_ids(&names));
+    for name in names {
+        assert!(results_passed(&first, &dart_id(name)), "{name}");
+        assert_eq!(project.reads(name), own_reads(name), "{name}");
+    }
+    // Every file has the path the tool writes: that is no clash.
+    assert_eq!(project.serial(), Vec::<String>::new());
+
+    let dry = project.run(&dry_run(), &tracer, &untraced);
+    assert!(ids(&dry, "selected").is_empty(), "{}", dry.human);
+
+    // A fixture that one file reads selects only that file.
+    write(project.root(), "test/fixtures/c.json", "{\"changed\": 1}\n");
+    let second = project.run(&args(), &tracer, &untraced);
+    assert_eq!(ids(&second, "results"), [dart_id("c")], "{}", second.human);
+    // So does a source that only one file imports.
+    write(project.root(), "lib/b.dart", "int value() => 2;\n");
+    let third = project.run(&args(), &tracer, &untraced);
+    assert_eq!(ids(&third, "results"), [dart_id("b")], "{}", third.human);
+    assert_eq!(calls_of(&tracer), ["a b c d e f", "c", "b"]);
+
+    // The compiler read a source that no file imports for all of them.
+    write(
+        project.root(),
+        "lib/registrant.dart",
+        "void register() {}\n\n",
+    );
+    let dry = project.run(&dry_run(), &tracer, &untraced);
+    assert_eq!(ids(&dry, "selected"), dart_ids(&names));
+
+    let audited = project.run(&audit(), &tracer, &untraced);
+    assert!(audited.failed.is_none(), "{}", audited.human);
+    assert_eq!(calls_of(&tracer)[3..], ["a b c d e f"]);
+    assert!(untraced.calls().is_empty(), "{:?}", untraced.calls());
+}
+
+#[test]
+fn a_failing_file_and_one_that_does_not_compile_do_not_touch_the_others() {
+    let names = ["a", "b", "c", "d"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(FakeState {
+        failing: files_of(&["b", "c"]),
+        without_process: files_of(&["c"]),
+        ..project.state(&names)
+    });
+    let untraced = FakeUntraced::new(&["test/b_test.dart", "test/c_test.dart"]);
+
+    let report = project.run(&args(), &tracer, &untraced);
+    let failure = report.failed.as_deref().expect("the run failed");
+    assert!(failure.starts_with("2 test unit(s) failed"), "{failure}");
+    assert!(report.data["warning"].is_null(), "{}", report.data);
+    // Only the two failed files run again: alone traced, then alone untraced.
+    assert_eq!(calls_of(&tracer), ["a b c d", "b", "c"]);
+    assert_eq!(untraced.calls().len(), 2, "{:?}", untraced.calls());
+    for (name, passed) in names.into_iter().zip([true, false, false, true]) {
+        assert_eq!(results_passed(&report, &dart_id(name)), passed, "{name}");
+        assert_eq!(project.store().is_failed(&dart_id(name)), !passed, "{name}");
+    }
+    assert_eq!(project.reads("a"), own_reads("a"));
+    assert_eq!(project.reads("d"), own_reads("d"));
+    assert_eq!(project.serial(), Vec::<String>::new());
+
+    let dry = project.run(&dry_run(), &tracer, &untraced);
+    assert_eq!(ids(&dry, "selected"), dart_ids(&["b", "c"]));
+}
+
+#[test]
+fn a_file_that_fails_only_in_the_shared_call_is_marked_serial_and_then_runs_alone() {
+    // One worker: the files of one call still run side by side.
+    for jobs in ["jobs = 1", "jobs = 4"] {
+        let names = ["a", "b", "c"];
+        let project = FlutterProject::new(&names, jobs);
+        let tracer = FakeTracer::new(FakeState {
+            fail_when_shared: files_of(&["b"]),
+            ..project.state(&names)
+        });
+        let untraced = FakeUntraced::new(&[]);
+
+        let first = project.run(&args(), &tracer, &untraced);
+        assert!(first.failed.is_none(), "{}", first.human);
+        assert_eq!(calls_of(&tracer), ["a b c", "b"], "{jobs}");
+        assert_eq!(project.serial(), ["b"], "{jobs}");
+        assert_eq!(project.reads("b"), own_reads("b"));
+
+        let second = project.run(&all_args(), &tracer, &untraced);
+        assert!(second.failed.is_none(), "{}", second.human);
+        assert_eq!(calls_of(&tracer)[2..], ["a c", "b"], "{jobs}");
+        assert!(untraced.calls().is_empty(), "{:?}", untraced.calls());
+    }
+}
+
+#[test]
+fn a_shared_call_that_dies_records_nothing_and_its_files_run_one_by_one() {
+    let names = ["a", "b", "c"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(FakeState {
+        dies_when_shared: true,
+        failing: files_of(&["c"]),
+        ..project.state(&names)
+    });
+    let untraced = FakeUntraced::new(&["test/c_test.dart"]);
+
+    let report = project.run(&args(), &tracer, &untraced);
+    assert_eq!(calls_of(&tracer), ["a b c", "a", "b", "c"]);
+    assert!(results_passed(&report, &dart_id("a")));
+    assert!(results_passed(&report, &dart_id("b")));
+    assert!(!results_passed(&report, &dart_id("c")));
+    assert_eq!(ids(&report, "results").len(), 3, "{}", report.data);
+    // Nothing shows which file is to blame.
+    assert_eq!(project.serial(), Vec::<String>::new());
+}
+
+#[test]
+fn every_file_gets_everything_when_the_trace_cannot_be_split() {
+    let names = ["a", "b", "c"];
+    let unusable = |state: FakeState| FakeState {
+        split_error: Some("a tester hides its file".to_string()),
+        ..state
+    };
+    let stray = |state: FakeState| FakeState {
+        stray_file: Some("elsewhere/x_test.dart".to_string()),
+        ..state
+    };
+    let cases: [(&str, &dyn Fn(FakeState) -> FakeState); 2] = [
+        ("a tester hides its file", &unusable),
+        ("which is not a file of the call", &stray),
+    ];
+    for (reason, change) in cases {
+        let project = FlutterProject::new(&names, "jobs = 4");
+        // a and b would clash, but without a split nobody knows who wrote it.
+        let mut state = project.state(&names);
+        state
+            .written
+            .insert(test_file("a"), strings(&["shared/state.txt"]));
+        state
+            .absent
+            .insert(test_file("b"), strings(&["shared/state.txt"]));
+        let tracer = FakeTracer::new(change(state));
+        let untraced = FakeUntraced::new(&[]);
+
+        let report = project.run(&args(), &tracer, &untraced);
+        assert!(report.failed.is_none(), "{}", report.human);
+        assert_eq!(calls_of(&tracer), ["a b c"]);
+        let warning = report.data["warning"].as_str().expect("a warning");
+        assert!(warning.contains(reason), "{warning}");
+        let everything: BTreeSet<String> = names.iter().flat_map(|name| own_reads(name)).collect();
+        for name in names {
+            assert_eq!(project.reads(name), everything, "{name}");
+        }
+        assert_eq!(project.serial(), Vec::<String>::new());
+
+        write(project.root(), "test/fixtures/c.json", "{\"changed\": 1}\n");
+        let dry = project.run(&dry_run(), &tracer, &untraced);
+        assert_eq!(ids(&dry, "selected"), dart_ids(&names));
+    }
+}
+
+#[test]
+fn a_file_that_is_skipped_as_a_whole_has_no_process_and_the_call_is_still_split() {
+    let names = ["a", "b", "c"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(FakeState {
+        without_process: files_of(&["c"]),
+        ..project.state(&names)
+    });
+
+    let report = project.run(&args(), &tracer, &FakeUntraced::new(&[]));
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert!(report.data["warning"].is_null(), "{}", report.data);
+    assert_eq!(calls_of(&tracer), ["a b c"]);
+    assert_eq!(project.reads("a"), own_reads("a"));
+    assert_eq!(project.reads("b"), own_reads("b"));
+    let mut without_fixture = own_reads("c");
+    without_fixture.remove("test/fixtures/c.json");
+    assert_eq!(project.reads("c"), without_fixture);
+}
+
+#[test]
+fn files_that_clash_in_a_call_or_across_calls_are_marked_serial() {
+    let names = ["a", "b", "c", "d"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    project.add_package("second/", &["x", "y"], FLUTTER_PUBSPEC);
+    let state = |project: &FlutterProject| {
+        let mut state = project.state(&names);
+        // a and b clash in one call; c clashes with x of the other package.
+        for (file, path) in [("a", "shared/one.txt"), ("c", "shared/two.txt")] {
+            state.written.insert(test_file(file), strings(&[path]));
+        }
+        for (file, path) in [("b", "shared/one.txt"), ("x", "shared/two.txt")] {
+            state.absent.insert(test_file(file), strings(&[path]));
+        }
+        state
+    };
+    let tracer = FakeTracer::new(state(&project));
+    let untraced = FakeUntraced::new(&[]);
+
+    let first = project.run(&args(), &tracer, &untraced);
+    assert!(first.failed.is_none(), "{}", first.human);
+    let calls: BTreeSet<String> = calls_of(&tracer).into_iter().collect();
+    assert_eq!(
+        calls,
+        BTreeSet::from(["a b c d".to_string(), "x y".to_string()])
+    );
+    assert_eq!(project.serial(), ["x", "a", "b", "c"]);
+
+    // Alone, the compiler reads other sources (its cache holds those of every
+    // test file). That is no reason to lift the mark.
+    let mut warm = state(&project);
+    warm.shared_reads
+        .extend(strings(&["lib/b.dart", "lib/c.dart", "lib/d.dart"]));
+    let warm = FakeTracer::new(warm);
+    project.run(&all_args(), &warm, &untraced);
+    let mut calls = calls_of(&warm);
+    calls.sort();
+    assert_eq!(calls, ["a", "b", "c", "d", "x", "y"]);
+    assert_eq!(project.serial(), ["x", "a", "b", "c"]);
+
+    // a no longer writes the file: its mark goes.
+    let mut quiet = state(&project);
+    quiet.written.remove(&test_file("a"));
+    project.run(&all_args(), &FakeTracer::new(quiet), &untraced);
+    assert_eq!(project.serial(), ["x", "b", "c"]);
+}
+
+#[test]
+fn a_long_list_of_flutter_files_runs_in_several_calls_that_never_overlap() {
+    let names: Vec<String> = (0..120)
+        .map(|n| format!("some_feature_page_with_a_rather_long_name_and_number_{n:03}"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(FakeState {
+        delay: Duration::from_millis(100),
+        ..project.state(&names)
+    });
+
+    let report = project.run(&args(), &tracer, &FakeUntraced::new(&[]));
+    assert!(report.failed.is_none(), "{}", report.human);
+    let calls = tracer.calls();
+    assert!(calls.len() > 1, "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.command.len() <= MAX_COMMAND_CHARS)
+    );
+    assert_eq!(tracer.peak(), 1, "two calls of one package overlapped");
+    let mut files: Vec<String> = calls
+        .iter()
+        .flat_map(|call| FakeTracer::test_files(&call.command))
+        .collect();
+    files.sort();
+    let expected: Vec<String> = names.iter().map(|name| test_file(name)).collect();
+    assert_eq!(files, expected);
+}
+
+#[test]
+fn dart_packages_and_dart_batch_off_keep_one_call_per_file() {
+    let names = ["a", "b", "c"];
+    let dart = "dev_dependencies:\n  test: ^1.25.0\n";
+    for (select, pubspec, tool) in [
+        ("jobs = 4", dart, "dart test "),
+        (
+            "jobs = 4\ndart_batch = false",
+            FLUTTER_PUBSPEC,
+            "flutter test ",
+        ),
+    ] {
+        let project = FlutterProject::with_pubspec(&names, select, pubspec);
+        let tracer = FakeTracer::new(project.state(&names));
+        let report = project.run(&args(), &tracer, &FakeUntraced::new(&[]));
+        assert!(report.failed.is_none(), "{}", report.human);
+        assert_eq!(calls_of(&tracer), names, "{select}");
+        assert_eq!(tracer.peak(), 1, "{select}");
+        for call in tracer.calls() {
+            assert!(call.command.starts_with(tool), "{}", call.command);
+        }
+        if pubspec == FLUTTER_PUBSPEC {
+            // Every call writes the build cache of the package. Marked serial
+            // for it, the files could not share a call later.
+            assert_eq!(project.serial(), Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn serial_marks_of_phase_1_8_do_not_keep_flutter_files_out_of_a_shared_call() {
+    let names = ["a", "b", "c"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(project.state(&names));
+    let untraced = FakeUntraced::new(&[]);
+    project.run(&args(), &tracer, &untraced);
+
+    let path = PassStore::path_in(&project.repo.phase_dir());
+    let text = fs::read_to_string(&path).expect("the pass store");
+    let mut store: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    store["serial"] = json!(dart_ids(&names));
+    fs::write(&path, store.to_string()).expect("write the pass store");
+
+    let report = project.run(&all_args(), &tracer, &untraced);
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert_eq!(calls_of(&tracer), ["a b c", "a b c"]);
+}
+
+/// `tracer = "off"` with the real shell and a `flutter.bat` that reports every
+/// file it is given as passed.
+#[cfg(windows)]
+#[test]
+fn an_untraced_flutter_run_splits_a_long_list_too() {
+    let names: Vec<String> = (0..120)
+        .map(|n| format!("some_feature_page_with_a_rather_long_name_and_number_{n:03}"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let project = FlutterProject::new(&names, "tracer = \"off\"");
+    let tools = TempDir::new().expect("tempdir");
+    write(
+        tools.path(),
+        "flutter.bat",
+        "@echo off\r\n\
+         setlocal enabledelayedexpansion\r\n\
+         echo call>>\"%~dp0calls.txt\"\r\n\
+         set /a id=0\r\n\
+         for %%f in (%*) do if \"%%~xf\"==\".dart\" (\r\n\
+         \x20 echo {\"type\":\"suite\",\"suite\":{\"id\":!id!,\"path\":\"%%~f\"},\"time\":0}\r\n\
+         \x20 set /a id+=1\r\n\
+         )\r\n\
+         echo {\"type\":\"done\",\"success\":true,\"time\":1}\r\n",
+    );
+    let mut paths = vec![tools.path().to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_phase"))
+        .arg("--dir")
+        .arg(project.root())
+        .arg("test-changed")
+        .env("PATH", std::env::join_paths(paths).expect("PATH"))
+        .env("PHASE_QUEUE_DIR", tools.path().join("queue"))
+        .env_remove("PHASE_QUEUE_TOKEN")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run phase");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let steps: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("PHASE-STEP "))
+        .collect();
+    let expected: Vec<String> = names
+        .iter()
+        .map(|name| format!("{} ok 0.000", dart_id(name)))
+        .collect();
+    assert_eq!(steps, expected);
+    let calls = fs::read_to_string(tools.path().join("calls.txt")).expect("the calls");
+    assert_eq!(calls.lines().count(), 2, "{calls}");
 }
 
 // ------------------------------- outputs are not inputs (T-228)

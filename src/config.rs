@@ -202,6 +202,9 @@ pub struct TestSelectConfig {
     pub js_runner: Option<String>,
     /// Whether the tests under `integration_test/` of Dart packages are selected too.
     pub dart_integration_tests: bool,
+    /// Whether the selected test files of a Flutter package run in one traced
+    /// `flutter test` call (DEC-078); `false` traces every file in its own call.
+    pub dart_batch: bool,
     /// Extra Python import roots, as repository-relative folders.
     pub python_roots: Vec<String>,
     /// Repository-relative folders (`"mobile/"`) kept apart: a project inside
@@ -224,6 +227,7 @@ impl Default for TestSelectConfig {
             rust_args: Vec::new(),
             js_runner: None,
             dart_integration_tests: false,
+            dart_batch: true,
             python_roots: Vec::new(),
             separate: Vec::new(),
             tracer: TracerMode::default(),
@@ -1136,6 +1140,11 @@ impl CompiledConfig {
     /// Whether the tests under `integration_test/` of Dart packages are selected too.
     pub fn dart_integration_tests(&self) -> bool {
         self.raw.test_select.dart_integration_tests
+    }
+
+    /// Whether the selected test files of a Flutter package share one traced call.
+    pub fn dart_batch(&self) -> bool {
+        self.raw.test_select.dart_batch
     }
 
     /// The `[test_select] tracer` mode.
