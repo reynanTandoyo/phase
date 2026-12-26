@@ -41,15 +41,31 @@ use crate::cli::{LandArgs, LeaveArgs};
 use crate::cmd::finish::same_path;
 use crate::cmd::run::changed_list_env;
 use crate::cmd::{Ctx, Report};
-use crate::config::{CompiledConfig, LandCheckSource};
+use crate::config::{CompiledConfig, EffectiveLandCheck, LandCheckSource};
 use crate::error::PhaseError;
 use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, is_clean_ignored, normalize_path};
-use crate::presets::{LandCheckDependency, ReferencedPath, SkipReason};
-use crate::queue::{self, LandLine};
+use crate::presets::{LandCheckDependency, ReferencedPath, SkipReason, StackPreset};
+use crate::queue::{self, LandCheckLine, LandLine, LandWait};
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
 use crate::todo_cli::TodoCli;
-use crate::worktree_ops::{RemovalMethod, find_orca, orca_manages, remove};
+use crate::worktree_ops::{RemovalMethod, find_orca, git, orca_manages, remove};
+
+/// Environment variable that points Cargo at a shared target directory.
+const CARGO_TARGET_DIR_ENV: &str = "CARGO_TARGET_DIR";
+/// Name of the shared target folder inside `<main checkout>/target/` used by
+/// fresh worktrees running the built-in Rust land check (T-304).
+pub const SHARED_LAND_CHECK_DIR_NAME: &str = "phase-land-check";
+/// Repository-relative path passed to `git check-ignore` (trailing slash marks
+/// it as a directory so directory-only ignore patterns match before creation).
+const SHARED_LAND_CHECK_GITIGNORE_PATH: &str = "target/phase-land-check/";
+
+/// The shared target folder `<main checkout>/target/phase-land-check` used by
+/// fresh worktrees running the built-in Rust land check (T-304) and deleted by
+/// `phase finish`.
+pub fn shared_land_check_target_dir(main_root: &Path) -> PathBuf {
+    main_root.join("target").join(SHARED_LAND_CHECK_DIR_NAME)
+}
 
 /// The note `todo done` gets when `phase land` was run without `--note`.
 const DEFAULT_DONE_NOTE: &str = "landed by phase land";
@@ -158,10 +174,7 @@ pub fn run_land_with_todo(
 
     // Held until this function returns, so lands never overlap (DEC-037, DEC-070).
     let _land_guard =
-        LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, |wait| {
-            let mut err = io::stderr().lock();
-            let _ = writeln!(err, "{}", wait.line()).and_then(|()| err.flush());
-        })?;
+        LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, write_wait_line)?;
     // Always check the cycle and worktree again after acquiring the lock: the
     // pre-lock check or wait has no time limit, so either may have changed.
     land = resolve(&args.task, &ctx.dir)?;
@@ -465,7 +478,7 @@ const LAND_CHECK_VARS: [&str; 4] = [
 fn run_land_check_only(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let land = resolve_inner(&args.task, &ctx.dir, false)?;
     let task = land.record.task_id.as_str();
-    let Some(check) = land.config.effective_land_check_cmd() else {
+    let Some(check) = land.config.effective_land_check() else {
         let data = json!({
             "task": task,
             "check": Value::Null,
@@ -475,23 +488,23 @@ fn run_land_check_only(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError>
         return Ok(Report::new("land", data, "No land check configured."));
     };
     let changed = land_check_changed_files(&land, true)?;
-    let outcome = execute_land_check(ctx, &land, check, &changed)?;
+    let outcome = execute_land_check(ctx, &land, check, &changed, false)?;
     if !outcome.success() {
         return Err(PhaseError::command_failed(format!(
-            "land check `{check}` failed with exit {}",
-            outcome.exit_code
+            "land check `{}` failed with exit {}",
+            check.command, outcome.exit_code
         ))
         .with_hint("fix the errors in your task's files and run phase land --check again")
         .with_fix(format!("phase land {task} --check")));
     }
     let data = json!({
         "task": task,
-        "check": check,
+        "check": check.command,
         "passed": true,
         "configured": true,
         "changed_files": changed,
     });
-    let human = format!("land check passed (`{check}`).");
+    let human = format!("land check passed (`{}`).", check.command);
     Ok(Report::new("land", data, human))
 }
 
@@ -629,7 +642,7 @@ fn pre_lock_land_check(
     if let Some(LandCheckDependency::Referenced(referenced)) = &dependency {
         report.note_referenced(ctx, referenced);
     }
-    execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+    execute_land_check_or_fail(ctx, land, check, &branch_changed, false)?;
     report.note_passed();
     Ok(CheckState::Passed {
         command: check.command.to_owned(),
@@ -734,7 +747,7 @@ fn under_lock_land_check(
                     format_path_sample(&non_ignored)
                 );
                 echo_line(ctx, &format!("Repeating land check: {reason}."));
-                execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+                execute_land_check_or_fail(ctx, land, check, &branch_changed, true)?;
                 report.note_repeated(reason);
                 *state = CheckState::Passed {
                     command: check.command.to_owned(),
@@ -779,7 +792,7 @@ fn under_lock_land_check(
                     ),
                 };
                 echo_line(ctx, &format!("Repeating land check: {reason}."));
-                execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+                execute_land_check_or_fail(ctx, land, check, &branch_changed, true)?;
                 report.note_repeated(reason);
                 *state = CheckState::Passed {
                     command: check.command.to_owned(),
@@ -802,7 +815,7 @@ fn under_lock_land_check(
         report.note_referenced(ctx, referenced);
     }
     echo_line(ctx, &format!("Running land check under lock: {reason}."));
-    execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+    execute_land_check_or_fail(ctx, land, check, &branch_changed, true)?;
     report.note_ran_under_lock(reason);
     *state = CheckState::Passed {
         command: check.command.to_owned(),
@@ -818,14 +831,15 @@ fn under_lock_land_check(
 fn execute_land_check_or_fail(
     ctx: &Ctx,
     land: &LandContext,
-    check: &str,
+    check: EffectiveLandCheck<'_>,
     changed: &[String],
+    under_land_lock: bool,
 ) -> Result<(), PhaseError> {
-    let outcome = execute_land_check(ctx, land, check, changed)?;
+    let outcome = execute_land_check(ctx, land, check, changed, under_land_lock)?;
     if !outcome.success() {
         return Err(PhaseError::command_failed(format!(
-            "land check `{check}` failed with exit {} after rebasing onto {}; nothing was merged",
-            outcome.exit_code, land.target
+            "land check `{}` failed with exit {} after rebasing onto {}; nothing was merged",
+            check.command, outcome.exit_code, land.target
         ))
         .with_hint("if the error is in your task's files, fix it, commit and run phase land again; otherwise report it with todo stuck")
         .with_fix(format!("phase land {}", land.record.task_id)));
@@ -892,22 +906,82 @@ fn land_check_changed_files(
     Ok(paths.into_iter().collect())
 }
 
+/// Returns `<main checkout>/target/phase-land-check` when the check should
+/// share compiled Rust dependencies (T-304): only for the built-in Rust check,
+/// when the task worktree has no `target/` folder of its own at its root,
+/// `CARGO_TARGET_DIR` is not set, and git ignores `target/phase-land-check/`
+/// in the main checkout.
+fn shared_rust_target_dir(land: &LandContext, source: LandCheckSource) -> Option<PathBuf> {
+    if source != LandCheckSource::Preset(StackPreset::Rust) {
+        return None;
+    }
+    if land.worktree.root().join("target").is_dir() {
+        return None;
+    }
+    if env::var_os(CARGO_TARGET_DIR_ENV).is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    if !git_ignores_shared_target(land.main.root()) {
+        return None;
+    }
+    Some(shared_land_check_target_dir(land.main.root()))
+}
+
+/// True when `git check-ignore -q -- target/phase-land-check/` exits 0 in
+/// `main_root`. Any git error answers false so the check runs as before.
+fn git_ignores_shared_target(main_root: &Path) -> bool {
+    git(
+        main_root,
+        [
+            OsStr::new("check-ignore"),
+            OsStr::new("-q"),
+            OsStr::new("--"),
+            OsStr::new(SHARED_LAND_CHECK_GITIGNORE_PATH),
+        ],
+    )
+    .is_ok_and(|out| out.code == Some(0))
+}
+
+/// Writes one line about waiting on a repository-local line to stderr.
+fn write_wait_line(wait: &LandWait) {
+    let mut err = io::stderr().lock();
+    let _ = writeln!(err, "{}", wait.line()).and_then(|()| err.flush());
+}
+
 /// Executes `check` in `land.worktree` at below-normal priority (unless
 /// `ctx.quiet`, for in-process callers), passing `PHASE_TASK`,
 /// `PHASE_CHANGED_FILES`, `PHASE_CHANGED_FILES_PATH` and (when truncated)
 /// `PHASE_CHANGED_FILES_TRUNCATED` (DEC-063).
+///
+/// For the built-in Rust check in a fresh worktree without its own `target/`
+/// folder (when `CARGO_TARGET_DIR` is unset and git ignores
+/// `target/phase-land-check/` in the main checkout), sets `CARGO_TARGET_DIR`
+/// to `<main checkout>/target/phase-land-check` and, unless `under_land_lock`
+/// is true, waits in [`LandCheckLine`] so fresh worktrees check one after the
+/// other (T-304).
 fn execute_land_check(
     ctx: &Ctx,
     land: &LandContext,
-    check: &str,
+    check: EffectiveLandCheck<'_>,
     changed: &[String],
+    under_land_lock: bool,
 ) -> Result<runner::RunOutcome, PhaseError> {
+    let shared_target_dir = shared_rust_target_dir(land, check.source);
+    let _check_guard = if shared_target_dir.is_some() && !under_land_lock {
+        Some(
+            LandCheckLine::at(land.main.phase_dir())
+                .acquire(&land.record.task_id, write_wait_line)?,
+        )
+    } else {
+        None
+    };
+
     if !ctx.quiet
         && let Some(warning) = queue::lower_priority()
     {
         echo_line(ctx, &format!("warning: {warning}"));
     }
-    echo_line(ctx, &format!("Running land check (`{check}`)..."));
+    echo_line(ctx, &format!("Running land check (`{}`)...", check.command));
     let task = land.record.task_id.as_str();
     let safe_task: String = task
         .chars()
@@ -945,7 +1019,10 @@ fn execute_land_check(
     if truncated {
         options = options.env("PHASE_CHANGED_FILES_TRUNCATED", "1");
     }
-    runner::run_shell(check, &options)
+    if let Some(dir) = &shared_target_dir {
+        options = options.env(CARGO_TARGET_DIR_ENV, dir.as_os_str());
+    }
+    runner::run_shell(check.command, &options)
 }
 
 /// Runs `todo done --dry-run` for the task in its worktree, with the rebased

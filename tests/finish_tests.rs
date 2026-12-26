@@ -455,3 +455,154 @@ fn kept_worktree_names_five_uncommitted_files_and_counts_the_rest() {
         "{data}"
     );
 }
+
+fn create_dir_link(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let output = Command::new("cmd")
+            .args(["/D", "/S", "/C"])
+            .raw_arg(format!(
+                "\"mklink /J \"{}\" \"{}\"\"",
+                link.display(),
+                target.display()
+            ))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mklink /J failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+}
+
+#[test]
+fn finish_removes_shared_land_check_folder_and_dry_run_lists_it() {
+    let env = TestRepo::new();
+    env.set_state(PhaseKind::Done, Vec::new());
+
+    let cache_dir = env.root().join("target").join("phase-land-check");
+    fs::create_dir_all(cache_dir.join("debug").join("deps")).unwrap();
+    fs::write(cache_dir.join("debug").join("deps").join("a.rmeta"), "data").unwrap();
+    let release_file = env.root().join("target").join("release").join("app.bin");
+    fs::create_dir_all(release_file.parent().unwrap()).unwrap();
+    fs::write(&release_file, "release").unwrap();
+
+    let dry = env.finish_report(true).unwrap();
+    assert!(cache_dir.is_dir(), "dry run must not delete the folder");
+    assert_eq!(dry.data["land_check_cache"]["removed"], false);
+    assert!(same(
+        dry.data["land_check_cache"]["path"].as_str().unwrap(),
+        &cache_dir
+    ));
+    assert!(dry.data["land_check_cache"].get("skipped").is_none());
+    assert!(dry.data["land_check_cache"].get("error").is_none());
+    assert!(
+        dry.human.contains("would remove") && dry.human.contains("phase-land-check"),
+        "{}",
+        dry.human
+    );
+
+    let report = env.finish_report(false).unwrap();
+    assert!(!cache_dir.exists(), "shared land check folder must be gone");
+    assert!(release_file.is_file(), "release build must be kept");
+    assert_eq!(report.data["land_check_cache"]["removed"], true);
+    assert!(same(
+        report.data["land_check_cache"]["path"].as_str().unwrap(),
+        &cache_dir
+    ));
+    assert!(
+        report.human.contains("removed") && report.human.contains("phase-land-check"),
+        "{}",
+        report.human
+    );
+
+    let after = env.finish_report(false).unwrap();
+    assert!(
+        after.data.get("land_check_cache").is_none(),
+        "{}",
+        after.data
+    );
+}
+
+#[test]
+fn finish_does_not_follow_links_for_shared_land_check_folder() {
+    // Case A: target/phase-land-check itself is a link/junction to an outside folder.
+    let env_a = TestRepo::new();
+    env_a.set_state(PhaseKind::Done, Vec::new());
+    let outside_a = env_a.tmp.path().join("outside-a");
+    fs::create_dir_all(&outside_a).unwrap();
+    fs::write(outside_a.join("keep.txt"), "safe\n").unwrap();
+    fs::create_dir_all(env_a.root().join("target")).unwrap();
+    create_dir_link(
+        &env_a.root().join("target").join("phase-land-check"),
+        &outside_a,
+    );
+
+    let data_a = env_a.finish(false).unwrap();
+    assert!(
+        outside_a.join("keep.txt").is_file(),
+        "outside target must never be deleted through a link"
+    );
+    assert_eq!(data_a["land_check_cache"]["removed"], false, "{data_a}");
+    assert!(
+        data_a["land_check_cache"]["skipped"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("link")),
+        "{data_a}"
+    );
+
+    // Case B: target itself is a link/junction to an outside folder containing phase-land-check.
+    let env_b = TestRepo::new();
+    env_b.set_state(PhaseKind::Done, Vec::new());
+    let outside_b = env_b.tmp.path().join("outside-b");
+    fs::create_dir_all(outside_b.join("phase-land-check")).unwrap();
+    fs::write(
+        outside_b.join("phase-land-check").join("keep.txt"),
+        "safe\n",
+    )
+    .unwrap();
+    create_dir_link(&env_b.root().join("target"), &outside_b);
+
+    let data_b = env_b.finish(false).unwrap();
+    assert!(
+        outside_b
+            .join("phase-land-check")
+            .join("keep.txt")
+            .is_file(),
+        "linked target folder must never be followed"
+    );
+    assert_eq!(data_b["land_check_cache"]["removed"], false, "{data_b}");
+    assert!(
+        data_b["land_check_cache"]["skipped"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("link")),
+        "{data_b}"
+    );
+
+    // Case C: a link/junction sits inside a real target/phase-land-check directory.
+    let env_c = TestRepo::new();
+    env_c.set_state(PhaseKind::Done, Vec::new());
+    let outside_c = env_c.tmp.path().join("outside-c");
+    fs::create_dir_all(&outside_c).unwrap();
+    fs::write(outside_c.join("keep.txt"), "safe\n").unwrap();
+    let cache_c = env_c.root().join("target").join("phase-land-check");
+    fs::create_dir_all(&cache_c).unwrap();
+    fs::write(cache_c.join("artifact.o"), "obj\n").unwrap();
+    create_dir_link(&cache_c.join("nested-link"), &outside_c);
+
+    let data_c = env_c.finish(false).unwrap();
+    assert!(!cache_c.exists(), "real cache folder must be removed");
+    assert!(
+        outside_c.join("keep.txt").is_file(),
+        "nested link target must stay untouched"
+    );
+    assert_eq!(data_c["land_check_cache"]["removed"], true, "{data_c}");
+}

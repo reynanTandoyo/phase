@@ -11,6 +11,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -19,12 +20,16 @@ use std::time::{Duration, Instant};
 
 use phase::accepted;
 use phase::cli::{LandArgs, LeaveArgs};
-use phase::cmd::land::{resolve, run_land_with_todo, run_leave_in, squash_message};
+use phase::cmd::finish::same_path;
+use phase::cmd::land::{
+    resolve, run_land_with_todo, run_leave_in, shared_land_check_target_dir, squash_message,
+};
 use phase::cmd::status;
 use phase::cmd::{Ctx, Report};
 use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::git::{Repo, normalize_path};
-use phase::queue::{LandLine, Queue, Request, Target};
+use phase::lock::FileLock;
+use phase::queue::{LandCheckLine, LandLine, Queue, Request, Target};
 use phase::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
 use phase::todo_cli::TodoCli;
 use serde_json::json;
@@ -2683,4 +2688,533 @@ fn land_check_runs_at_below_normal_priority_outside_the_machine_queue() {
         assert_eq!(check_class, 0);
         assert_eq!(land_class, 0);
     }
+}
+
+/// Environment variable telling `fake_cargo_helper` where to append enter/leave events.
+const FAKE_CARGO_LOG_ENV: &str = "PHASE_LAND_TEST_FAKE_CARGO_LOG";
+/// Optional folder holding `<task>.wait` / `<task>.started` / `<task>.go` barrier files.
+const FAKE_CARGO_BARRIER_DIR_ENV: &str = "PHASE_LAND_TEST_FAKE_CARGO_BARRIER_DIR";
+/// Sentinel logged by `fake_cargo_helper` when `CARGO_TARGET_DIR` is unset or empty.
+const UNSET_TARGET_DIR: &str = "<unset>";
+
+/// Not a test by itself: invoked by a fake `cargo` wrapper on `PATH` to record
+/// `CARGO_TARGET_DIR` and optionally pause on a barrier file.
+#[test]
+fn fake_cargo_helper() {
+    let Some(log_path) = std::env::var_os(FAKE_CARGO_LOG_ENV) else {
+        return;
+    };
+    let log_path = PathBuf::from(log_path);
+    let task = std::env::var("PHASE_TASK").unwrap_or_else(|_| "<unknown>".to_owned());
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || UNSET_TARGET_DIR.to_owned(),
+            |value| value.to_string_lossy().into_owned(),
+        );
+
+    append_cargo_event(&log_path, "enter", &task, &target_dir);
+
+    if let Some(barrier_dir) = std::env::var_os(FAKE_CARGO_BARRIER_DIR_ENV) {
+        let barrier_dir = PathBuf::from(barrier_dir);
+        fs::write(barrier_dir.join(format!("{task}.started")), "started\n").unwrap();
+        if barrier_dir.join(format!("{task}.wait")).is_file() {
+            let go = barrier_dir.join(format!("{task}.go"));
+            let deadline = Instant::now();
+            while !go.is_file() {
+                assert!(
+                    deadline.elapsed() < Duration::from_secs(30),
+                    "fake_cargo_helper timed out waiting for {}",
+                    go.display()
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    append_cargo_event(&log_path, "leave", &task, &target_dir);
+}
+
+fn append_cargo_event(log_path: &Path, kind: &str, task: &str, target_dir: &str) {
+    let mut lock_os = log_path.as_os_str().to_os_string();
+    lock_os.push(".lock");
+    let _lock = FileLock::acquire(PathBuf::from(lock_os)).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .unwrap();
+    writeln!(file, "{kind}\t{task}\t{target_dir}").unwrap();
+}
+
+fn parse_cargo_events(log_path: &Path) -> Vec<(String, String, String)> {
+    fs::read_to_string(log_path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            (
+                parts.next().unwrap().to_owned(),
+                parts.next().unwrap().to_owned(),
+                parts.next().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Installs a fake `cargo` wrapper in `dir/fake-cargo` that invokes
+/// `fake_cargo_helper` in this test binary.
+fn install_fake_cargo(dir: &Path) -> PathBuf {
+    let bin_dir = dir.join("fake-cargo");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    #[cfg(windows)]
+    {
+        let script = bin_dir.join("cargo.cmd");
+        let content = format!(
+            "@echo off\r\n\"{}\" --exact fake_cargo_helper --nocapture\r\nexit /b %errorlevel%\r\n",
+            exe.display()
+        );
+        fs::write(&script, content).unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = bin_dir.join("cargo");
+        let content = format!(
+            "#!/bin/sh\nexec \"{}\" --exact fake_cargo_helper --nocapture\n",
+            exe.display()
+        );
+        fs::write(&script, content).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin_dir
+}
+
+/// Runs the real `phase` binary with a fake `cargo` ahead of real `cargo` on
+/// `PATH`, and `CARGO_TARGET_DIR` either removed (`None`) or set (`Some`).
+fn run_phase_land_with_fake_cargo(
+    dir: &Path,
+    fake_cargo_dir: &Path,
+    log_path: &Path,
+    barrier_dir: Option<&Path>,
+    cargo_target_dir: Option<&Path>,
+    args: &[&str],
+) -> std::process::Output {
+    let mut paths = vec![
+        fake_cargo_dir.to_path_buf(),
+        fake_todo_bin_dir().to_path_buf(),
+    ];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_phase"));
+    command
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .args(args)
+        .arg("--dir")
+        .arg(dir)
+        .env(FAKE_CARGO_LOG_ENV, log_path)
+        .env_remove("PHASE_QUEUE_TOKEN")
+        .stdin(Stdio::null());
+    match barrier_dir {
+        Some(dir) => {
+            command.env(FAKE_CARGO_BARRIER_DIR_ENV, dir);
+        }
+        None => {
+            command.env_remove(FAKE_CARGO_BARRIER_DIR_ENV);
+        }
+    }
+    match cargo_target_dir {
+        Some(dir) => {
+            command.env("CARGO_TARGET_DIR", dir);
+        }
+        None => {
+            command.env_remove("CARGO_TARGET_DIR");
+        }
+    }
+    command.output().unwrap()
+}
+
+/// Adds a fresh linked worktree without a `target/` folder that edits a Rust
+/// source file inside `crates/app/src/`.
+fn add_rust_worktree(env: &TestRepo, name: &str, file: &str) -> PathBuf {
+    let path = env.add_empty_worktree(name);
+    let rel = format!("crates/app/src/{file}");
+    fs::write(path.join(&rel), "pub fn added() -> i32 { 1 }\n").unwrap();
+    git(&path, &["add", &rel]);
+    git(&path, &["commit", "-m", &format!("{name}: add {file}")]);
+    path
+}
+
+#[test]
+fn fresh_worktrees_share_cargo_target_dir_and_check_one_after_the_other() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    env.use_builtin_rust_land_check();
+
+    let wt1 = add_rust_worktree(&env, "t-001", "one.rs");
+    let wt2 = add_rust_worktree(&env, "t-002", "two.rs");
+    assert!(!wt1.join("target").exists());
+    assert!(!wt2.join("target").exists());
+    env.set_state(
+        PhaseKind::Code,
+        vec![
+            record("T-001", &wt1, "t-001"),
+            record("T-002", &wt2, "t-002"),
+        ],
+    );
+
+    let fake_cargo = install_fake_cargo(env.tmp.path());
+    let log = env.tmp.path().join("cargo-events.log");
+    let barrier = env.tmp.path().join("barrier");
+    fs::create_dir_all(&barrier).unwrap();
+    fs::write(barrier.join("T-001.wait"), "wait\n").unwrap();
+    let check_line = LandCheckLine::at(env.repo.phase_dir());
+
+    let (out1, out2) = thread::scope(|scope| {
+        let t1 = scope.spawn(|| {
+            run_phase_land_with_fake_cargo(
+                &wt1,
+                &fake_cargo,
+                &log,
+                Some(&barrier),
+                None,
+                &["land", "T-001"],
+            )
+        });
+        let deadline = Instant::now();
+        while !barrier.join("T-001.started").is_file() {
+            assert!(
+                deadline.elapsed() < Duration::from_secs(30),
+                "T-001 never started fake cargo"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            check_line
+                .snapshot()
+                .holder
+                .as_ref()
+                .map(|h| h.task.as_str()),
+            Some("T-001")
+        );
+
+        let t2 = scope.spawn(|| {
+            run_phase_land_with_fake_cargo(
+                &wt2,
+                &fake_cargo,
+                &log,
+                Some(&barrier),
+                None,
+                &["land", "T-002"],
+            )
+        });
+        let deadline = Instant::now();
+        while !check_line
+            .snapshot()
+            .waiting
+            .iter()
+            .any(|entry| entry.task == "T-002")
+        {
+            assert!(
+                deadline.elapsed() < Duration::from_secs(30),
+                "T-002 never joined land-check line"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            !barrier.join("T-002.started").exists(),
+            "T-002 must wait until T-001 finishes its check"
+        );
+
+        fs::write(barrier.join("T-001.go"), "go\n").unwrap();
+        (t1.join().unwrap(), t2.join().unwrap())
+    });
+
+    assert!(
+        out1.status.success(),
+        "T-001 failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        out2.status.success(),
+        "T-002 failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+
+    let events = parse_cargo_events(&log);
+    assert!(events.len() >= 4, "{events:?}");
+    let (pairs, remainder) = events.as_chunks::<2>();
+    assert!(remainder.is_empty(), "{events:?}");
+    let expected_dir = shared_land_check_target_dir(env.root());
+    for [enter, leave] in pairs {
+        assert_eq!(enter.0, "enter", "{events:?}");
+        assert_eq!(leave.0, "leave", "{events:?}");
+        assert_eq!(enter.1, leave.1, "{events:?}");
+        assert_eq!(enter.2, leave.2, "{events:?}");
+        assert!(
+            same_path(Path::new(&enter.2), &expected_dir),
+            "expected {}, got {} in {events:?}",
+            expected_dir.display(),
+            enter.2
+        );
+    }
+    assert_eq!(events[0].1, "T-001", "{events:?}");
+    assert_eq!(events[2].1, "T-002", "{events:?}");
+    assert_eq!(events[0].2, events[2].2, "{events:?}");
+
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(
+        stderr2.contains("waiting for the land check, held by T-001 (pid "),
+        "{stderr2}"
+    );
+    assert!(stderr2.contains("; 1 ahead of you"), "{stderr2}");
+    assert!(!check_line.snapshot().busy);
+    assert!(check_line.snapshot().waiting.is_empty());
+}
+
+#[test]
+fn worktree_with_own_target_folder_does_not_wait_and_gets_no_cargo_target_dir() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    env.use_builtin_rust_land_check();
+
+    let wt = add_rust_worktree(&env, "t-001", "one.rs");
+    fs::create_dir_all(wt.join("target")).unwrap();
+    env.set_state(PhaseKind::Code, vec![record("T-001", &wt, "t-001")]);
+
+    let fake_cargo = install_fake_cargo(env.tmp.path());
+    let log = env.tmp.path().join("cargo-events.log");
+    let _check_holder = LandCheckLine::at(env.repo.phase_dir())
+        .acquire("T-009", |_| {})
+        .unwrap();
+
+    let out =
+        run_phase_land_with_fake_cargo(&wt, &fake_cargo, &log, None, None, &["land", "T-001"]);
+    assert!(
+        out.status.success(),
+        "phase land failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let events = parse_cargo_events(&log);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0].2, UNSET_TARGET_DIR, "{events:?}");
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("waiting for the land check"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn existing_cargo_target_dir_is_kept_and_does_not_wait() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    env.use_builtin_rust_land_check();
+
+    let wt = add_rust_worktree(&env, "t-001", "one.rs");
+    assert!(!wt.join("target").exists());
+    env.set_state(PhaseKind::Code, vec![record("T-001", &wt, "t-001")]);
+
+    let fake_cargo = install_fake_cargo(env.tmp.path());
+    let log = env.tmp.path().join("cargo-events.log");
+    let custom_target = env.tmp.path().join("custom-target");
+    let _check_holder = LandCheckLine::at(env.repo.phase_dir())
+        .acquire("T-009", |_| {})
+        .unwrap();
+
+    let out = run_phase_land_with_fake_cargo(
+        &wt,
+        &fake_cargo,
+        &log,
+        None,
+        Some(&custom_target),
+        &["land", "T-001"],
+    );
+    assert!(
+        out.status.success(),
+        "phase land failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let events = parse_cargo_events(&log);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(
+        same_path(Path::new(&events[0].2), &custom_target),
+        "expected {}, got {}",
+        custom_target.display(),
+        events[0].2
+    );
+}
+
+#[test]
+fn owner_land_check_cmd_gets_no_cargo_target_dir_and_does_not_wait() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    let toml = "presets = [\"rust\"]\ntarget_branch = \"main\"\nland_check_cmd = \"cargo check --all-targets\"\ntest_cmd = \"echo test\"\nbuild_cmd = \"echo build\"\nlive_check_cmd = \"echo live\"\nclean_cmd = \"echo clean\"\n";
+    accepted::write_accepted_bytes(&env.repo, toml.as_bytes()).unwrap();
+
+    let wt = add_rust_worktree(&env, "t-001", "one.rs");
+    assert!(!wt.join("target").exists());
+    env.set_state(PhaseKind::Code, vec![record("T-001", &wt, "t-001")]);
+
+    let fake_cargo = install_fake_cargo(env.tmp.path());
+    let log = env.tmp.path().join("cargo-events.log");
+    let _check_holder = LandCheckLine::at(env.repo.phase_dir())
+        .acquire("T-009", |_| {})
+        .unwrap();
+
+    let out =
+        run_phase_land_with_fake_cargo(&wt, &fake_cargo, &log, None, None, &["land", "T-001"]);
+    assert!(
+        out.status.success(),
+        "phase land failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let events = parse_cargo_events(&log);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0].2, UNSET_TARGET_DIR, "{events:?}");
+}
+
+#[test]
+fn shared_target_folder_is_not_used_when_git_does_not_ignore_it() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    env.use_builtin_rust_land_check();
+    env.commit_on_main(".gitignore", "Cargo.lock\n", "stop ignoring target");
+    // Isolate from any user-level global excludes file so git really does not ignore target.
+    let empty_excludes = env.tmp.path().join("empty-excludes");
+    fs::write(&empty_excludes, "").unwrap();
+    git(
+        env.root(),
+        &[
+            "config",
+            "core.excludesFile",
+            empty_excludes.to_str().unwrap(),
+        ],
+    );
+
+    let wt = add_rust_worktree(&env, "t-001", "one.rs");
+    assert!(!wt.join("target").exists());
+    env.set_state(PhaseKind::Code, vec![record("T-001", &wt, "t-001")]);
+
+    let fake_cargo = install_fake_cargo(env.tmp.path());
+    let log = env.tmp.path().join("cargo-events.log");
+    let _check_holder = LandCheckLine::at(env.repo.phase_dir())
+        .acquire("T-009", |_| {})
+        .unwrap();
+
+    let out =
+        run_phase_land_with_fake_cargo(&wt, &fake_cargo, &log, None, None, &["land", "T-001"]);
+    assert!(
+        out.status.success(),
+        "phase land failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let events = parse_cargo_events(&log);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0].2, UNSET_TARGET_DIR, "{events:?}");
+}
+
+#[test]
+fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    env.use_builtin_rust_land_check();
+
+    let wt = add_rust_worktree(&env, "t-001", "one.rs");
+    assert!(!wt.join("target").exists());
+    env.set_state(PhaseKind::Code, vec![record("T-001", &wt, "t-001")]);
+
+    let fake_cargo = install_fake_cargo(env.tmp.path());
+    let log = env.tmp.path().join("cargo-events.log");
+    let land_line = LandLine::at(env.repo.phase_dir());
+    let check_line = LandCheckLine::at(env.repo.phase_dir());
+
+    let out = thread::scope(|scope| {
+        let land_holder = land_line.acquire("T-009", |_| {}).unwrap();
+        let t1 = scope.spawn(|| {
+            run_phase_land_with_fake_cargo(&wt, &fake_cargo, &log, None, None, &["land", "T-001"])
+        });
+        let deadline = Instant::now();
+        while !land_line
+            .snapshot()
+            .waiting
+            .iter()
+            .any(|entry| entry.task == "T-001")
+        {
+            assert!(
+                deadline.elapsed() < Duration::from_secs(30),
+                "T-001 never joined land line"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !check_line.snapshot().busy,
+            "pre-lock check must have released land-check line"
+        );
+
+        // Hold the land-check line while forcing T-001 to repeat its check under the land lock.
+        let check_holder = check_line
+            .acquire("T-008", |wait| panic!("unexpected wait: {wait:?}"))
+            .unwrap();
+        env.commit_on_main(
+            "crates/app/src/other.rs",
+            "pub fn other() -> i32 { 2 }\n",
+            "T-009: add other.rs",
+        );
+        drop(land_holder);
+
+        let out = t1.join().unwrap();
+        assert_eq!(
+            check_line
+                .snapshot()
+                .holder
+                .as_ref()
+                .map(|h| h.task.as_str()),
+            Some("T-008")
+        );
+        assert!(check_line.snapshot().waiting.is_empty());
+        drop(check_holder);
+        out
+    });
+
+    assert!(
+        out.status.success(),
+        "phase land failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = parse_cargo_events(&log);
+    assert_eq!(events.len(), 4, "{events:?}");
+    let (pairs, remainder) = events.as_chunks::<2>();
+    assert!(remainder.is_empty(), "{events:?}");
+    let expected_dir = shared_land_check_target_dir(env.root());
+    for [enter, leave] in pairs {
+        assert_eq!(enter.0, "enter", "{events:?}");
+        assert_eq!(leave.0, "leave", "{events:?}");
+        assert!(
+            same_path(Path::new(&enter.2), &expected_dir),
+            "expected {}, got {}",
+            expected_dir.display(),
+            enter.2
+        );
+    }
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("waiting for the land check"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

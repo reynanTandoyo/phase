@@ -24,6 +24,8 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -31,6 +33,7 @@ use serde::Serialize;
 
 use crate::accepted;
 use crate::cli::FinishArgs;
+use crate::cmd::land::shared_land_check_target_dir;
 use crate::cmd::lifecycle::{ORCHESTRATOR_ACTOR, format_cycle_times};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
@@ -125,6 +128,23 @@ impl CleanData {
     }
 }
 
+/// What happened with `<main checkout>/target/phase-land-check`, the shared
+/// target folder of the built-in Rust land check (T-304).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LandCheckCacheData {
+    /// Full path of `<main checkout>/target/phase-land-check`.
+    pub path: String,
+    /// True when the folder was deleted (never true with `--dry-run`).
+    pub removed: bool,
+    /// Why the folder was left alone without trying to delete it (for example
+    /// because it or `target` is a link).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+    /// Why deleting the folder failed, when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// What `phase finish` prints and journals.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FinishData {
@@ -140,6 +160,10 @@ pub struct FinishData {
     pub kept: Vec<KeptEntry>,
     /// Linked worktrees not started by phase dispatch; left alone.
     pub not_phase: Vec<NotPhaseEntry>,
+    /// What happened with `<main checkout>/target/phase-land-check`, when
+    /// present (or when `target` is a link). `None` when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub land_check_cache: Option<LandCheckCacheData>,
     /// The clean command and its outcome.
     pub clean: CleanData,
     /// The finished cycle's time per phase, when the journal can be read.
@@ -197,6 +221,7 @@ pub fn run_in(
         failed: Vec::new(),
         kept: Vec::new(),
         not_phase: Vec::new(),
+        land_check_cache: None,
         clean: CleanData {
             command: config.effective_clean_cmd_in(repo.root()),
             ran: false,
@@ -278,6 +303,8 @@ pub fn run_in(
         }
     }
 
+    data.land_check_cache = clean_land_check_cache(&main_root, args.dry_run);
+
     if !args.dry_run {
         if let Some(command) = data.clean.command.clone() {
             run_clean(&command, &main_root, ctx.echo(), &mut data.clean);
@@ -291,11 +318,17 @@ pub fn run_in(
     }
 
     let mut human = render(&data);
+    let cache_failed = data
+        .land_check_cache
+        .as_ref()
+        .is_some_and(|cache| cache.error.is_some());
     // A failed clean is only a warning: every removal succeeded, so the
     // cycle's cleanup is done, and the failure is reported in `clean.failed`.
     if !data.failed.is_empty() {
         let what = if data.clean.failed {
             "some worktrees could not be removed and the clean command failed"
+        } else if cache_failed {
+            "some worktrees could not be removed and target/phase-land-check could not be removed"
         } else {
             "some worktrees could not be removed"
         };
@@ -305,6 +338,9 @@ pub fn run_in(
     }
     if data.clean.failed {
         human.push_str("\nWarning: the clean command failed; every worktree removal succeeded.");
+    }
+    if cache_failed {
+        human.push_str("\nWarning: target/phase-land-check could not be removed.");
     }
 
     let value = serde_json::to_value(&data).map_err(|error| {
@@ -534,6 +570,159 @@ fn restore_line_endings(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Inspects and (unless `dry_run`) removes `<main_root>/target/phase-land-check`
+/// without following any symlinks or Windows junctions (T-304).
+///
+/// `cargo clean --profile dev` keeps `target/phase-land-check`, so `phase finish`
+/// deletes it itself. Returns `None` when the folder does not exist.
+fn clean_land_check_cache(main_root: &Path, dry_run: bool) -> Option<LandCheckCacheData> {
+    let target_dir = main_root.join("target");
+    let cache_dir = shared_land_check_target_dir(main_root);
+    let target_meta = match fs::symlink_metadata(&target_dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            return Some(LandCheckCacheData {
+                path: display(&cache_dir),
+                removed: false,
+                skipped: None,
+                error: Some(format!("cannot inspect {}: {err}", target_dir.display())),
+            });
+        }
+    };
+    if is_link_or_junction(&target_meta) {
+        return Some(LandCheckCacheData {
+            path: display(&cache_dir),
+            removed: false,
+            skipped: Some("target is a link; not followed".to_owned()),
+            error: None,
+        });
+    }
+    if !target_meta.is_dir() {
+        return None;
+    }
+
+    let cache_meta = match fs::symlink_metadata(&cache_dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            return Some(LandCheckCacheData {
+                path: display(&cache_dir),
+                removed: false,
+                skipped: None,
+                error: Some(format!("cannot inspect {}: {err}", cache_dir.display())),
+            });
+        }
+    };
+    if is_link_or_junction(&cache_meta) {
+        return Some(LandCheckCacheData {
+            path: display(&cache_dir),
+            removed: false,
+            skipped: Some("path is a link; not followed".to_owned()),
+            error: None,
+        });
+    }
+    if !cache_meta.is_dir() {
+        return Some(LandCheckCacheData {
+            path: display(&cache_dir),
+            removed: false,
+            skipped: Some("path is not a directory".to_owned()),
+            error: None,
+        });
+    }
+    if dry_run {
+        return Some(LandCheckCacheData {
+            path: display(&cache_dir),
+            removed: false,
+            skipped: None,
+            error: None,
+        });
+    }
+    match remove_dir_no_follow(&cache_dir) {
+        Ok(()) => Some(LandCheckCacheData {
+            path: display(&cache_dir),
+            removed: true,
+            skipped: None,
+            error: None,
+        }),
+        Err(err) => Some(LandCheckCacheData {
+            path: display(&cache_dir),
+            removed: false,
+            skipped: None,
+            error: Some(err.to_string()),
+        }),
+    }
+}
+
+/// Removes the directory `root` and everything inside it iteratively without
+/// following symlinks or Windows junctions. Links inside `root` are unlinked
+/// themselves without touching their targets.
+fn remove_dir_no_follow(root: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(root)?;
+    if is_link_or_junction(&meta) || !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to delete a link or non-directory",
+        ));
+    }
+    let mut dirs = vec![(root.to_path_buf(), false)];
+    while let Some((dir, visited)) = dirs.pop() {
+        if visited {
+            fs::remove_dir(&dir)?;
+            continue;
+        }
+        dirs.push((dir.clone(), true));
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if is_link_or_junction(&meta) {
+                remove_link(&path, &meta)?;
+            } else if meta.is_dir() {
+                dirs.push((path, false));
+            } else {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes a symlink or Windows junction itself without touching its target.
+#[cfg(windows)]
+fn remove_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Removes a symlink itself without touching its target.
+#[cfg(not(windows))]
+fn remove_link(path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+/// True for a symlink or, on Windows, any reparse point (including junctions).
+fn is_link_or_junction(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Runs the effective clean command in the main checkout and records the outcome.
 fn run_clean(command: &str, main_root: &Path, echo: Echo, clean: &mut CleanData) {
     match runner::run_shell(command, &RunOptions::new().cwd(main_root).echo(echo)) {
@@ -622,11 +811,30 @@ fn render(data: &FinishData) -> String {
             ));
         }
     }
+    if let Some(cache) = &data.land_check_cache {
+        lines.push(render_land_check_cache(cache, data.dry_run));
+    }
     lines.push(render_clean(&data.clean, data.dry_run));
     if let Some(times) = &data.cycle_time {
         lines.push(format!("Cycle time: {}", format_cycle_times(times)));
     }
     lines.join("\n")
+}
+
+fn render_land_check_cache(cache: &LandCheckCacheData, dry_run: bool) -> String {
+    if let Some(reason) = &cache.skipped {
+        return format!("Land check cache: skipped {} ({reason}).", cache.path);
+    }
+    if let Some(error) = &cache.error {
+        return format!("Land check cache: could not remove {}: {error}", cache.path);
+    }
+    if dry_run {
+        format!("Land check cache: would remove {}.", cache.path)
+    } else if cache.removed {
+        format!("Land check cache: removed {}.", cache.path)
+    } else {
+        format!("Land check cache: {} was not removed.", cache.path)
+    }
 }
 
 fn render_clean(clean: &CleanData, dry_run: bool) -> String {

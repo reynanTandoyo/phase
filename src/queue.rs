@@ -25,8 +25,9 @@
 //! and it would otherwise wait for them.
 //!
 //! [`LandLine`] uses the same tickets for `phase land` (DEC-070), with the files
-//! named `land` in the phase folder of one repository. It shares nothing with
-//! the two lanes.
+//! named `land` in the phase folder of one repository, and [`LandCheckLine`]
+//! uses them under `land-check` for shared Rust land checks (T-304). Neither
+//! shares anything with the two machine-wide lanes.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1346,26 +1347,28 @@ pub struct LandSnapshot {
     pub waiting: Vec<LandEntry>,
 }
 
-/// The state of a waiting land.
+/// The state of a waiting land or land check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandWait {
-    /// Lands that go first, the running one included. Always at least 1.
+    /// Entries that go first, the running one included. Always at least 1.
     pub ahead: usize,
-    /// Who holds the land lock, in words.
+    /// Who holds the lock, in words.
     pub holder: String,
+    subject: &'static str,
 }
 
 impl LandWait {
     /// The line a waiting `phase land` prints.
     pub fn line(&self) -> String {
         format!(
-            "waiting for the land lock, held by {}; {} ahead of you",
-            self.holder, self.ahead
+            "waiting for {}, held by {}; {} ahead of you",
+            self.subject, self.holder, self.ahead
         )
     }
 }
 
-/// Permission to land. Dropping it lets the next one land.
+/// Permission to land or run a shared land check. Dropping it lets the next one
+/// proceed.
 #[derive(Debug)]
 pub struct LandGuard {
     record_path: PathBuf,
@@ -1379,40 +1382,62 @@ impl Drop for LandGuard {
     }
 }
 
-/// The line of `phase land` calls of one repository (DEC-070). The holder has
-/// `land.lock`, the same file an older phase locks, so both exclude each other.
-#[derive(Debug, Clone)]
-pub struct LandLine {
-    dir: PathBuf,
-    reminder: Duration,
+/// Which repository-local line [`TaskLine`] serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskLineKind {
+    Land,
+    LandCheck,
 }
 
-impl LandLine {
-    /// The line in `phase_dir`, the phase folder of the git common directory.
-    pub fn at(phase_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            dir: phase_dir.into(),
-            reminder: REMINDER_INTERVAL,
+impl TaskLineKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Land => "land",
+            Self::LandCheck => "land-check",
         }
     }
 
-    /// Changes how long a wait stays silent when the place does not change.
-    pub fn with_reminder(mut self, reminder: Duration) -> Self {
-        self.reminder = reminder;
-        self
+    fn subject(self) -> &'static str {
+        match self {
+            Self::Land => "the land lock",
+            Self::LandCheck => "the land check",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Land => "landing",
+            Self::LandCheck => "checking",
+        }
+    }
+}
+
+/// Single-seat arrival-ordered line in a repository's phase folder, shared by
+/// [`LandLine`] (`land`) and [`LandCheckLine`] (`land-check`).
+#[derive(Debug, Clone)]
+struct TaskLine {
+    dir: PathBuf,
+    kind: TaskLineKind,
+    reminder: Duration,
+}
+
+impl TaskLine {
+    fn new(phase_dir: PathBuf, kind: TaskLineKind) -> Self {
+        Self {
+            dir: phase_dir,
+            kind,
+            reminder: REMINDER_INTERVAL,
+        }
     }
 
     fn line(&self) -> Line<'_> {
         Line {
             dir: &self.dir,
-            name: "land",
+            name: self.kind.name(),
         }
     }
 
-    /// Takes the land lock for `task` when everyone who came earlier is done or
-    /// gone. There is no time limit. `on_wait` is called when the wait starts,
-    /// when the place changes and when nothing was reported for five minutes.
-    pub fn acquire(
+    fn acquire(
         &self,
         task: &str,
         mut on_wait: impl FnMut(&LandWait),
@@ -1439,7 +1464,7 @@ impl LandLine {
                     Ok(lock) => {
                         entry.since = Utc::now().to_rfc3339();
                         let record_path = line.record_path();
-                        // Only reports read it, so a failure stops no land.
+                        // Only reports read it, so a failure stops no waiter.
                         let _ = write_record(&record_path, &entry);
                         return Ok(LandGuard {
                             record_path,
@@ -1460,7 +1485,7 @@ impl LandLine {
                 })
                 .count();
             let ahead = (waiting + usize::from(busy)).max(1);
-            // A land that is just taking the lock may count twice for a moment,
+            // A waiter that is just taking the lock may count twice for a moment,
             // so a higher number is never news.
             let is_news =
                 reported.is_none_or(|(lowest, at)| ahead < lowest || at.elapsed() >= self.reminder);
@@ -1468,6 +1493,7 @@ impl LandLine {
                 on_wait(&LandWait {
                     ahead,
                     holder: self.describe_holder(holder.as_ref()),
+                    subject: self.kind.subject(),
                 });
                 let lowest = reported.map_or(ahead, |(lowest, _)| lowest.min(ahead));
                 reported = Some((lowest, Instant::now()));
@@ -1476,8 +1502,7 @@ impl LandLine {
         }
     }
 
-    /// Reads who lands and who waits. It creates, removes and locks nothing.
-    pub fn snapshot(&self) -> LandSnapshot {
+    fn snapshot(&self) -> LandSnapshot {
         let (busy, holder) = self.holder();
         let mut waiting = self.line().waiting::<LandEntry>();
         if let Some(holder) = &holder {
@@ -1490,8 +1515,8 @@ impl LandLine {
         }
     }
 
-    /// Whether the land lock is held, and by whom when that is known. An older
-    /// phase leaves no record, and a record left by a killed land does not count.
+    /// Whether the lock is held, and by whom when that is known. An older
+    /// phase leaves no record, and a record left by a killed process does not count.
     fn holder(&self) -> (bool, Option<LandEntry>) {
         let line = self.line();
         let lock_path = line.lock_path();
@@ -1508,9 +1533,10 @@ impl LandLine {
         let now = Utc::now();
         match holder {
             Some(entry) => format!(
-                "{} (pid {}, landing for {})",
+                "{} (pid {}, {} for {})",
                 entry.task,
                 entry.pid,
+                self.kind.verb(),
                 spoken_duration(entry.elapsed_ms(now))
             ),
             None => lock::holder(self.line().lock_path()).map_or_else(
@@ -1518,6 +1544,77 @@ impl LandLine {
                 |process| process.describe(now),
             ),
         }
+    }
+}
+
+/// The line of `phase land` calls of one repository (DEC-070). The holder has
+/// `land.lock`, the same file an older phase locks, so both exclude each other.
+#[derive(Debug, Clone)]
+pub struct LandLine(TaskLine);
+
+impl LandLine {
+    /// The line in `phase_dir`, the phase folder of the git common directory.
+    pub fn at(phase_dir: impl Into<PathBuf>) -> Self {
+        Self(TaskLine::new(phase_dir.into(), TaskLineKind::Land))
+    }
+
+    /// Changes how long a wait stays silent when the place does not change.
+    pub fn with_reminder(mut self, reminder: Duration) -> Self {
+        self.0.reminder = reminder;
+        self
+    }
+
+    /// Takes the land lock for `task` when everyone who came earlier is done or
+    /// gone. There is no time limit. `on_wait` is called when the wait starts,
+    /// when the place changes and when nothing was reported for five minutes.
+    pub fn acquire(
+        &self,
+        task: &str,
+        on_wait: impl FnMut(&LandWait),
+    ) -> Result<LandGuard, PhaseError> {
+        self.0.acquire(task, on_wait)
+    }
+
+    /// Reads who lands and who waits. It creates, removes and locks nothing.
+    pub fn snapshot(&self) -> LandSnapshot {
+        self.0.snapshot()
+    }
+}
+
+/// The line of shared Rust land checks of one repository (T-304). Built with
+/// the same [`Line`] as [`LandLine`] under the name `land-check`, so fresh
+/// worktrees sharing `<main checkout>/target/phase-land-check` run their
+/// pre-lock checks one after the other in order of arrival.
+#[derive(Debug, Clone)]
+pub struct LandCheckLine(TaskLine);
+
+impl LandCheckLine {
+    /// The line in `phase_dir`, the phase folder of the git common directory.
+    pub fn at(phase_dir: impl Into<PathBuf>) -> Self {
+        Self(TaskLine::new(phase_dir.into(), TaskLineKind::LandCheck))
+    }
+
+    /// Changes how long a wait stays silent when the place does not change.
+    pub fn with_reminder(mut self, reminder: Duration) -> Self {
+        self.0.reminder = reminder;
+        self
+    }
+
+    /// Takes the land-check lock for `task` when everyone who came earlier is
+    /// done or gone. There is no time limit. `on_wait` is called when the wait
+    /// starts, when the place changes and when nothing was reported for five
+    /// minutes.
+    pub fn acquire(
+        &self,
+        task: &str,
+        on_wait: impl FnMut(&LandWait),
+    ) -> Result<LandGuard, PhaseError> {
+        self.0.acquire(task, on_wait)
+    }
+
+    /// Reads who checks and who waits. It creates, removes and locks nothing.
+    pub fn snapshot(&self) -> LandSnapshot {
+        self.0.snapshot()
     }
 }
 
