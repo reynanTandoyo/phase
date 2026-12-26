@@ -464,15 +464,38 @@ fn protection_rules_still_run_in_off_and_done() {
         denied_reason(&guard(&edit(dir.path(), &state)));
         denied_reason(&guard(&bash(dir.path(), "cat .git/phase/state.json")));
 
-        let spawn = json!({
-            "tool_name": "Agent",
-            "tool_input": { "prompt": "Implement task T-022 now", "description": "worker" },
-            "cwd": text(dir.path()),
-        });
-        denied_reason(&guard(&spawn.to_string()));
-
         // Look-alikes stay allowed.
         assert_allowed(&guard(&bash(dir.path(), "phase status")));
+    }
+}
+
+#[test]
+fn a_direct_worker_start_is_denied_only_for_a_task_of_the_running_cycle() {
+    let spawn = |dir: &Path, prompt: &str| {
+        let input = json!({
+            "tool_name": "Agent",
+            "tool_input": { "prompt": prompt, "description": "worker" },
+            "cwd": text(dir),
+        });
+        guard(&input.to_string())
+    };
+    for phase in [PhaseKind::Off, PhaseKind::Code, PhaseKind::Done] {
+        let dir = cycle(phase);
+        let mut state = state_in(phase);
+        state.open_at_start = vec!["T-022".to_string()];
+        state.start_max_task_id = Some(30);
+        write_state(dir.path(), &state);
+
+        let order = spawn(dir.path(), "Implement task T-022 now");
+        if phase == PhaseKind::Code {
+            let reason = denied_reason(&order);
+            assert!(reason.contains("phase dispatch T-022"), "{reason}");
+        } else {
+            assert_allowed(&order);
+        }
+        // A task closed before the cycle, and a mere mention.
+        assert_allowed(&spawn(dir.path(), "Implement task T-021 now"));
+        assert_allowed(&spawn(dir.path(), "Look for bugs, see T-022"));
     }
 }
 

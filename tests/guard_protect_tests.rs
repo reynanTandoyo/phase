@@ -5,7 +5,7 @@ use phase::config::CompiledConfig;
 use phase::git::normalize_path;
 use phase::guard::parse::{EditContent, HookAction};
 use phase::guard::protect::{Decision, ProtectContext, evaluate_protect};
-use phase::state::PhaseKind;
+use phase::state::{CycleState, Deferral, DispatchRecord, LandRecord, PhaseKind};
 use tempfile::TempDir;
 
 const ALL_PHASES: [PhaseKind; 6] = [
@@ -42,6 +42,7 @@ struct Env {
     worktree: PathBuf,
     common: PathBuf,
     config: CompiledConfig,
+    state: CycleState,
 }
 
 impl Env {
@@ -63,6 +64,7 @@ impl Env {
             worktree,
             common,
             config,
+            state: cycle_state(),
         }
     }
 
@@ -70,6 +72,7 @@ impl Env {
     fn ctx(&self, phase: PhaseKind) -> ProtectContext<'_> {
         ProtectContext {
             phase,
+            state: &self.state,
             config: &self.config,
             repo_root: &self.main,
             common_dir: &self.common,
@@ -81,6 +84,7 @@ impl Env {
     fn worktree_ctx(&self, phase: PhaseKind) -> ProtectContext<'_> {
         ProtectContext {
             phase,
+            state: &self.state,
             config: &self.config,
             repo_root: &self.worktree,
             common_dir: &self.common,
@@ -90,6 +94,17 @@ impl Env {
 
     fn eval(&self, phase: PhaseKind, action: &HookAction) -> Decision {
         evaluate_protect(action, &self.ctx(phase))
+    }
+}
+
+/// A cycle with some open tasks; the highest task at its start was T-200.
+fn cycle_state() -> CycleState {
+    CycleState {
+        open_at_start: ["T-002", "T-007", "T-009", "T-012", "T-038", "T-123"]
+            .map(String::from)
+            .to_vec(),
+        start_max_task_id: Some(200),
+        ..CycleState::default()
     }
 }
 
@@ -157,7 +172,12 @@ fn assert_direct_launch(decision: &Decision, id: &str) {
 
 /// Checks a table of `(input, blocked)` shell commands in every phase.
 fn check_shell_table(env: &Env, cases: &[(&str, bool)]) {
-    for phase in ALL_PHASES {
+    check_shell_table_in(env, &ALL_PHASES, cases);
+}
+
+/// Checks a table of `(input, blocked)` shell commands in `phases`.
+fn check_shell_table_in(env: &Env, phases: &[PhaseKind], cases: &[(&str, bool)]) {
+    for &phase in phases {
         for (command, blocked) in cases {
             let decision = env.eval(phase, &shell(command));
             assert_eq!(
@@ -384,27 +404,136 @@ fn owner_only_commands_run_directly_or_through_a_wrapper_are_denied() {
 // Direct worker launches
 // ---------------------------------------------------------------------------
 
+/// The prompt of GitHub #39: `T-1` is the name of a form.
+const FORM_PROMPT: &str =
+    "Read the instructions of the statistics office for the schedules P-1.1, P-1.2, T-1";
+
 #[test]
-fn subagent_naming_a_task_id_is_denied_with_the_dispatch_command() {
+fn a_work_order_for_a_cycle_task_is_denied_with_the_dispatch_command() {
     let env = Env::new();
     let denied = [
-        ("Implement T-038 in the worktree", ""),
+        ("Implement T-123 in the worktree", ""),
         ("", "Work on T-12"),
         ("Please do it. Task: t-038", ""),
-        ("claim (T-7) and finish it", ""),
-        ("T-100", ""),
-        ("see T-5, T-6", "helper"),
+        ("claim (T-7) and finish T-7", ""),
+        ("Fix the bug of T-123", ""),
+        ("Finish **T-123**.", ""),
+        ("Implement T-100, T-101, T-102, T-103 and T-123", ""),
+        ("Run `todo claim T-123 --agent a1` first", ""),
+        ("todo claim --agent a1 T-123", ""),
+        ("todo.exe brief T-123", ""),
+        ("At the end: todo done T-123 --commit HEAD", ""),
+        ("phase land T-123 --note ok", ""),
+        ("phase --json leave T-123", ""),
+        ("Follow C:\\repo\\.git\\phase\\briefs\\T-123.md", ""),
+        ("Follow /repo/.git/phase/briefs/T-123.md", ""),
+        // The first ID is only named, the second one is ordered.
+        ("See T-38, then implement T-123", ""),
+        // A task created during the cycle.
+        ("Solve T-201", ""),
     ];
-    for phase in ALL_PHASES {
-        for (prompt, description) in denied {
+    for (prompt, description) in denied {
+        for phase in ACTIVE_PHASES {
             let decision = env.eval(phase, &agent(prompt, description));
             assert!(decision.is_block(), "{phase:?} {prompt:?} {description:?}");
         }
+        for phase in [PhaseKind::Off, PhaseKind::Done] {
+            let decision = env.eval(phase, &agent(prompt, description));
+            assert!(decision.is_allow(), "{phase:?} {prompt:?} {description:?}");
+        }
     }
-    let decision = env.eval(PhaseKind::Code, &agent("Implement T-038 now", ""));
-    assert_direct_launch(&decision, "T-038");
-    let decision = env.eval(PhaseKind::Off, &agent("", "worker for t-12"));
-    assert_direct_launch(&decision, "T-12");
+    let decision = env.eval(
+        PhaseKind::Code,
+        &agent("See T-38, then implement T-123", ""),
+    );
+    assert_direct_launch(&decision, "T-123");
+    let decision = env.eval(PhaseKind::Code, &agent("", "work on t-12"));
+    assert_direct_launch(&decision, "T-012");
+}
+
+#[test]
+fn naming_a_cycle_task_without_a_work_order_is_allowed() {
+    let mut env = Env::new();
+    // Even when the form of GitHub #39 has the number of an open task.
+    env.state.open_at_start.push("T-001".to_string());
+    let allowed = [
+        "see T-123",
+        "review T-123",
+        "Check the finding of T-123",
+        "T-123",
+        "Fix the typo, see T-123",
+        "Do a review of T-123",
+        "Review the fix for T-123",
+        "Do not touch the files of T-123",
+        "Don’t implement T-123",
+        "Write a long report about the state of T-123",
+        "Read the phase land code and compare T-123",
+        "Search docs/T-123-notes.md",
+        FORM_PROMPT,
+    ];
+    for phase in ALL_PHASES {
+        for prompt in allowed {
+            let decision = env.eval(phase, &agent(prompt, "research"));
+            assert!(decision.is_allow(), "{phase:?} {prompt:?}: {decision:?}");
+        }
+    }
+}
+
+#[test]
+fn only_tasks_the_cycle_still_has_to_do_count() {
+    let mut env = Env::new();
+    let check = |env: &Env, id: &str, blocked: bool| {
+        let order = agent(&format!("Implement {id}"), "");
+        let launch = shell(&format!("orca agent launch --prompt \"do {id}\""));
+        for action in [order, launch] {
+            let decision = env.eval(PhaseKind::Code, &action);
+            assert_eq!(decision.is_block(), blocked, "{action:?}: {decision:?}");
+        }
+    };
+    // Closed before the cycle.
+    check(&env, "T-100", false);
+    check(&env, "T-1", false);
+    // The spelling of the number does not matter.
+    env.state.open_at_start.push("T-001".to_string());
+    check(&env, "T-1", true);
+    check(&env, "T-001", true);
+    check(&env, "T-10", false);
+
+    // In the cycle through its scope or a dispatch record.
+    env.state.scope_only.push("T-050".to_string());
+    check(&env, "T-50", true);
+    env.state.dispatches.push(DispatchRecord {
+        task_id: "T-060".to_string(),
+        level: 3,
+        runner: "claude".to_string(),
+        model: "m".to_string(),
+        effort: "low".to_string(),
+        agent_name: "phase-T-060-claude".to_string(),
+        at: "2026-12-26T08:00:00Z".to_string(),
+        fallback_reason: None,
+        worktree_path: None,
+        branch: None,
+    });
+    check(&env, "T-060", true);
+
+    // Landed, deferred and excluded tasks no longer count.
+    env.state.lands.push(LandRecord {
+        task_id: "T-060".to_string(),
+        sha: "abc".to_string(),
+        at: "2026-12-26T09:00:00Z".to_string(),
+        left_at: None,
+    });
+    check(&env, "T-060", false);
+    env.state.deferred.push(Deferral {
+        task_id: "T-123".to_string(),
+        reason: "blocked".to_string(),
+        at: "2026-12-26T09:00:00Z".to_string(),
+        by: None,
+    });
+    check(&env, "T-123", false);
+    check(&env, "T-205", true);
+    env.state.scope_exclude.push("T-205".to_string());
+    check(&env, "T-205", false);
 }
 
 #[test]
@@ -469,6 +598,9 @@ fn orca_worker_launches_naming_a_task_id_are_denied() {
             "orca terminal send --terminal t1 --text \"orca orchestration worker-start --agent claude --spec T-038\"",
             true,
         ),
+        // A closed task, alone and before a task of the cycle.
+        ("orca agent launch --prompt \"do T-100\"", false),
+        ("orca agent launch --prompt \"after T-100 do T-038\"", true),
         // No task ID.
         (
             "orca orchestration worker-start --spec \"Review the diff\" --agent claude",
@@ -499,7 +631,9 @@ fn orca_worker_launches_naming_a_task_id_are_denied() {
         ("phase dispatch T-038 --runner claude", false),
         ("git commit -m \"T-038: add protect rules\"", false),
     ];
-    check_shell_table(&env, cases);
+    check_shell_table_in(&env, &ACTIVE_PHASES, cases);
+    let none_refused: Vec<(&str, bool)> = cases.iter().map(|(text, _)| (*text, false)).collect();
+    check_shell_table_in(&env, &[PhaseKind::Off, PhaseKind::Done], &none_refused);
 }
 
 #[test]
@@ -746,16 +880,13 @@ fn a_linked_worktree_is_protected_like_the_main_checkout() {
         // The shared state folder, by absolute path.
         assert!(evaluate_protect(&path_edit(&state_text), &ctx).is_block());
         assert!(evaluate_protect(&shell(&format!("cat {state_text}")), &ctx).is_block());
-        // Owner-only and worker launches do not depend on the checkout.
+        // Owner-only commands do not depend on the checkout.
         assert!(evaluate_protect(&shell("phase off"), &ctx).is_block());
-        assert!(
-            evaluate_protect(&agent("Implement T-038", ""), &ctx).is_block(),
-            "{phase:?}"
-        );
         assert!(evaluate_protect(&shell("phase status"), &ctx).is_allow());
     }
     for phase in ACTIVE_PHASES {
         let ctx = env.worktree_ctx(phase);
+        assert!(evaluate_protect(&agent("Implement T-038", ""), &ctx).is_block());
         let own = env.worktree.join("phase.toml").display().to_string();
         let main = env.main.join("phase.toml").display().to_string();
         assert!(evaluate_protect(&path_edit(&own), &ctx).is_block());
@@ -778,6 +909,7 @@ fn relative_paths_are_resolved_against_the_reported_cwd() {
     let sub = env.main.join("src");
     let ctx = ProtectContext {
         phase: PhaseKind::Code,
+        state: &env.state,
         config: &env.config,
         repo_root: &env.main,
         common_dir: &env.common,

@@ -133,6 +133,7 @@ fn try_judge(input: &str, fallback_dir: &Path) -> Result<Verdict, PhaseError> {
 
     let protect_ctx = ProtectContext {
         phase: state.phase,
+        state: &state,
         config: &config,
         repo_root: repo.root(),
         common_dir: repo.common_dir(),

@@ -3,7 +3,8 @@
 //! with the rules, the state or the hook config (DEC-015, DEC-016, DEC-017).
 //!
 //! [`evaluate_protect`] runs before the per-phase rules in every phase,
-//! `OFF` and `DONE` included, whenever an accepted config exists. It checks
+//! `OFF` and `DONE` included, whenever an accepted config exists; items 2 and 5
+//! and the `phase.toml` part of item 4 apply only while a cycle runs. It checks
 //! five things and returns the first refusal (the queue variables of item 5 are
 //! checked after item 2):
 //!
@@ -14,9 +15,10 @@
 //!    through a wrapper such as `cmd /c`, `bash -c`, `Start-Process` or
 //!    `orca terminal send`. Text inside the argument of any other program, such
 //!    as a `todo add` description or a commit message, is allowed (DEC-036).
-//! 2. Direct worker launches: a subagent whose prompt or description names a
-//!    todo task ID, and an `orca` worker launch that names one. The only way to
-//!    start a task worker is `phase dispatch <id>`.
+//! 2. Direct worker launches, while a cycle runs: a subagent whose prompt or
+//!    description is a work order for a task of that cycle, and an `orca` worker
+//!    launch that names one. The only way to start a task worker is
+//!    `phase dispatch <id>`.
 //! 3. The state folder `<git-common-dir>/phase/`: any edit under it, and any
 //!    shell command that names it.
 //! 4. Frozen rules: an edit of `phase.toml` while a cycle is active, and an edit
@@ -38,7 +40,7 @@ use crate::guard::parse::{EditContent, HookAction};
 use crate::guard::shell::{self, Dialect};
 use crate::hookcheck;
 use crate::queue::{QUEUE_DIR_ENV, QUEUE_TOKEN_ENV};
-use crate::state::PhaseKind;
+use crate::state::{CycleState, PhaseKind};
 
 /// The answer of a guard rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +78,8 @@ impl Decision {
 pub struct ProtectContext<'a> {
     /// The active phase of the cycle.
     pub phase: PhaseKind,
+    /// The cycle state, for the tasks that belong to the running cycle.
+    pub state: &'a CycleState,
     /// The accepted config the guard runs with. The protection rules do not
     /// read a value from it yet; it is part of the context so a rule that does
     /// can be added without changing the callers.
@@ -91,6 +95,11 @@ pub struct ProtectContext<'a> {
     pub cwd: Option<&'a Path>,
 }
 
+/// Does a cycle run in `phase`?
+fn cycle_runs(phase: PhaseKind) -> bool {
+    !matches!(phase, PhaseKind::Off | PhaseKind::Done)
+}
+
 /// Decides whether the protection rules allow `action`.
 #[must_use]
 pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decision {
@@ -100,7 +109,7 @@ pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decisi
             if decision.is_block() {
                 return decision;
             }
-            let decision = worker_launch_command(command);
+            let decision = worker_launch_command(command, ctx);
             if decision.is_block() {
                 return decision;
             }
@@ -114,7 +123,7 @@ pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decisi
             prompt,
             description,
             ..
-        } => worker_launch_subagent(prompt, description),
+        } => worker_launch_subagent(prompt, description, ctx),
         HookAction::FileEdit { path, edit, .. } => file_edit(path, edit, ctx),
         HookAction::Other { .. } => Decision::Allow,
     }
@@ -348,7 +357,7 @@ const VARIABLE_SETTERS: &[&str] = &[
 /// `Set-Item env:NAME` and `SetEnvironmentVariable` (PowerShell). Reading a
 /// variable or only naming it stays allowed.
 fn queue_env_command(command: &str, phase: PhaseKind) -> Decision {
-    if matches!(phase, PhaseKind::Off | PhaseKind::Done) {
+    if !cycle_runs(phase) {
         return Decision::Allow;
     }
     let text = command.to_ascii_lowercase();
@@ -397,32 +406,238 @@ fn sets_variable(before: &str, after: &str) -> bool {
 // Direct worker launches
 // ---------------------------------------------------------------------------
 
-/// The first todo task ID in `text`: `T-` and at least one digit, in any case,
-/// not preceded by a letter or digit. Returns it in upper case, e.g. `T-038`.
-fn find_task_id(text: &str) -> Option<String> {
+// The rule judges text, so it can miss a work order that is worded in another
+// way. The gates stay the safety net: the gates out of CODE and into DONE still
+// refuse a task that was finished without a dispatch record (DEC-016).
+
+/// A todo task ID found in a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TaskRef {
+    /// Byte offset of the `T`.
+    start: usize,
+    /// Byte offset after the last digit.
+    end: usize,
+    /// The number, so `T-1` and `T-001` are the same task.
+    number: u32,
+}
+
+/// Every todo task ID in `text`: `T-` and at least one digit, in any case, not
+/// preceded by a letter or digit.
+fn task_refs(text: &str) -> Vec<TaskRef> {
     let bytes = text.as_bytes();
-    for (start, _) in text.char_indices() {
-        let Some(&first) = bytes.get(start) else {
+    let mut found = Vec::new();
+    for (start, pair) in bytes.windows(2).enumerate() {
+        if !pair.eq_ignore_ascii_case(b"T-")
+            || (start > 0 && bytes[start - 1].is_ascii_alphanumeric())
+        {
             continue;
-        };
-        if !first.eq_ignore_ascii_case(&b'T') || bytes.get(start + 1) != Some(&b'-') {
-            continue;
-        }
-        if start > 0 {
-            let before = bytes[start - 1];
-            if before.is_ascii_alphanumeric() {
-                continue;
-            }
         }
         let digits = bytes[start + 2..]
             .iter()
             .take_while(|byte| byte.is_ascii_digit())
             .count();
-        if digits > 0 {
-            return Some(format!("T-{}", &text[start + 2..start + 2 + digits]));
+        let end = start + 2 + digits;
+        // No digits, or a number too large for a task: not a task ID.
+        if let Ok(number) = text[start + 2..end].parse() {
+            found.push(TaskRef { start, end, number });
         }
     }
-    None
+    found
+}
+
+/// Is `number` a task of the running cycle that still needs its worker?
+///
+/// It is when the state lists it (open at the start, `--only` scope or a
+/// dispatch record) or when it was created after `phase start`, unless it was
+/// excluded, deferred or has already landed.
+fn is_cycle_task(number: u32, state: &CycleState) -> bool {
+    let same = |id: &str| {
+        task_refs(id)
+            .first()
+            .is_some_and(|task| task.number == number)
+    };
+    let listed = state.open_at_start.iter().any(|id| same(id))
+        || state.scope_only.iter().any(|id| same(id))
+        || state.dispatches.iter().any(|record| same(&record.task_id))
+        || state.start_max_task_id.is_some_and(|max| number > max);
+    let left_out = state.scope_exclude.iter().any(|id| same(id))
+        || state.deferred.iter().any(|record| same(&record.task_id))
+        || state.lands.iter().any(|record| same(&record.task_id));
+    listed && !left_out
+}
+
+/// The way `todo` writes the ID of task `number`, e.g. `T-038`.
+fn task_id(number: u32) -> String {
+    format!("T-{number:03}")
+}
+
+/// Verbs that make a text a work order for the task ID that follows them.
+/// `work on` is handled in [`is_instruction`].
+const ORDER_VERBS: &[&str] = &[
+    "implement",
+    "fix",
+    "build",
+    "write",
+    "do",
+    "finish",
+    "complete",
+    "solve",
+];
+
+/// Words before an order verb that make it a noun (`the fix for T-123`), a
+/// prohibition (`never fix T-123`) or a question (`what do T-1 and T-2 change`).
+const NO_ORDER_BEFORE: &[&str] = &[
+    "the", "a", "an", "this", "that", "its", "not", "don't", "never", "without", "what", "how",
+    "why",
+];
+
+/// Words between an order verb and a task ID that make the ID a mere mention
+/// (`fix the typo, see T-123`, `do a review of T-123`) or the verb a
+/// prohibition (`do not touch T-123`).
+const NO_ORDER_BETWEEN: &[&str] = &["see", "review", "read", "not"];
+
+/// How many words may stand between an order verb and the task ID.
+const MAX_WORDS_BETWEEN: usize = 3;
+
+/// The words of a prompt in lower case, without the punctuation around them.
+fn prompt_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .replace('\u{2019}', "'")
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '`'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | '<'
+                        | '>'
+                        | '*'
+                        | '#'
+                        | ','
+                        | ':'
+                        | ';'
+                        | '='
+                )
+        })
+        .map(|word| {
+            word.trim_start_matches('\'')
+                .trim_end_matches(['\'', '.', '!', '?'])
+        })
+        .filter(|word| word.contains(char::is_alphanumeric))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The task IDs a word stands for: those of a word that starts with one, such
+/// as `t-1` or `t-1/t-2`. A path or a branch that only contains an ID has none.
+fn word_tasks(word: &str) -> Vec<u32> {
+    let refs = task_refs(word);
+    if refs.first().is_some_and(|first| first.start == 0) {
+        refs.iter().map(|task| task.number).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The task IDs passed to a worker command that starts at `words[0]`:
+/// `todo claim|brief|done <id>` or `phase land|leave <id>`. Flags and their
+/// values may stand before the ID.
+fn command_tasks(words: &[String]) -> Vec<u32> {
+    let mut tasks = Vec::new();
+    let Some((program, rest)) = words.split_first() else {
+        return tasks;
+    };
+    let actions: &[&str] = match program_name(program).as_str() {
+        "todo" => &["claim", "brief", "done"],
+        "phase" => &["land", "leave"],
+        _ => return tasks,
+    };
+    let mut rest = rest.iter().skip_while(|word| is_flag(word));
+    if !rest
+        .next()
+        .is_some_and(|word| actions.contains(&word.as_str()))
+    {
+        return tasks;
+    }
+    let mut after_flag = false;
+    for word in rest {
+        let named = word_tasks(word);
+        if named.is_empty() && !is_flag(word) && !after_flag {
+            break;
+        }
+        after_flag = is_flag(word);
+        tasks.extend(named);
+    }
+    tasks
+}
+
+/// Is the task ID at `words[at]` the object of an order verb before it, with at
+/// most [`MAX_WORDS_BETWEEN`] words between them? Other task IDs between them
+/// (`implement T-1, T-2 and T-3`) are not counted.
+fn is_instruction(words: &[String], at: usize) -> bool {
+    let mut between = 0;
+    for index in (0..at).rev() {
+        let word = words[index].as_str();
+        let verb_at = if ORDER_VERBS.contains(&word) {
+            Some(index)
+        } else if word == "on" && index > 0 && words[index - 1] == "work" {
+            Some(index - 1)
+        } else {
+            None
+        };
+        if let Some(verb_at) = verb_at {
+            let ruled_out = verb_at > 0 && NO_ORDER_BEFORE.contains(&words[verb_at - 1].as_str());
+            if !ruled_out {
+                return true;
+            }
+        }
+        if NO_ORDER_BETWEEN.contains(&word) {
+            return false;
+        }
+        if word_tasks(word).is_empty() {
+            between += 1;
+            if between > MAX_WORDS_BETWEEN {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Is the task ID the file name of a work order, `briefs/<id>.md`?
+fn is_brief_path(text: &str, task: TaskRef) -> bool {
+    let folder = text[..task.start].to_ascii_lowercase();
+    let has_folder =
+        folder.ends_with(['/', '\\']) && folder.trim_end_matches(['/', '\\']).ends_with("briefs");
+    has_folder && text[task.end..].to_ascii_lowercase().starts_with(".md")
+}
+
+/// The first task of the running cycle that `text` is a work order for. Naming
+/// a task (`see T-123`, `review T-123`) is not a work order.
+fn ordered_task(text: &str, state: &CycleState) -> Option<u32> {
+    let tasks = task_refs(text);
+    if !tasks.iter().any(|task| is_cycle_task(task.number, state)) {
+        return None;
+    }
+    let mut ordered: Vec<u32> = tasks
+        .into_iter()
+        .filter(|task| is_brief_path(text, *task))
+        .map(|task| task.number)
+        .collect();
+    let words = prompt_words(text);
+    for (at, word) in words.iter().enumerate() {
+        ordered.extend(command_tasks(&words[at..]));
+        let named = word_tasks(word);
+        if !named.is_empty() && is_instruction(&words, at) {
+            ordered.extend(named);
+        }
+    }
+    ordered
+        .into_iter()
+        .find(|number| is_cycle_task(*number, state))
 }
 
 /// The refusal for a direct worker launch that names `id`. The reason says what
@@ -435,10 +650,14 @@ fn direct_launch(id: &str) -> Decision {
     )
 }
 
-/// Denies a Claude Code `Agent` or `Task` call that names a task ID.
-fn worker_launch_subagent(prompt: &str, description: &str) -> Decision {
-    match find_task_id(prompt).or_else(|| find_task_id(description)) {
-        Some(id) => direct_launch(&id),
+/// Denies, while a cycle runs, a Claude Code `Agent` or `Task` call whose text
+/// is a work order for a task of that cycle.
+fn worker_launch_subagent(prompt: &str, description: &str, ctx: &ProtectContext<'_>) -> Decision {
+    if !cycle_runs(ctx.phase) {
+        return Decision::Allow;
+    }
+    match ordered_task(prompt, ctx.state).or_else(|| ordered_task(description, ctx.state)) {
+        Some(number) => direct_launch(&task_id(number)),
         None => Decision::Allow,
     }
 }
@@ -464,14 +683,21 @@ fn orca_launch(words: &[String]) -> Option<usize> {
 }
 
 /// Denies `orca orchestration worker-start`, `orca agent launch` and
-/// `orca worktree create --agent` when the command names a task ID.
+/// `orca worktree create --agent` when a cycle runs and the command names a task
+/// of it. These commands start a worker anyway, so the ID alone is enough.
 ///
 /// `worker-start` and `agent launch` start a worker whether or not `--agent`
 /// is given (a default runner is used), so they are refused on the task ID
 /// alone. `worktree create` only starts a worker with `--agent`; without it,
 /// it is the plain creation of a worktree and stays allowed.
-fn worker_launch_command(command: &str) -> Decision {
-    let Some(id) = find_task_id(command) else {
+fn worker_launch_command(command: &str, ctx: &ProtectContext<'_>) -> Decision {
+    if !cycle_runs(ctx.phase) {
+        return Decision::Allow;
+    }
+    let Some(task) = task_refs(command)
+        .into_iter()
+        .find(|task| is_cycle_task(task.number, ctx.state))
+    else {
         return Decision::Allow;
     };
     let launches = segments(command).into_iter().filter_map(|words| {
@@ -484,7 +710,7 @@ fn worker_launch_command(command: &str) -> Decision {
     for (launch, has_agent) in launches {
         let is_worktree_create = ORCA_LAUNCHES.get(launch) == Some(&("worktree", "create"));
         if !is_worktree_create || has_agent {
-            return direct_launch(&id);
+            return direct_launch(&task_id(task.number));
         }
     }
     Decision::Allow
@@ -688,11 +914,7 @@ fn file_edit(path: &str, edit: &EditContent, ctx: &ProtectContext<'_>) -> Decisi
         return state_folder_refusal("an edit under");
     }
 
-    let cycle_active = matches!(
-        ctx.phase,
-        PhaseKind::Code | PhaseKind::Test | PhaseKind::Build | PhaseKind::LiveTest
-    );
-    if cycle_active {
+    if cycle_runs(ctx.phase) {
         let files = ctx.config_files();
         if targets.iter().any(|target| files.contains(target)) {
             return Decision::block(
