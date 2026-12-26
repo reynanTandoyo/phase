@@ -7102,8 +7102,8 @@
 - note (2026-12-26, claude-opus-5.5): added
 
 ### T-314 · phase run test, build and live-check work in DONE and OFF as plain runs
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-314-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-313
 - why: GitHub #40. After small fixes outside a cycle the checks are run by hand: outside the queue, and phase keeps saying live-check: fail.
@@ -7122,11 +7122,14 @@
   7. Tests: each target in DONE and in OFF; the stamps and the outcome stay as they were; phase start clears the field; the task checks do not run; phase run test in CODE is still refused; the integrity check passes afterwards.
 - accept: In DONE and OFF the three commands run through the queue and are recorded with commit, time and duration, while the finished cycle stays exactly as it was.
 - verify: cargo test --test plain_run_tests --test run_tests --test state_tests --test queue_run_tests
+- commit: 2c1e614d193e54c67f31cd2c1a813fa8e75f65c1
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-314-claude): done — Plain runs in DONE and OFF: new src/cmd/plain_run.rs, state field after_cycle, journal action plain_run; tests written, not run yet (CODE)
 
 ### T-315 · phase status, phase history and phase start show the runs made after a cycle
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-315-claude
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-313
 - why: GitHub #40. The next agent must see that everything passed after the fixes, so that it does not repeat 20 minutes of checks.
@@ -7142,11 +7145,14 @@
   4. Tests: a cycle that ended with bugs_filed and three passing plain runs shows both; a changed file makes the line stale; the totals do not change; phase start names the run.
 - accept: After fixes outside a cycle, phase status and phase history show that the checks passed, and at which commit.
 - verify: cargo test --test history_tests --test history_cmd_tests --test lifecycle_tests --test plain_run_tests
+- commit: 4da86f6943695672779c6668e6dbf8dfb8b3de89
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-315-claude): done — phase status shows 'Since the cycle' line and after_cycle in JSON, history has later_runs, phase start names a passed plain test run; tests written, not run yet (CODE)
 
 ### T-316 · Failed test steps can run once more, alone, in the same phase run test
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-316-claude
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-313
 - why: GitHub #35, decided in DEC-075. Six tests failed only because the PC was busy. Finding that out took a look by hand, a rerun by hand and a second full run.
@@ -7166,11 +7172,14 @@
   8. Tests with a script that fails only on its first call: pass, fail twice, a mix, a step that is missing in the second run, a file changed in between, the key switched off, two repositories that both retry at the same time and both finish.
 - accept: With the key on, one phase run test says which failed steps are real and which passed alone; with the key off nothing changes; two projects that retry at the same time never block each other.
 - verify: cargo test --test retry_alone_tests --test run_tests --test config_tests --test accepted_tests --test init_tests --test queue_run_tests
+- commit: b32ebc0a58398870c957c468f7adcd78aaf49b32
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-316-claude): done — retry_failed_alone: failed test_cmd steps run once more, alone (new src/cmd/retry_alone.rs). Journal and report: passed_only_alone and retry_alone {duration_ms, waited_ms, failed_twice, problem}; state: runs.test_retry next to runs.test. For T-317: started_at and average cores in history must add retry_alone.duration_ms and waited_ms. Plain runs in DONE and OFF do not retry. Tests written, not run yet (CODE)
 
 ### T-317 · phase history and phase status show steps that passed only when alone
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-317-antigravity
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-313
 - why: GitHub #35. Tests that are sensitive to load must be found and fixed, not forgotten.
@@ -7186,11 +7195,15 @@
   4. Tests: two cycles with the same step count two; old entries read; the text stops at ten.
 - accept: phase history names every step that passed only alone and how often.
 - verify: cargo test --test history_tests --test history_cmd_tests --test lifecycle_tests
+- commit: 8166c35a73083cfbe7dbe730e817864e08049218
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, claude-opus-5.5): The second run of T-316 is in the run_test journal entry as retry_alone, with its own duration_ms and waited_ms, and in the state as runs.test_retry. src/history.rs must add both times when it computes started_at and the average cores of a run, or both are wrong for a run with a second run. Read src/cmd/retry_alone.rs for the exact names. The time of the first run (seconds) stays as it is; show the time of the second run next to it. Add a test for started_at and average_cores of such a run.
+- note (2026-12-26, phase-T-317-antigravity): done — Added passed_only_alone and retry_alone_seconds to history runs and totals (top 10 in text, all in JSON), included retry_alone duration_ms and waited_ms in started_at and average_cores, and showed passed-only-alone count and retry time in phase status Runs block; tests written, not run yet (CODE)
 
 ### T-318 · Commands started by phase can have a time limit
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-318-antigravity
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-313
 - why: GitHub #34 needs a hard limit, and src/runner.rs has none
@@ -7204,18 +7217,21 @@
   4. Tests: a command that starts a child and sleeps is stopped after one second and the child is gone; a fast command is not touched; without a limit nothing changes.
 - accept: A command with a time limit ends in time with all its children, and the outcome says that it was stopped.
 - verify: cargo test --test runner_tests
+- commit: 5e43cd04a3b6741196db2d020762cacfeae15f62
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-318-antigravity): done — Added RunOptions::time_limit and RunOutcome::timed_out with process-tree termination and usage accounting
 
 ### T-319 · phase run probe runs one short measurement in CODE or TEST
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-319-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-313
 - why: GitHub #34, decided in DEC-076. A fix needed one measured number first, but a small release program can be built neither in CODE nor in TEST, so the value was chosen before it was measured.
 - summary: An agent can build and run a small measuring program for a few minutes before it writes the real code.
 - final: The limits, the guard and the record of a probe only make sense together
 - depends: T-317, T-318
-- files: src/cmd/probe.rs, src/cmd/run.rs, src/cmd/mod.rs, src/cli.rs, src/config.rs, src/accepted.rs, src/presets.rs, src/cmd/init.rs, src/state.rs, src/queue.rs, src/history.rs, src/cmd/history.rs, tests/probe_tests.rs, tests/cli_parse_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/history_tests.rs, tests/guard_rules_tests.rs, tests/queue_tests.rs
+- files: src/cmd/probe.rs, src/cmd/run.rs, src/cmd/mod.rs, src/cli.rs, src/config.rs, src/accepted.rs, src/presets.rs, src/cmd/init.rs, src/state.rs, src/queue.rs, src/history.rs, src/cmd/history.rs, tests/probe_tests.rs, tests/cli_parse_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/history_tests.rs, tests/guard_rules_tests.rs, tests/queue_tests.rs, tests/state_tests.rs
 - read: src/runner.rs, src/guard/shell.rs, src/guard/whole_suite.rs
 - steps:
   1. phase run probe --reason "<what is measured>" -- <command>. It works in CODE and TEST, from the main checkout or a task worktree, and runs in the folder it was started in. In other phases it refuses and says why.
@@ -7228,11 +7244,16 @@
   8. Tests: a build command runs in CODE; cargo test and test_cmd are refused; the limit stops the command; the sixth probe is refused; 0 switches it off; no stamp and no gate changes; it waits its turn.
 - accept: In CODE and TEST an agent can run a few short measurements for each cycle; tests, the app build and anything over the time limit are refused or stopped, and every probe is in the record.
 - verify: cargo test --test probe_tests --test cli_parse_tests --test config_tests --test accepted_tests --test history_tests --test guard_rules_tests --test queue_tests
+- commit: f65e059579d531461bbf40a9776135021d7b4a67
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-319-antigravity): files added: tests/state_tests.rs — the new state field must be filled there
+- note (2026-12-26, phase-T-319-claude): files already listed: tests/state_tests.rs — the new state field must be filled there
+- note (2026-12-26, phase-T-319-claude): done — phase run probe added with limits, refusals, compute lane, journal and history; average_cores leaves out retry_alone.waited_ms; check and clippy pass, tests written but not run yet (CODE)
 
 ### T-320 · Docs, playbook and skill for M45; version 1.7.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-320-claude
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-313
 - why: Agents in the other projects must know when to use the new runs (DEC-075, DEC-076), and the owner must know the new settings
@@ -7248,7 +7269,10 @@
   4. Changelog and version 1.7.0, with the issue numbers. Take names and messages from the source, and show real output or none.
 - accept: Every new command, key and variable is described, and the version is 1.7.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- commit: a1940babaff7e8078b87ab45eace79d37b33a2c0
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-320-claude): done — README, changelog, AGENTS.md, playbooks, skill and version 1.7.0 for M45; the probe text already describes the cargo build --example/--bench exception that the orchestrator adds in TEST; added tests not run yet (CODE)
 
 ### T-321 · The Rust check also runs for files that shared Rust code, a macro crate or a split build script reads
 - status: done

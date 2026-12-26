@@ -213,7 +213,9 @@ pub fn build_command(parts: &[String]) -> Result<String, PhaseError> {
 /// Refuses `command` when it cannot be split by [`shell::command_starts`],
 /// spans multiple lines on Windows, starts a test runner from the active
 /// presets (or `phase test-changed`, `phase baseline`, `todo verify` or a nested `phase run`), or
-/// contains `test_cmd`, `build_cmd` or `live_check_cmd` (DEC-076).
+/// contains `test_cmd`, `build_cmd` or `live_check_cmd` (DEC-076). A `cargo build`
+/// of only an example or a bench is allowed although it may contain `build_cmd`
+/// (see [`is_measurement_build`]).
 pub fn check_command(command: &str, config: &CompiledConfig) -> Result<(), PhaseError> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
@@ -245,7 +247,22 @@ pub fn check_command(command: &str, config: &CompiledConfig) -> Result<(), Phase
         ("build_cmd", config.raw.build_cmd.as_deref()),
         ("live_check_cmd", Some(config.raw.live_check_cmd.as_str())),
     ] {
-        if matches_configured_command(trimmed, &starts, configured)? {
+        let found = if key == "build_cmd" && starts.iter().any(|start| is_measurement_build(start))
+        {
+            // The rest of the command is still judged, and so is the whole text
+            // when build_cmd itself is more than one command.
+            let others: Vec<String> = starts
+                .iter()
+                .filter(|start| !is_measurement_build(start))
+                .cloned()
+                .collect();
+            let whole = configured.filter(|cmd| cmd.contains(['&', '|', ';']));
+            matches_configured_command("", &others, configured)?
+                || matches_configured_command(trimmed, &[], whole)?
+        } else {
+            matches_configured_command(trimmed, &starts, configured)?
+        };
+        if found {
             return Err(PhaseError::gate_refused(format!(
                 "probe refuses commands that contain `{key}`"
             ))
@@ -474,6 +491,32 @@ fn subcommand<'a>(start: &'a str, program: &str, valued: &[&str]) -> Option<&'a 
         }
     }
     None
+}
+
+/// True when `start` is a `cargo build` that builds only examples or benches,
+/// such as `cargo build --release --example probe`: a small program for a
+/// measurement, not the app, even when `build_cmd` is `cargo build --release`.
+fn is_measurement_build(start: &str) -> bool {
+    let valued = ["--color", "--config", "-Z", "-C"];
+    if !matches!(subcommand(start, "cargo", &valued), Some("build" | "b")) {
+        return false;
+    }
+    let names = |flags: &[&str]| {
+        start
+            .split_whitespace()
+            .map(|word| word.trim_matches(['"', '\'']))
+            .map(|word| word.split_once('=').map_or(word, |(flag, _)| flag))
+            .any(|word| flags.contains(&word))
+    };
+    names(&["--example", "--bench"])
+        && !names(&[
+            "--bin",
+            "--bins",
+            "--lib",
+            "--all-targets",
+            "--workspace",
+            "--all",
+        ])
 }
 
 /// True when `start` runs `todo verify`.
