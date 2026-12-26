@@ -7314,3 +7314,79 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-321-claude): done — Shared Rust files outside the packages are read as sources with their folder; macro crates and split build scripts follow the build script rule; tests written, not run in CODE
+
+### T-322 · [M46] GitHub #42 and #43: phase finish keeps the build cache until it is over the limit
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase finish still removes merged worktrees every time, but runs the clean command only when the build cache is above max_build_cache_gb (DEC-077). It says why it kept or cleaned the cache, also with --dry-run and --json. clean_cmd and max_build_cache_gb are documented. Released as v1.8.0.
+- why: The clean after every cycle makes the next test run compile everything again: 1.5 to 2 minutes per cycle, measured in a Rust and web project.
+- summary: The compiled files of a project stay after a finished cycle, so the next tests start faster. They are deleted only when they take too much disk space.
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-323 · The build cache is measured in one shared place, also for Rust projects in a subfolder
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-322
+- why: GitHub #43, DEC-077. phase finish has to use the same measurement as phase status. That measurement looks only at target in the top folder, so a project with crates/Cargo.toml or src-tauri/Cargo.toml counts as 0 GB; with the new rule its cache would never be cleaned.
+- summary: phase measures how much disk space the compiled files take, also when the Rust code is not in the top folder.
+- final: Moving the measurement and the subfolder rule belong together
+- files: src/build_cache.rs, src/lib.rs, src/cmd/status.rs, src/config.rs, tests/cache_size_tests.rs, tests/config_tests.rs
+- read: src/cmd/finish.rs, src/presets.rs, src/git.rs
+- steps:
+  1. Move the measurement out of src/cmd/status.rs (build_cache_status, BuildCacheStatus, StoredBuildCache, cache_fingerprint, load_recent_measurement, dir_size_no_follow, format_bytes, format_gb and what only they need) into the new src/build_cache.rs. Keep pub use in status.rs for names other code or tests import. The JSON of phase status does not change.
+  2. In src/config.rs add build_cache_dirs_in(root), which returns paths relative to root: the preset folders of build_cache_dirs(), and for the rust preset also <folder>/target for every Cargo folder that cargo_folders_below(root) finds, whether or not there is a Cargo.toml at root. No duplicates, and no folder that lies inside another one of the list, so nothing is counted twice.
+  3. Measure each checkout (main and linked worktrees) with its own build_cache_dirs_in(checkout). The fingerprint of the stored measurement covers these paths too.
+  4. Give the module a function that phase finish can use: it always walks (never a stored value), and it takes a list of paths to leave out (worktrees and folders that --dry-run would remove). A result with left-out paths is never stored; a normal one is stored as today.
+  5. Tests: target of crates/Cargo.toml and of src-tauri/Cargo.toml is counted in the main checkout and in a linked worktree; root target is counted once when both exist; left-out paths are not counted and not stored; links are still not followed; python and node have no folder.
+- accept: phase status shows the real size for a Rust project in a subfolder, its JSON keeps its shape, and phase finish can call one function that measures fresh and leaves out given paths.
+- verify: cargo test --test cache_size_tests --test config_tests --test next_wiring_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-324 · phase finish runs the clean command only when the build cache is above max_build_cache_gb
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-322
+- why: GitHub #43, DEC-077. The clean after every cycle costs 1.5 to 2 minutes of compiling in the next TEST, while the worker folders it was made for are already removed.
+- summary: After a finished cycle the compiled files stay on the disk unless they are larger than the limit, and phase says which of the two happened.
+- final: The rule, its report and the preview only make sense together
+- depends: T-323
+- files: src/cmd/finish.rs, src/cli.rs, tests/finish_tests.rs, tests/cli_parse_tests.rs
+- read: src/build_cache.rs, src/cmd/run.rs, src/cmd/status.rs, src/config.rs
+- steps:
+  1. Order in src/cmd/finish.rs: remove the worktrees, remove target/phase-land-check, then measure the build cache fresh with src/build_cache.rs, then decide.
+  2. Rule: above max_build_cache_gb run the clean command; at or below it keep the cache; max_build_cache_gb = 0 (no limit set) clean every time as before; a config without any build-cache folder (python, node, no preset) and with a clean_cmd clean every time as before. Without a clean command nothing changes.
+  3. CleanData gets: reason (over_limit, under_limit, no_limit, no_cache_folder), cache_bytes, limit_gb, and cache_bytes_after when the command ran. The fields that exist stay. Fields that do not apply are left out of the JSON.
+  4. Human line when kept: Build cache kept: 12.4 GB (limit 20 GB). When cleaned: the size before, the size after and the limit, together with the command and its result. When it still is above the limit after the clean, say so and name what is left to do (for the rust preset the release build stays).
+  5. Measure again after the clean and store that value, so that phase status does not warn with the old size.
+  6. --dry-run leaves out the worktrees and the phase-land-check folder that it would remove, and says whether it would clean and why. It changes and stores nothing.
+  7. phase run clean stays as it is: it always cleans.
+  8. Help in src/cli.rs: phase finish names max_build_cache_gb, clean_cmd and the rule; phase run clean names clean_cmd, the preset defaults and that it cleans whatever the size is.
+  9. Update the module comment and the DEC-024 references that DEC-077 replaces in these files.
+  10. Tests in tests/finish_tests.rs: below the limit (kept, command not run), above the limit (cleaned, size after reported), limit 0, a preset without a cache folder, a Rust workspace in a subfolder above the limit, a merged worktree whose target alone is above the limit (removed, then kept), --dry-run for the same case says kept, --dry-run above the limit says it would clean, an old stored size is not used. The existing clean tests stay valid.
+- accept: phase finish keeps a cache below the limit and cleans one above it, says which and why in text and JSON, and --dry-run predicts the same result.
+- verify: cargo test --test finish_tests --test cli_parse_tests --test cache_size_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-325 · README, playbook, skill and phase init describe clean_cmd and the new clean rule; version 1.8.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-322
+- why: GitHub #42: clean_cmd works but the table of phase.toml does not list it. GitHub #43 changes when phase finish cleans.
+- summary: The guides explain when compiled files are deleted, how to change the limit and the command, and what needs the owner.
+- final: Small text changes that must say the same thing
+- depends: T-324
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, .claude/skills/phase/SKILL.md, .agents/skills/phase/SKILL.md, src/cmd/init.rs, tests/init_tests.rs
+- read: src/cmd/finish.rs, src/cli.rs, src/config.rs, src/presets.rs, src/accepted.rs, src/build_cache.rs
+- steps:
+  1. README, table of phase.toml: add clean_cmd (default per preset: rust cargo clean --profile dev, which keeps the release build and also finds Cargo folders one or two levels down; flutter flutter clean; python and node none) and max_build_cache_gb (20; 0 turns the warning off and phase finish then cleans every time). Say what needs phase config accept: every change of clean_cmd, and raising max_build_cache_gb or setting it to 0; lowering it is accepted by phase start.
+  2. README, Cleaning up after DONE: the new rule, what --dry-run says, the new JSON fields, and DEC-077 in place of DEC-024. Say that a target folder moved with CARGO_TARGET_DIR or a cargo config is not measured, so there phase run clean is the way. Check the command table for finish and run clean.
+  3. src/assets/orchestrator.md and both SKILL.md copies: phase finish runs the clean command only above the limit; the copies stay identical to what phase init writes.
+  4. src/cmd/init.rs: the template gets a comment and a commented line for max_build_cache_gb; the clean_cmd line names DEC-077.
+  5. Version 1.8.0 in Cargo.toml and Cargo.lock, and a CHANGELOG entry in the style of 1.7.0 with #42 and #43.
+- accept: A reader finds clean_cmd and max_build_cache_gb with their defaults and the owner rule in the README, and every guide describes the rule that phase finish follows.
+- verify: cargo test --test init_tests --test next_help_tests --test skill_tests
+- note (2026-12-26, claude-opus-5.5): added
