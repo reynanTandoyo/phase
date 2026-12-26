@@ -2786,6 +2786,27 @@ fn an_untraced_flutter_run_splits_a_long_list_too() {
          )\r\n\
          echo {\"type\":\"done\",\"success\":true,\"time\":1}\r\n",
     );
+    // phase needs todo and dossier; bare names only find programs on Windows.
+    let source = tools.path().join("fake_tool.rs");
+    fs::write(
+        &source,
+        r#"fn main() { println!("{{\"ok\": true, \"data\": {{\"running_version\": \"99.0.0\"}}}}"); }"#,
+    )
+    .expect("write the fake tool");
+    let todo = tools.path().join("todo.exe");
+    let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg("--edition=2021")
+        .arg("-o")
+        .arg(&todo)
+        .arg(&source)
+        .output()
+        .expect("run rustc");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    fs::copy(&todo, tools.path().join("dossier.exe")).expect("copy the fake tool");
     let mut paths = vec![tools.path().to_path_buf()];
     paths.extend(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
