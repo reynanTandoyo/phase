@@ -7552,13 +7552,16 @@
 - note (2026-12-26, phase-T-331-antigravity): done — Documented [test_select] rust_args, dart_batch, shared Flutter calls (DEC-078), --explain Dart import paths and --dry-run hint in README, orchestrator playbook and both SKILL.md copies; bumped version to 1.9.0 in Cargo.toml, Cargo.lock and CHANGELOG.md. Static checks (fmt, check, clippy) are green; next_help_tests and skill_tests await TEST.
 
 ### T-332 · [M48] GitHub #46: phase test-changed is enforced, exceptions only from the owner
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: In a cycle a passing test run gives a stamp only when phase test-changed ran for every supported stack with tests, unless the owner accepted an exception with a reason and an end (DEC-079). phase status and phase history show how many tests were picked. A whole run stays possible with phase run test --all. phase init sets it up from the first cycle. Released as v1.10.0.
 - why: None of the six repositories on this PC uses phase test-changed in its cycle. One project spent 2 h 45 min on 11 whole runs in four cycles.
 - summary: Projects can no longer run all their tests after every small fix without the owner agreeing to it.
+- commit: cd675b7
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, claude-opus-5.5): done — phase now makes sure that each cycle runs only the tests a change needs: without phase test-changed a cycle gets no test stamp, and only the owner can allow an exception. phase status and phase history show how many tests were picked, and phase run test --all still runs everything.
 
 ### T-333 · Config: [test_select] enforce and [[test_select.exception]], and phase init sets test_cmd
 - status: done
