@@ -1302,11 +1302,14 @@ fn land_line(land: &LandSnapshot, now: DateTime<Utc>) -> Option<String> {
         return None;
     }
     let mut line = match &land.holder {
-        Some(holder) => format!(
-            "Land: {} for {}",
-            holder.task,
-            spoken_duration(holder.elapsed_ms(now))
-        ),
+        Some(holder) => match holder.reason.as_deref().filter(|reason| !reason.is_empty()) {
+            Some(reason) => format!("Land: {} {reason}", holder.task),
+            None => format!(
+                "Land: {} for {}",
+                holder.task,
+                spoken_duration(holder.elapsed_ms(now))
+            ),
+        },
         None if land.busy => "Land: another phase process".to_owned(),
         None => "Land: nobody yet".to_owned(),
     };

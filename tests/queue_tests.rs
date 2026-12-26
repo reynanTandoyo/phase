@@ -1631,3 +1631,44 @@ fn land_line_and_land_check_line_do_not_block_each_other() {
     drop(land_guard);
     drop(check_guard);
 }
+
+#[test]
+fn land_guard_reason_is_visible_in_snapshot_and_wait_line_and_can_be_cleared() {
+    let dir = TempDir::new().unwrap();
+    let line = LandLine::at(dir.path());
+    let mut guard = line.acquire("T-012", no_wait).unwrap();
+
+    let initial = line.snapshot().holder.unwrap();
+    assert_eq!(initial.task, "T-012");
+    assert_eq!(initial.reason, None);
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("land.json")).unwrap()).unwrap();
+    assert!(raw.get("reason").is_none(), "{raw}");
+
+    let reason = "waits for a clean main checkout (TODO.md, src/a.rs)";
+    guard.set_reason(Some(reason.to_owned()));
+    let updated = line.snapshot().holder.unwrap();
+    assert_eq!(updated.since, initial.since);
+    assert_eq!(updated.reason.as_deref(), Some(reason));
+
+    let (waits, waiting) = mpsc::channel();
+    let waiter_line = line.clone();
+    let waiter = thread::spawn(move || {
+        let mut sent = false;
+        let _next = waiter_line
+            .acquire("T-013", |wait| {
+                if !sent {
+                    waits.send(wait.clone()).unwrap();
+                    sent = true;
+                }
+            })
+            .unwrap();
+    });
+    let wait = waiting.recv_timeout(DEADLINE).unwrap();
+    assert!(wait.line().contains(reason), "{}", wait.line());
+
+    guard.set_reason(None);
+    assert_eq!(line.snapshot().holder.unwrap().reason, None);
+    drop(guard);
+    waiter.join().unwrap();
+}

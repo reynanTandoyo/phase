@@ -1323,6 +1323,10 @@ pub struct LandEntry {
     pub task: String,
     /// Start of the land for the holder, arrival for a waiter (RFC 3339).
     pub since: String,
+    /// Optional reason why the holder is paused, shown on the `Land:` line of
+    /// `phase status` (T-307).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl LandEntry {
@@ -1372,8 +1376,22 @@ impl LandWait {
 #[derive(Debug)]
 pub struct LandGuard {
     record_path: PathBuf,
+    entry: LandEntry,
     /// Released after [`Drop::drop`] removed the record.
     _lock: FileLock,
+}
+
+impl LandGuard {
+    /// Updates the optional reason on this holder's record, as `phase status`
+    /// reads it (T-307). Passing `None` clears the reason.
+    pub fn set_reason(&mut self, reason: Option<String>) {
+        if self.entry.reason == reason {
+            return;
+        }
+        self.entry.reason = reason;
+        // Only reports read it, so a failure stops no land.
+        let _ = write_record(&self.record_path, &self.entry);
+    }
 }
 
 impl Drop for LandGuard {
@@ -1447,6 +1465,7 @@ impl TaskLine {
             pid: std::process::id(),
             task: task.to_owned(),
             since: Utc::now().to_rfc3339(),
+            reason: None,
         };
         let ticket = loop {
             match line.create_ticket(&entry) {
@@ -1468,6 +1487,7 @@ impl TaskLine {
                         let _ = write_record(&record_path, &entry);
                         return Ok(LandGuard {
                             record_path,
+                            entry,
                             _lock: lock,
                         });
                     }
@@ -1532,13 +1552,20 @@ impl TaskLine {
     fn describe_holder(&self, holder: Option<&LandEntry>) -> String {
         let now = Utc::now();
         match holder {
-            Some(entry) => format!(
-                "{} (pid {}, {} for {})",
-                entry.task,
-                entry.pid,
-                self.kind.verb(),
-                spoken_duration(entry.elapsed_ms(now))
-            ),
+            Some(entry) => {
+                let reason = entry
+                    .reason
+                    .as_deref()
+                    .filter(|reason| !reason.is_empty())
+                    .map_or_else(String::new, |reason| format!(", {reason}"));
+                format!(
+                    "{} (pid {}, {} for {}{reason})",
+                    entry.task,
+                    entry.pid,
+                    self.kind.verb(),
+                    spoken_duration(entry.elapsed_ms(now))
+                )
+            }
             None => lock::holder(self.line().lock_path()).map_or_else(
                 || "another phase process".to_owned(),
                 |process| process.describe(now),

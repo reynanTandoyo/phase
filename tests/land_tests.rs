@@ -22,7 +22,9 @@ use phase::accepted;
 use phase::cli::{LandArgs, LeaveArgs};
 use phase::cmd::finish::same_path;
 use phase::cmd::land::{
-    resolve, run_land_with_todo, run_leave_in, shared_land_check_target_dir, squash_message,
+    CLEAN_MAIN_RETRY_INTERVAL, CLEAN_MAIN_WAIT_LIMIT, CleanMainWait, resolve,
+    run_land_with_progress, run_land_with_todo, run_land_with_wait, run_leave_in,
+    shared_land_check_target_dir, squash_message,
 };
 use phase::cmd::status;
 use phase::cmd::{Ctx, Report};
@@ -246,6 +248,60 @@ impl TestRepo {
             &ctx,
             self.todo.as_os_str(),
         )
+    }
+
+    /// Runs `phase land <task>` with custom dirty-main wait timings.
+    fn land_with_wait(
+        &self,
+        task: &str,
+        dir: &Path,
+        wait: CleanMainWait,
+    ) -> Result<Report, PhaseError> {
+        let ctx = Ctx {
+            json: false,
+            dir: dir.to_path_buf(),
+            quiet: true,
+        };
+        run_land_with_wait(
+            &LandArgs {
+                task: task.to_owned(),
+                note: None,
+                check: false,
+                already_landed: None,
+            },
+            &ctx,
+            self.todo.as_os_str(),
+            wait,
+        )
+    }
+
+    /// Runs `phase land <task>` with custom wait timings and collects every
+    /// echoed progress line.
+    fn land_with_progress(
+        &self,
+        task: &str,
+        dir: &Path,
+        wait: CleanMainWait,
+    ) -> (Result<Report, PhaseError>, Vec<String>) {
+        let ctx = Ctx {
+            json: false,
+            dir: dir.to_path_buf(),
+            quiet: true,
+        };
+        let mut lines = Vec::new();
+        let result = run_land_with_progress(
+            &LandArgs {
+                task: task.to_owned(),
+                note: None,
+                check: false,
+                already_landed: None,
+            },
+            &ctx,
+            self.todo.as_os_str(),
+            wait,
+            |line| lines.push(line.to_owned()),
+        );
+        (result, lines)
     }
 
     /// Runs `phase land <task> --already-landed <commit>` from `dir`.
@@ -854,7 +910,11 @@ fn a_local_change_in_the_main_checkout_to_a_file_the_branch_changes_is_refused()
     fs::write(env.root().join("app.txt"), "local edit\n").unwrap();
     let main_before = env.main_sha();
 
-    let err = env.land("T-001", &path).unwrap_err();
+    let wait = CleanMainWait {
+        retry_interval: Duration::from_millis(20),
+        wait_limit: Duration::from_millis(60),
+    };
+    let err = env.land_with_wait("T-001", &path, wait).unwrap_err();
 
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert_eq!(err.code(), "gate_refused");
@@ -863,6 +923,7 @@ fn a_local_change_in_the_main_checkout_to_a_file_the_branch_changes_is_refused()
             .contains("the main checkout has uncommitted changes in files this task changes:"),
         "{err}"
     );
+    assert!(err.to_string().contains("app.txt"), "{err}");
     assert!(
         err.fixes().iter().any(|fix| fix == "git status"),
         "{:?}",
@@ -3534,4 +3595,446 @@ fn a_record_without_a_branch_is_refused_when_two_worktrees_match() {
         "{text}"
     );
     assert_eq!(env.main_sha(), before);
+}
+
+#[test]
+fn clean_main_wait_constants_are_five_seconds_and_ten_minutes() {
+    assert_eq!(CLEAN_MAIN_RETRY_INTERVAL, Duration::from_secs(5));
+    assert_eq!(CLEAN_MAIN_WAIT_LIMIT, Duration::from_secs(10 * 60));
+    let defaults = CleanMainWait::default();
+    assert_eq!(defaults.retry_interval, CLEAN_MAIN_RETRY_INTERVAL);
+    assert_eq!(defaults.wait_limit, CLEAN_MAIN_WAIT_LIMIT);
+}
+
+fn wait_for_land_reason(line: &LandLine, expected: &str) {
+    let deadline = Instant::now();
+    while line
+        .snapshot()
+        .holder
+        .and_then(|holder| holder.reason)
+        .as_deref()
+        != Some(expected)
+    {
+        assert!(
+            deadline.elapsed() < Duration::from_secs(30),
+            "timed out waiting for land reason `{expected}`, got {:?}",
+            line.snapshot()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Runs git in `dir`, retrying when another thread's `git merge --ff-only`
+/// briefly holds `.git/index.lock`.
+fn git_retry_busy(dir: &Path, args: &[&str]) {
+    for attempt in 0..30 {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        if output.status.success() {
+            return;
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("index.lock") && attempt + 1 < 30 {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        panic!("git {args:?} failed: {stderr}");
+    }
+}
+
+#[test]
+fn a_dirty_file_committed_during_the_wait_lets_the_land_finish_and_status_shows_the_reason() {
+    let env = TestRepo::new();
+    env.commit_on_main(
+        "app.txt",
+        "line 1\nline 2\nline 3\nline 4\nline 5\n",
+        "setup multi-line app",
+    );
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let path = env.add_empty_worktree("t-001");
+    fs::write(
+        path.join("app.txt"),
+        "branch 1\nline 2\nline 3\nline 4\nline 5\n",
+    )
+    .unwrap();
+    git(&path, &["commit", "-am", "T-001: edit line 1"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    // Uncommitted non-conflicting change on main in the same file.
+    fs::write(
+        env.root().join("app.txt"),
+        "line 1\nline 2\nline 3\nline 4\nmain 5\n",
+    )
+    .unwrap();
+
+    let line = LandLine::at(env.repo.phase_dir());
+    let wait = CleanMainWait {
+        retry_interval: Duration::from_millis(80),
+        wait_limit: Duration::from_secs(10),
+    };
+
+    let (landed, progress) = thread::scope(|scope| {
+        let land = scope.spawn(|| env.land_with_progress("T-001", &path, wait));
+        wait_for_land_reason(&line, "waits for a clean main checkout (app.txt)");
+
+        let report = status::run_in(&env.repo, &TodoCli::new(env.todo.as_os_str())).unwrap();
+        assert!(
+            report
+                .human
+                .contains("Land: T-001 waits for a clean main checkout (app.txt)"),
+            "{}",
+            report.human
+        );
+        assert_eq!(
+            report.data["land"]["holder"]["reason"],
+            "waits for a clean main checkout (app.txt)"
+        );
+
+        git_retry_busy(env.root(), &["add", "app.txt"]);
+        git_retry_busy(env.root(), &["commit", "-m", "main: edit line 5"]);
+
+        let (result, lines) = land.join().unwrap();
+        (result.unwrap(), lines)
+    });
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert_eq!(
+        fs::read_to_string(env.root().join("app.txt")).unwrap(),
+        "branch 1\nline 2\nline 3\nline 4\nmain 5\n"
+    );
+    // Target moved in app.txt (outside clean_ignore), so DEC-070 repeats the check.
+    assert_eq!(count_lines(&log), 2);
+    assert_eq!(landed.data["land_check"]["status"], "repeated");
+    assert_eq!(landed.data["land_check"]["runs"], 2);
+
+    // Pre-check warning named app.txt before the first check ran.
+    let warn_pos = progress
+        .iter()
+        .position(|line| line.contains("uncommitted changes") && line.contains("app.txt"))
+        .unwrap_or_else(|| panic!("missing pre-check warning: {progress:?}"));
+    let check_pos = progress
+        .iter()
+        .position(|line| line.starts_with("Running land check"))
+        .unwrap_or_else(|| panic!("missing check line: {progress:?}"));
+    assert!(warn_pos < check_pos, "{progress:?}");
+
+    // Cache file is deleted after the land, and status no longer shows Land:.
+    assert!(
+        !env.repo
+            .phase_dir()
+            .join("run")
+            .join("land-check-T-001.json")
+            .exists()
+    );
+    let after = status::run_in(&env.repo, &TodoCli::new(env.todo.as_os_str())).unwrap();
+    assert!(!after.human.contains("Land: "), "{}", after.human);
+}
+
+#[test]
+fn a_dirty_clean_ignore_file_committed_during_wait_reuses_the_land_check() {
+    let env = TestRepo::new();
+    env.commit_on_main(
+        "TODO.md",
+        "line 1\nline 2\nline 3\nline 4\nline 5\n",
+        "setup TODO.md",
+    );
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let path = env.add_empty_worktree("t-001");
+    fs::write(
+        path.join("TODO.md"),
+        "branch 1\nline 2\nline 3\nline 4\nline 5\n",
+    )
+    .unwrap();
+    git(&path, &["commit", "-am", "T-001: edit TODO"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    fs::write(
+        env.root().join("TODO.md"),
+        "line 1\nline 2\nline 3\nline 4\nmain 5\n",
+    )
+    .unwrap();
+
+    let line = LandLine::at(env.repo.phase_dir());
+    let wait = CleanMainWait {
+        retry_interval: Duration::from_millis(80),
+        wait_limit: Duration::from_secs(10),
+    };
+
+    let landed = thread::scope(|scope| {
+        let land = scope.spawn(|| env.land_with_wait("T-001", &path, wait));
+        wait_for_land_reason(&line, "waits for a clean main checkout (TODO.md)");
+
+        git_retry_busy(env.root(), &["add", "TODO.md"]);
+        git_retry_busy(env.root(), &["commit", "-m", "main: edit TODO"]);
+
+        land.join().unwrap().unwrap()
+    });
+
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    // Only TODO.md (in clean_ignore) moved, so DEC-070 keeps the previous pass.
+    assert_eq!(count_lines(&log), 1);
+    assert_eq!(landed.data["land_check"]["status"], "reused");
+    assert_eq!(landed.data["land_check"]["runs"], 1);
+    assert!(
+        !env.repo
+            .phase_dir()
+            .join("run")
+            .join("land-check-T-001.json")
+            .exists()
+    );
+}
+
+#[test]
+fn dirty_main_wait_prints_files_once_and_again_when_they_change() {
+    let env = TestRepo::new();
+    env.commit_on_main("a.txt", "a0\n", "add a");
+    env.commit_on_main("b.txt", "b0\n", "add b");
+
+    let path = env.add_empty_worktree("t-001");
+    fs::write(path.join("a.txt"), "a1\n").unwrap();
+    fs::write(path.join("b.txt"), "b1\n").unwrap();
+    git(&path, &["commit", "-am", "T-001: edit a and b"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+
+    fs::write(env.root().join("a.txt"), "local a\n").unwrap();
+    fs::write(env.root().join("b.txt"), "local b\n").unwrap();
+
+    let line = LandLine::at(env.repo.phase_dir());
+    let wait = CleanMainWait {
+        retry_interval: Duration::from_millis(80),
+        wait_limit: Duration::from_secs(10),
+    };
+
+    let (landed, progress) = thread::scope(|scope| {
+        let land = scope.spawn(|| env.land_with_progress("T-001", &path, wait));
+        wait_for_land_reason(&line, "waits for a clean main checkout (a.txt, b.txt)");
+        // Let several retries pass with the same dirty files.
+        thread::sleep(Duration::from_millis(200));
+
+        git_retry_busy(env.root(), &["checkout", "--", "b.txt"]);
+        wait_for_land_reason(&line, "waits for a clean main checkout (a.txt)");
+        let report = status::run_in(&env.repo, &TodoCli::new(env.todo.as_os_str())).unwrap();
+        assert!(
+            report
+                .human
+                .contains("Land: T-001 waits for a clean main checkout (a.txt)"),
+            "{}",
+            report.human
+        );
+
+        git_retry_busy(env.root(), &["checkout", "--", "a.txt"]);
+        let (result, lines) = land.join().unwrap();
+        (result.unwrap(), lines)
+    });
+
+    assert_eq!(landed.data["task"], "T-001");
+    let wait_lines: Vec<&str> = progress
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("Waiting for a clean main checkout"))
+        .collect();
+    assert_eq!(
+        wait_lines,
+        vec![
+            "Waiting for a clean main checkout (a.txt, b.txt)...",
+            "Waiting for a clean main checkout (a.txt)...",
+        ]
+    );
+}
+
+#[test]
+fn dirty_main_timeout_refuses_naming_the_file_and_second_land_skips_the_check() {
+    let env = TestRepo::new();
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let path = env.add_empty_worktree("t-001");
+    fs::write(path.join("app.txt"), "branch edit\n").unwrap();
+    git(&path, &["commit", "-am", "T-001: edit app"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    fs::write(env.root().join("app.txt"), "local edit\n").unwrap();
+
+    let wait = CleanMainWait {
+        retry_interval: Duration::from_millis(20),
+        wait_limit: Duration::from_millis(80),
+    };
+    let (first, progress) = env.land_with_progress("T-001", &path, wait);
+    let err = first.unwrap_err();
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+    assert_eq!(err.code(), "gate_refused");
+    assert!(
+        err.to_string()
+            .contains("the main checkout has uncommitted changes in files this task changes:"),
+        "{err}"
+    );
+    assert!(err.to_string().contains("app.txt"), "{err}");
+    assert_eq!(count_lines(&log), 1);
+
+    // Waiting message was printed only once during the retries.
+    let wait_lines: Vec<&str> = progress
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("Waiting for a clean main checkout"))
+        .collect();
+    assert_eq!(
+        wait_lines,
+        vec!["Waiting for a clean main checkout (app.txt)..."]
+    );
+
+    // The passed check is saved in run/land-check-T-001.json.
+    let cache_path = env
+        .repo
+        .phase_dir()
+        .join("run")
+        .join("land-check-T-001.json");
+    assert!(cache_path.is_file(), "{}", cache_path.display());
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
+    assert_eq!(saved["source"], "configured");
+    assert_eq!(saved["target_commit"], env.main_sha());
+    assert_eq!(
+        saved["head_commit"],
+        git_stdout(&path, &["rev-parse", "HEAD"])
+    );
+
+    // Clean the main checkout and run phase land again: check must not run again.
+    git(env.root(), &["checkout", "--", "app.txt"]);
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(count_lines(&log), 1, "second land must not re-run check");
+    assert_eq!(landed.data["land_check"]["status"], "reused");
+    assert_eq!(landed.data["land_check"]["runs"], 0);
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert!(!cache_path.exists(), "cache file is deleted after land");
+}
+
+#[test]
+fn second_land_with_changed_head_runs_the_check_again() {
+    let env = TestRepo::new();
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let path = env.add_empty_worktree("t-001");
+    fs::write(path.join("app.txt"), "branch edit\n").unwrap();
+    git(&path, &["commit", "-am", "T-001: edit app"]);
+    env.set_state(PhaseKind::Code, vec![record("T-001", &path, "t-001")]);
+    fs::write(env.root().join("app.txt"), "local edit\n").unwrap();
+
+    let wait = CleanMainWait {
+        retry_interval: Duration::from_millis(20),
+        wait_limit: Duration::from_millis(60),
+    };
+    env.land_with_wait("T-001", &path, wait).unwrap_err();
+    assert_eq!(count_lines(&log), 1);
+    let cache_path = env
+        .repo
+        .phase_dir()
+        .join("run")
+        .join("land-check-T-001.json");
+    assert!(cache_path.is_file());
+
+    // Clean main and add a new commit on the branch so HEAD changes.
+    git(env.root(), &["checkout", "--", "app.txt"]);
+    fs::write(path.join("more.txt"), "more\n").unwrap();
+    git(&path, &["add", "more.txt"]);
+    git(&path, &["commit", "-m", "T-001: more work"]);
+
+    let landed = env.land("T-001", &path).unwrap();
+
+    assert_eq!(count_lines(&log), 2, "changed head must run check again");
+    assert_eq!(landed.data["land_check"]["status"], "passed");
+    assert_eq!(landed.data["land_check"]["runs"], 1);
+    assert_eq!(env.main_sha(), git_stdout(&path, &["rev-parse", "HEAD"]));
+    assert!(!cache_path.exists(), "cache file is deleted after land");
+}
+
+#[test]
+fn second_land_applies_moved_target_rules_to_saved_check() {
+    let env = TestRepo::new();
+    let log = env.tmp.path().join("runs.log");
+    let cmd = install_count_script(env.tmp.path(), &log);
+    env.set_land_check(&cmd);
+
+    let wt1 = env.add_empty_worktree("t-001");
+    fs::write(wt1.join("app.txt"), "branch 1\n").unwrap();
+    git(&wt1, &["commit", "-am", "T-001: edit app"]);
+
+    let wt2 = env.add_empty_worktree("t-002");
+    fs::write(wt2.join("other.txt"), "branch 2\n").unwrap();
+    git(&wt2, &["add", "other.txt"]);
+    git(&wt2, &["commit", "-m", "T-002: add other"]);
+
+    env.set_state(
+        PhaseKind::Code,
+        vec![
+            record("T-001", &wt1, "t-001"),
+            record("T-002", &wt2, "t-002"),
+        ],
+    );
+
+    let short_wait = CleanMainWait {
+        retry_interval: Duration::from_millis(20),
+        wait_limit: Duration::from_millis(50),
+    };
+
+    // Part 1: T-001 fails on dirty app.txt; then main moves only in TODO.md (clean_ignore).
+    fs::write(env.root().join("app.txt"), "local edit\n").unwrap();
+    env.land_with_wait("T-001", &wt1, short_wait).unwrap_err();
+    assert_eq!(count_lines(&log), 1);
+
+    git(env.root(), &["checkout", "--", "app.txt"]);
+    env.commit_on_main("TODO.md", "- note\n", "main: update TODO");
+
+    let landed1 = env.land("T-001", &wt1).unwrap();
+    assert_eq!(
+        count_lines(&log),
+        1,
+        "TODO.md move between lands must keep saved check"
+    );
+    assert_eq!(landed1.data["land_check"]["status"], "reused");
+    assert_eq!(landed1.data["land_check"]["runs"], 0);
+    assert!(
+        !env.repo
+            .phase_dir()
+            .join("run")
+            .join("land-check-T-001.json")
+            .exists()
+    );
+
+    // Part 2: T-002 fails on dirty untracked other.txt; then main moves in src/a.rs (non-ignored).
+    fs::write(env.root().join("other.txt"), "local other\n").unwrap();
+    env.land_with_wait("T-002", &wt2, short_wait).unwrap_err();
+    assert_eq!(count_lines(&log), 2);
+
+    fs::remove_file(env.root().join("other.txt")).unwrap();
+    fs::create_dir_all(env.root().join("src")).unwrap();
+    env.commit_on_main("src/a.rs", "pub fn a() {}\n", "main: add src/a.rs");
+
+    let landed2 = env.land("T-002", &wt2).unwrap();
+    assert_eq!(
+        count_lines(&log),
+        3,
+        "non-ignored target move between lands must repeat check"
+    );
+    assert_eq!(landed2.data["land_check"]["status"], "repeated");
+    assert_eq!(landed2.data["land_check"]["runs"], 1);
+    assert!(
+        !env.repo
+            .phase_dir()
+            .join("run")
+            .join("land-check-T-002.json")
+            .exists()
+    );
 }
