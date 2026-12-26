@@ -80,6 +80,7 @@
 //! failed run is still printed (see [`Report::with_failure`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -92,7 +93,7 @@ use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cli::TestChangedArgs;
-use crate::cmd::run::take_turn;
+use crate::cmd::run::{TEST_ALL_VAR, take_turn};
 use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig, TestSelectException, TracerMode};
 use crate::error::PhaseError;
@@ -201,19 +202,20 @@ pub fn run_with_runners(
         None
     };
     let tracing = Tracing::decide(&config, tracers);
-    let no_history = if args.all {
+    let all = requests_all(args, std::env::var_os(TEST_ALL_VAR).as_deref());
+    let no_history = if all {
         None
     } else {
         no_history_base(&repo, &state, &config)
     };
     let left_out = accepted_exceptions(&repo, &state, &config);
-    let plan = Plan::build(&repo, &config, args.all, tracing, no_history, left_out)?;
+    let plan = Plan::build(&repo, &config, all, tracing, no_history, left_out)?;
 
     if explaining {
         return Ok(explain_report(&plan, &args.explain));
     }
     if args.dry_run {
-        return Ok(dry_run_report(&plan, args.all));
+        return Ok(dry_run_report(&plan, all));
     }
     let mut report = if args.audit {
         run_audit(&repo, ctx, plan, tracers, untraced, config.test_jobs())?
@@ -222,7 +224,7 @@ pub fn run_with_runners(
             &repo,
             ctx,
             &plan,
-            args.all,
+            all,
             tracers,
             untraced,
             config.test_jobs(),
@@ -232,6 +234,14 @@ pub fn run_with_runners(
         report.data["waited_ms"] = json!(turn.waited_ms);
     }
     Ok(report)
+}
+
+/// True when `phase test-changed` should select every unit: either `--all` was
+/// passed on the command line or `phase run test --all` set [`TEST_ALL_VAR`]
+/// to a non-empty value other than `"0"` (ignored under `--audit`, which
+/// compares its own selection against all units).
+fn requests_all(args: &TestChangedArgs, env: Option<&OsStr>) -> bool {
+    args.all || (!args.audit && env.is_some_and(|value| !value.is_empty() && value != "0"))
 }
 
 /// Whether the unit runs are traced.
@@ -2760,5 +2770,28 @@ mod tests {
             ["test/b_test.dart"]
         );
         assert_eq!(reads_of_b(Deps::Global), paths);
+    }
+
+    #[test]
+    fn test_all_env_var_selects_every_unit_unless_empty_zero_or_audit() {
+        let plain = TestChangedArgs::default();
+        assert!(!requests_all(&plain, None));
+        assert!(!requests_all(&plain, Some(OsStr::new(""))));
+        assert!(!requests_all(&plain, Some(OsStr::new("0"))));
+        assert!(requests_all(&plain, Some(OsStr::new("1"))));
+        assert!(requests_all(&plain, Some(OsStr::new("true"))));
+
+        let flag = TestChangedArgs {
+            all: true,
+            ..TestChangedArgs::default()
+        };
+        assert!(requests_all(&flag, None));
+        assert!(requests_all(&flag, Some(OsStr::new("0"))));
+
+        let audit = TestChangedArgs {
+            audit: true,
+            ..TestChangedArgs::default()
+        };
+        assert!(!requests_all(&audit, Some(OsStr::new("1"))));
     }
 }

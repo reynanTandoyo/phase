@@ -32,6 +32,7 @@ use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
+use crate::owner;
 use crate::queue::{self, QueueEvent, QueueGuard, Request, Target, WaitStatus};
 use crate::runner::{self, RunOptions, RunOutcome};
 use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
@@ -136,11 +137,24 @@ impl WaveVerifier for TodoCli {
 /// Hint for a refused `phase run test` whose task checks failed (DEC-030).
 const DEFERRED_FAILURE_HINT: &str = "fix each failed check or its code (a wrong verify line: todo set <id> --verify \"<command>\"), then run `phase run test` again; it retries the tasks a failed check gave back";
 
+/// Set to `1` for `test_cmd` and the test stages during `phase run test --all`,
+/// so every `phase test-changed` inside the run selects every test unit (DEC-079).
+pub const TEST_ALL_VAR: &str = "PHASE_TEST_ALL";
+
+/// Exact owner command for `phase run test --all` (with `--alone` when set).
+pub fn run_test_all_owner_command(alone: bool) -> String {
+    if alone {
+        "phase run test --all --alone".to_owned()
+    } else {
+        "phase run test --all".to_owned()
+    }
+}
+
 /// Runs `phase run`.
 pub fn run(args: &RunArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let verifier = TodoCli::default().with_cwd(repo.root());
-    run_in_repo(&repo, args, ctx, &verifier)
+    run_in_repo(&repo, args, ctx, &verifier, false)
 }
 
 /// Runs `phase run` using a caller-supplied [`WaveVerifier`] for deferred task
@@ -150,7 +164,24 @@ where
     W: WaveVerifier + ?Sized,
 {
     let repo = Repo::discover(&ctx.dir)?;
-    run_in_repo(&repo, args, ctx, verifier)
+    run_in_repo(&repo, args, ctx, verifier, false)
+}
+
+/// Like [`run_with_verifier`], skipping the interactive owner prompt for
+/// `phase run test --all`.
+///
+/// Callers implementing CLI commands must enforce [`owner::require_owner`]
+/// first (or call [`run`] / [`run_with_verifier`] directly).
+pub fn run_as_owner_with_verifier<W>(
+    args: &RunArgs,
+    ctx: &Ctx,
+    verifier: &W,
+) -> Result<Report, PhaseError>
+where
+    W: WaveVerifier + ?Sized,
+{
+    let repo = Repo::discover(&ctx.dir)?;
+    run_in_repo(&repo, args, ctx, verifier, true)
 }
 
 fn run_in_repo<W>(
@@ -158,6 +189,7 @@ fn run_in_repo<W>(
     args: &RunArgs,
     ctx: &Ctx,
     verifier: &W,
+    owner_confirmed: bool,
 ) -> Result<Report, PhaseError>
 where
     W: WaveVerifier + ?Sized,
@@ -171,13 +203,28 @@ where
 
     if plain_run::applies(state.phase) {
         let plain = match &args.target {
-            RunTarget::Test(test_args) => Some((Target::Test, test_args.alone)),
-            RunTarget::Build => Some((Target::Build, false)),
-            RunTarget::LiveCheck => Some((Target::LiveCheck, false)),
+            RunTarget::Test(test_args) => Some(plain_run::PlainOptions {
+                target: Target::Test,
+                no_wait: args.no_wait,
+                alone: test_args.alone,
+                all: test_args.all,
+            }),
+            RunTarget::Build => Some(plain_run::PlainOptions {
+                target: Target::Build,
+                no_wait: args.no_wait,
+                alone: false,
+                all: false,
+            }),
+            RunTarget::LiveCheck => Some(plain_run::PlainOptions {
+                target: Target::LiveCheck,
+                no_wait: args.no_wait,
+                alone: false,
+                all: false,
+            }),
             RunTarget::Probe(_) | RunTarget::Clean => None,
         };
-        if let Some((target, alone)) = plain {
-            return plain_run::run(repo, &config, &store, ctx, target, args.no_wait, alone);
+        if let Some(options) = plain {
+            return plain_run::run(repo, &config, &store, ctx, options);
         }
     }
 
@@ -185,6 +232,10 @@ where
     let (target, alone) = match &args.target {
         RunTarget::Test(test_args) => {
             test_command(&config, &state)?;
+            if test_args.all && !owner_confirmed {
+                let owner_cmd = run_test_all_owner_command(test_args.alone);
+                owner::require_owner("run-test-all", &owner_cmd)?;
+            }
             cycle_test_rule(repo, &config, &state)?;
             (Target::Test, test_args.alone)
         }
@@ -207,7 +258,16 @@ where
     // Each run function repeats its refusals.
     let (config, state) = load_config_and_state(repo, &store)?;
     match &args.target {
-        RunTarget::Test(_) => run_test(repo, &config, &store, &state, ctx, verifier, turn),
+        RunTarget::Test(test_args) => {
+            let run_ctx = TestRunContext {
+                repo,
+                config: &config,
+                store: &store,
+                state: &state,
+                ctx,
+            };
+            run_test(&run_ctx, verifier, turn, test_args.all)
+        }
         RunTarget::Build => run_build(repo, &config, &store, &state, ctx, &turn),
         RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx, turn),
         RunTarget::Probe(probe_args) => crate::cmd::probe::run(repo, probe_args, args.no_wait, ctx),
@@ -1574,7 +1634,8 @@ where
 }
 
 /// Every variable `phase run test` may give test_cmd or a test stage.
-const PHASE_RUN_VARS: [&str; 13] = [
+const PHASE_RUN_VARS: [&str; 14] = [
+    TEST_ALL_VAR,
     SELECTION_PATH_VAR,
     TASK_CHECKS_PATH_VAR,
     COVERED_CHECKS_PATH_VAR,
@@ -1907,22 +1968,35 @@ pub(super) fn run_stages(
     Ok(runs)
 }
 
+/// Shared context for running tests in a cycle or as a plain run.
+pub(super) struct TestRunContext<'a> {
+    pub(super) repo: &'a Repo,
+    pub(super) config: &'a CompiledConfig,
+    pub(super) store: &'a StateStore,
+    pub(super) state: &'a CycleState,
+    pub(super) ctx: &'a Ctx,
+}
+
 /// Records a `phase run test` that a failing test stage stopped (DEC-064) as a
 /// failed run, as a failing `test_cmd` is recorded, and returns its error. The
 /// given-back retry, the deferred checks and `test_cmd` did not run.
 #[allow(clippy::too_many_arguments)]
 fn stage_failure(
-    repo: &Repo,
-    config: &CompiledConfig,
-    store: &StateStore,
-    state: &CycleState,
-    ctx: &Ctx,
+    run_ctx: &TestRunContext<'_>,
     test_cmd: &str,
     runs: &[StageRun],
     changed: &[String],
     selection: Option<TestSelection>,
     turn: &Turn,
+    all: bool,
 ) -> Result<PhaseError, PhaseError> {
+    let TestRunContext {
+        repo,
+        config,
+        store,
+        state,
+        ctx,
+    } = *run_ctx;
     let Some(failed) = runs.last() else {
         return Ok(PhaseError::command_failed(
             "a test stage failed; TEST remains open",
@@ -1973,6 +2047,9 @@ fn stage_failure(
         "warnings": warnings,
         "shared_with": shared_with,
     });
+    if all {
+        details["all"] = json!(true);
+    }
     if !changed.is_empty() {
         details["changed_by_command"] = json!(changed);
     }
@@ -1983,7 +2060,8 @@ fn stage_failure(
     if let Some(selection) = &selection {
         details["selection"] = json!(selection);
     }
-    let entry = JournalEntry::new("orchestrator", "run_test", details);
+    let actor = if all { "owner" } else { "orchestrator" };
+    let entry = JournalEntry::new(actor, "run_test", details);
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.runs.record_test(record);
         Ok(())
@@ -2016,20 +2094,29 @@ fn stage_failure(
 }
 
 /// The options of test_cmd and the test stages, with the variables about the run
-/// before (`last_run`) and the changed files, and those files.
+/// before (`last_run`) and the changed files, and those files. When `all` is
+/// true, [`TEST_ALL_VAR`] is set to `"1"` so `phase test-changed` selects every
+/// unit.
 pub(super) fn test_options(
-    repo: &Repo,
-    config: &CompiledConfig,
-    store: &StateStore,
-    state: &CycleState,
-    ctx: &Ctx,
+    run_ctx: &TestRunContext<'_>,
     last_run: Option<&RunRecord>,
+    all: bool,
 ) -> Result<(RunOptions, Option<ChangedFiles>), PhaseError> {
+    let TestRunContext {
+        repo,
+        config,
+        store,
+        state,
+        ctx,
+    } = *run_ctx;
     // A phase run inside another phase run (the phase repo's own tests) must
     // not inherit the outer run's variables: only the ones set below apply.
     let mut options = PHASE_RUN_VARS
         .iter()
         .fold(run_options(repo, ctx), |options, var| options.unset(*var));
+    if all {
+        options = options.env(TEST_ALL_VAR, "1");
+    }
     let rerun_steps = last_run
         .map(|last| last.steps.failed_names().join(","))
         .unwrap_or_default();
@@ -2064,22 +2151,25 @@ pub(super) fn changed_files_options(
 }
 
 fn run_test<W>(
-    repo: &Repo,
-    config: &CompiledConfig,
-    store: &StateStore,
-    state: &CycleState,
-    ctx: &Ctx,
+    run_ctx: &TestRunContext<'_>,
     verifier: &W,
     mut turn: Turn,
+    all: bool,
 ) -> Result<Report, PhaseError>
 where
     W: WaveVerifier + ?Sized,
 {
+    let TestRunContext {
+        repo,
+        config,
+        store,
+        state,
+        ctx,
+    } = *run_ctx;
     let cmd = test_command(config, state)?;
     let test_rule = cycle_test_rule(repo, config, state)?;
 
-    let (options, changed_files) =
-        test_options(repo, config, store, state, ctx, state.runs.test.as_ref())?;
+    let (options, changed_files) = test_options(run_ctx, state.runs.test.as_ref(), all)?;
 
     // DEC-038: `phase run test` checks only the cycle's tasks unless
     // deferred_checks = "all", which checks every task (`None`).
@@ -2124,16 +2214,13 @@ where
     };
     if stage_runs.iter().any(|run| !run.passed()) {
         return Err(stage_failure(
-            repo,
-            config,
-            store,
-            state,
-            ctx,
+            run_ctx,
             cmd,
             &stage_runs,
             &stage_changed,
             selection_file.read(repo.root()),
             &turn,
+            all,
         )?);
     }
     let stages_json: Vec<Value> = stage_runs.iter().map(StageRun::to_json).collect();
@@ -2235,7 +2322,7 @@ where
     let unselected: Option<String> = test_rule
         .filter(|_| test_result != TestResult::Failed)
         .and_then(|cycle| {
-            rule::check_selection(repo.root(), config, Some(cycle), selection.as_ref())
+            rule::check_selection(repo.root(), config, Some(cycle), selection.as_ref(), all)
                 .unwrap_or_else(|error| {
                     Some(format!(
                         "phase cannot check whether `phase test-changed` chose them: {error}"
@@ -2375,6 +2462,9 @@ where
             "shared_with": shared_with,
         });
         usage.add_to(&mut details);
+        if all {
+            details["all"] = json!(true);
+        }
         if let Some(retry) = retry_json {
             details["retry_alone"] = retry;
         }
@@ -2389,7 +2479,8 @@ where
         {
             details["output_tail"] = json!(tail);
         }
-        let entry = JournalEntry::new("orchestrator", "run_test", details);
+        let actor = if all { "owner" } else { "orchestrator" };
+        let entry = JournalEntry::new(actor, "run_test", details);
         store.mutate_locked_with_journal(entry, |cycle| {
             cycle.runs.record_test(record);
             cycle.runs.test_retry = retry_record;
@@ -2569,6 +2660,9 @@ where
         "shared_with": shared_with,
     });
     usage.add_to(&mut journal_details);
+    if all {
+        journal_details["all"] = json!(true);
+    }
     if let Some(selection) = &selection {
         journal_details["selection"] = json!(selection);
     }
@@ -2582,7 +2676,8 @@ where
             journal_details["output_tail"] = json!(tail);
         }
     }
-    let entry = JournalEntry::new("orchestrator", "run_test", journal_details);
+    let actor = if all { "owner" } else { "orchestrator" };
+    let entry = JournalEntry::new(actor, "run_test", journal_details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.test_stamp = Some(stamp.clone());
@@ -2629,7 +2724,13 @@ where
     }
     if let Some(selection) = &selection {
         human.push('\n');
-        human.push_str(&selection.line());
+        if all {
+            human.push_str(&format!("{} (all tests)", selection.line()));
+        } else {
+            human.push_str(&selection.line());
+        }
+    } else if all {
+        human.push_str("\nAll tests ran (--all).");
     }
     if let Some(retry) = &retry {
         human.push('\n');
@@ -2656,6 +2757,9 @@ where
         "shared_with": shared_with,
     });
     usage.add_to(&mut data);
+    if all {
+        data["all"] = json!(true);
+    }
     if !baseline_failures.is_empty() {
         data["baseline_failures"] = json!(baseline_failures);
     }

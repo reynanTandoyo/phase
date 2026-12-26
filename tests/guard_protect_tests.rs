@@ -400,6 +400,100 @@ fn owner_only_commands_run_directly_or_through_a_wrapper_are_denied() {
     }
 }
 
+#[test]
+fn phase_run_test_all_is_denied_only_while_a_cycle_runs() {
+    let env = Env::new();
+    let bash_denied = [
+        "phase run test --all",
+        "phase.exe run test --all",
+        "./target/debug/phase run test --all",
+        "C:\\tools\\phase.exe run test --all",
+        "phase run test --alone --all",
+        "phase run test --all --alone",
+        "phase run test --json --all",
+        "phase --json run test --all",
+        "phase --dir /some/repo run test --all",
+        "phase --json --dir . run --no-wait test --alone --all",
+        "phase run --dir /some/repo test --all",
+        "phase run --no-wait test --all",
+        "cd repo && phase run test --all",
+        "(phase run test --all)",
+        "cmd /c \"phase run test --all\"",
+        "bash -c 'phase run test --all'",
+        "pwsh -Command \"phase run test --all\"",
+        "wsl phase run test --all",
+        "orca terminal send --terminal t1 --text \"phase run test --all\"",
+        "orca agent send --agent a1 --text \"phase run test --all\\n\"",
+    ];
+    let powershell_denied = [
+        "Start-Process phase -ArgumentList \"run test --all\"",
+        "& \"C:\\bin\\phase.exe\" run test --alone --all",
+    ];
+    for phase in ACTIVE_PHASES {
+        for command in bash_denied {
+            let decision = env.eval(phase, &shell(command));
+            let Decision::Block { reason, hint } = decision else {
+                panic!("{phase:?} Bash {command:?} should be blocked");
+            };
+            assert!(
+                reason.contains("owner-only"),
+                "{phase:?} {command}: {reason}"
+            );
+            assert!(
+                reason.contains("phase run test --all"),
+                "{phase:?} {command}: {reason}"
+            );
+            assert!(hint.contains("owner"), "{phase:?} {command}: {hint}");
+            assert!(
+                hint.contains("phase run test --all"),
+                "{phase:?} {command}: {hint}"
+            );
+        }
+        for command in powershell_denied {
+            let decision = env.eval(phase, &shell_with_tool("PowerShell", command));
+            assert!(
+                decision.is_block(),
+                "{phase:?} PowerShell {command:?}: {decision:?}"
+            );
+        }
+    }
+    for phase in [PhaseKind::Off, PhaseKind::Done] {
+        for command in bash_denied {
+            let decision = env.eval(phase, &shell(command));
+            assert!(
+                decision.is_allow(),
+                "{phase:?} Bash {command:?}: {decision:?}"
+            );
+        }
+        for command in powershell_denied {
+            let decision = env.eval(phase, &shell_with_tool("PowerShell", command));
+            assert!(
+                decision.is_allow(),
+                "{phase:?} PowerShell {command:?}: {decision:?}"
+            );
+        }
+    }
+
+    // Look-alikes and `phase test-changed --all` must not be caught here.
+    let allowed = [
+        "phase run test",
+        "phase run test --alone",
+        "phase run test --no-wait",
+        "phase test-changed --all",
+        "phase --json test-changed --all",
+        "phase run probe --reason \"run test --all\" -- echo --all",
+        "todo add --title \"run phase run test --all\"",
+        "git commit -m \"docs: phase run test --all\"",
+        "orca orchestration send --to dispatch:ctx_1 --subject s --body \"ask the owner to run phase run test --all\"",
+    ];
+    for phase in ALL_PHASES {
+        for command in allowed {
+            let decision = env.eval(phase, &shell(command));
+            assert!(decision.is_allow(), "{phase:?} {command:?}: {decision:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Direct worker launches
 // ---------------------------------------------------------------------------

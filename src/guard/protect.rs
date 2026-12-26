@@ -10,8 +10,9 @@
 //!
 //! 1. Owner-only commands: a shell command that runs `phase off`,
 //!    `phase set ... --force`, `phase repair`, `phase config accept`,
-//!    `phase baseline accept`, `phase hooks uninstall` or
-//!    `phase queue free-screen` is refused where it is run, also when it runs
+//!    `phase baseline accept`, `phase hooks uninstall`,
+//!    `phase queue free-screen` or (while a cycle runs)
+//!    `phase run test --all` is refused where it is run, also when it runs
 //!    through a wrapper such as `cmd /c`, `bash -c`, `Start-Process` or
 //!    `orca terminal send`. Text inside the argument of any other program, such
 //!    as a `todo add` description or a commit message, is allowed (DEC-036).
@@ -105,7 +106,7 @@ fn cycle_runs(phase: PhaseKind) -> bool {
 pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decision {
     match action {
         HookAction::ShellCommand { tool, command } => {
-            let decision = owner_only(command, crate::guard::rules::tool_dialect(tool));
+            let decision = owner_only(command, crate::guard::rules::tool_dialect(tool), ctx.phase);
             if decision.is_block() {
                 return decision;
             }
@@ -199,11 +200,13 @@ fn is_flag(word: &str) -> bool {
     word.starts_with('-')
 }
 
-/// The owner-only command a segment runs, if any.
+/// The owner-only command a segment runs in `phase`, if any.
 ///
 /// `words` starts at the `phase` binary. Global flags (`--json`, `--dir
-/// <path>`) are skipped to find the subcommand.
-fn owner_command(words: &[String]) -> Option<&'static str> {
+/// <path>`) are skipped to find the subcommand. `phase run test --all` is
+/// owner-only only while a cycle runs (`CODE`, `TEST`, `BUILD`, `LIVE_TEST`);
+/// every other owner command is refused in every phase.
+fn owner_command(words: &[String], phase: PhaseKind) -> Option<&'static str> {
     let mut rest = words.iter().skip(1);
     let mut subcommand: Option<&str> = None;
     while let Some(word) = rest.next() {
@@ -217,8 +220,20 @@ fn owner_command(words: &[String]) -> Option<&'static str> {
         }
     }
     let rest: Vec<&String> = rest.collect();
-    // The next word that is not a flag, for `config <x>` and `hooks <x>`.
-    let next_word = rest.iter().find(|word| !is_flag(word)).map(|w| w.as_str());
+    // The next word that is not a flag (skipping `--dir <path>`), for
+    // `config <x>`, `hooks <x>`, `queue <x>` and `run <x>`.
+    let mut after_sub = rest.iter();
+    let mut next_word: Option<&str> = None;
+    while let Some(word) = after_sub.next() {
+        if word.as_str() == "--dir" {
+            after_sub.next();
+        } else if is_flag(word) {
+            continue;
+        } else {
+            next_word = Some(word.as_str());
+            break;
+        }
+    }
     match subcommand? {
         "off" => Some("phase off"),
         "repair" => Some("phase repair"),
@@ -227,6 +242,13 @@ fn owner_command(words: &[String]) -> Option<&'static str> {
         "baseline" if next_word == Some("accept") => Some("phase baseline accept"),
         "hooks" if next_word == Some("uninstall") => Some("phase hooks uninstall"),
         "queue" if next_word == Some("free-screen") => Some("phase queue free-screen"),
+        "run"
+            if cycle_runs(phase)
+                && next_word == Some("test")
+                && after_sub.any(|word| word.as_str() == "--all") =>
+        {
+            Some("phase run test --all")
+        }
         _ => None,
     }
 }
@@ -242,20 +264,20 @@ fn owner_refusal(owner_command: &str) -> Decision {
 }
 
 /// Denies `phase off`, `phase set --force`, `phase repair`,
-/// `phase config accept`, `phase baseline accept`, `phase hooks uninstall` and
-/// `phase queue free-screen`
+/// `phase config accept`, `phase baseline accept`, `phase hooks uninstall`,
+/// `phase queue free-screen` and (while a cycle runs) `phase run test --all`
 /// anywhere in the text.
 ///
 /// This judges every word of `text`, so it is used only where the text cannot
 /// be split into command starts, and for the arguments of a program that runs
 /// its text (see [`owner_only`]).
-fn owner_only_anywhere(text: &str) -> Decision {
+fn owner_only_anywhere(text: &str, phase: PhaseKind) -> Decision {
     for words in segments(text) {
         for (index, word) in words.iter().enumerate() {
             if program_name(word) != "phase" {
                 continue;
             }
-            if let Some(owner_command) = owner_command(&words[index..]) {
+            if let Some(owner_command) = owner_command(&words[index..], phase) {
                 return owner_refusal(owner_command);
             }
         }
@@ -263,7 +285,7 @@ fn owner_only_anywhere(text: &str) -> Decision {
     Decision::Allow
 }
 
-/// Denies an owner-only command that `command` runs (DEC-036).
+/// Denies an owner-only command that `command` runs in `phase` (DEC-036).
 ///
 /// The command is split into its command starts in `dialect` (see
 /// [`shell::command_starts_in`]), and each start is judged by its program:
@@ -278,9 +300,9 @@ fn owner_only_anywhere(text: &str) -> Decision {
 ///   its arguments is not run.
 ///
 /// Text that cannot be split is judged as text ([`owner_only_anywhere`]).
-fn owner_only(command: &str, dialect: Dialect) -> Decision {
+fn owner_only(command: &str, dialect: Dialect, phase: PhaseKind) -> Decision {
     let Some(starts) = shell::command_starts_in(command, dialect) else {
-        return owner_only_anywhere(command);
+        return owner_only_anywhere(command, phase);
     };
     for start in &starts {
         // The first word of the start is its program, and the first segment
@@ -296,19 +318,19 @@ fn owner_only(command: &str, dialect: Dialect) -> Decision {
         };
         match program_name(program).as_str() {
             "orca" if types_into_a_terminal(&words) => {
-                let decision = owner_only_anywhere(start);
+                let decision = owner_only_anywhere(start, phase);
                 if decision.is_block() {
                     return decision;
                 }
             }
             "start-process" | "wsl" => {
-                let decision = owner_only_anywhere(start);
+                let decision = owner_only_anywhere(start, phase);
                 if decision.is_block() {
                     return decision;
                 }
             }
             "phase" => {
-                if let Some(owner_command) = owner_command(&words) {
+                if let Some(owner_command) = owner_command(&words, phase) {
                     return owner_refusal(owner_command);
                 }
             }

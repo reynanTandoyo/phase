@@ -10,9 +10,10 @@ use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cmd::run::{
-    CheckReport, RunUsage, StageRun, attach_shared_failure_hint, changed_by_command,
-    configured_command, echo_line, live_check_not_found, load_config_and_state, merge_steps,
-    output_tail, run_options, run_stages, run_warnings, short_sha, take_turn_with, test_options,
+    CheckReport, RunUsage, StageRun, TestRunContext, attach_shared_failure_hint,
+    changed_by_command, configured_command, echo_line, live_check_not_found, load_config_and_state,
+    merge_steps, output_tail, run_options, run_stages, run_warnings, short_sha, take_turn_with,
+    test_options,
 };
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
@@ -22,7 +23,7 @@ use crate::queue::Target;
 use crate::runner::{self, RunOutcome};
 use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
 use crate::select::rule;
-use crate::state::{CycleState, JournalEntry, PhaseKind, RunRecord, StampOutcome, StateStore};
+use crate::state::{JournalEntry, PhaseKind, RunRecord, StampOutcome, StateStore};
 use crate::steps::{self, StepList, StepResult};
 
 /// The journal action of a plain run.
@@ -74,16 +75,29 @@ impl Ran {
     }
 }
 
-/// Runs `target` (`Test`, `Build` or `LiveCheck`) as a plain run.
+/// Options for one plain run outside a cycle.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PlainOptions {
+    pub(super) target: Target,
+    pub(super) no_wait: bool,
+    pub(super) alone: bool,
+    pub(super) all: bool,
+}
+
+/// Runs `options.target` (`Test`, `Build` or `LiveCheck`) as a plain run.
 pub(super) fn run(
     repo: &Repo,
     config: &CompiledConfig,
     store: &StateStore,
     ctx: &Ctx,
-    target: Target,
-    no_wait: bool,
-    alone: bool,
+    options: PlainOptions,
 ) -> Result<Report, PhaseError> {
+    let PlainOptions {
+        target,
+        no_wait,
+        alone,
+        all,
+    } = options;
     // The cheap refusal comes first, so a refused run never waits.
     command(config, target)?;
     let config_warning = config_warning(repo);
@@ -113,7 +127,16 @@ pub(super) fn run(
 
     let before = repo.dirty_paths().unwrap_or_default();
     let ran = match target {
-        Target::Test => run_tests(repo, &config, store, &state, ctx, cmd, last_test)?,
+        Target::Test => {
+            let run_ctx = TestRunContext {
+                repo,
+                config: &config,
+                store,
+                state: &state,
+                ctx,
+            };
+            run_tests(&run_ctx, cmd, last_test, all)?
+        }
         Target::LiveCheck => {
             let outcome = runner::run_shell(cmd, &run_options(repo, ctx).keep_survivors(true))?;
             if outcome.command_not_found() {
@@ -149,7 +172,7 @@ pub(super) fn run(
         Vec::new()
     };
     if target == Target::Test {
-        warnings.extend(rule_warning(repo, &config, &ran));
+        warnings.extend(rule_warning(repo, &config, &ran, all));
     }
     if !changed.is_empty() {
         warnings.push(format!(
@@ -172,6 +195,9 @@ pub(super) fn run(
     if target == Target::Test {
         details["stages"] = Value::Array(ran.stages.iter().map(StageRun::to_json).collect());
         details["steps"] = json!(ran.steps);
+        if all {
+            details["all"] = json!(true);
+        }
     }
     if let Some(stage) = ran.failed_stage() {
         details["failed_stage"] = json!(stage);
@@ -260,7 +286,15 @@ pub(super) fn run(
             ran.steps.skipped_count()
         ));
     }
-    lines.extend(ran.selection.as_ref().map(TestSelection::line));
+    if let Some(selection) = &ran.selection {
+        if all {
+            lines.push(format!("{} (all tests)", selection.line()));
+        } else {
+            lines.push(selection.line());
+        }
+    } else if all {
+        lines.push("All tests ran (--all).".to_owned());
+    }
     lines.extend(warnings);
     data["plain"] = json!(true);
     data["recorded"] = json!(recorded);
@@ -291,11 +325,11 @@ fn config_warning(repo: &Repo) -> Option<String> {
 
 /// The warning about a test run that `phase run test` would refuse or fail in a
 /// cycle, because `phase test-changed` did not choose the tests (DEC-079).
-fn rule_warning(repo: &Repo, config: &CompiledConfig, ran: &Ran) -> Option<String> {
+fn rule_warning(repo: &Repo, config: &CompiledConfig, ran: &Ran, all: bool) -> Option<String> {
     let root = repo.root();
     let checked = match rule::check_commands(root, config, None) {
         Ok(None) if ran.exit_code == 0 => {
-            rule::check_selection(root, config, None, ran.selection.as_ref())
+            rule::check_selection(root, config, None, ran.selection.as_ref(), all)
         }
         checked => checked,
     };
@@ -310,15 +344,19 @@ fn rule_warning(repo: &Repo, config: &CompiledConfig, ran: &Ran) -> Option<Strin
 /// Runs the test stages and then `cmd` with the variables of a normal
 /// `phase run test`. The list of task checks is empty: a plain run has none.
 fn run_tests(
-    repo: &Repo,
-    config: &CompiledConfig,
-    store: &StateStore,
-    state: &CycleState,
-    ctx: &Ctx,
+    run_ctx: &TestRunContext<'_>,
     cmd: &str,
     last_run: Option<&RunRecord>,
+    all: bool,
 ) -> Result<Ran, PhaseError> {
-    let (options, _) = test_options(repo, config, store, state, ctx, last_run)?;
+    let TestRunContext {
+        repo,
+        config,
+        store,
+        ctx,
+        ..
+    } = *run_ctx;
+    let (options, _) = test_options(run_ctx, last_run, all)?;
     let run_dir = store.phase_dir().join("run");
     let (_, options) = CheckReport::create(&run_dir, &[], options)?;
     let selection_file = SelectionFile::create(&run_dir)?;

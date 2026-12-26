@@ -204,19 +204,26 @@ pub fn check_commands(
 
 /// What is missing after the tests passed: every stack with tests and without
 /// an exception needs a `phase test-changed` that chose its tests, so a run
-/// with `--all` or `--audit` alone does not count.
+/// with `--all` or `--audit` alone does not count. When `allow_all` is true
+/// (an owner-started `phase run test --all`), stacks that ran with `--all`
+/// count too; stacks for which `phase test-changed` did not run at all, or
+/// ran only with `--audit`, are still reported.
 pub fn check_selection(
     root: &Path,
     config: &CompiledConfig,
     cycle: Option<&TestRule>,
     selection: Option<&TestSelection>,
+    allow_all: bool,
 ) -> Result<Option<String>, PhaseError> {
     if !config.test_select_enforced() {
         return Ok(None);
     }
     let held = held_stacks(config, cycle);
-    let ran_whole =
-        |stack: Stack| selection.is_some_and(|selection| selection.whole.contains(stack.name()));
+    let allow_whole =
+        allow_all && selection.is_some_and(|selection| selection.all && !selection.audit);
+    let ran_whole = |stack: Stack| {
+        !allow_whole && selection.is_some_and(|selection| selection.whole.contains(stack.name()))
+    };
     let was_chosen = |stack: Stack| {
         !ran_whole(stack)
             && selection.is_some_and(|selection| selection.stacks.contains_key(stack.name()))

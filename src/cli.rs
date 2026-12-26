@@ -252,6 +252,11 @@ pub struct RunTestArgs {
     /// closed while this test runs.
     #[arg(long)]
     pub alone: bool,
+
+    /// Run every test unit instead of only the changed ones (owner only in a
+    /// cycle; anyone in DONE or OFF).
+    #[arg(long)]
+    pub all: bool,
 }
 
 /// Arguments of `phase run probe` (DEC-076).

@@ -24,7 +24,18 @@ use phase::todo_cli::{PendingCheck, TaskInfo, VerifyWaveOutcome};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const TEST: RunTarget = RunTarget::Test(RunTestArgs { alone: false });
+const TEST: RunTarget = RunTarget::Test(RunTestArgs {
+    alone: false,
+    all: false,
+});
+const TEST_ALL: RunTarget = RunTarget::Test(RunTestArgs {
+    alone: false,
+    all: true,
+});
+const TEST_ALL_ALONE: RunTarget = RunTarget::Test(RunTestArgs {
+    alone: true,
+    all: true,
+});
 const TARGETS: [(RunTarget, &str); 3] = [
     (TEST, "test"),
     (RunTarget::Build, "build"),
@@ -513,4 +524,111 @@ fn a_plain_test_run_has_no_warning_with_enforce_false() {
     let report = env.run(TEST).unwrap();
 
     assert_eq!(report.data["warnings"], json!([]));
+}
+
+#[test]
+fn a_plain_test_all_run_sets_env_records_all_and_allows_alone() {
+    let cmd = if cfg!(windows) {
+        "echo [%PHASE_TEST_ALL%]> all.txt"
+    } else {
+        "printf '[%s]\n' \"$PHASE_TEST_ALL\" > all.txt"
+    };
+    for phase in [PhaseKind::Done, PhaseKind::Off] {
+        let env = Env::new(phase, &config(cmd));
+
+        let report = env.run(TEST_ALL_ALONE).unwrap();
+
+        assert_eq!(report.data["outcome"], "pass");
+        assert_eq!(report.data["all"], true);
+        assert!(
+            report.human.contains("All tests ran (--all)."),
+            "{}",
+            report.human
+        );
+        let entry = env.last_entry();
+        assert_eq!(entry.action, "plain_run");
+        assert_eq!(entry.details["all"], true);
+        let captured = fs::read_to_string(env.repo.root().join("all.txt")).unwrap();
+        assert_eq!(captured.trim(), "[1]");
+        integrity::verify(&env.store).unwrap();
+
+        // A normal run without `--all` leaves PHASE_TEST_ALL unset and omits `all`.
+        let normal = env.run(TEST).unwrap();
+        assert!(normal.data.get("all").is_none(), "{}", normal.data);
+        assert!(env.last_entry().details.get("all").is_none());
+        let captured = fs::read_to_string(env.repo.root().join("all.txt")).unwrap();
+        let expected_unset = if cfg!(windows) {
+            "[%PHASE_TEST_ALL%]"
+        } else {
+            "[]"
+        };
+        assert_eq!(captured.trim(), expected_unset);
+    }
+}
+
+#[test]
+fn a_plain_test_all_run_exempts_whole_selection_warning_and_marks_report() {
+    let script = if cfg!(windows) {
+        "check.cmd"
+    } else {
+        "check.sh"
+    };
+    let script_text = if cfg!(windows) {
+        "@echo off\r\nif defined PHASE_TEST_NEVER phase test-changed\r\ntype .git\\marks >> \"%PHASE_TEST_SELECTION_PATH%\"\r\nexit /b 0\r\n"
+    } else {
+        "if [ -n \"$PHASE_TEST_NEVER\" ]; then phase test-changed; fi\ncat .git/marks >> \"$PHASE_TEST_SELECTION_PATH\"\nexit 0\n"
+    };
+    let cmd = if cfg!(windows) {
+        ".\\check.cmd"
+    } else {
+        "sh ./check.sh"
+    };
+    let env = Env::new(PhaseKind::Done, &config(cmd));
+    add_js_test(&env);
+    fs::write(env.repo.root().join(script), script_text).unwrap();
+    git(env.repo.root(), &["add", script]);
+    git(env.repo.root(), &["commit", "-q", "-m", "check script"]);
+
+    let mark = json!({
+        "root": root_key(env.repo.root()),
+        "all": true,
+        "audit": false,
+        "traced": true,
+        "stacks": { "js": { "units": 3, "picked": 3, "skipped": 0, "picked_ids": ["j1", "j2", "j3"] } },
+    });
+    fs::write(env.repo.root().join(".git/marks"), format!("{mark}\n")).unwrap();
+
+    // With `--all`, running every test is requested, so there is no warning.
+    let report = env.run(TEST_ALL).unwrap();
+    assert_eq!(report.data["warnings"], json!([]));
+    assert_eq!(report.data["all"], true);
+    assert_eq!(report.data["selection"]["all"], true);
+    assert!(
+        report
+            .human
+            .contains("tests: 3 of 3 picked, 0 skipped (all tests)"),
+        "{}",
+        report.human
+    );
+    let entry = env.last_entry();
+    assert_eq!(entry.details["all"], true);
+    assert_eq!(entry.details["selection"]["all"], true);
+
+    // Without `--all`, a script that ran `--all` still warns in DONE.
+    let normal = env.run(TEST).unwrap();
+    let warnings = normal.data["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{}", normal.data);
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("ran only with --all or --audit"),
+        "{:?}",
+        warnings
+    );
+
+    // A failing `--all` plain run still records `all: true` in the journal.
+    let failing = Env::new(PhaseKind::Done, &config("exit 2"));
+    failing.run(TEST_ALL).unwrap_err();
+    assert_eq!(failing.last_entry().details["all"], true);
 }
