@@ -47,6 +47,8 @@ live_check_cmd = ""
 # allowed_in_code = []  # exact commands that may run in CODE although blocked, such as a generator run through a test target (DEC-048)
 # blocked_in_test = []
 {clean_cmd_line}
+# max_build_cache_gb: phase finish runs clean_cmd only when the build cache is above this many GB; 0 cleans every time (DEC-077).
+# max_build_cache_gb = 20
 # open_tasks_cmd replaces the built-in todo check; unmerged_cmd replaces the built-in worktree check.
 # A custom check passes when it exits 0 and prints nothing on stdout; anything on stdout is shown as the
 # blocker, so write summaries to stderr. phase status runs them only with --gates (DEC-031, DEC-032).
@@ -142,9 +144,9 @@ pub fn render_config(presets: &[StackPreset]) -> String {
     } else {
         ""
     };
-    // The effective clean command: the first preset's default (DEC-024, DEC-035).
+    // The effective clean command: the first preset's default (DEC-035, DEC-077).
     let clean_cmd_line = match presets.iter().find_map(|preset| preset.default_clean_cmd()) {
-        Some(cmd) => format!("# clean_cmd = \"{cmd}\"  # preset default (DEC-024)"),
+        Some(cmd) => format!("# clean_cmd = \"{cmd}\"  # preset default (DEC-077)"),
         None => "# clean_cmd = \"<command>\"".to_string(),
     };
     TEMPLATE

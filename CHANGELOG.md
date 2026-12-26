@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0 (2026-12-26)
+
+M46: GitHub #42 and #43: `phase finish` keeps the build cache until it is over the limit (DEC-077).
+
+- The build cache is measured in one shared place, also for Rust projects in a subfolder (T-323, #43).
+- `phase finish` runs the clean command only when the build cache is above `max_build_cache_gb`, and says why it kept or cleaned it, also with `--dry-run` and `--json` (T-324, #43).
+- Documented `clean_cmd` and `max_build_cache_gb` in the README, the `phase.toml` template, the playbook and the phase skill (T-325, #42).
+
 ## 1.7.0 (2026-12-26)
 
 M45: GitHub #34, #35 and #40: runs after DONE are recorded, tests that fail only under load are told apart, and short measurements are possible (DEC-075, DEC-076).

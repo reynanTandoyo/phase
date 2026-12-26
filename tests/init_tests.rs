@@ -215,6 +215,8 @@ fn rendered_file_shows_the_preset_clean_command_and_the_gate_contract() {
         text.contains("# clean_cmd = \"cargo clean --profile dev\"  # preset default"),
         "{text}"
     );
+    assert!(text.contains("# preset default (DEC-077)"), "{text}");
+    assert!(text.contains("# max_build_cache_gb = 20"), "{text}");
     assert!(text.contains("prints nothing on stdout"), "{text}");
     PhaseConfig::from_toml(&with_live_check(&text), "phase.toml")
         .expect("the rendered file should still parse with a live check set");
