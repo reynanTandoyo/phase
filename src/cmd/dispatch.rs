@@ -39,7 +39,7 @@ use crate::config::{self, AgentSpec, CompiledConfig, Effort, LAUNCH_PLACEHOLDERS
 use crate::dispatch::select::select;
 use crate::error::PhaseError;
 use crate::gates;
-use crate::git::{Repo, normalize_path};
+use crate::git::{Repo, Worktree, normalize_path};
 use crate::integrity;
 use crate::runner::{RunOptions, RunOutcome, run_shell};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
@@ -366,6 +366,11 @@ pub struct DispatchData {
     /// when empty so the report keeps its shape without cleanups.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleaned_up: Vec<String>,
+    /// Warning when a default-launcher dispatch found no linked worktree, so
+    /// `phase land` will not know the branch. Skipped when `None` so the
+    /// report keeps its shape otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 fn dispatch<T>(
@@ -423,6 +428,7 @@ where
 
     for (index, spec) in candidates.iter().enumerate() {
         let name = agent_name(&task.id, spec.runner);
+        let worktrees_before = linked_worktree_paths(repo);
         let attempt = check_runner_installed(&config, spec.runner, &orca_installed, options)
             .and_then(|()| {
                 launch(
@@ -437,8 +443,23 @@ where
             });
         match attempt {
             Ok(started) => {
-                let (worktree_path, branch) =
-                    locate_worktree(repo, started.receipt.as_ref(), &task.id, &earlier_worktrees);
+                let (worktree_path, branch) = locate_worktree(
+                    repo,
+                    started.receipt.as_ref(),
+                    &task.id,
+                    &earlier_worktrees,
+                    &worktrees_before,
+                );
+                let warning = if worktree_path.is_none()
+                    && config.uses_default_launcher(spec.runner)
+                {
+                    Some(format!(
+                        "no linked worktree was found for {}; `phase land` will not know the branch",
+                        task.id
+                    ))
+                } else {
+                    None
+                };
                 let data = DispatchData {
                     record: DispatchRecord {
                         task_id: task.id.clone(),
@@ -457,6 +478,7 @@ where
                     launch: started.command,
                     failed_attempts: failed,
                     cleaned_up,
+                    warning,
                 };
                 return record_dispatch(&store, data);
             }
@@ -692,22 +714,38 @@ fn launch(
     })
 }
 
+/// Normalized paths of the linked worktrees that exist right now, excluding
+/// the main checkout, bare entries and prunable entries.
+fn linked_worktree_paths(repo: &Repo) -> Vec<PathBuf> {
+    repo.worktrees()
+        .unwrap_or_default()
+        .into_iter()
+        .skip(1)
+        .filter(|worktree| !worktree.bare && !worktree.prunable)
+        .map(|worktree| worktree.path)
+        .collect()
+}
+
 /// Finds the linked worktree a launch started the worker in (DEC-024), as
 /// `(path, branch)`. The launch's JSON receipt wins when it names a worktree
-/// path. Without a receipt, linked worktrees already recorded by an earlier
-/// dispatch of the same task in this cycle are skipped; among the rest, the
-/// one whose folder name is `id_lower` or `<id_lower>-<number>` (the default
-/// template passes `--name {id_lower}`, and Orca appends `-2`, `-3`, ... on
-/// `dispatch --again`) is used, or else the one whose branch's last `/`
-/// segment matches that form (a custom launcher's
-/// `git worktree add -b feat/{id_lower}`). The folder match wins when both
-/// exist. The branch comes from the receipt or from `git worktree list`. The
-/// main checkout is never recorded; both stay empty when nothing matches.
+/// path. Without a receipt, linked worktrees that appeared during the launch
+/// (not present in `before_worktrees`) are preferred over those that were
+/// already there, even when a new worktree reuses the path of an earlier
+/// dispatch whose worktree was removed. Among pre-existing worktrees, any path
+/// already recorded by an earlier dispatch of the same task in this cycle is
+/// skipped. Within each group, the worktree whose folder name is `id_lower` or
+/// `<id_lower>-<number>` (the default template passes `--name {id_lower}`, and
+/// Orca appends `-2`, `-3`, ... on `dispatch --again`) wins over one whose
+/// branch's last `/` segment matches that form (a custom launcher's
+/// `git worktree add -b feat/{id_lower}`). The branch comes from the receipt or
+/// from `git worktree list`. The main checkout is never recorded; both stay
+/// empty when nothing matches.
 fn locate_worktree(
     repo: &Repo,
     receipt: Option<&Value>,
     task_id: &str,
     earlier_worktrees: &[PathBuf],
+    before_worktrees: &[PathBuf],
 ) -> (Option<String>, Option<String>) {
     let listed = repo.worktrees().unwrap_or_default();
     // `git worktree list` always prints the main checkout first.
@@ -715,7 +753,7 @@ fn locate_worktree(
     let linked: Vec<_> = listed
         .iter()
         .skip(1)
-        .filter(|worktree| !worktree.bare)
+        .filter(|worktree| !worktree.bare && !worktree.prunable)
         .collect();
     let is_main = |path: &Path| {
         same_path(path, repo.root()) || main.as_deref().is_some_and(|main| same_path(path, main))
@@ -733,34 +771,57 @@ fn locate_worktree(
     }
 
     let id_lower = task_id.to_ascii_lowercase();
+    let was_before = |path: &Path| {
+        before_worktrees
+            .iter()
+            .any(|before| same_path(path, before))
+    };
     let is_earlier = |path: &Path| {
         earlier_worktrees
             .iter()
             .any(|earlier| same_path(path, earlier))
     };
-    let matches_task =
-        |name: Option<&str>| name.is_some_and(|name| matches_task_worktree_name(name, &id_lower));
-    let by_folder = linked.iter().find(|worktree| {
-        !is_main(&worktree.path)
-            && !is_earlier(&worktree.path)
-            && matches_task(worktree.path.file_name().and_then(|name| name.to_str()))
-    });
-    let by_branch = linked.iter().find(|worktree| {
-        !is_main(&worktree.path)
-            && !is_earlier(&worktree.path)
-            && matches_task(
-                worktree
-                    .branch
-                    .as_deref()
-                    .and_then(|branch| branch.rsplit('/').next()),
+    let appeared: Vec<_> = linked
+        .iter()
+        .copied()
+        .filter(|worktree| !is_main(&worktree.path) && !was_before(&worktree.path))
+        .collect();
+    let preexisting: Vec<_> = linked
+        .iter()
+        .copied()
+        .filter(|worktree| {
+            !is_main(&worktree.path) && was_before(&worktree.path) && !is_earlier(&worktree.path)
+        })
+        .collect();
+
+    match_worktree(&appeared, &id_lower)
+        .or_else(|| match_worktree(&preexisting, &id_lower))
+        .map_or((None, None), |worktree| {
+            (
+                Some(worktree.path.display().to_string()),
+                worktree.branch.clone(),
             )
-    });
-    by_folder.or(by_branch).map_or((None, None), |worktree| {
-        (
-            Some(worktree.path.display().to_string()),
-            worktree.branch.clone(),
+        })
+}
+
+/// First worktree in `candidates` matching `id_lower` by folder name, or else
+/// by the last `/` segment of its branch name.
+fn match_worktree<'a>(candidates: &[&'a Worktree], id_lower: &str) -> Option<&'a Worktree> {
+    let matches_task =
+        |name: Option<&str>| name.is_some_and(|name| matches_task_worktree_name(name, id_lower));
+    let by_folder = candidates
+        .iter()
+        .copied()
+        .find(|worktree| matches_task(worktree.path.file_name().and_then(|name| name.to_str())));
+    let by_branch = candidates.iter().copied().find(|worktree| {
+        matches_task(
+            worktree
+                .branch
+                .as_deref()
+                .and_then(|branch| branch.rsplit('/').next()),
         )
-    })
+    });
+    by_folder.or(by_branch)
 }
 
 /// True when `name` matches `id_lower` or `<id_lower>-<number>` (case-insensitive),
@@ -945,6 +1006,9 @@ fn render_dispatch(data: &DispatchData) -> String {
             Some(branch) => human.push_str(&format!("\nworktree: {path} ({branch})")),
             None => human.push_str(&format!("\nworktree: {path}")),
         }
+    }
+    if let Some(warning) = &data.warning {
+        human.push_str(&format!("\nwarning: {warning}"));
     }
     for id in &data.cleaned_up {
         human.push_str(&format!("\nCleaned up the worktree of {id} (landed)."));

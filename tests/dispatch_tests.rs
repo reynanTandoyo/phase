@@ -283,6 +283,7 @@ impl FakeOrca {
             "  >&2 echo launch failed for %AGENT%".to_string(),
             "  exit /b 1".to_string(),
             ")".to_string(),
+            format!("if exist \"{dir}\\on-launch.cmd\" call \"{dir}\\on-launch.cmd\""),
             "echo {\"ok\":true,\"result\":{\"dispatchId\":\"ctx_fake_%AGENT%\"}}".to_string(),
             "exit /b 0".to_string(),
         ];
@@ -306,6 +307,7 @@ impl FakeOrca {
              \x20 shift\n\
              done\n\
              if [ -f '{dir}/fail-'\"$agent\" ]; then echo \"launch failed for $agent\" >&2; exit 1; fi\n\
+             if [ -x '{dir}/on-launch.sh' ]; then '{dir}/on-launch.sh'; fi\n\
              printf '{{\"ok\":true,\"result\":{{\"dispatchId\":\"ctx_fake_%s\"}}}}\\n' \"$agent\"\n"
         );
         let path = self.dir.join("orca");
@@ -321,6 +323,35 @@ impl FakeOrca {
     /// Makes every launch of `runner` exit 1.
     fn fail(&self, runner: &str) {
         fs::write(self.dir.join(format!("fail-{runner}")), "").unwrap();
+    }
+
+    /// Makes the next launch create a linked worktree at `folder` on `branch`,
+    /// the way Orca creates a child worktree during `worker-start`.
+    fn on_launch_add_worktree(&self, repo: &Path, folder: &Path, branch: &str) {
+        #[cfg(windows)]
+        {
+            let script = format!(
+                "@git -C \"{}\" worktree add -q -b \"{}\" \"{}\"\r\n",
+                repo.display(),
+                branch,
+                folder.display()
+            );
+            fs::write(self.dir.join("on-launch.cmd"), script).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let script = format!(
+                "#!/bin/sh\ngit -C '{}' worktree add -q -b '{}' '{}'\n",
+                repo.display(),
+                branch,
+                folder.display()
+            );
+            let path = self.dir.join("on-launch.sh");
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     /// Every argument list the fake received, one per call.
@@ -732,6 +763,159 @@ fn dispatch_again_without_a_receipt_records_the_numbered_second_worktree() {
         Some(fs::canonicalize(&second).unwrap())
     );
     assert_eq!(state.dispatches[1].branch.as_deref(), Some("t-001-2"));
+}
+
+#[test]
+fn dispatch_again_records_a_recreated_worktree_with_the_same_folder_name() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+
+    let same_folder = fx._tmp.path().join("t-001");
+    orca.on_launch_add_worktree(&fx.root, &same_folder, "user/t-001");
+    let first_report = dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+    assert!(first_report.data["warning"].is_null());
+    assert!(
+        !first_report.human.contains("warning:"),
+        "{}",
+        first_report.human
+    );
+
+    // Remove the first worktree and branch before dispatching again.
+    git(
+        &fx.root,
+        &["worktree", "remove", same_folder.to_str().unwrap()],
+    );
+    git(&fx.root, &["branch", "-D", "user/t-001"]);
+
+    // Orca creates the same folder again during `dispatch --again`.
+    orca.on_launch_add_worktree(&fx.root, &same_folder, "user/t-001-retry");
+    let second_report = dispatch_with(&fx, &todo, &orca, "T-001", None, true).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.dispatches.len(), 2);
+    assert_eq!(
+        state.dispatches[1]
+            .worktree_path
+            .as_deref()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(&same_folder).unwrap())
+    );
+    assert_eq!(
+        state.dispatches[1].branch.as_deref(),
+        Some("user/t-001-retry")
+    );
+    assert!(second_report.data["warning"].is_null());
+    assert!(
+        !second_report.human.contains("warning:"),
+        "{}",
+        second_report.human
+    );
+}
+
+#[test]
+fn dispatch_again_while_old_worktree_exists_records_the_new_numbered_worktree() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+
+    let first = fx._tmp.path().join("t-001");
+    orca.on_launch_add_worktree(&fx.root, &first, "user/t-001");
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    // The first worktree still exists; the second launch creates `<id>-2`.
+    let second = fx._tmp.path().join("t-001-2");
+    orca.on_launch_add_worktree(&fx.root, &second, "user/t-001-2");
+    dispatch_with(&fx, &todo, &orca, "T-001", None, true).unwrap();
+
+    let state = fx.state();
+    assert_eq!(state.dispatches.len(), 2);
+    assert_eq!(
+        state.dispatches[0]
+            .worktree_path
+            .as_deref()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(&first).unwrap())
+    );
+    assert_eq!(state.dispatches[0].branch.as_deref(), Some("user/t-001"));
+    assert_eq!(
+        state.dispatches[1]
+            .worktree_path
+            .as_deref()
+            .map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(&second).unwrap())
+    );
+    assert_eq!(state.dispatches[1].branch.as_deref(), Some("user/t-001-2"));
+}
+
+#[test]
+fn a_worktree_that_appeared_during_launch_wins_over_a_preexisting_one() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+
+    // A matching folder already exists before the launch.
+    add_worktree(&fx, "t-001", "feat/old");
+    // During launch, a new worktree appears matching by branch.
+    let appeared = fx._tmp.path().join("wt-fresh");
+    orca.on_launch_add_worktree(&fx.root, &appeared, "feat/t-001");
+
+    dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    let (path, branch) = recorded_worktree(&fx);
+    assert_eq!(path, Some(fs::canonicalize(&appeared).unwrap()));
+    assert_eq!(branch.as_deref(), Some("feat/t-001"));
+}
+
+#[test]
+fn default_launcher_warns_when_no_worktree_is_found() {
+    let fx = Fixture::new();
+    let orca = FakeOrca::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+
+    let report = dispatch(&fx, &todo, &orca, "T-001", None).unwrap();
+
+    assert_eq!(recorded_worktree(&fx), (None, None));
+    assert!(
+        report.human.contains("warning:"),
+        "expected a warning in human report: {}",
+        report.human
+    );
+    assert!(
+        report.human.contains("phase land"),
+        "expected `phase land` in warning: {}",
+        report.human
+    );
+    let warning = report.data["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("phase land"), "{warning}");
+}
+
+#[test]
+fn custom_launcher_does_not_warn_when_no_worktree_is_found() {
+    let config = format!(
+        "{}\n[runners.claude]\nlaunch = \"echo launched {{runner}} {{id}}\"\n",
+        default_phase_toml()
+    );
+    let fx = Fixture::with_config(&config);
+    let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
+    fx.start(&todo, &[]);
+    let empty = TempDir::new().unwrap();
+    let args = DispatchArgs {
+        id: "T-001".to_string(),
+        runner: None,
+        again: false,
+    };
+    let options = RunOptions::new().env("PATH", empty.path().as_os_str());
+
+    let report = run_in(&Dispatch::Dispatch(&args), &fx.repo(), &todo, &options).unwrap();
+
+    assert_eq!(recorded_worktree(&fx), (None, None));
+    assert!(report.data["warning"].is_null());
+    assert!(!report.human.contains("warning:"), "{}", report.human);
 }
 
 // ---------------------------------------------------------------------------
