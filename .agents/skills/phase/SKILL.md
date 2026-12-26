@@ -87,9 +87,7 @@ You operate `phase` directly; the owner is only needed for owner-only commands.
 5. In `TEST`:
    - Run `phase run test`. It runs the test stages, then `test_cmd`, and after it retries the tasks a failed check gave back (`todo verify --retry-given-back --only`) and runs the deferred task checks (`todo verify --wave --only`), both limited to the cycle's tasks (the tasks open at `phase start` and those added or dispatched during the cycle, DEC-038, DEC-039). With `deferred_checks = "all"` in `phase.toml` it runs the whole wave instead. The unverified checks of tasks finished before the cycle are information only: `phase status` and `phase start` list them, and they never block TEST. A failing `test_cmd` does not stop the task checks: the one `phase run test` lists the failing task checks and the failing tests together (no stamp, TEST stays open); fix all of them, then run `phase run test` once more. If a task is given back as stuck, fix it, finish it again with `todo verify --retry-given-back --agent <agent>`, and run `phase run test` again. List the given-back tasks with `todo list --given-back`. Fix failures and re-run until green; when green, run `phase advance`.
    - `test_cmd` can cover task checks, so tests do not run twice (DEC-071): `PHASE_TASK_CHECKS_PATH` lists the pending checks (one JSON object with `task` and `verify` per line), and `test_cmd` appends to `PHASE_COVERED_CHECKS_PATH` the IDs of the tasks whose tests really ran, one per line, never one whose tests were skipped or not selected. When `test_cmd` passes, phase marks those verified and runs only the rest. A check that times out is tried once more; if it times out again, raise `verify_timeout_seconds` in `todo.toml`.
-   - Set `test_cmd = "phase test-changed"`: it runs exactly the tests whose inputs changed since they last passed. `phase test-changed --dry-run` previews the selection (and hints when `flutter_test_config.dart` pulls in every Dart test), and `phase test-changed --explain <path>` shows why a test runs, with the Dart import path (it runs nothing and works in every phase). `--all` is refused for agents in TEST under `test_scope = "changed"`.
-   - `test_cmd` may be `phase test-changed`, and `phase test-changed --audit` checks that selection on a project: it runs every unit traced and reports each failure the selection would have skipped (`MISSED <unit>`).
-   - Without it, run only the tests of the changed files and of the code that uses them, never the whole suite as a routine step. `test_cmd` receives `PHASE_CHANGED_FILES` (the cycle's changed files), `PHASE_CHANGED_SINCE_LAST_RUN` and, after a failed run, `PHASE_RERUN_STEPS`; use them to pick the tests. With the default `test_scope = "changed"` the guard refuses whole-suite test commands in TEST, and `phase start` and `phase status` warn when `test_cmd` itself runs the whole suite.
+   - Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`. `phase start` and `phase run test` refuse without `phase test-changed` for every supported stack with tests (unless the owner accepted a `[[test_select.exception]]`). `phase test-changed --dry-run` previews the selection (and hints when `flutter_test_config.dart` pulls in every Dart test), `phase test-changed --explain <path>` shows why a test runs with the Dart import path (both run nothing and work in every phase), and `phase test-changed --audit` checks the selection by running every unit traced (`MISSED <unit>`). To run every test in a cycle, print `phase run test --all` for the owner; in DONE and OFF anyone may run it.
    - Quick checks (format, lint, typecheck) belong in two places so they fail early: `land_check_cmd` runs when a worker lands (workers run it first with `phase land <id> --check`), and `[[test_stages]]` in `phase.toml` run at the start of `phase run test`, in order, and stop at the first failing stage before `test_cmd` and the deferred task checks. Both changes need the owner's `phase config accept`.
    - Read the Runs and Baseline blocks of `phase status`. Runs shows each target's last run with its outcome, duration, steps and slowest step. Baseline shows whether the start-commit failures are accepted and which steps they are. A warning about a repeated or slow rerun never changes the outcome; it is a hint to rerun less.
    - If a shared `phase run test` fails and the failure looks like a timeout, repeat it with `phase run test --alone`; do not use `--alone` by default.
@@ -152,6 +150,7 @@ These commands require an interactive owner terminal; print the exact command fo
 - `phase baseline accept` (accept the proposed baseline of failures on the start commit)
 - `phase hooks uninstall` (remove guard hooks)
 - `phase queue free-screen` (free the screen in the machine queue, whatever project has it)
+- `phase run test --all` (in a cycle: run every test unit; in DONE and OFF anyone may run it)
 
 # Phase Worker Playbook
 
@@ -187,8 +186,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 
 ### TEST
 - Run tests through `phase run test` (or fix failing tests and re-run).
-- If `test_cmd` is `phase test-changed`, it runs exactly the tests whose inputs changed since they last passed. To see why a test runs, run `phase test-changed --explain <file>`: it runs nothing and is also allowed in CODE.
-- Run only the tests of the files you changed and of the code that uses them, never the whole suite as a routine step. `phase run test` gives `test_cmd` the changed files in `PHASE_CHANGED_FILES`; under the default `test_scope = "changed"` the guard refuses whole-suite test commands in TEST.
+- Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`. To see why a test runs, run `phase test-changed --explain <file>`: it runs nothing and is also allowed in CODE. Under the default `test_scope = "changed"`, the guard refuses whole-suite test commands in TEST.
 - A project's test script may report covered task checks in `PHASE_COVERED_CHECKS_PATH` (DEC-071). When you write or change such a script, report a task only when the tests of its check (listed in `PHASE_TASK_CHECKS_PATH`) really ran.
 - Production code edits are restricted according to the repository's `phase.toml` rules.
 
@@ -204,5 +202,5 @@ Follow the rules for the active phase and report back to your orchestrator.
 ## Protected Files and Commands
 
 - Never edit `phase.toml` during an active cycle, `<git-common-dir>/phase/`, or remove the `phase guard` hook from `.claude/settings.json` or `.agents/hooks.json`.
-- Never run owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`).
+- Never run owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`, or `phase run test --all` in a cycle).
 - If blocked, run `todo stuck <id> --note "<reason>" --agent phase-<id>-<runner>` and report to the orchestrator.

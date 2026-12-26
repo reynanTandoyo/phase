@@ -25,7 +25,7 @@ When a cycle runs in a repository with a `phase.toml`, run tests, builds and the
 - **BUILD**: build through `phase run build`. A failed build returns the cycle to `CODE`.
 - **LIVE_TEST**: run `phase run live-check`. Do not edit source code; file every bug with `todo add`. No probes.
 - **DONE and OFF**: run tests, builds and the live check as plain runs (`phase run test`, `phase run build`, `phase run live-check`). `phase run probe` is refused.
-- **Owner-only** (run only from an interactive terminal; an agent prints the command for the owner): `phase off`, `phase set <phase> --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`.
+- **Owner-only** (run only from an interactive terminal; an agent prints the command for the owner): `phase off`, `phase set <phase> --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`, and `phase run test --all` in a cycle.
 
 ## House style
 
@@ -59,6 +59,7 @@ phase enforces this repository's delivery cycle: CODE -> TEST -> BUILD -> LIVE_T
 - Orchestrator: run `phase help orchestrator` and follow it.
 - Worker: run `phase help worker` and follow it.
 - While a cycle runs (from `phase start` until `phase finish`), task workers start only through `phase dispatch <task-id>`, which sets the model and effort for the task's level. Never start a task worker any other way.
+- Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`.
 - With no cycle running (`phase status` shows OFF or DONE), these rules do not apply: work normally, edit, commit and push directly, without dispatching workers.
 <!-- phase:end -->
 

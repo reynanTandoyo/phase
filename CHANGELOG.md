@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.0 (2026-12-26)
+
+M48: GitHub #46: `phase test-changed` is enforced in every cycle, exceptions only from the owner (DEC-079). **Note:** `phase start` now refuses projects whose `test_cmd` runs whole suites instead of `phase test-changed`.
+
+- New `[test_select] enforce` (default `true`) and `[[test_select.exception]]` (`stack`, `reason`, `until` as a phase version or `YYYY-MM-DD` date) in `phase.toml`; `phase init` now sets `test_cmd = "phase test-changed"` from the first cycle (T-333, #46, DEC-079).
+- `phase test-changed` appends a JSON mark to `PHASE_TEST_SELECTION_PATH` that `phase run test` records across scripts and stages; `phase test-changed` does not pass `PHASE_TEST_SELECTION_PATH` or `PHASE_TEST_ALL` on to the tests it starts (T-334, T-342, #46, DEC-079).
+- `phase start` and `phase run test` refuse when a supported stack with tests does not run through `phase test-changed` (or has an expired exception), and a passing `phase run test` gets no test stamp without selection marks from `phase test-changed`. Even a repository's first `phase.toml` requires `phase config accept` by the owner when it sets `enforce = false` or defines a `[[test_select.exception]]` (T-335, T-341, #46, DEC-079).
+- New `phase run test --all` (usable with `--alone`) sets `PHASE_TEST_ALL=1` for test stages and `test_cmd` so `phase test-changed` runs every test unit; in a cycle it is owner-only and blocked by `phase guard` for agents, while in DONE and OFF anyone may run it (T-336, #46, DEC-079).
+- `phase status` shows picked/skipped test counts (per stack when several), open `[[test_select.exception]]` entries with expiry, the last `phase test-changed --audit` with cycles since, and an audit hint in DONE/OFF after ten finished cycles without an audit or since the last one; `phase history` shows test selection shares per cycle and per run with `--all` runs marked (T-337, #46, DEC-079).
+- `phase test-changed` strips session, terminal and agent environment variables from test runs and excludes them from the environment digest so a new agent session or shell does not rerun every test, and `environment changed` names the variables that changed (T-340).
+- One clear test-selection rule in the README, playbooks, phase skill and `AGENTS.md` block, with migration steps for existing projects (T-338, #46).
+
 ## 1.9.0 (2026-12-26)
 
 M47: GitHub #44 and #45: Flutter test files of a package share one traced call, `[test_select] rust_args` passes cargo options, and `--explain` names the Dart import path (DEC-078).

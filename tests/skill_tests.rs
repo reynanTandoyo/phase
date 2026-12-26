@@ -262,3 +262,14 @@ fn skill_text_describes_plain_runs_and_probes() {
     assert!(SKILL_MD.contains("passed only"));
     assert!(SKILL_MD.contains("cargo build --release --example probe"));
 }
+
+#[test]
+fn skill_text_states_the_single_test_selection_rule() {
+    assert!(
+        SKILL_MD.contains(
+            "Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`."
+        )
+    );
+    assert!(SKILL_MD.contains("phase run test --all"));
+    assert!(!SKILL_MD.contains("PHASE_CHANGED_FILES"));
+}

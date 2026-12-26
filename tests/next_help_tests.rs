@@ -430,3 +430,13 @@ fn playbooks_describe_plain_runs_and_probes() {
     assert!(ORCHESTRATOR_PLAYBOOK.contains("outside a cycle"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("PHASE_RETRY_ALONE"));
 }
+
+#[test]
+fn playbooks_state_the_single_test_selection_rule() {
+    let rule = "Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`.";
+    for text in [ORCHESTRATOR_PLAYBOOK, WORKER_PLAYBOOK] {
+        assert!(text.contains(rule), "{text}");
+        assert!(text.contains("phase run test --all"), "{text}");
+        assert!(!text.contains("PHASE_CHANGED_FILES"), "{text}");
+    }
+}

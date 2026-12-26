@@ -96,6 +96,11 @@ fn install_creates_agents_md_with_the_block_when_missing() {
     assert!(text.contains("phase help orchestrator"), "{text}");
     assert!(text.contains("phase help worker"), "{text}");
     assert!(text.contains("phase dispatch"), "{text}");
+    assert!(
+        text.contains("Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`."),
+        "{text}"
+    );
+    assert!(!text.contains("PHASE_CHANGED_FILES"), "{text}");
     assert_eq!(report.data["placement"], "created");
     assert_eq!(report.data["changed"], true);
     assert_eq!(report.next, vec!["phase agents check".to_owned()]);

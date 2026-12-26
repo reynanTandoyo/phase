@@ -99,15 +99,15 @@ For Antigravity, `phase hooks install` writes `.agents/hooks.json` and also a na
 
 | Command | What it does |
 | --- | --- |
-| `init [--force]` | Write a commented `phase.toml` with the detected presets. |
-| `status [--gates] [--full]` | Phase, current cycle's `Time:` line (per-phase and total durations from the journal, with `(now)` on the active phase), `Queue:` and `Land:` lines (who lands and who waits in arrival order, DEC-070), stamps and their freshness, the Runs block (each target's last run with its duration and steps), the Baseline block, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). In DONE and OFF the report is short; `--full` prints all of it and lists the files that made a stamp stale (otherwise a stamp with several shows only their count). |
+| `init [--force]` | Write a commented `phase.toml` with the detected presets and `test_cmd = "phase test-changed"`. |
+| `status [--gates] [--full]` | Phase, current cycle's `Time:` line (per-phase and total durations from the journal, with `(now)` on the active phase), `Queue:` and `Land:` lines (who lands and who waits in arrival order, DEC-070), stamps and their freshness, the Runs block (each target's last run with its duration and steps), picked/skipped test counts, open `[[test_select.exception]]` entries, last audit and audit hint in DONE/OFF, the Baseline block, gate blockers, in-scope tasks, deferrals. Custom gate commands run only with `--gates` (DEC-032). In DONE and OFF the report is short; `--full` prints all of it and lists the files that made a stamp stale (otherwise a stamp with several shows only their count). |
 | `start [--only ID,..] [--exclude ID,..]` | Open a cycle and freeze its scope and its accepted config. A milestone ID in `--only` covers every task below it at any depth, through nested milestones. Milestones are never dispatched. |
 | `dispatch <id> [--runner claude\|antigravity]` | Start the worker of a task with the model and effort its level requires. `phase dispatch` refuses a milestone. |
 | `model <id>` | Preview which worker `dispatch` would pick. |
 | `land <id> [--note ..] [--check] [--already-landed <commit>]` | A worker's finish in CODE: rebase onto the target and run `land_check_cmd` before joining the arrival-order land line, wait without a time limit, rebase again under the lock and repeat the check only when the target moved in files the check depends on (skipping the built-in Rust check when no changed file can affect it), fast-forward and push the target, and run `todo done` for the task (DEC-037, DEC-070). With `--check`, run only `land_check_cmd` on the worktree's current state without rebasing, landing or recording anything (DEC-063). With `--already-landed`, record a landing made by hand (see [The land check](#the-land-check)). |
 | `adopt <id> --reason <text>` | Adopt an in-scope task that the orchestrator finished by hand (`todo done --defer-verify`), so it passes the dispatch-record gate with the recorded reason instead of being reopened (CODE or TEST, DEC-062). |
 | `leave <id>` | After the land, remove the task worktree and branch, through Orca or git (DEC-037). |
-| `run test [--alone]\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). `--alone` runs `test` without a neighbour in the [machine queue](#machine-queue). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. In DONE and OFF each of the three is a [plain run](#plain-runs-in-done-and-off) that gives no stamp. |
+| `run test [--alone] [--all]\|build\|live-check` | Run the configured command; `run test` first runs the configured test stages and stops at the first failing one (see [Test stages](#test-stages)), then retries the given-back tasks and runs the deferred task checks, then records the steps `test_cmd` prints and warns about wasted or slow reruns (see [Test runs](#test-runs)). `--alone` runs `test` without a neighbour in the [machine queue](#machine-queue). `--all` sets `PHASE_TEST_ALL=1` so `phase test-changed` runs every test unit (owner-only in a cycle; anyone in DONE or OFF). Test and build stamp `HEAD`, live-check records pass or fail and lets processes it starts keep running. A file the command changes is reported. In DONE and OFF each of the three is a [plain run](#plain-runs-in-done-and-off) that gives no stamp. |
 | `run clean` | Run `clean_cmd` (or the preset default) in DONE or OFF, whatever the size of the build cache. |
 | `run probe --reason <text> -- <command>` | Run one short measurement in CODE or TEST with a time limit and no stamp (see [Probes](#probes)). |
 | `test-changed [--all] [--dry-run] [--explain <path>...] [--audit]` | Runs the test units whose observed inputs changed since they last passed and prints a `PHASE-STEP` line per unit. Set it as `test_cmd` (see [Test selection](#test-selection)). `--dry-run` and `--explain` run nothing and work in every phase; `--audit` runs every unit traced and reports any failure the selection would have skipped. |
@@ -179,7 +179,7 @@ The guard is a guardrail against accidental premature tests, builds and edits. I
 ```toml
 presets = ["rust"]
 target_branch = "main"
-test_cmd = "cargo test"
+test_cmd = "phase test-changed"
 build_cmd = "cargo build --release"
 live_check_cmd = "target/release/myapp --help"
 
@@ -212,7 +212,7 @@ enforce = true
 | `block_edits_in_live_test` | `true` | Whether the guard blocks source edits in LIVE_TEST. |
 | `live_edit_allowlist` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that may be edited in LIVE_TEST. A trailing `/` names a directory. |
 | `clean_ignore` | `["TODO.md", "TODO-archive.md", "DOSSIER/"]` | Paths that do not make a stamp stale. A generated file that a build or test command rewrites can go here, so its change does not stale the stamp; adding an entry loosens the rules, so the owner accepts it (`phase config accept`). |
-| `[test_select]` | unset | Test selection for `phase test-changed`: `ignore`, `global`, `separate`, `rust_args`, `python_roots`, `python_runner`, `js_runner`, `dart_integration_tests`, `dart_batch`, `tracer` and `jobs` (see [Test selection](#test-selection)). |
+| `[test_select]` | `enforce = true` | Test selection for `phase test-changed`: `enforce`, `[[test_select.exception]]`, `ignore`, `global`, `separate`, `rust_args`, `python_roots`, `python_runner`, `js_runner`, `dart_integration_tests`, `dart_batch`, `tracer` and `jobs` (see [Test selection](#test-selection)). |
 | `[agents] enforce` | `true` | Whether an advance refuses a finished task that has no matching dispatch record. |
 | `[[agents.levels.N]]` | built-in list | Replaces the built-in workers of todo difficulty level `N` (1 to 4) in this repository (see [Agent levels](#agent-levels)). |
 | `[runners.<name>] launch` | the Orca `worker-start` command | The launch template of a runner (`claude` or `antigravity`). |
@@ -295,7 +295,7 @@ launch = "claude --model {model} --print \"Read and follow {brief}\""
 
 ### Changing phase.toml
 
-Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, turning `retry_failed_alone` on, raising `probe_minutes` or `probes_per_cycle`, reducing features in `[test_select] rust_args`, or changing the workers of a level. `phase config diff` shows the difference.
+Between cycles, `phase start` accepts a changed `phase.toml` by itself when every change is stricter or neutral (patterns or presets added, ignore or allowlist entries removed, a check turned on). A change that loosens the rules refuses `phase start` until the owner runs `phase config accept`: changing `test_cmd`, `[[test_stages]]`, `build_cmd`, `live_check_cmd` or `land_check_cmd`, removing blocked patterns or presets, adding ignore or allowlist entries, turning a check off, turning `retry_failed_alone` on, raising `probe_minutes` or `probes_per_cycle`, reducing features in `[test_select] rust_args`, setting `[test_select] enforce = false`, adding or changing a `[[test_select.exception]]`, or changing the workers of a level. Even the first `phase.toml` of a repository needs `phase config accept` by the owner when it sets `[test_select] enforce = false` or defines a `[[test_select.exception]]` (T-341). `phase config diff` shows the difference.
 
 ## Test runs
 
@@ -438,6 +438,8 @@ PHASE-STEP lint skipped 0
 | `PHASE_RETRY_ALONE` | `1` in the [second run of failed steps](#failed-steps-run-once-more-alone) only. Not set otherwise. |
 | `PHASE_TASK_CHECKS_PATH` | A file that lists the pending task checks of this run, one JSON object (`task`, `verify`) per line (see [Task checks covered by test_cmd](#task-checks-covered-by-test_cmd)). |
 | `PHASE_COVERED_CHECKS_PATH` | An empty file where `test_cmd` appends the IDs of the tasks whose check it covered, one per line. |
+| `PHASE_TEST_SELECTION_PATH` | Path of a new, empty file created by `phase run test`; every `phase test-changed` call that runs tests appends one JSON line (mark) to it so `phase run test` knows what really ran. `phase test-changed` does not pass this variable on to the tests it starts (T-334, T-342). |
+| `PHASE_TEST_ALL` | Set to `1` by `phase run test --all` for the test stages and `test_cmd` (unset otherwise), so `phase test-changed` runs every test unit. `phase test-changed` does not pass this variable on to the tests it starts (T-336, T-342). |
 
 On Windows, `cmd.exe` treats a variable set to an empty value as not defined, so test an empty list with `if defined PHASE_RERUN_STEPS` rather than `%PHASE_RERUN_STEPS%`.
 
@@ -508,6 +510,27 @@ The tracer is Windows only for now. On other systems, and with `[test_select] tr
 
 Not covered: the tracer sees the file accesses of the test's own process tree. It does not see the network, the clock, randomness, or processes outside that tree, such as a database server the test connects to. A test that depends on those is flaky rather than changed: it can pass or fail on the same inputs, and no selection can tell that apart.
 
+### Enforcing `phase test-changed`
+
+Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`. Under `[test_select] enforce = true` (the default, DEC-079), every supported stack (Rust, Python, JS/TS, Dart/Flutter) with tests in the repository must run through `phase test-changed`, unless the owner accepted a `[[test_select.exception]]` for it.
+
+- **When `phase start` refuses**: `phase start` refuses if neither `test_cmd` nor a `[[test_stages]]` command starts `phase test-changed` (or starts it only with `--all` or `--audit`), or if an exception for a stack with tests has expired. Even the first `phase.toml` of a repository refuses `phase start` until the owner runs `phase config accept` when it sets `enforce = false` or defines a `[[test_select.exception]]` (T-341).
+- **When `phase run test` refuses**: before running, `phase run test` refuses if the commands visibly do not use `phase test-changed` for a non-excepted stack with tests. After the tests pass, it judges what really ran from the marks `phase test-changed` wrote to `PHASE_TEST_SELECTION_PATH`: a passing run gets no test stamp if any non-excepted stack with tests had no `phase test-changed` run, or ran only with `--all` or `--audit`.
+- **How a script is judged**: `phase` inspects `test_cmd` and `[[test_stages]]` for a `phase test-changed` call. If a command names a script file inside the repository (up to 1 MiB, in any language—shell, `.cmd`/`.bat`, `.ps1`, Python or JS), `phase` reads the script, strips comments and checks for a `phase test-changed` call there too (`--dry-run` and `--explain` do not count). Regardless of what the script text looks like, `phase run test` ultimately decides from the marks written to `PHASE_TEST_SELECTION_PATH` during the run.
+- **Exceptions**: a stack that cannot use `phase test-changed` can be left out with a `[[test_select.exception]]` table naming `stack`, a non-empty `reason` and `until` (a phase version such as `"1.11.0"` or a date `"2027-01-31"`). Only one exception per stack is allowed, and the owner must accept it with `phase config accept`. Once `until` is reached, `phase start` refuses until the exception is removed or the owner accepts a later `until`. `phase test-changed` leaves excepted stacks out and prints which ones it left out.
+- **`enforce`**: `[test_select] enforce = true` by default. Setting `enforce = false` turns the rule off and requires `phase config accept` by the owner (including on a repository's first `phase.toml`).
+- **Running every test (`phase run test --all`)**: `phase run test --all` (usable with `--alone`) sets `PHASE_TEST_ALL=1` for test stages and `test_cmd`, so `phase test-changed` runs every test unit directly and through scripts. In a cycle, `phase run test --all` is **owner-only** (interactive terminal confirmation, and `phase guard` blocks it for agents); in DONE and OFF anyone may run it. An owner `--all` run can stamp `HEAD`, while still refusing direct `--all`/`--audit` in `test_cmd`, `--audit` marks and missing stacks.
+- **Status, history and the audit hint**: `phase status` shows how many tests were picked and skipped in the latest test run (per stack when several), open `[[test_select.exception]]` entries with their expiry, and the last `phase test-changed --audit` with how many cycles finished since. In DONE and OFF, once ten or more finished cycles have passed without an audit or since the last one, `phase status` hints to run `phase test-changed --audit`. `phase history` shows test selection shares per cycle in list view and per run in detail view, with `--all` runs marked.
+- **A running cycle keeps its old rules**: the active rule and held exceptions are frozen at `phase start`. An exception that held when the cycle started stays in force until the cycle ends, and a cycle started under older rules finishes under them.
+
+**Moving an existing project:**
+
+1. Move lint and format commands out of `test_cmd` into `[[test_stages]]`.
+2. Set `test_cmd = "phase test-changed"`.
+3. Run `phase test-changed --all` once in DONE.
+4. Run `phase test-changed --audit` once.
+5. Have the owner run `phase config accept`.
+
 ### The rule
 
 A test unit is one independently runnable group of tests: a Rust test target, binary, doc test or unit-test module, or one Python, JS/TS or Dart test file. A unit runs when one of these holds:
@@ -515,7 +538,7 @@ A test unit is one independently runnable group of tests: a Rust test target, bi
 - it has no pass record, because it never passed or failed the last time it ran (`new`, `failed last run`); a unit that never ran is judged by [the first run](#the-first-run) below;
 - its last pass was not traced, or its trace could not be trusted (`always runs: <reason>`); it runs, and the rules below apply from its next traced pass;
 - the toolchain line of its project changed, such as the output of `rustc -V`, `python --version`, `node --version` or the Dart or Flutter version (`toolchain changed`);
-- the environment changed (`environment changed`): every variable of the run except phase's own `PHASE_*` run variables;
+- the environment changed (`environment changed: <vars>`): every variable of the run except phase's own `PHASE_*` run variables and session, terminal and agent variables, which are taken out of the test runs and do not count; the reason names the variables that changed (up to five before `and N more`, T-340);
 - something it observed changed (`changed: <paths>`): a file it opened or wrote, a folder it listed, a path it looked for while missing, or a static dependency of its graph.
 
 Otherwise the unit is skipped (`unchanged since it passed at <sha>`). Repository files are compared by git blob id, so a rebase or a revert that leaves the content as it was gives the same answer. A skipped unit still prints `PHASE-STEP <id> skipped 0`, so `phase run test` sees every unit.
@@ -605,6 +628,7 @@ phase test-changed --audit                           # run every unit traced; re
 
 ```toml
 [test_select]
+enforce = true                    # require phase test-changed for every supported stack with tests (DEC-079); false needs owner acceptance
 ignore = ["docs/**/*.txt"]        # see "Ignore, global and separate": never selects a unit; its folders yield no project
 global = ["codegen/schema.json"]  # see "Ignore, global and separate": a change selects every unit of the project
 separate = ["mobile/"]            # see "Ignore, global and separate": shapes only the inputs of untraced units
@@ -616,6 +640,12 @@ dart_integration_tests = true     # also select integration_test/**/*_test.dart
 dart_batch = true                 # run the selected Flutter test files of a package in one traced call (DEC-078); false traces each file alone
 tracer = "auto"                   # "auto" traces every run where the system has a tracer; "off" runs every unit untraced
 jobs = 8                          # units that run at the same time (default: the number of CPUs; 1 runs them one at a time)
+
+# Optional, owner-accepted exception for a stack that cannot use phase test-changed:
+# [[test_select.exception]]
+# stack = "dart"                  # rust, python, js, or dart (one per stack)
+# reason = "custom runner"        # why this stack cannot use phase test-changed
+# until = "2027-01-31"            # phase version (e.g. "1.11.0") or YYYY-MM-DD date
 ```
 
 `separate` entries must be repository-relative folders such as `"mobile/"`. An empty entry, or an absolute path or the root itself, is a configuration error. `jobs` must be at least 1.
@@ -731,6 +761,7 @@ These commands run only from an interactive terminal (a console on stdin, and th
 | `phase baseline accept` | Accepts the proposed baseline of failures on the start commit, so those failures no longer block TEST. |
 | `phase hooks uninstall` | Removes the guard hooks. |
 | `phase queue free-screen` | Frees the screen in the machine queue, whatever project has it. |
+| `phase run test --all` | In a cycle: runs every test unit instead of only the changed ones (in DONE and OFF anyone may run it). |
 
 Everything else, including `init`, `start --only/--exclude`, `hooks install`, `skill install`, `agents install`, `dispatch`, `run`, `advance`, `back` and `defer`, is open to agents.
 
