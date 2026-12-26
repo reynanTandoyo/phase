@@ -7839,6 +7839,7 @@
   4. In CHANGELOG.md, section 1.10.0, the line that ends with (T-340): change the end to (T-340, T-343) and add before it: This includes `PROMPT`, which cmd.exe adds.
 - accept: PROMPT does not count in the environment digest and is not passed on to the tests.
 - verify: cargo test --test select_trace_tests
+- verified: 2026-12-26
 - commit: b234742a5d44ba98ee54935c8836dece9552e271
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
