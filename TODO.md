@@ -7041,7 +7041,7 @@
 - status: open
 - owner: —
 - priority: P1 · type: milestone
-- goal: After DONE, phase run test, build and live-check record a plain run that opens no gate. A project can switch on that failed test steps run once more, alone, and phase shows which ones passed only then. phase run probe runs one short measurement in CODE or TEST with a time limit and never gives a stamp. Released as v1.7.0. The owner decides on the last two before the start: the repeated steps differ from a point DEC-074 rejected, and the probe loosens the rule that nothing is built in CODE.
+- goal: After DONE, phase run test, build and live-check record a plain run that opens no gate. A project can switch on that failed test steps run once more, alone, and phase shows which ones passed only then (DEC-075). phase run probe runs one short measurement in CODE or TEST with a time limit and never gives a stamp (DEC-076). Released as v1.7.0.
 - why: Three wishes from the projects that use phase 1.5.0. Each one is work that agents now do by hand, outside the queue and without a record.
 - summary: Three new abilities: checks after a finished cycle are remembered, tests that only fail on a busy computer are recognised, and an agent can take a quick measurement before it writes code.
 - note (2026-12-26, claude-opus-5.5): added
@@ -7094,7 +7094,7 @@
 - owner: —
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-313
-- why: GitHub #35. Six tests failed only because the PC was busy. Finding that out took a look by hand, a rerun by hand and a second full run.
+- why: GitHub #35, decided in DEC-075. Six tests failed only because the PC was busy. Finding that out took a look by hand, a rerun by hand and a second full run.
 - summary: A project can choose that failed tests get one second try on a quiet computer, so that real errors and overload are told apart.
 - final: Giving the seat back and joining again must not block two projects; it cannot be split safely
 - depends: T-314
@@ -7156,7 +7156,7 @@
 - owner: —
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-313
-- why: GitHub #34. A fix needed one measured number first, but a small release program can be built neither in CODE nor in TEST, so the value was chosen before it was measured.
+- why: GitHub #34, decided in DEC-076. A fix needed one measured number first, but a small release program can be built neither in CODE nor in TEST, so the value was chosen before it was measured.
 - summary: An agent can build and run a small measuring program for a few minutes before it writes the real code.
 - final: The limits, the guard and the record of a probe only make sense together
 - depends: T-317, T-318
@@ -7180,7 +7180,7 @@
 - owner: —
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-313
-- why: Agents in the other projects must know when to use the new runs, and the owner must know the new settings
+- why: Agents in the other projects must know when to use the new runs (DEC-075, DEC-076), and the owner must know the new settings
 - summary: The guides describe the three new abilities, and the version is raised.
 - final: Small and clear; the steps are written down
 - depends: T-315, T-319
