@@ -253,3 +253,8 @@
 {"time":"2026-12-26T23:47:36+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-027","event":"approved","detail":""}
 {"time":"2026-12-27T00:24:55+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"found","id":"FND-056","event":"created","detail":"approved"}
 {"time":"2026-12-27T00:46:22+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"found","id":"FND-057","event":"created","detail":"approved"}
+{"time":"2026-12-27T00:50:44+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-081","event":"created","detail":"approved"}
+{"time":"2026-12-27T00:50:45+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-082","event":"created","detail":"approved"}
+{"time":"2026-12-27T00:50:45+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-083","event":"created","detail":"approved"}
+{"time":"2026-12-27T00:50:45+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-074","event":"superseded","detail":"by DEC-083"}
+{"time":"2026-12-27T00:50:45+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"decide","id":"DEC-084","event":"created","detail":"approved"}

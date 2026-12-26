@@ -2,7 +2,7 @@
 # DEC-074 · Machine-wide queue: two tests or builds share the CPU when the PC has room, one project at a time in LIVE_TEST
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-25T17:22:50+01:00
 - author: reyna
 - via: reyna - claude
@@ -15,8 +15,11 @@
 - supersedes: DEC-073
 - revisit-if: shared test runs fail more often than unshared ones in phase history, the PC gets more memory or cores, or runs still wait long while the PC is idle
 - code: src/queue.rs
+- valid-until: 2026-12-27T00:50:45+01:00
+- superseded-by: DEC-083
 - history: 2026-12-25T17:22:50+01:00 reyna via reyna - claude: created
 - history: 2026-12-25T17:22:50+01:00 reyna via reyna - claude: approved
+- history: 2026-12-27T00:50:45+01:00 reyna via reyna - claude: superseded — by DEC-083
 
 ## Decision
 
