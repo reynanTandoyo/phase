@@ -7342,6 +7342,7 @@
   5. Tests: target of crates/Cargo.toml and of src-tauri/Cargo.toml is counted in the main checkout and in a linked worktree; root target is counted once when both exist; left-out paths are not counted and not stored; links are still not followed; python and node have no folder.
 - accept: phase status shows the real size for a Rust project in a subfolder, its JSON keeps its shape, and phase finish can call one function that measures fresh and leaves out given paths.
 - verify: cargo test --test cache_size_tests --test config_tests --test next_wiring_tests
+- verified: 2026-12-26
 - commit: 62e041270f8259f7050c3077fc7e72bf423f836b
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
@@ -7371,6 +7372,7 @@
   10. Tests in tests/finish_tests.rs: below the limit (kept, command not run), above the limit (cleaned, size after reported), limit 0, a preset without a cache folder, a Rust workspace in a subfolder above the limit, a merged worktree whose target alone is above the limit (removed, then kept), --dry-run for the same case says kept, --dry-run above the limit says it would clean, an old stored size is not used. The existing clean tests stay valid.
 - accept: phase finish keeps a cache below the limit and cleans one above it, says which and why in text and JSON, and --dry-run predicts the same result.
 - verify: cargo test --test finish_tests --test cli_parse_tests --test cache_size_tests
+- verified: 2026-12-26
 - commit: 4c5920dc59f1478bec9bacf3dc0d76c0537f749b
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
@@ -7395,6 +7397,7 @@
   5. Version 1.8.0 in Cargo.toml and Cargo.lock, and a CHANGELOG entry in the style of 1.7.0 with #42 and #43.
 - accept: A reader finds clean_cmd and max_build_cache_gb with their defaults and the owner rule in the README, and every guide describes the rule that phase finish follows.
 - verify: cargo test --test init_tests --test next_help_tests --test skill_tests
+- verified: 2026-12-26
 - commit: fd5554f936148d9c7a87c74e8f24440f9f36c48f
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
