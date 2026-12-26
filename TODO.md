@@ -7586,7 +7586,7 @@
 - why: GitHub #46: phase knows for sure whether phase test-changed ran; the text of a command does not say it.
 - summary: A test run remembers how many tests were picked and how many were skipped.
 - final: Writer, reader and record of one small file
-- depends: T-331
+- depends: T-340
 - files: src/select/mark.rs, src/select/mod.rs, src/cmd/test_changed.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/state.rs, tests/test_changed_tests.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/state_tests.rs
 - read: src/cmd/retry_alone.rs, src/select/store.rs, src/integrity.rs
 - steps:
@@ -7710,3 +7710,25 @@
 - note (2026-12-26, phase-T-339-antigravity): done — Built trace_files imported set from all Project.units (Deps::Files) instead of only the call jobs, updated module and trace_files comments, and added test_changed_tests coverage for warm-cache Dart sources imported only by unselected tests. Static checks (fmt, check, clippy --all-targets -D warnings, land check) passed; tests await TEST.
 - note (2026-12-26, phase): stuck — verify failed after done: an_untraced_flutter_run_splits_a_long_list_too | test result: FAILED. 54 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.42s | error: test failed, to rerun pass `--test test_changed_tests`
 - note (2026-12-26, phase): done — verify passed again after give-back
+
+### T-340 · A new agent session or shell must not make every test run again
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-332
+- why: Found in the live test of 1.9.0: the environment digest counts every variable, also ones that only name the session (CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_MESSAGING_TOKEN, CLAUDE_PID, ORCA_AGENT_SESSION_ID, SHLVL, PWD, _). All 165 units of the todo repository ran again from another shell. With phase test-changed enforced, every new session would run everything.
+- summary: Tests that did not change stay skipped when another agent or another terminal starts the run, and phase names the setting that changed when it does matter.
+- final: The list, the clean start and the digest are only right together
+- depends: T-331
+- files: src/select/trace.rs, src/select/store.rs, src/select/engine.rs, src/cmd/test_changed.rs, tests/select_trace_tests.rs, tests/select_engine_tests.rs, tests/test_changed_tests.rs
+- read: src/select/rust_run.rs, src/select/dart_run.rs, src/runner.rs, src/select/trace_windows.rs
+- steps:
+  1. A built-in list of variables that only name a session, a terminal or an agent, exact names and prefixes, compared without case: CLAUDE_*, CLAUDECODE, AI_AGENT, ORCA_*, ANTIGRAVITY_*, GEMINI_CLI*, CODEX_*, TODO_AGENT, TODO_SESSION, DOSSIER_AGENT, SHLVL, PWD, OLDPWD, _, EFC_*, CHROME_CRASHPAD_PIPE_NAME, WT_SESSION, WT_PROFILE_ID, TERM_SESSION_ID, VSCODE_*, SESSIONNAME, FPS_BROWSER_*. Keep the list in one place with a comment for each group.
+  2. Selection stays complete (DEC-044) because the tests cannot see these variables either: every unit run of phase test-changed, traced and untraced, alone and shared, and the cargo calls that build tests start without them. Only then may the digest leave them out. The PHASE_ variables stay as they are.
+  3. On Windows the digest compares variable names without case.
+  4. The pass store keeps, once for each environment digest in use, a short hash of the value of each variable (never the value), and drops the ones no record uses. The reason then names what changed: environment changed: PATH, JAVA_HOME (at most five names, then the number of others). Without the stored names the old text stays.
+  5. Old records have another digest, so everything runs once after the update; say so in one line of the report when all units are selected for this reason.
+  6. Tests: another value of each group selects nothing; the unit run does not see the variables; a changed PATH selects and is named; Path and PATH are the same on Windows; an old store loads; values are not in the store.
+- accept: Another session, terminal or agent selects no unchanged unit, the tests do not see the left-out variables, and a real change of the environment is named in the reason.
+- verify: cargo test --test select_trace_tests --test select_engine_tests --test test_changed_tests
+- note (2026-12-26, claude-opus-5.5): added
