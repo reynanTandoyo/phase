@@ -7848,12 +7848,12 @@
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-343-antigravity): done — Added PROMPT to SESSION_ENV_RULES with comment, updated select_trace_tests, README.md, and CHANGELOG.md; cargo fmt --check and cargo check --all-targets pass, cargo test deferred to TEST.
 
-### T-345 · [M49] A run after a small change is really fast, also for tests that start programs
+### T-345 · [M49] GitHub #47 and #48: runs after a small change are fast, and free CPU is used
 - status: open
 - owner: —
 - type: milestone
-- goal: phase test-changed runs a test again only when something it depends on changed. In this repository a run without changes picks at most 8 of the 89 test units (today 23), no unit runs twice, and no needed test is missed (phase test-changed --audit reports 0 missed). Released as v1.11.0.
-- summary: Runs after a small change get shorter: phase stops repeating tests because of its own files, a harmless disk query, or programs it lost track of.
+- goal: phase test-changed runs a test again only when something it depends on changed: in this repository a run without changes picks at most 8 of the 89 test units of 1.10.0 (23 before), no unit runs twice, a Vitest project selects nothing in a second run (GitHub #47), and phase test-changed --audit reports 0 missed. Up to four projects share the PC when CPU and memory allow it (GitHub #48). Released as v1.12.0, after M50.
+- summary: Runs after a small change get shorter, and projects wait less for each other when the PC has room.
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-346 · Files that phase and Dart keep about their own runs are no inputs of a test
@@ -7874,22 +7874,24 @@
 - verify: cargo test --test select_trace_tests
 - note (2026-12-27, claude-opus-5.5): added
 
-### T-347 · Asking a disk for its name does not make a test run every time
+### T-347 · The tracer ignores two Windows devices that are no files (disk name, network drives)
 - status: open
 - owner: —
 - priority: P1 · difficulty: 2 · type: perf
 - milestone: T-345
-- why: Programs such as the linker open \??\PhysicalDrive0 to read the disk's name. The hook reports it as an unresolved path, so every unit that starts them always runs (e2e_lifecycle, next_wiring_tests, prereq_tests, select_rust_run_tests here). GetFileType says FILE_TYPE_DISK for the raw disk, so record_open_paths ignores that the name was already classified as NonDiskDevice.
-- summary: A test whose programs ask Windows for the name of the disk can be skipped again when nothing changed.
+- why: GitHub #47: Vite runs 'net use' in each Vitest run, which opens \Device\DfsClient, so all 99 Vitest files of a project always run. FND-056: the linker opens \??\PhysicalDrive0, so e2e_lifecycle, next_wiring_tests, prereq_tests and select_rust_run_tests always run here. normalize_dos_path_classified already answers NonDiskDevice for both, but GetFileType says FILE_TYPE_DISK, and record_open_paths then writes an 'unresolved path' line all the same.
+- summary: Vitest files, and tests that link programs, can be skipped again when nothing changed.
 - final: C++ hook change with a traced test
 - files: tracer/windows/hook.cpp, tests/select_trace_windows_tests.rs
 - read: src/select/trace_windows.rs
 - steps:
-  1. tracer/windows/hook.cpp: add a helper is_physical_drive_name for the forms \??\PhysicalDrive<digits> and \\.\PhysicalDrive<digits> (any case, digits to the end, nothing after them).
-  2. record_open_paths: when neither the final nor the requested path resolved and the requested name is such a name, return without a U line. Every other unresolved name keeps its line.
-  3. A raw read of the disk could read a file: keep the U line when the call asked for FILE_READ_DATA or a write access. Pass the desired access to record_open_paths from each caller that has it.
-  4. tests/select_trace_windows_tests.rs: a traced python process opens \\.\PhysicalDrive0 with CreateFileW and access 0 through ctypes: the trace is not untraceable. Skip the test like the others when python is missing.
-- accept: A traced process that only asks PhysicalDrive0 for its properties is traceable; one that wants to read the disk is not.
+  1. tracer/windows/hook.cpp: a helper is_known_device_name for exactly these names, any case, nothing after them: \Device\DfsClient, also as \??\DfsClient and \\.\DfsClient, and \??\PhysicalDrive<digits> and \\.\PhysicalDrive<digits>.
+  2. record_open_paths: when neither the final nor the requested path resolved and the requested name is such a name, return without a U line. DfsClient counts with every access, because it is the control device of the DFS client. A PhysicalDrive counts only without FILE_READ_DATA and without a write access, because a raw read could read a file; pass the desired access in from each caller that has it.
+  3. Every other unresolved name keeps its line, also a path below \Device\DfsClient. A real UNC path stays an observation as today.
+  4. Look at the other callers of record_unresolved_path (lines 1288, 1320, 1357, 1487) and use the helper where the same two names can arrive.
+  5. tests/select_trace_windows_tests.rs: traced 'net use' is traceable; a traced python process opens \\.\PhysicalDrive0 through ctypes and CreateFileW with access 0 (traceable) and, with GENERIC_READ, stays untraceable or is refused by Windows.
+  6. A test marked #[ignore] like the one for Flutter, run by hand before the release: a small real Vitest project (npm install), one passing run, then phase test-changed --dry-run selects nothing. If another reason appears there, fix it or file it.
+- accept: A second --dry-run of a small Vitest project selects nothing, a program that only asks a disk for its name is traceable, and one that wants to read the disk is not.
 - verify: cargo test --test select_trace_windows_tests
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -7934,23 +7936,234 @@
 - verify: cargo test --test select_trace_windows_tests
 - note (2026-12-27, claude-opus-5.5): added
 
-### T-350 · README, CHANGELOG and version 1.11.0
+### T-350 · README, CHANGELOG and version 1.12.0
 - status: open
 - owner: —
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-345
 - why: Release of the milestone.
-- summary: The guides say which files no longer make a test run again.
+- summary: The guides say which files no longer make a test run again and how many projects run at once.
 - final: A release needs four files, all of them small text changes
-- depends: T-346,T-348,T-349
+- depends: T-346,T-347,T-348,T-349,T-357,T-358,T-359,T-360,T-361
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - read: src/select/trace.rs, src/cmd/test_changed.rs, src/select/trace_windows.rs
 - steps:
-  1. Cargo.toml and Cargo.lock: version 1.11.0.
-  2. CHANGELOG.md: a section ## 1.11.0 in the style of 1.10.0, one line per task T-346 to T-349.
-  3. README.md, section Test selection: the queue folder of phase, the two telemetry files of Dart and a question to PhysicalDrive0 for its properties are no inputs; a unit that fails only under the tracer runs once per run and is tried under the tracer again with --all, --audit, after a phase update and after a change; the reasons name the program that could not be followed.
-- accept: The version is 1.11.0 and the README describes the new behaviour.
+  1. Cargo.toml and Cargo.lock: version 1.12.0.
+  2. CHANGELOG.md: a section ## 1.12.0 in the style of 1.10.0, one line per task of the milestone, with GitHub #47 and #48.
+  3. README.md, Test selection: the queue folder of phase, the two telemetry files of Dart, \Device\DfsClient and a question to PhysicalDrive0 for its properties are no inputs; a unit that fails only under the tracer runs once per run and is tried under the tracer again with --all, --audit, after a phase update and after a change; when a doc unit is skipped; the reasons name the program that could not be followed, and what holds for Git Bash.
+  4. README.md, Machine queue: four seats, the rule for CPU and memory with all neighbours, the 15 seconds after a start, --alone, 'names its neighbours', the table, and in Limits: every project on the PC needs 1.12.0 to use seats 3 and 4, an older one waits for them. The decision number becomes the one that replaces DEC-074. Search for 'two' in that section.
+- accept: The version is 1.12.0, and no sentence in the README says that only two projects share the compute lane.
 - verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-351 · [M50] GitHub #49: phase test-changed leaves no test out
+- status: open
+- owner: —
+- type: milestone
+- goal: Every test that the project's own runner would run belongs to a unit of phase test-changed: Rust (cargo test), Vitest and Jest, and pytest. When phase cannot tell, the run says so. Checked in small repositories by comparing the tests that ran with cargo test, vitest list and pytest --collect-only. Released as v1.11.0, before M49.
+- summary: phase finds every test of a project, also those that a macro, a special file name or a setting hides from it today.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-352 · Rust: every unit test of a library belongs to exactly one unit
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-351
+- why: GitHub #49: units come from the source text, so tests in a module declared by a macro have no unit and are left out without a word. Seen as well (2026-12-27): a plain #[test] in a file that also has a test module, or in a normal inline module, has no unit. A library whose only tests are such tests is not even built. The issue proposes one remembered unit per found module; one rest unit per library is chosen instead, because it needs no memory, is counted by every --dry-run and can never be out of date.
+- summary: Library tests in modules that phase cannot see in the source text are found and run too.
+- final: Decides how tests are assigned, a mistake leaves tests out
+- files: src/select/rust.rs, src/select/rust_run.rs, src/cmd/test_changed.rs, tests/select_rust_tests.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- read: src/select/mod.rs, src/select/engine.rs, src/select/rule.rs
+- steps:
+  1. rust.rs: each library target with test = true in cargo metadata always gets the unit rust:<pkg>:lib (kind lib, empty target), the rest unit. Its dependencies are Deps::Global until it has a trace. A library with test = false gets no lib unit at all, as with cargo test. The module units stay as they are.
+  2. rust_run.rs: one function assigns every name on the list of the built test program (--list --format terse) to exactly one unit: the module unit with the longest matching module path, else the rest unit. It gets the module paths of all units of the package from the project, not only of the selected ones. The traced way (RustBuild::unit_command) and the untraced way (run_lib_unit) both use it.
+  3. The command line has a limit (MAX_EXACT_FILTER_LEN). When the exact names of the rest unit do not fit, it runs the whole test program without a filter: a test may then run twice, but none is left out.
+  4. The run prints which tests ran in the rest unit although they lie in a module: 'rust:demo:lib also runs 1 test in modules that phase does not see in the source: report::tests::it_works', at most 10 names and then 'and N more'; --json has all of them. With --all and --audit it also names the module units that matched no test.
+  5. When the list cannot be read, the lib units fail as they do today; they never pass with 0 tests because of that.
+  6. Tests: the example of GitHub #49, a macro module with a child module that has tests, a top-level #[test] next to a test module, an inline module without cfg(test), nested test modules (each test runs once), a list that is too long, test = false.
+- accept: For each example cargo test and phase test-changed --all run the same library tests, each once, traced and untraced; the run names the tests outside the known modules.
+- verify: cargo test --test select_rust_tests --test select_rust_run_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-353 · Rust: programs, examples and benches that cargo test runs get a unit
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-351
+- why: FND-057, found while planning GitHub #49: a bin gets a unit only when its source text shows a test, so a macro hides it; examples and benches with test = true get none at all, although cargo test runs their tests.
+- summary: Tests in programs, examples and benches are run whenever the project's own test command runs them.
+- final: Has to match cargo's own rules exactly
+- depends: T-352
+- files: src/select/rust.rs, src/select/rust_run.rs, src/select/mod.rs, src/select/rule.rs, tests/select_rust_tests.rs, tests/select_rust_run_tests.rs, tests/test_rule_tests.rs
+- read: src/cmd/test_changed.rs
+- steps:
+  1. rust.rs: every bin, example and bench target with test = true in cargo metadata gets a unit: rust:<pkg>:bin:<name>, rust:<pkg>:example:<name>, rust:<pkg>:bench:<name>. A bin no longer needs a visible test. Dependencies as for a bin today.
+  2. A target whose required-features are not all switched on by the default features and [test_select] rust_args gets no unit, because cargo test leaves it out as well and cargo test --bin <name> would fail. Read required-features and the package's features table from cargo metadata; this also holds for integration tests.
+  3. rust_run.rs: the kinds example and bench in PackageTargets, group_targets, unit_key, Artifact::test_key, run_unit (--example <name>, --bench <name>) and the variables: cargo sets CARGO_BIN_EXE_<name> for benches as for integration tests.
+  4. rule.rs, found_stacks: a repository whose only Rust units are bins without a visible test does not become a stack with tests, so phase start refuses nothing that it accepts today. The run itself still builds and runs them.
+  5. Tests: a bin whose tests are behind a macro, an example and a bench with test = true and without, a bin with required-features on and off, a bin without tests (runs once, then is skipped), and phase start in a repository with only such a bin.
+- accept: For a package with all these targets cargo test and phase test-changed --all run the same tests, a target without its required features is left out by both, and a program without tests does not put a repository under the rule.
+- verify: cargo test --test select_rust_tests --test select_rust_run_tests --test test_rule_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-354 · JS: test files that only the project's own pattern names are found
+- status: open
+- owner: —
+- priority: P0 · difficulty: 4 · type: bug
+- milestone: T-351
+- why: FND-057, found while planning GitHub #49: units are the files *.test.*, *.spec.* and __tests__/. With test.include = ['checks/**/*.js'] in vitest.config.js the file checks/a.js has no unit and is left out without a word. The config is code, so only the runner knows the answer.
+- summary: phase asks Vitest or Jest which test files there are, so files with unusual names are run too.
+- final: New step between runner, store and selection
+- depends: T-352
+- files: src/select/mod.rs, src/select/js.rs, src/select/js_run.rs, src/select/store.rs, src/cmd/test_changed.rs, tests/select_js_tests.rs, tests/select_js_run_tests.rs, tests/test_changed_tests.rs
+- read: src/select/rule.rs, src/select/python_run.rs
+- steps:
+  1. mod.rs: StackRunner gets a method that lists the test files of a project as the runner sees them, repository-relative; the default answer is 'not supported'. js_run.rs: vitest list --filesOnly --json and jest --listTests, with the configured js_runner.
+  2. test_changed.rs asks before it selects: always with --all and --audit, else when the project's file names, its config and lock files or the toolchain changed since the last answer. The answer is kept in the pass store with the digest of these. --dry-run and --explain never start the runner; they use the last answer and say when it is out of date.
+  3. Every listed file without a unit gets one, built like the others (same id form, same import graph). phase start and the stamp rule (rule.rs, found_stacks) count them through the same way.
+  4. A file that phase knows and the runner does not list keeps its unit.
+  5. When the runner cannot list (old version, error), the run prints a warning that names the project and the reason, and --all and --audit say that it is not proven that every test file was found.
+  6. Tests with a fake runner: an extra file, no change (not asked again), a changed config, a new file, a runner that cannot list.
+- accept: With a custom include pattern every file of vitest list has a unit, a second run without changes does not ask again, and a runner that cannot answer gives a clear warning.
+- verify: cargo test --test select_js_tests --test select_js_run_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-355 · Python: doctests and other tests that only pytest knows are found
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-351
+- why: FND-057, found while planning GitHub #49: with addopts = '--doctest-modules' pytest runs m.py::m.f, but phase has a unit only for files that match python_files, so doctests, --doctest-glob files and files collected by a plugin are left out without a word.
+- summary: phase asks pytest which files hold tests, so doctests in normal modules are run too.
+- final: When to ask again needs care, a miss leaves tests out
+- depends: T-354
+- files: src/select/python.rs, src/select/python_run.rs, tests/select_python_tests.rs, tests/select_python_run_tests.rs
+- read: src/select/mod.rs, src/select/js_run.rs, src/cmd/test_changed.rs
+- steps:
+  1. python_run.rs: the listing method of the JS task with <python_runner> --collect-only -q; the file is the part of each line before the first '::'. Exit code 5 means no tests. An error (exit code 2 to 4) is 'cannot list' with the last lines of pytest.
+  2. The digest that decides whether to ask again holds, besides file names and config, the content of all .py files when a doctest option is configured (addopts in every config file phase reads), because a new doctest changes no file name.
+  3. A listed file without a unit gets one, with the import graph of a normal Python file.
+  4. Tests: doctest-modules, doctest-glob with a .txt file, python_files as today, a new doctest in a known project, a collection error.
+- accept: For a project with doctests pytest --collect-only and phase test-changed --all name the same files, and a new doctest is found by the next run.
+- verify: cargo test --test select_python_tests --test select_python_run_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-356 · README, CHANGELOG and version 1.11.0: no test is left out
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: docs
+- milestone: T-351
+- why: Release of the milestone.
+- summary: The guides say how phase finds every test and what it prints when it is not sure.
+- final: A release needs four files, all of them small text changes
+- depends: T-353,T-355
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
+- read: src/select/rust.rs, src/select/rust_run.rs, src/select/js_run.rs, src/select/python_run.rs, src/cmd/test_changed.rs
+- steps:
+  1. Cargo.toml and Cargo.lock: version 1.11.0.
+  2. CHANGELOG.md: a section ## 1.11.0 in the style of 1.10.0, one line per task, with GitHub #49; first a note that some projects get more units and run tests that were left out before.
+  3. README.md, section Test selection: the unit table (rest unit of a library, bin, example, bench), required-features, how Vitest, Jest and pytest are asked and when, the two messages (tests outside known modules, runner cannot list). In 'Moving an existing project' add the step: compare the number of tests that ran with the old way.
+- accept: The version is 1.11.0 and the README names every kind of unit and both messages.
+- verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-357 · Rust doc tests: a crate without doc tests does not run them every time
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: perf
+- milestone: T-345
+- why: GitHub #47, smaller point: the doc unit always runs, because rustdoc cannot be traced as one unit, also for a crate without any doc test.
+- summary: Looking for documentation tests is skipped when there were none and nothing changed.
+- final: Skipping needs complete inputs, a miss leaves tests out
+- depends: T-348
+- files: src/select/rust_run.rs, src/cmd/test_changed.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- read: src/select/rust.rs, src/select/store.rs, src/select/engine.rs
+- steps:
+  1. rust_run.rs: the result of a doc unit says how many doc tests ran ('running N tests' of cargo test --doc, added up).
+  2. When it passed with 0 tests, the pass is recorded with real inputs instead of 'always runs': every file of the workspace folder and of its local path dependencies that git lists (all kinds, also .md), the static dependencies of the unit, environment, toolchain and rust_args as for the others.
+  3. It keeps running every time when phase cannot be sure: at least one doc test ran, the static dependencies are Deps::Global, a package it uses has a build script, or the number cannot be read.
+  4. Tests: a crate without doc tests is skipped in the second run; a new doc test in a .rs file and in an included .md file is found; a crate with doc tests and one with build.rs run every time.
+- accept: A crate whose doc unit ran 0 tests is skipped until a file of its workspace changes, and a new doc test is always found.
+- verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-358 · Queue: up to four projects run together when CPU and memory allow it
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-345
+- why: GitHub #48: with two fixed seats three projects waited up to 8 minutes while the PC used 33 to 38 percent of the CPU and had 9 GB free. Replaces the limit of two in DEC-074.
+- summary: A third and a fourth project start beside the running ones when the PC has room for all of them.
+- final: Concurrency between processes and two versions of phase
+- files: src/queue.rs, tests/queue_tests.rs
+- read: src/load.rs, src/lock.rs, src/cmd/run.rs, src/cmd/queue.rs, DOSSIER/decisions/DEC-074-*.md
+- steps:
+  1. Lane::seat_names: compute, compute.2, compute.3, compute.4. Four is the upper limit. The Live lane keeps one.
+  2. find_seat returns all running neighbours. The checks hold for every one of them, in today's order: alone, same repository, unreadable (Unknown), memory, measuring, CPU.
+  3. Memory: free >= usual peak of the waiting run + what the running ones still need together + 2 GB. Together means the sum of their usual peaks minus the free memory that is gone since the earliest of them started, never below 0. Do not add up memory_still_needed per run: memory that a later run took would be counted for the earlier one as well. When the free memory at the start of any of them is unknown, subtract nothing. With one neighbour the result is the same as today.
+  4. Measuring: every neighbour must have run for at least DEFAULT_WINDOW (15 seconds), so two waiters never start on the same reading.
+  5. Recording: the new run lists all neighbours, and each neighbour gets the new one (tell_neighbour). A start that is tried again must not add a second entry for the same run (same pid and repository). HeldLane keeps a list. If one neighbour cannot be told although it still runs, the start fails as today.
+  6. An older phase knows only the first two seats and must not start when the new rule would refuse. A run in seat 3 or 4 therefore keeps its ticket until it ends: an older phase waits for every earlier ticket. When all records are written it marks its ticket as running, and the new version ignores marked tickets for the order, for 'ahead of you' and in the list of waiters. Explain this in the module comment.
+  7. Texts of WaitReason: NoFreeSeat 'four runs are already active', Alone 'one of the runs must run alone', SameRepository 'an active run is of the same repository'. The JSON names stay. Comments that say 'both seats' or 'the other seat' are corrected, also in surrounding().
+  8. Tests with the test meter: a third and a fourth run start; the fifth waits with NoFreeSeat; too little memory for all together although it is enough for two; busy CPU; a neighbour younger than 15 seconds; an alone run waits for all and lets none in; the same repository in any seat; several waiters that ask at the same moment start one after the other in order; a run in seat 3 blocks an older waiter (a ticket and a record without the new fields); shared_with on all sides without duplicates; a killed run frees seat 3 and its ticket.
+- accept: A third and a fourth run start only when CPU and memory allow all of them, --alone and baseline stay without any neighbour, nobody overtakes, and an older phase never starts beside runs that the new rule would refuse.
+- verify: cargo test --test queue_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-359 · phase status names every neighbour, and the help texts fit up to four runs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature
+- milestone: T-345
+- why: GitHub #48: phase status shows one neighbour at most.
+- summary: phase status lists all projects that run beside this one.
+- depends: T-358
+- files: src/cmd/status.rs, src/cli.rs, tests/queue_cmd_tests.rs
+- read: src/cmd/queue.rs
+- steps:
+  1. src/cmd/status.rs, the function that writes 'running <target> on <lane> lane': replace .find(|(other, _)| *other != seat) by a filter over all other holders, joined with ', ': 'beside A (test, ...), B (build, ...)'. Without another holder nothing is added, as today.
+  2. src/cli.rs, the help of --alone in RunTestArgs: 'Wait until no other compute run is active and let no other one start while this test runs.'
+  3. tests/queue_cmd_tests.rs: compute_snapshot is also tested with 3 and 4 seats: phase queue prints a line for each, --json has all in holders, and status names all neighbours.
+- accept: With three other running projects phase status names all three and phase queue shows four lines.
+- verify: cargo test --test queue_cmd_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-360 · Three real runs side by side, and a known memory need for phase test-changed
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-345
+- why: GitHub #48. A direct phase test-changed has no recorded memory peak, so it always counts as 4 GB and lets a third project wait without need.
+- summary: Tests with real processes show that three projects share the PC and that a failure names all neighbours.
+- final: Needs the right places in long test helpers
+- depends: T-358
+- files: src/cmd/run.rs, tests/queue_run_tests.rs
+- read: src/queue.rs, src/cmd/plain_run.rs
+- steps:
+  1. src/cmd/run.rs, last_run_needs: for Target::TestChanged use the peak of the project's last recorded phase run test that has a selection (plain run or in a cycle) when there is none of its own. expected_ms stays as it is.
+  2. tests/queue_run_tests.rs, next to the tests for two runs: three real projects run together; each one's journal has the two others in shared_with; a failed shared test names both neighbours and suggests phase run test --alone; --alone waits until all have ended; phase baseline does as well.
+  3. Use the helpers of that file and reuse the fake programs; no fixed waits.
+- accept: Three real projects run at the same time in a test, a failure names both neighbours, and phase test-changed uses a known peak.
+- verify: cargo test --test queue_run_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-361 · Playbooks and skill: up to four projects share the compute lane
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-345
+- why: GitHub #48: five guides say 'up to two projects'.
+- summary: The guides for agents say how many projects can run at once.
+- final: One sentence in seven files that must stay the same
+- depends: T-358
+- files: src/assets/orchestrator.md, src/assets/worker.md, src/assets/SKILL.md, .claude/skills/phase/SKILL.md, .agents/skills/phase/SKILL.md, tests/skill_tests.rs, tests/next_help_tests.rs
+- read: src/cmd/skill.rs
+- steps:
+  1. In the three files in src/assets: 'up to two projects share the compute lane when the PC has room' becomes 'up to four projects share the compute lane when CPU and memory allow it'. Search for 'two projects', 'two seats' and 'second seat' and correct each place that means the compute lane; 'one project at a time in LIVE_TEST' stays. The decision number becomes the one that replaces DEC-074 (dossier show DEC-074 names it).
+  2. The two installed copies .claude/skills/phase/SKILL.md and .agents/skills/phase/SKILL.md get the same text as phase skill install would write.
+  3. Correct tests that check the old text.
+- accept: No guide says that only two projects can share the compute lane, and the installed skill copies are the same as the source.
+- verify: cargo test --test skill_tests --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
