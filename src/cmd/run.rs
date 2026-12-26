@@ -158,15 +158,19 @@ fn run_in_repo<W>(
 where
     W: WaveVerifier + ?Sized,
 {
+    if let RunTarget::Probe(probe_args) = &args.target {
+        return crate::cmd::probe::run(repo, probe_args, args.no_wait, ctx);
+    }
+
     let store = StateStore::from_repo(repo);
     let (config, state) = load_config_and_state(repo, &store)?;
 
     if plain_run::applies(state.phase) {
-        let plain = match args.target {
+        let plain = match &args.target {
             RunTarget::Test(test_args) => Some((Target::Test, test_args.alone)),
             RunTarget::Build => Some((Target::Build, false)),
             RunTarget::LiveCheck => Some((Target::LiveCheck, false)),
-            RunTarget::Clean => None,
+            RunTarget::Probe(_) | RunTarget::Clean => None,
         };
         if let Some((target, alone)) = plain {
             return plain_run::run(repo, &config, &store, ctx, target, args.no_wait, alone);
@@ -174,7 +178,7 @@ where
     }
 
     // The cheap refusals come first, so a refused run never waits.
-    let (target, alone) = match args.target {
+    let (target, alone) = match &args.target {
         RunTarget::Test(test_args) => {
             test_command(&config, &state)?;
             (Target::Test, test_args.alone)
@@ -187,6 +191,9 @@ where
             live_check_command(repo, &config, &state)?;
             (Target::LiveCheck, false)
         }
+        RunTarget::Probe(probe_args) => {
+            return crate::cmd::probe::run(repo, probe_args, args.no_wait, ctx);
+        }
         RunTarget::Clean => return run_clean(repo, &config, &store, &state, ctx),
     };
     let turn = take_turn_with(ctx, repo, &store, target, args.no_wait, alone)?;
@@ -194,10 +201,11 @@ where
     // Config, state and HEAD may have changed during the wait: read them again.
     // Each run function repeats its refusals.
     let (config, state) = load_config_and_state(repo, &store)?;
-    match args.target {
+    match &args.target {
         RunTarget::Test(_) => run_test(repo, &config, &store, &state, ctx, verifier, turn),
         RunTarget::Build => run_build(repo, &config, &store, &state, ctx, &turn),
         RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx, turn),
+        RunTarget::Probe(probe_args) => crate::cmd::probe::run(repo, probe_args, args.no_wait, ctx),
         RunTarget::Clean => run_clean(repo, &config, &store, &state, ctx),
     }
 }
@@ -510,7 +518,7 @@ pub fn last_run_needs(store: &StateStore, target: Target) -> (Option<u64>, Optio
         Target::Build => "run_build",
         Target::LiveCheck => "run_live_check",
         Target::Baseline => "baseline_record",
-        Target::TestChanged | Target::LiveTest => return (None, None),
+        Target::TestChanged | Target::Probe | Target::LiveTest => return (None, None),
     };
     let Ok(journal) = store.read_journal() else {
         return (None, None);

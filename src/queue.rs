@@ -106,6 +106,7 @@ pub enum Target {
     Build,
     Baseline,
     TestChanged,
+    Probe,
     LiveCheck,
     /// The whole LIVE_TEST phase, which `phase advance` waits for.
     LiveTest,
@@ -115,7 +116,9 @@ impl Target {
     /// The lane this command waits in.
     pub fn lane(self) -> Lane {
         match self {
-            Self::Test | Self::Build | Self::Baseline | Self::TestChanged => Lane::Compute,
+            Self::Test | Self::Build | Self::Baseline | Self::TestChanged | Self::Probe => {
+                Lane::Compute
+            }
             Self::LiveCheck | Self::LiveTest => Lane::Live,
         }
     }
@@ -127,6 +130,7 @@ impl Target {
             Self::Build => "build",
             Self::Baseline => "baseline",
             Self::TestChanged => "test-changed",
+            Self::Probe => "probe",
             Self::LiveCheck => "live-check",
             Self::LiveTest => "live-test",
         }

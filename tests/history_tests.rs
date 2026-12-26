@@ -3,11 +3,13 @@
 use std::fs;
 
 use chrono::{DateTime, Utc};
+use phase::cli::HistoryArgs;
+use phase::cmd::history::{Titles, report as history_report};
 use phase::history::{
     History, Outcome, ReturnCause, RunTarget, SharedRuns, SharedWith, StepCount, history,
     parse_journal, totals,
 };
-use phase::state::{JournalEntry, PhaseKind, StampOutcome};
+use phase::state::{JournalEntry, PhaseKind, ProbeOutcome, StampOutcome};
 use phase::timing::cycle_times;
 use serde_json::{Value, json};
 
@@ -708,8 +710,9 @@ fn passed_only_alone_counts_across_cycles_and_retry_time_in_start_and_cores() {
             json!({"sha": "aaa", "outcome": "pass", "exit_code": 0, "duration_ms": 60_000}),
         ),
         entry("09:06:00", "off", json!({"from": "TEST", "to": "OFF"})),
-        // First cycle with retry_alone: 60s first run + 10s stage + 20s checks + 30s retry + 15s retry wait = 135s.
-        // cpu_ms = 270_000 -> 2.0 average cores.
+        // First cycle with retry_alone: 60s first run + 10s stage + 20s checks + 30s retry + 15s retry wait = 135s
+        // for started_at; active time for average_cores leaves out retry_alone.waited_ms -> 120s.
+        // cpu_ms = 270_000 -> 270 / 120 = 2.25 average cores.
         start("10:00:00", "c1"),
         advance("10:01:00", "CODE", "TEST"),
         entry(
@@ -777,25 +780,26 @@ fn passed_only_alone_counts_across_cycles_and_retry_time_in_start_and_cores() {
     assert_eq!(old_run.retry_alone_seconds, None);
 
     // First cycle test run: first-run seconds stays 60s; retry_alone_seconds is 30s;
-    // started_at subtracts all 135s; average_cores divides 270s by 135s = 2.0.
+    // started_at subtracts all 135s (including retry wait); average_cores divides
+    // 270s by active 120s (excluding retry wait, keeping retry_alone.duration_ms) = 2.25.
     let c1_run = &result.cycles[1].runs[0];
     assert_eq!(c1_run.seconds, Some(60.0));
     assert_eq!(c1_run.retry_alone_seconds, Some(30.0));
     assert_eq!(c1_run.waited_seconds, Some(25.0));
     assert_eq!(c1_run.started_at, Some(at("10:07:45").to_rfc3339()));
-    assert_eq!(c1_run.average_cores, Some(2.0));
+    assert_eq!(c1_run.average_cores, Some(2.25));
     assert_eq!(
         c1_run.passed_only_alone,
         Some(vec!["api".to_owned(), "db".to_owned()])
     );
 
-    // Second cycle first run: retry waited 10s without starting -> total 50s,
-    // started_at 11:04:10, average_cores = 100 / 50 = 2.0, retry_alone_seconds None.
+    // Second cycle first run: retry waited 10s without starting -> started_at subtracts
+    // 50s -> 11:04:10; average_cores leaves out retry wait -> 100 / 40 = 2.5.
     let c2_aborted = &result.cycles[2].runs[0];
     assert_eq!(c2_aborted.seconds, Some(40.0));
     assert_eq!(c2_aborted.retry_alone_seconds, None);
     assert_eq!(c2_aborted.started_at, Some(at("11:04:10").to_rfc3339()));
-    assert_eq!(c2_aborted.average_cores, Some(2.0));
+    assert_eq!(c2_aborted.average_cores, Some(2.5));
     assert_eq!(c2_aborted.passed_only_alone, Some(Vec::new()));
 
     // Totals: "api" appears in two cycles (count 2), "db" in one (count 1), most frequent first.
@@ -827,5 +831,158 @@ fn passed_only_alone_counts_across_cycles_and_retry_time_in_start_and_cores() {
     assert_eq!(
         value["totals"]["passed_only_alone"],
         json!([{"step": "api", "count": 2}, {"step": "db", "count": 1}])
+    );
+}
+
+#[test]
+fn probes_are_parsed_kept_out_of_cycle_waited_and_shown_in_list_and_detail() {
+    let mut worker_probe = entry(
+        "10:03:00",
+        "probe",
+        json!({
+            "command": "cargo build --example bench",
+            "reason": "measure parser throughput",
+            "task": "T-2",
+            "phase": "CODE",
+            "outcome": "pass",
+            "exit_code": 0,
+            "duration_ms": 12_000,
+            "waited_ms": 5_000,
+            "cpu_ms": 24_000,
+            "peak_memory_bytes": 536_870_912_u64,
+        }),
+    );
+    worker_probe.agent = "phase-T-2-antigravity".to_owned();
+
+    let entries = vec![
+        start("10:00:00", "c1"),
+        entry(
+            "10:02:00",
+            "probe_start",
+            json!({"command": "cargo build --example bench", "reason": "measure parser throughput", "task": "T-2", "phase": "CODE"}),
+        ),
+        worker_probe,
+        entry(
+            "10:05:00",
+            "probe",
+            json!({
+                "command": "target/debug/bench --slow",
+                "reason": "reproduce timeout",
+                "phase": "CODE",
+                "outcome": "timed_out",
+                "exit_code": 124,
+                "timed_out": true,
+                "duration_ms": 60_000,
+                "waited_ms": 2_000,
+                "output_tail": "partial output line",
+            }),
+        ),
+        advance("10:06:00", "CODE", "TEST"),
+        entry(
+            "10:08:00",
+            "probe",
+            json!({
+                "command": "python bench.py",
+                "reason": "check regression",
+                "phase": "TEST",
+                "outcome": "fail",
+                "exit_code": 2,
+                "duration_ms": 3_000,
+                "waited_ms": 0,
+                "output_tail": "bench error",
+            }),
+        ),
+        entry("10:10:00", "off", json!({"from": "TEST", "to": "OFF"})),
+    ];
+
+    // `build` verifies cycle.waited.total == timing::cycle_times().waited_seconds,
+    // confirming probe wait time stays only on each probe entry.
+    let result = build(&entries, "12:00:00");
+    assert_eq!(result.skipped_entries, 0);
+    let cycle = &result.cycles[0];
+    assert!(cycle.runs.is_empty());
+    assert_eq!(cycle.waited.total, None);
+    assert_eq!(cycle.probes.len(), 3);
+
+    let first = &cycle.probes[0];
+    assert_eq!(first.agent, "phase-T-2-antigravity");
+    assert_eq!(first.task.as_deref(), Some("T-2"));
+    assert_eq!(first.phase, Some(PhaseKind::Code));
+    assert_eq!(
+        first.command.as_deref(),
+        Some("cargo build --example bench")
+    );
+    assert_eq!(first.reason.as_deref(), Some("measure parser throughput"));
+    assert_eq!(first.outcome, Some(ProbeOutcome::Pass));
+    assert_eq!(first.exit_code, Some(0));
+    assert_eq!(first.seconds, Some(12.0));
+    assert_eq!(first.waited_seconds, Some(5.0));
+    assert_eq!(first.cpu_seconds, Some(24.0));
+    assert_eq!(first.average_cores, Some(2.0));
+    assert_eq!(first.peak_memory_bytes, Some(536_870_912));
+
+    let second = &cycle.probes[1];
+    assert_eq!(second.outcome, Some(ProbeOutcome::TimedOut));
+    assert_eq!(second.exit_code, Some(124));
+    assert_eq!(second.task, None);
+    assert_eq!(second.output_tail.as_deref(), Some("partial output line"));
+
+    let third = &cycle.probes[2];
+    assert_eq!(third.phase, Some(PhaseKind::Test));
+    assert_eq!(third.outcome, Some(ProbeOutcome::Fail));
+    assert_eq!(third.exit_code, Some(2));
+
+    // List view shows the cycle's probes in one line.
+    let list = history_report(&HistoryArgs::default(), &result, &[], &Titles::default()).unwrap();
+    let probe_lines: Vec<&str> = list
+        .human
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Probes:"))
+        .collect();
+    assert_eq!(probe_lines.len(), 1, "{}", list.human);
+    assert_eq!(
+        probe_lines[0],
+        "  Probes: 3 (1 passed, 1 failed, 1 timed out), total 1m 15s"
+    );
+
+    // Detail view shows every probe with reason, command, agent/task, cpu/memory and failure output.
+    let detail = history_report(
+        &HistoryArgs {
+            which: Some("c1".to_owned()),
+            ..HistoryArgs::default()
+        },
+        &result,
+        &[],
+        &Titles::default(),
+    )
+    .unwrap();
+    let text = &detail.human;
+    assert!(
+        text.contains("Probe in CODE: passed at 2026-01-01 10:03 UTC by phase-T-2-antigravity (T-2), exit 0, time 12s, waited 5s, cpu 24s, 2.0 cores, 512 MB"),
+        "{text}"
+    );
+    assert!(text.contains("Reason: measure parser throughput"), "{text}");
+    assert!(
+        text.contains("Command: cargo build --example bench"),
+        "{text}"
+    );
+    assert!(text.contains("Probe in CODE: timed out"), "{text}");
+    assert!(text.contains("output: partial output line"), "{text}");
+    assert!(text.contains("Probe in TEST: failed"), "{text}");
+    assert!(text.contains("output: bench error"), "{text}");
+
+    // A cycle with no probes has no Probes line in the list view.
+    let no_probe_history = history(&full_cycle(), at("12:00:00"));
+    let plain_list = history_report(
+        &HistoryArgs::default(),
+        &no_probe_history,
+        &[],
+        &Titles::default(),
+    )
+    .unwrap();
+    assert!(
+        !plain_list.human.contains("Probes:"),
+        "{}",
+        plain_list.human
     );
 }

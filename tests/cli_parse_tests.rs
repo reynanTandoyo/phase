@@ -11,7 +11,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::aot::Shell;
 use phase::cli::{
     AgentsAction, BaselineAction, Cli, Command, ConfigAction, Harness, HooksAction, PhaseName,
-    RunTarget, RunTestArgs, Runner, SkillAction,
+    RunProbeArgs, RunTarget, RunTestArgs, Runner, SkillAction,
 };
 use serde_json::Value;
 
@@ -26,6 +26,18 @@ const VALID: &[(&[&str], &str)] = &[
     (&["run", "test"], "run test"),
     (&["run", "build"], "run build"),
     (&["run", "live-check"], "run live-check"),
+    (
+        &[
+            "run",
+            "probe",
+            "--reason",
+            "measure size",
+            "--",
+            "echo",
+            "ok",
+        ],
+        "run probe",
+    ),
     (&["test-changed"], "test-changed"),
     (&["baseline"], "baseline"),
     (&["baseline", "accept"], "baseline accept"),
@@ -260,6 +272,92 @@ fn run_takes_test_build_or_live_check() -> TestResult {
     assert!(
         matches!(command(&["run", "live-check"])?, Command::Run(a) if a.target == RunTarget::LiveCheck)
     );
+    assert!(matches!(
+        command(&[
+            "run",
+            "probe",
+            "--reason",
+            "measure binary",
+            "--",
+            "cargo",
+            "build",
+            "--release"
+        ])?,
+        Command::Run(a)
+            if a.target
+                == RunTarget::Probe(RunProbeArgs {
+                    reason: "measure binary".to_owned(),
+                    command: vec![
+                        "cargo".to_owned(),
+                        "build".to_owned(),
+                        "--release".to_owned(),
+                    ],
+                })
+                && !a.no_wait
+    ));
+    assert!(matches!(
+        command(&[
+            "run",
+            "probe",
+            "--no-wait",
+            "--reason",
+            "measure",
+            "--",
+            "echo",
+            "--no-wait"
+        ])?,
+        Command::Run(a)
+            if a.no_wait
+                && a.target
+                    == RunTarget::Probe(RunProbeArgs {
+                        reason: "measure".to_owned(),
+                        command: vec!["echo".to_owned(), "--no-wait".to_owned()],
+                    })
+    ));
+    assert!(matches!(
+        command(&[
+            "run",
+            "--no-wait",
+            "probe",
+            "--reason",
+            "measure",
+            "--",
+            "cargo build --bin tool"
+        ])?,
+        Command::Run(a)
+            if a.no_wait
+                && a.target
+                    == RunTarget::Probe(RunProbeArgs {
+                        reason: "measure".to_owned(),
+                        command: vec!["cargo build --bin tool".to_owned()],
+                    })
+    ));
+    // Flags after `--` belong to the probe command, not to `phase`.
+    let trailing = parse(&[
+        "run",
+        "probe",
+        "--reason",
+        "check flags",
+        "--",
+        "tool",
+        "--json",
+        "--no-wait",
+    ])?;
+    assert!(!trailing.json);
+    assert!(matches!(
+        trailing.command,
+        Command::Run(a)
+            if !a.no_wait
+                && a.target
+                    == RunTarget::Probe(RunProbeArgs {
+                        reason: "check flags".to_owned(),
+                        command: vec![
+                            "tool".to_owned(),
+                            "--json".to_owned(),
+                            "--no-wait".to_owned(),
+                        ],
+                    })
+    ));
     Ok(())
 }
 
@@ -269,8 +367,24 @@ fn alone_is_refused_for_build_live_check_and_clean() {
         &["run", "build", "--alone"][..],
         &["run", "live-check", "--alone"],
         &["run", "clean", "--alone"],
+        &[
+            "run", "probe", "--alone", "--reason", "x", "--", "echo", "ok",
+        ],
         &["run", "--alone", "build"],
         &["run", "--alone", "live-check"],
+    ] {
+        assert!(parse(args).is_err(), "arguments {args:?} should not parse");
+    }
+}
+
+#[test]
+fn probe_requires_reason_and_command_after_double_dash() {
+    for args in [
+        &["run", "probe"][..],
+        &["run", "probe", "--", "echo", "ok"],
+        &["run", "probe", "--reason", "measure"],
+        &["run", "probe", "--reason", "measure", "--"],
+        &["run", "probe", "--reason", "measure", "echo", "ok"],
     ] {
         assert!(parse(args).is_err(), "arguments {args:?} should not parse");
     }

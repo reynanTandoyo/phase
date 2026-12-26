@@ -134,12 +134,45 @@ fn targets_choose_their_lane() {
         Target::Build,
         Target::Baseline,
         Target::TestChanged,
+        Target::Probe,
     ] {
         assert_eq!(target.lane(), Lane::Compute);
     }
+    assert_eq!(Target::Probe.as_str(), "probe");
     assert_eq!(Target::LiveCheck.lane(), Lane::Live);
     assert_eq!(Target::LiveTest.lane(), Lane::Live);
     assert_eq!(Target::LiveTest.as_str(), "live-test");
+}
+
+#[test]
+fn probe_waits_in_compute_lane_behind_a_test() {
+    let dir = TempDir::new().unwrap();
+    let queue = Queue::at(dir.path());
+    let first = take(&queue, "first", Target::Test);
+    assert_busy(&queue, Target::Probe);
+
+    let (waits, waiting) = mpsc::channel();
+    let waiter = {
+        let queue = queue.clone();
+        thread::spawn(move || {
+            let guard = queue
+                .acquire(&request("second", Target::Probe), true, |event| {
+                    if matches!(event, QueueEvent::Started(_)) {
+                        waits.send(()).unwrap();
+                    }
+                })
+                .unwrap();
+            guard.waited_ms
+        })
+    };
+    waiting.recv_timeout(DEADLINE).unwrap();
+    let snapshot = queue.snapshot();
+    assert_eq!(snapshot.compute.waiting.len(), 1);
+    assert_eq!(snapshot.compute.waiting[0].target, Target::Probe);
+
+    drop(first);
+    let waited_ms = waiter.join().unwrap();
+    assert!(waited_ms > 0);
 }
 
 #[test]

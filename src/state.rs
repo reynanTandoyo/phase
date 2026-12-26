@@ -115,6 +115,28 @@ impl fmt::Display for StampOutcome {
     }
 }
 
+/// Outcome of one `phase run probe` measurement (DEC-076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeOutcome {
+    /// The probe exited with code 0 before its time limit.
+    Pass,
+    /// The probe exited with a non-zero code.
+    Fail,
+    /// The probe reached `probe_minutes` and was terminated.
+    TimedOut,
+}
+
+impl fmt::Display for ProbeOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pass => f.write_str("pass"),
+            Self::Fail => f.write_str("fail"),
+            Self::TimedOut => f.write_str("timed_out"),
+        }
+    }
+}
+
 /// A verification stamp bound to a specific git HEAD SHA.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
@@ -428,9 +450,18 @@ pub struct CycleState {
     /// this field existed does not change.
     #[serde(default, skip_serializing_if = "RunRecords::is_empty")]
     pub after_cycle: RunRecords,
+    /// Number of `phase run probe` runs started in this cycle (DEC-076). Reset
+    /// to 0 by `phase start`. Skipped when 0 so the state hash of a state
+    /// written before this field existed does not change.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub probes_used: u32,
     /// Hash of the latest journal entry (populated by T-036 integrity chaining).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_head: Option<String>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Default for CycleState {
@@ -458,6 +489,7 @@ impl Default for CycleState {
             live_start_max_task_id: None,
             outcome: None,
             after_cycle: RunRecords::default(),
+            probes_used: 0,
             journal_head: None,
         }
     }

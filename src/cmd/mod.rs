@@ -25,6 +25,7 @@ pub mod init;
 pub mod land;
 pub mod lifecycle;
 pub mod plain_run;
+pub mod probe;
 pub mod queue;
 pub mod repair;
 pub mod retry_alone;

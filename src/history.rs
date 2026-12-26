@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::queue::Lane;
-use crate::state::{JournalEntry, PhaseKind, StampOutcome};
+use crate::state::{JournalEntry, PhaseKind, ProbeOutcome, StampOutcome};
 use crate::timing::{self, CycleTimes};
 
 /// Every cycle of the journal, with the totals over all of them.
@@ -75,6 +75,8 @@ pub struct CycleRecord {
     pub deferred: Vec<TaskNote>,
     /// Every test, build and live check, oldest first.
     pub runs: Vec<Run>,
+    /// Every `phase run probe` measurement, oldest first (DEC-076).
+    pub probes: Vec<Probe>,
     /// Every return to CODE, oldest first.
     pub returns_to_code: Vec<ReturnToCode>,
     /// Every phase change the owner forced with `phase set`, oldest first.
@@ -279,6 +281,39 @@ pub struct SharedWith {
     pub target: Option<String>,
 }
 
+/// One short measurement run with `phase run probe` (DEC-076).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Probe {
+    /// When the probe was recorded.
+    pub at: String,
+    /// Actor that ran the probe (`"orchestrator"` or worker agent name).
+    pub agent: String,
+    /// Task ID from the worktree's dispatch record, if run in a task worktree.
+    pub task: Option<String>,
+    /// Phase the cycle was in (`CODE` or `TEST`).
+    pub phase: Option<PhaseKind>,
+    /// The command that ran.
+    pub command: Option<String>,
+    /// Why the measurement was run (`--reason`).
+    pub reason: Option<String>,
+    /// Pass, fail, or timed out.
+    pub outcome: Option<ProbeOutcome>,
+    /// Process exit code (124 when timed out).
+    pub exit_code: Option<i64>,
+    /// Wall-clock seconds the command ran (excluding queue wait).
+    pub seconds: Option<f64>,
+    /// Seconds spent waiting in the compute queue before starting.
+    pub waited_seconds: Option<f64>,
+    /// CPU time (user plus kernel) of the command's process tree in seconds.
+    pub cpu_seconds: Option<f64>,
+    /// Average logical cores used (`cpu_ms` divided by `duration_ms`).
+    pub average_cores: Option<f64>,
+    /// Peak committed memory of the process tree in bytes.
+    pub peak_memory_bytes: Option<u64>,
+    /// Tail of output when the probe failed or timed out.
+    pub output_tail: Option<String>,
+}
+
 /// A task check that failed in a test run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FailedCheck {
@@ -476,6 +511,7 @@ struct Parts {
     adopted: Vec<TaskNote>,
     deferred: Vec<TaskNote>,
     runs: Vec<Run>,
+    probes: Vec<Probe>,
     returns_to_code: Vec<ReturnToCode>,
     forced_changes: Vec<ForcedChange>,
     later_runs: Vec<Run>,
@@ -501,6 +537,7 @@ impl Parts {
             adopted: self.adopted,
             deferred: self.deferred,
             runs: self.runs,
+            probes: self.probes,
             returns_to_code: self.returns_to_code,
             forced_changes: self.forced_changes,
             later_runs: self.later_runs,
@@ -673,6 +710,11 @@ impl Builder {
                     parts.waited.record(Lane::Compute, details);
                 }
             }
+            "probe" => {
+                if let Some(parts) = self.open.as_mut() {
+                    parts.probes.push(read_probe(entry, at, details));
+                }
+            }
             _ => {}
         }
         Some(())
@@ -780,10 +822,13 @@ fn read_run(target: RunTarget, bounced: bool, at: DateTime<Utc>, details: &Value
     }
 }
 
-/// Total wall-clock seconds of all commands in a run: `duration_ms`, plus the
-/// stages, second run alone (DEC-075) and task checks for a test run that was
-/// not stopped by a stage.
-fn run_total_seconds(target: RunTarget, details: &Value) -> Option<f64> {
+/// Wall-clock seconds of all parts of a run: `duration_ms`, plus the stages,
+/// second run alone (DEC-075) and task checks for a test run that was not
+/// stopped by a stage. With `include_retry_wait` true (for `started_at`),
+/// `retry_alone.waited_ms` is included; with it false (for `average_cores`),
+/// queue waiting between the two runs is left out while `retry_alone.duration_ms`
+/// is still counted.
+fn run_seconds(target: RunTarget, details: &Value, include_retry_wait: bool) -> Option<f64> {
     let mut seconds = millis(details, "duration_ms")?;
     // For a run stopped by a stage, duration_ms already is the time of the stages.
     if target == RunTarget::Test && details.get("failed_stage").is_none() {
@@ -800,7 +845,7 @@ fn run_total_seconds(target: RunTarget, details: &Value) -> Option<f64> {
             if retry.get("duration_ms").is_some() {
                 seconds += millis(retry, "duration_ms")?;
             }
-            if retry.get("waited_ms").is_some() {
+            if include_retry_wait && retry.get("waited_ms").is_some() {
                 seconds += millis(retry, "waited_ms")?;
             }
         }
@@ -814,21 +859,51 @@ fn run_total_seconds(target: RunTarget, details: &Value) -> Option<f64> {
 /// When the commands of a run started: its end minus every part that ran. The
 /// entry is written at the end of the run.
 fn run_start(target: RunTarget, end: DateTime<Utc>, details: &Value) -> Option<DateTime<Utc>> {
-    let seconds = run_total_seconds(target, details)?;
+    let seconds = run_seconds(target, details, true)?;
     let elapsed = TimeDelta::try_milliseconds((seconds * 1000.0).round() as i64)?;
     end.checked_sub_signed(elapsed)
 }
 
-/// Average logical cores used during the run (`cpu_ms` divided by total
-/// wall-clock duration). `None` when either is unknown or duration is 0.
+/// Average logical cores used during the run (`cpu_ms` divided by active
+/// wall-clock duration, excluding `retry_alone.waited_ms`). `None` when either
+/// is unknown or duration is 0.
 fn average_cores(target: RunTarget, details: &Value) -> Option<f64> {
     let cpu_seconds = millis(details, "cpu_ms")?;
-    let total_seconds = run_total_seconds(target, details)?;
-    if total_seconds <= 0.0 {
+    let active_seconds = run_seconds(target, details, false)?;
+    if active_seconds <= 0.0 {
         return None;
     }
-    let cores = cpu_seconds / total_seconds;
+    let cores = cpu_seconds / active_seconds;
     cores.is_finite().then_some(cores)
+}
+
+/// The probe record that a `"probe"` journal entry describes (DEC-076).
+fn read_probe(entry: &JournalEntry, at: DateTime<Utc>, details: &Value) -> Probe {
+    let seconds = millis(details, "duration_ms");
+    let cpu_seconds = millis(details, "cpu_ms");
+    let average_cores = match (cpu_seconds, seconds) {
+        (Some(cpu), Some(secs)) if secs > 0.0 => {
+            let cores = cpu / secs;
+            cores.is_finite().then_some(cores)
+        }
+        _ => None,
+    };
+    Probe {
+        at: at.to_rfc3339(),
+        agent: entry.agent.clone(),
+        task: read(details, "task"),
+        phase: read(details, "phase"),
+        command: read(details, "command"),
+        reason: read(details, "reason"),
+        outcome: read(details, "outcome"),
+        exit_code: read(details, "exit_code"),
+        seconds,
+        waited_seconds: millis(details, "waited_ms"),
+        cpu_seconds,
+        average_cores,
+        peak_memory_bytes: read::<u64>(details, "peak_memory_bytes").filter(|&b| b > 0),
+        output_tail: read(details, "output_tail"),
+    }
 }
 
 fn read_shared_with(details: &Value) -> Option<Vec<SharedWith>> {

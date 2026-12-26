@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,13 @@ pub const DEFAULT_CLEAN_IGNORE: &[&str] = &["TODO.md", "TODO-archive.md", "DOSSI
 /// Default maximum build-cache size in GB before `phase status` warns (DEC-024).
 /// `0.0` disables the check.
 pub const DEFAULT_MAX_BUILD_CACHE_GB: f64 = 20.0;
+
+/// Default wall-clock limit in minutes for each `phase run probe` (DEC-076).
+/// `0.0` switches probes off.
+pub const DEFAULT_PROBE_MINUTES: f64 = 10.0;
+
+/// Default number of `phase run probe` runs allowed per cycle (DEC-076).
+pub const DEFAULT_PROBES_PER_CYCLE: u32 = 5;
 
 /// The file whose presence makes [`UV_PYTHON_RUNNER`] the default Python runner (M23).
 pub const UV_LOCK_FILE_NAME: &str = "uv.lock";
@@ -336,6 +344,12 @@ pub struct PhaseConfig {
     /// Whether `phase run test` runs the failed steps of `test_cmd` once more,
     /// alone, and counts the ones that pass then as passed (DEC-075). Off by default.
     pub retry_failed_alone: bool,
+    /// Wall-clock time limit in minutes for each `phase run probe` (DEC-076).
+    /// Defaults to 10; `0` switches probes off.
+    pub probe_minutes: f64,
+    /// Maximum number of `phase run probe` runs allowed in one cycle (DEC-076).
+    /// Defaults to 5; `0` allows none.
+    pub probes_per_cycle: u32,
     /// Maximum build-cache size in GB before `phase status` warns (DEC-024).
     /// Defaults to 20; `0` turns the check off.
     pub max_build_cache_gb: f64,
@@ -380,6 +394,8 @@ impl Default for PhaseConfig {
             test_scope: TestScope::Changed,
             max_test_minutes: None,
             retry_failed_alone: false,
+            probe_minutes: DEFAULT_PROBE_MINUTES,
+            probes_per_cycle: DEFAULT_PROBES_PER_CYCLE,
             max_build_cache_gb: DEFAULT_MAX_BUILD_CACHE_GB,
             blocked_in_code: Vec::new(),
             allowed_in_code: Vec::new(),
@@ -480,6 +496,22 @@ impl PhaseConfig {
                 )
                 .with_hint(
                     "remove max_test_minutes to turn the warning off, or set it to a positive number of minutes such as 30",
+                ));
+        }
+        if !self.probe_minutes.is_finite()
+            || self.probe_minutes < 0.0
+            || Duration::try_from_secs_f64(self.probe_minutes * 60.0).is_err()
+        {
+            return Err(src
+                .error(
+                    src.key_line("probe_minutes"),
+                    format!(
+                        "probe_minutes must be a non-negative number of minutes (got {})",
+                        self.probe_minutes
+                    ),
+                )
+                .with_hint(
+                    "set probe_minutes to 0 to turn probes off, or a positive number of minutes such as 10",
                 ));
         }
         if !self.max_build_cache_gb.is_finite() || self.max_build_cache_gb < 0.0 {
@@ -702,6 +734,9 @@ pub struct CompiledConfig {
     /// Preset patterns, then custom patterns, then the pattern of `build_cmd`,
     /// without duplicates.
     pub blocked_in_test: Vec<Regex>,
+    /// Test-runner patterns from the active presets, matched at command starts
+    /// by `phase run probe` (DEC-076), without duplicates.
+    pub test_runners: Vec<Regex>,
     /// The workers in force keyed by level 1 to 4: the list of `phase.toml` where
     /// it sets its own, else the one built into phase (DEC-067).
     pub agent_levels: BTreeMap<u8, Vec<AgentSpec>>,
@@ -764,11 +799,21 @@ impl CompiledConfig {
                 .map(|preset| preset.compile_blocked_in_test())
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
+        let test_runners = merge_patterns(
+            src,
+            "presets",
+            &[],
+            presets
+                .iter()
+                .map(|preset| preset.compile_test_runners())
+                .collect::<Result<Vec<_>, _>>()?,
+        )?;
         let agent_levels = levels::effective(&raw.agents.levels);
         Ok(Self {
             raw,
             blocked_in_code,
             blocked_in_test,
+            test_runners,
             agent_levels,
         })
     }
@@ -945,6 +990,35 @@ impl CompiledConfig {
     /// Whether the failed steps of `test_cmd` run once more, alone (DEC-075).
     pub fn retry_failed_alone(&self) -> bool {
         self.raw.retry_failed_alone
+    }
+
+    /// Wall-clock limit in minutes for each `phase run probe`; `0.0` turns
+    /// probes off (DEC-076).
+    pub fn probe_minutes(&self) -> f64 {
+        self.raw.probe_minutes
+    }
+
+    /// Wall-clock time limit for each `phase run probe`, or `None` when
+    /// `probe_minutes` is 0 (probes are switched off) (DEC-076).
+    pub fn probe_time_limit(&self) -> Option<Duration> {
+        (self.raw.probe_minutes > 0.0)
+            .then(|| Duration::try_from_secs_f64(self.raw.probe_minutes * 60.0).ok())
+            .flatten()
+    }
+
+    /// Maximum number of `phase run probe` runs allowed in one cycle (DEC-076).
+    pub fn probes_per_cycle(&self) -> u32 {
+        self.raw.probes_per_cycle
+    }
+
+    /// The first active-preset test-runner pattern that matches `start` at its
+    /// beginning, if any (DEC-076).
+    pub fn test_runner_match(&self, start: &str) -> Option<&str> {
+        let trimmed = start.trim();
+        self.test_runners
+            .iter()
+            .find(|regex| regex.find(trimmed).is_some_and(|found| found.start() == 0))
+            .map(Regex::as_str)
     }
 
     /// Maximum build-cache size in GB before `phase status` warns; `0.0` turns
@@ -1190,7 +1264,7 @@ fn parse(src: &Source<'_>) -> Result<PhaseConfig, PhaseError> {
 /// with a word character, and otherwise at the start of the text or after a
 /// shell separator; it ends before whitespace, a shell separator or the end of
 /// the text. Returns `None` for a blank command, which would match everything.
-fn command_pattern(command: Option<&str>) -> Option<String> {
+pub(crate) fn command_pattern(command: Option<&str>) -> Option<String> {
     let command = command?.trim();
     let words: Vec<String> = command.split_whitespace().map(regex::escape).collect();
     if words.is_empty() {

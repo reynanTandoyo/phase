@@ -64,6 +64,10 @@ live_check_cmd = ""
 # build beside them. Steps that pass only then count as passed and are listed. test_cmd must print PHASE-STEP lines
 # and, when PHASE_RETRY_ALONE is 1, run only the steps in PHASE_RERUN_STEPS. The owner accepts the change (DEC-075).
 # retry_failed_alone = false
+# probe_minutes: time limit in minutes for each `phase run probe` in CODE or TEST; 0 switches probes off (DEC-076).
+# probe_minutes = 10
+# probes_per_cycle: maximum number of `phase run probe` runs in one cycle; raising either limit needs the owner (DEC-076).
+# probes_per_cycle = 5
 
 # Test selection for `phase test-changed` (M23). Uncomment the header and the keys you need.
 # [test_select]

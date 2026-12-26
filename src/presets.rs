@@ -206,6 +206,37 @@ impl StackPreset {
         compile(self, self.blocked_in_test())
     }
 
+    /// Regexes matching this stack's test runners at a command start (DEC-076).
+    /// `phase run probe` refuses commands that start any of these, while build
+    /// commands stay allowed unless they contain `build_cmd`.
+    pub fn test_runners(self) -> &'static [&'static str] {
+        match self {
+            Self::Python => &[
+                r"\b(?:uv\s+run\s+)?pytest(?:[\s;&|):]|$)",
+                r"\b(?:py\.test|unittest|tox|nox)(?:[\s;&|):]|$)",
+            ],
+            Self::Rust => {
+                &[r"\bcargo\s+(?:\+\S+\s+)?(?:-\S+\s+)*(?:test|t|nextest)(?:[\s;&|):]|$)"]
+            }
+            Self::Flutter => &[
+                r"\bflutter\s+test(?:[\s;&|):]|$)",
+                r"\bdart\s+test(?:[\s;&|):]|$)",
+            ],
+            Self::Node => &[
+                r"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|t)(?:[\s;&|):]|$)",
+                r"\b(?:pnpm|yarn|bun)\s+(?:vitest|jest|mocha|playwright)(?:[\s;&|):]|$)",
+                r"\b(?:vitest|jest|mocha|ava|tap|playwright)(?:[\s;&|):]|$)",
+                r"\bnode\s+(?:-\S+\s+)*--test(?:[\s;&|):]|$)",
+            ],
+        }
+    }
+
+    /// The test-runner patterns compiled and ready to match a command start
+    /// (DEC-076).
+    pub fn compile_test_runners(self) -> Result<Vec<Regex>, PhaseError> {
+        compile(self, self.test_runners())
+    }
+
     /// The stack-specific CODE patterns, without the shared ones.
     fn stack_blocked_in_code(self) -> &'static [&'static str] {
         match self {

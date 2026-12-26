@@ -301,6 +301,52 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         });
     }
 
+    // probe_minutes (DEC-076): 0 switches probes off (the strictest value).
+    // Raising the limit loosens the rules and needs the owner; lowering it is stricter.
+    if new.probe_minutes > old.probe_minutes {
+        changes.push(Change {
+            key: "probe_minutes".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format!(
+                "changed from {} to {}",
+                format_probe_minutes(old.probe_minutes),
+                format_probe_minutes(new.probe_minutes)
+            ),
+        });
+    } else if new.probe_minutes < old.probe_minutes {
+        changes.push(Change {
+            key: "probe_minutes".to_string(),
+            kind: ChangeKind::Stricter,
+            summary: format!(
+                "changed from {} to {}",
+                format_probe_minutes(old.probe_minutes),
+                format_probe_minutes(new.probe_minutes)
+            ),
+        });
+    }
+
+    // probes_per_cycle (DEC-076): raising the limit allows more probes (Loosening);
+    // lowering it is Stricter.
+    if new.probes_per_cycle > old.probes_per_cycle {
+        changes.push(Change {
+            key: "probes_per_cycle".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: format!(
+                "changed from {} to {}",
+                old.probes_per_cycle, new.probes_per_cycle
+            ),
+        });
+    } else if new.probes_per_cycle < old.probes_per_cycle {
+        changes.push(Change {
+            key: "probes_per_cycle".to_string(),
+            kind: ChangeKind::Stricter,
+            summary: format!(
+                "changed from {} to {}",
+                old.probes_per_cycle, new.probes_per_cycle
+            ),
+        });
+    }
+
     // Blocked patterns: added = Stricter, removed = Loosening.
     classify_set_diff(
         &mut changes,
@@ -737,6 +783,15 @@ fn cache_limit_gb(gb: f64) -> f64 {
 fn format_cache_limit(gb: f64) -> String {
     if gb > 0.0 {
         format!("{gb} GB")
+    } else {
+        "off".to_string()
+    }
+}
+
+/// Human-readable probe time limit: `off` for `0`, else the number of minutes.
+fn format_probe_minutes(minutes: f64) -> String {
+    if minutes > 0.0 {
+        format!("{minutes} min")
     } else {
         "off".to_string()
     }

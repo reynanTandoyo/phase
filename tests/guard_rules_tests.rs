@@ -1534,3 +1534,47 @@ fn windows_code_blocks_a_case_variant_of_an_allowed_in_code_command() {
         );
     }
 }
+
+// ---- phase run probe passes through the guard (DEC-076) ----
+
+#[test]
+fn guard_allows_phase_run_probe_including_build_commands_after_double_dash() {
+    let state = CycleState::default();
+    let config = rust_config();
+    let allowed = [
+        "phase run probe --reason \"measure release\" -- cargo build --release",
+        "phase run probe --reason \"measure debug\" -- cargo build",
+        "phase run probe --reason \"measure bin\" -- cargo build --release --bin bench",
+        "phase run probe --reason \"measure compound\" -- \"cargo build --release && target/release/bench\"",
+        "phase.exe run probe --reason \"measure\" -- cargo build --release",
+        "cd crates/app && phase run probe --reason \"measure\" -- cargo build --release",
+    ];
+    for phase in [PhaseKind::Code, PhaseKind::Test] {
+        for tool in ["Bash", "PowerShell"] {
+            for command in allowed {
+                let action = HookAction::ShellCommand {
+                    tool: tool.to_string(),
+                    command: command.to_string(),
+                };
+                let decision = evaluate(&action, phase, &config, &state, false, &root());
+                assert!(
+                    !blocked(&decision),
+                    "{phase} / {tool} should allow `{command}`, got {decision:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn guard_still_blocks_direct_or_chained_build_beside_phase_run_probe() {
+    let state = CycleState::default();
+    let config = rust_config();
+    for phase in [PhaseKind::Code, PhaseKind::Test] {
+        let chained = shell("phase run probe --reason \"x\" -- echo ok && cargo build --release");
+        assert!(
+            blocked(&evaluate(&chained, phase, &config, &state, false, &root())),
+            "{phase} must block a chained `cargo build --release`"
+        );
+    }
+}

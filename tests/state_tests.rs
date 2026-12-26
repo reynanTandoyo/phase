@@ -130,6 +130,7 @@ fn round_trip_full_cycle_state() {
             build: Some(run_record(&"c".repeat(40), StampOutcome::Fail, 700)),
             ..RunRecords::default()
         },
+        probes_used: 2,
         journal_head: Some("deadbeef".to_string()),
     };
 
@@ -556,6 +557,7 @@ fn start_sha_and_runs_are_not_serialized_when_unset() {
     assert!(value.get("start_sha").is_none(), "{value}");
     assert!(value.get("runs").is_none(), "{value}");
     assert!(value.get("after_cycle").is_none(), "{value}");
+    assert!(value.get("probes_used").is_none(), "{value}");
 }
 
 #[test]
@@ -567,6 +569,7 @@ fn state_written_before_run_records_loads_and_serializes_the_same() {
     assert_eq!(older.start_sha, None);
     assert!(older.runs.is_empty());
     assert!(older.after_cycle.is_empty());
+    assert_eq!(older.probes_used, 0);
     assert_eq!(older.cycle_id.as_deref(), Some("cyc-old"));
 
     // The state hash is computed from this serialized form, so an older state

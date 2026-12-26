@@ -20,11 +20,11 @@ use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::history::{
-    CycleRecord, History, Outcome, Run, RunTarget, SharedWith, TaskRecord, Totals, history,
+    CycleRecord, History, Outcome, Probe, Run, RunTarget, SharedWith, TaskRecord, Totals, history,
     parse_journal, totals,
 };
 use crate::integrity;
-use crate::state::{StampOutcome, StateStore};
+use crate::state::{ProbeOutcome, StampOutcome, StateStore};
 
 /// The default list stays below this many characters.
 const TEXT_BUDGET: usize = 7_800;
@@ -560,9 +560,11 @@ fn failure_reason(run: &Run) -> String {
 }
 
 fn tail_lines(run: &Run, lines: usize, width: usize) -> Vec<String> {
-    let all: Vec<&str> = run
-        .output_tail
-        .as_deref()
+    text_tail_lines(run.output_tail.as_deref(), lines, width)
+}
+
+fn text_tail_lines(text: Option<&str>, lines: usize, width: usize) -> Vec<String> {
+    let all: Vec<&str> = text
         .unwrap_or_default()
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -571,6 +573,15 @@ fn tail_lines(run: &Run, lines: usize, width: usize) -> Vec<String> {
         .iter()
         .map(|line| cut(line.trim_end(), width))
         .collect()
+}
+
+fn probe_outcome_name(outcome: Option<ProbeOutcome>) -> &'static str {
+    match outcome {
+        Some(ProbeOutcome::Pass) => "passed",
+        Some(ProbeOutcome::Fail) => "failed",
+        Some(ProbeOutcome::TimedOut) => "timed out",
+        None => "unknown",
+    }
 }
 
 fn task_model(task: &TaskRecord) -> String {
@@ -703,6 +714,7 @@ fn render_short(cycle: &CycleRecord, titles: &Titles) -> String {
         runs(RunTarget::Build),
         runs(RunTarget::LiveCheck)
     ));
+    lines.extend(probes_line(cycle));
     let failures: Vec<&Run> = cycle
         .runs
         .iter()
@@ -736,6 +748,52 @@ fn render_short(cycle: &CycleRecord, titles: &Titles) -> String {
     }
     lines.extend(later_runs_line(cycle));
     lines.join("\n")
+}
+
+/// One line summarizing all `phase run probe` runs of a cycle (DEC-076).
+fn probes_line(cycle: &CycleRecord) -> Option<String> {
+    if cycle.probes.is_empty() {
+        return None;
+    }
+    let total = cycle.probes.len();
+    let passed = cycle
+        .probes
+        .iter()
+        .filter(|probe| probe.outcome == Some(ProbeOutcome::Pass))
+        .count();
+    let failed = cycle
+        .probes
+        .iter()
+        .filter(|probe| probe.outcome == Some(ProbeOutcome::Fail))
+        .count();
+    let timed_out = cycle
+        .probes
+        .iter()
+        .filter(|probe| probe.outcome == Some(ProbeOutcome::TimedOut))
+        .count();
+    let mut parts = Vec::new();
+    if passed > 0 {
+        parts.push(format!("{passed} passed"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if timed_out > 0 {
+        parts.push(format!("{timed_out} timed out"));
+    }
+    let summary = if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join(", "))
+    };
+    let total_secs: f64 = cycle.probes.iter().filter_map(|probe| probe.seconds).sum();
+    let any_duration = cycle.probes.iter().any(|probe| probe.seconds.is_some());
+    let time = if any_duration {
+        format!(", total {}", duration(total_secs))
+    } else {
+        String::new()
+    };
+    Some(format!("  Probes: {total}{summary}{time}"))
 }
 
 /// One line for the plain runs after a cycle: the newest result of each target.
@@ -833,6 +891,9 @@ fn render_detail(cycle: &CycleRecord, titles: &Titles) -> String {
     for run in &cycle.runs {
         lines.extend(run_detail("Run", run));
     }
+    for probe in &cycle.probes {
+        lines.extend(probe_detail(probe));
+    }
     for run in &cycle.later_runs {
         lines.extend(run_detail("Later run", run));
     }
@@ -920,6 +981,49 @@ fn run_detail(label: &str, run: &Run) -> Vec<String> {
     if run.result == Some(StampOutcome::Fail) {
         lines.push(format!("    Why: {}", failure_reason(run)));
         for line in tail_lines(run, 30, 300) {
+            lines.push(format!("    output: {line}"));
+        }
+    }
+    lines
+}
+
+/// Everything about one `phase run probe` measurement (DEC-076).
+fn probe_detail(probe: &Probe) -> Vec<String> {
+    let mut lines = Vec::new();
+    let who = match &probe.task {
+        Some(task) => format!("{} ({task})", probe.agent),
+        None => probe.agent.clone(),
+    };
+    let phase = probe
+        .phase
+        .map_or_else(String::new, |phase| format!(" in {phase}"));
+    let exit = probe
+        .exit_code
+        .map_or_else(String::new, |code| format!(", exit {code}"));
+    let cpu = probe.cpu_seconds.map_or_else(
+        || "cpu unknown".to_owned(),
+        |secs| format!("cpu {}", duration(secs)),
+    );
+    lines.push(format!(
+        "  Probe{phase}: {} at {} by {who}{exit}, time {}, waited {}, {cpu}, {}, {}",
+        probe_outcome_name(probe.outcome),
+        date(&probe.at),
+        known_duration(probe.seconds),
+        known_duration(probe.waited_seconds),
+        known_cores(probe.average_cores),
+        known_memory(probe.peak_memory_bytes),
+    ));
+    if let Some(reason) = &probe.reason {
+        lines.push(format!("    Reason: {reason}"));
+    }
+    if let Some(command) = &probe.command {
+        lines.push(format!("    Command: {command}"));
+    }
+    if matches!(
+        probe.outcome,
+        Some(ProbeOutcome::Fail | ProbeOutcome::TimedOut)
+    ) {
+        for line in text_tail_lines(probe.output_tail.as_deref(), 30, 300) {
             lines.push(format!("    output: {line}"));
         }
     }

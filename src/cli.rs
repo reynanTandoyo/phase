@@ -41,7 +41,7 @@ pub enum Command {
     Status(StatusArgs),
     /// Start a delivery cycle and freeze its scope.
     Start(StartArgs),
-    /// Run the configured test, build or live-check command.
+    /// Run the configured test, build, live-check, probe or clean command.
     Run(RunArgs),
     /// Run only the tests whose inputs changed since they last passed.
     #[command(name = "test-changed")]
@@ -104,10 +104,11 @@ impl Command {
             Self::Init(_) => "init",
             Self::Status(_) => "status",
             Self::Start(_) => "start",
-            Self::Run(args) => match args.target {
+            Self::Run(args) => match &args.target {
                 RunTarget::Test(_) => "run test",
                 RunTarget::Build => "run build",
                 RunTarget::LiveCheck => "run live-check",
+                RunTarget::Probe(_) => "run probe",
                 RunTarget::Clean => "run clean",
             },
             Self::TestChanged(_) => "test-changed",
@@ -247,8 +248,20 @@ pub struct RunTestArgs {
     pub alone: bool,
 }
 
+/// Arguments of `phase run probe` (DEC-076).
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct RunProbeArgs {
+    /// What this short measurement checks or measures.
+    #[arg(long)]
+    pub reason: String,
+
+    /// The command to run (passed after `--`).
+    #[arg(required = true, last = true, num_args = 1.., value_name = "COMMAND")]
+    pub command: Vec<String>,
+}
+
 /// The command `phase run` executes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum RunTarget {
     /// Run test_cmd and stamp HEAD on success.
     Test(RunTestArgs),
@@ -256,6 +269,8 @@ pub enum RunTarget {
     Build,
     /// Run live_check_cmd and record the outcome.
     LiveCheck,
+    /// Run one short measurement in CODE or TEST with a time limit and no stamp (DEC-076).
+    Probe(RunProbeArgs),
     /// Run the effective clean command; only in DONE or OFF.
     Clean,
 }
