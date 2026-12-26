@@ -26,6 +26,7 @@ use crate::config::{
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::levels;
+use crate::select::rust::CargoFeatures;
 
 /// File name of the frozen accepted configuration inside `<git-common-dir>/phase/`.
 pub const ACCEPTED_CONFIG_FILE: &str = "config.accepted.toml";
@@ -564,6 +565,12 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
             });
         }
     }
+    if old.test_select.rust_args != new.test_select.rust_args {
+        changes.push(classify_rust_args(
+            &old.test_select.rust_args,
+            &new.test_select.rust_args,
+        ));
+    }
     classify_set_diff(
         &mut changes,
         "test_select.python_roots",
@@ -712,6 +719,36 @@ fn classify_set_diff(
             kind: removed_kind,
             summary: format!("{removed_verb} `{item}`"),
         });
+    }
+}
+
+/// Classifies a changed `[test_select] rust_args`. Fewer features mean fewer
+/// tests, so dropping `--all-features` or a feature, or adding
+/// `--no-default-features`, is Loosening unless `--all-features` still turns
+/// every feature on. Every other option only says how the tests run (Neutral).
+fn classify_rust_args(old: &[String], new: &[String]) -> Change {
+    let (before, after) = (CargoFeatures::of(old), CargoFeatures::of(new));
+    let fewer = !after.all
+        && (before.all
+            || !before.named.is_subset(&after.named)
+            || (after.no_default && !before.no_default));
+    Change {
+        key: "test_select.rust_args".to_string(),
+        kind: if fewer {
+            ChangeKind::Loosening
+        } else {
+            ChangeKind::Neutral
+        },
+        summary: format!(
+            "changed from [{}] to [{}]{}",
+            old.join(" "),
+            new.join(" "),
+            if fewer {
+                ": fewer features, so fewer tests"
+            } else {
+                ""
+            }
+        ),
     }
 }
 

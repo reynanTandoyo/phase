@@ -342,8 +342,8 @@ pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
     let mut entries: Vec<StackEntry> = Vec::new();
     entries.push(StackEntry::new(
         Stack::Rust,
-        rust::RustGraph,
-        rust_run::RustRunner,
+        rust::RustGraph::new(config.rust_args().to_vec()),
+        rust_run::RustRunner::new(config.rust_args().to_vec()),
     ));
 
     entries.push(StackEntry::new(

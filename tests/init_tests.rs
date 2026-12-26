@@ -355,6 +355,7 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
         .replace("# ignore = ", "ignore = ")
         .replace("# global = ", "global = ")
         .replace("# python_runner = ", "python_runner = ")
+        .replace("# rust_args = ", "rust_args = ")
         .replace("# js_runner = ", "js_runner = ")
         .replace("# dart_integration_tests = ", "dart_integration_tests = ")
         .replace("# python_roots = ", "python_roots = ")
@@ -368,6 +369,10 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
     assert_eq!(
         config.test_select.python_runner.as_deref(),
         Some("pytest -q")
+    );
+    assert_eq!(
+        config.test_select.rust_args,
+        vec!["--all-features".to_string()]
     );
     assert_eq!(config.test_select.js_runner.as_deref(), Some("npm test"));
     assert!(!config.test_select.dart_integration_tests);

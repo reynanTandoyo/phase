@@ -867,6 +867,43 @@ fn classify_test_select_runner_and_python_roots_changes_are_neutral() {
 }
 
 #[test]
+fn classify_test_select_rust_args_loosens_only_when_features_go_away() {
+    let kind = |old: &[&str], new: &[&str]| {
+        let config = |args: &[&str]| {
+            let mut config = base_config();
+            config.test_select.rust_args = args.iter().map(ToString::to_string).collect();
+            config
+        };
+        let changes = classify(&config(old), &config(new));
+        assert_eq!(changes.len(), 1, "{old:?} -> {new:?}: {changes:?}");
+        assert_eq!(changes[0].key, "test_select.rust_args");
+        changes[0].kind
+    };
+
+    for (old, new) in [
+        (&[][..], &["--all-features"][..]),
+        (&[], &["--features", "a"]),
+        (&["--features", "a"], &["--features=b,a"]),
+        (&["--features", "a,b"], &["-F", "b", "-Fa"]),
+        (&["--features", "a"], &["--all-features"]),
+        (&["--no-default-features"], &[]),
+        (&[], &["--locked"]),
+        (&["--release"], &[]),
+    ] {
+        assert_eq!(kind(old, new), ChangeKind::Neutral, "{old:?} -> {new:?}");
+    }
+    for (old, new) in [
+        (&["--all-features"][..], &[][..]),
+        (&["--all-features"], &["--features", "a"]),
+        (&["--features", "a,b"], &["--features", "a"]),
+        (&["-F", "a"], &[]),
+        (&[], &["--no-default-features"]),
+    ] {
+        assert_eq!(kind(old, new), ChangeKind::Loosening, "{old:?} -> {new:?}");
+    }
+}
+
+#[test]
 fn classify_test_select_dart_integration_tests_off_loosens_and_on_tightens() {
     let old = base_config();
 

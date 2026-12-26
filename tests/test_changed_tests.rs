@@ -2461,3 +2461,70 @@ fn a_rust_test_that_starts_the_program_is_skipped_on_the_second_run() {
         second.data
     );
 }
+
+#[test]
+fn rust_args_find_run_and_record_the_tests_of_a_feature() {
+    const EXTRA: &str = "rust:demo:lib:extra::tests";
+    const X_TEST: &str = "rust:demo:test:x_test";
+    let project = Project::new();
+    let root = project.root();
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nx = []\n",
+    );
+    write(
+        root,
+        "src/lib.rs",
+        "pub mod a;\npub mod b;\n#[cfg(feature = \"x\")]\npub mod extra;\n",
+    );
+    write(root, "src/extra.rs", &module(1));
+    write(
+        root,
+        "tests/x_test.rs",
+        "#[cfg(feature = \"x\")]\n#[test]\nfn uses_extra() {\n    assert!(demo::extra::run() > 0);\n}\n",
+    );
+    write(root, "phase.toml", "live_check_cmd = \"true\"\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "add a feature"]);
+    let tracer = FakeTracer::new(FakeState {
+        root: root.to_path_buf(),
+        ..FakeState::default()
+    });
+    let run = |args: &TestChangedArgs| project.run_traced(args, &tracer).expect("run");
+    let skipped = |report: &Report, id: &str| ids(report, "skipped").iter().any(|s| s == id);
+
+    // Without the option the feature's tests are not built: units pass empty.
+    let first = run(&args());
+    assert!(first.failed.is_none(), "{}", first.human);
+    let again = run(&dry_run());
+    for id in [A_TEST, LIB_A, EXTRA, X_TEST] {
+        assert!(skipped(&again, id), "{id}: {}", again.data);
+    }
+
+    // A changed rust_args selects every unit.
+    write(
+        root,
+        "phase.toml",
+        "live_check_cmd = \"true\"\n\n[test_select]\nrust_args = [\"--all-features\"]\n",
+    );
+    let changed = run(&args());
+    assert!(changed.failed.is_none(), "{}", changed.human);
+    assert!(ids(&changed, "skipped").is_empty(), "{}", changed.data);
+    for id in [A_TEST, B_TEST, LIB_A, LIB_B, EXTRA, X_TEST] {
+        assert_eq!(reason_of(&changed, "selected", id), "toolchain changed");
+        assert!(results_passed(&changed, id), "{id}");
+    }
+    let again = run(&dry_run());
+    for id in [A_TEST, LIB_A, EXTRA, X_TEST] {
+        assert!(skipped(&again, id), "{id}: {}", again.data);
+    }
+
+    // A change of the feature's source selects its tests.
+    write(root, "src/extra.rs", &module(2));
+    let edited = run(&dry_run());
+    let selected = ids(&edited, "selected");
+    for id in [EXTRA, X_TEST] {
+        assert!(selected.iter().any(|s| s == id), "{id}: {}", edited.data);
+    }
+}

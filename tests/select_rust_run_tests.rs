@@ -78,7 +78,7 @@ edition = "2021"
     let fail_unit = make_unit("rust:demo:test:fail_test", "test", "demo", "fail_test");
     let project = demo_project(vec![pass_unit.clone(), fail_unit.clone()]);
 
-    let results = RustRunner
+    let results = RustRunner::default()
         .run(root, &project, &[&pass_unit, &fail_unit], Echo::Silent)
         .unwrap();
 
@@ -137,7 +137,7 @@ pub mod beta {
     let project = demo_project(vec![alpha_unit.clone(), beta_unit.clone()]);
 
     // Running only alpha::tests must pass even though beta::tests panics.
-    let alpha_results = RustRunner
+    let alpha_results = RustRunner::default()
         .run(root, &project, &[&alpha_unit], Echo::Silent)
         .unwrap();
     assert_eq!(alpha_results.len(), 1);
@@ -145,7 +145,7 @@ pub mod beta {
     assert!(alpha_results[0].passed);
 
     // Running beta::tests must fail.
-    let beta_results = RustRunner
+    let beta_results = RustRunner::default()
         .run(root, &project, &[&beta_unit], Echo::Silent)
         .unwrap();
     assert_eq!(beta_results.len(), 1);
@@ -179,7 +179,7 @@ edition = "2021"
     let two = make_unit("rust:broken:test:two", "test", "broken", "two");
     let project = demo_project(vec![one.clone(), two.clone()]);
 
-    let results = RustRunner
+    let results = RustRunner::default()
         .run(root, &project, &[&one, &two], Echo::Silent)
         .unwrap();
 
@@ -313,8 +313,14 @@ fn traced_build_finds_executables_and_dep_info() {
     let doc = make_unit("rust:demo:doc", "doc", "demo", "");
     let project = demo_project(vec![test_unit.clone(), alpha.clone(), doc.clone()]);
 
-    let build =
-        RustBuild::build(root, &project, &[&test_unit, &alpha, &doc], Echo::Silent).unwrap();
+    let build = RustBuild::build(
+        root,
+        &project,
+        &[&test_unit, &alpha, &doc],
+        &[],
+        Echo::Silent,
+    )
+    .unwrap();
     assert_eq!(build.failed(&test_unit), None);
 
     for unit in [&test_unit, &alpha] {
@@ -348,7 +354,7 @@ fn traced_unit_inputs_hold_its_sources_and_include_str_files() {
     );
     let alpha = make_unit("rust:demo:lib:alpha::tests", "lib", "demo", "alpha::tests");
     let project = demo_project(vec![test_unit.clone(), alpha.clone()]);
-    let build = RustBuild::build(root, &project, &[&test_unit, &alpha], Echo::Silent).unwrap();
+    let build = RustBuild::build(root, &project, &[&test_unit, &alpha], &[], Echo::Silent).unwrap();
 
     let inputs = build.unit_inputs(&test_unit);
     assert!(inputs.untraceable.is_none(), "{:?}", inputs.untraceable);
@@ -413,7 +419,7 @@ fn traced_unit_command_runs_the_executable_directly() {
     );
     let alpha = make_unit("rust:demo:lib:alpha::tests", "lib", "demo", "alpha::tests");
     let project = demo_project(vec![test_unit.clone(), alpha.clone()]);
-    let build = RustBuild::build(root, &project, &[&test_unit, &alpha], Echo::Silent).unwrap();
+    let build = RustBuild::build(root, &project, &[&test_unit, &alpha], &[], Echo::Silent).unwrap();
 
     let exe = build
         .binary(&test_unit)
@@ -460,7 +466,7 @@ fn traced_unit_command_runs_the_executable_directly() {
     assert!(!lib.command.contains("beta"), "{}", lib.command);
 
     // The trait method builds the one unit and gives the same command.
-    let alone = RustRunner
+    let alone = RustRunner::default()
         .unit_command(root, &project, &test_unit, &root.join("report"))
         .unwrap()
         .expect("command from the trait");
@@ -485,7 +491,7 @@ fn traced_build_failure_fails_the_package_units() {
 
     let one = make_unit("rust:broken:test:one", "test", "broken", "one");
     let project = demo_project(vec![one.clone()]);
-    let build = RustBuild::build(root, &project, &[&one], Echo::Silent).unwrap();
+    let build = RustBuild::build(root, &project, &[&one], &[], Echo::Silent).unwrap();
     assert!(build.failed(&one).is_some());
     assert!(build.unit_command(&one).is_none());
 }
@@ -650,7 +656,7 @@ fn package_with_a_program_has_known_inputs() {
 
     let unit = make_unit("rust:demo-app:test:it", "test", "demo-app", "it");
     let project = demo_project(vec![unit.clone()]);
-    let build = RustBuild::build(root, &project, &[&unit], Echo::Silent).unwrap();
+    let build = RustBuild::build(root, &project, &[&unit], &[], Echo::Silent).unwrap();
     assert_eq!(build.failed(&unit), None);
 
     let inputs = build.unit_inputs(&unit);
@@ -776,7 +782,7 @@ fn starts_the_program() {
 
     let unit = make_unit("rust:demo:test:uses_tool", "test", "demo", "uses_tool");
     let project = demo_project(vec![unit.clone()]);
-    let build = RustBuild::build(root, &project, &[&unit], Echo::Silent).unwrap();
+    let build = RustBuild::build(root, &project, &[&unit], &[], Echo::Silent).unwrap();
     let mut command = build.unit_command(&unit).expect("command");
     command.command.push_str(" --nocapture");
 
@@ -796,4 +802,158 @@ fn starts_the_program() {
     let theirs = cargo_vars(&String::from_utf8_lossy(&cargo.stdout));
     assert!(!theirs.is_empty());
     assert_eq!(cargo_vars(&ours.stdout), theirs);
+}
+
+// ------------------------------------- [test_select] rust_args (T-327)
+
+/// A crate whose tests in the lib, in `tests/` and in the docs exist only
+/// with the feature `x`; they and the program use `src/extra.rs`.
+fn write_feature_demo(root: &Path) {
+    write_file(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nx = []\n\n[[test]]\nname = \"needs_x\"\nrequired-features = [\"x\"]\n",
+    );
+    write_file(
+        root,
+        "src/lib.rs",
+        "#[cfg(feature = \"x\")]\npub mod extra;\n\n#[cfg(all(test, feature = \"x\"))]\nmod tests {\n    #[test]\n    fn uses_extra() { assert_eq!(crate::extra::two(), 2); }\n}\n",
+    );
+    write_file(
+        root,
+        "src/extra.rs",
+        "/// ```\n/// assert_eq!(demo::extra::two(), 2);\n/// ```\npub fn two() -> i32 { 2 }\n",
+    );
+    write_file(
+        root,
+        "src/main.rs",
+        "#[cfg(feature = \"x\")]\nmod tool;\n\nfn main() {\n    #[cfg(feature = \"x\")]\n    tool::go();\n}\n",
+    );
+    write_file(root, "src/tool.rs", "pub fn go() { println!(\"x\"); }\n");
+    write_file(
+        root,
+        "tests/needs_x.rs",
+        "#[test]\nfn uses_extra() { assert_eq!(demo::extra::two(), 2); }\n",
+    );
+}
+
+#[test]
+fn rust_args_reach_the_untraced_calls() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_feature_demo(root);
+    let test_unit = make_unit("rust:demo:test:needs_x", "test", "demo", "needs_x");
+    let lib = make_unit("rust:demo:lib:tests", "lib", "demo", "tests");
+    let doc = make_unit("rust:demo:doc", "doc", "demo", "");
+    let project = demo_project(vec![test_unit.clone(), lib.clone(), doc.clone()]);
+    let run = |args: &[String]| -> Vec<bool> {
+        RustRunner::new(args.to_vec())
+            .run(root, &project, &[&test_unit, &lib, &doc], Echo::Silent)
+            .unwrap()
+            .iter()
+            .map(|result| result.passed)
+            .collect()
+    };
+
+    let args = ["--all-features".to_string()];
+    assert_eq!(run(&args), [true, true, true]);
+    // Each kind really runs the feature's code: with a wrong result all fail.
+    write_file(
+        root,
+        "src/extra.rs",
+        "/// ```\n/// assert_eq!(demo::extra::two(), 2);\n/// ```\npub fn two() -> i32 { 3 }\n",
+    );
+    assert_eq!(run(&args), [false, false, false]);
+}
+
+#[test]
+fn rust_args_reach_the_traced_build_and_its_inputs() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_feature_demo(root);
+    let test_unit = make_unit("rust:demo:test:needs_x", "test", "demo", "needs_x");
+    let lib = make_unit("rust:demo:lib:tests", "lib", "demo", "tests");
+    let project = demo_project(vec![test_unit.clone(), lib.clone()]);
+
+    // Builds without the feature leave their files in target/, among them
+    // target/debug/demo.d, which does not list the feature's sources.
+    let plain = std::process::Command::new("cargo")
+        .args(["build", "--offline"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    let without = RustBuild::build(root, &project, &[&lib], &[], Echo::Silent).unwrap();
+    assert!(!has_file(&without.unit_inputs(&lib).files, "src/extra.rs"));
+    let command = without.unit_command(&lib).expect("command");
+    assert!(!command.command.contains("uses_extra"));
+
+    let args = ["--features".to_string(), "x".to_string()];
+    let build = RustBuild::build(root, &project, &[&test_unit, &lib], &args, Echo::Silent).unwrap();
+    for unit in [&test_unit, &lib] {
+        assert_eq!(build.failed(unit), None);
+        let inputs = build.unit_inputs(unit);
+        assert_eq!(inputs.untraceable, None);
+        for file in ["src/extra.rs", "src/tool.rs"] {
+            assert!(has_file(&inputs.files, file), "{file}: {:?}", inputs.files);
+        }
+    }
+    let command = build.unit_command(&lib).expect("lib command");
+    assert!(
+        command.command.contains("tests::uses_extra"),
+        "{}",
+        command.command
+    );
+}
+
+#[test]
+fn a_stale_dep_info_beside_the_program_loses_to_the_linked_program() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let artifact = program_artifact(root);
+    let reported = artifact.executable.clone().unwrap();
+    let (program, dep_info) = write_hash_folder(root, "aaaa", "program 1", "src/one.rs");
+    write_file(root, "target/debug/demo-app.d", "demo-app: src/old.rs\n");
+    fs::hard_link(&program, &reported).unwrap();
+    let found = find_dep_info(&artifact).expect("dep-info of the linked program");
+    assert!(same_path(&found, &dep_info), "{found:?}");
+
+    // The older layout: target/debug/deps/<crate>-<hash>.
+    fs::remove_file(&reported).unwrap();
+    let exe = format!(
+        "target/debug/deps/demo_app-1f{}",
+        std::env::consts::EXE_SUFFIX
+    );
+    write_file(root, &exe, "program 2");
+    write_file(root, "target/debug/deps/demo_app-1f.d", "x: src/two.rs\n");
+    fs::hard_link(root.join(&exe), &reported).unwrap();
+    let found = find_dep_info(&artifact).expect("dep-info in deps");
+    assert!(
+        same_path(&found, &root.join("target/debug/deps/demo_app-1f.d")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_library_uses_the_dep_info_of_the_reported_hash() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_file(root, "target/debug/demo.d", "x: src/old.rs\n");
+    write_file(root, "target/debug/deps/demo-aa.d", "x: src/one.rs\n");
+    let mut artifact = program_artifact(root);
+    artifact.kinds = vec!["lib".to_string()];
+    artifact.name = "demo".to_string();
+    artifact.executable = None;
+    // Only another build's dep-info is there: it does not count.
+    artifact.filenames = vec![root.join("target/debug/deps/libdemo-bb.rlib")];
+    assert_eq!(find_dep_info(&artifact), None);
+
+    // The compiler's own file wins over the one beside the uplifted library.
+    write_file(root, "target/debug/deps/demo-bb.d", "x: src/two.rs\n");
+    artifact.filenames = vec![
+        root.join("target/debug/libdemo.rlib"),
+        root.join("target/debug/deps/libdemo-bb.rmeta"),
+    ];
+    let found = find_dep_info(&artifact).expect("dep-info of the reported build");
+    assert!(same_path(&found, &root.join("target/debug/deps/demo-bb.d")));
 }

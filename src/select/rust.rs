@@ -36,8 +36,18 @@ use crate::select::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Discovers Cargo workspaces and their Rust test units.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct RustGraph;
+#[derive(Debug, Default, Clone)]
+pub struct RustGraph {
+    /// The cargo options of `[test_select] rust_args`.
+    rust_args: Vec<String>,
+}
+
+impl RustGraph {
+    /// A graph for tests that run with the cargo options `rust_args`.
+    pub fn new(rust_args: Vec<String>) -> Self {
+        Self { rust_args }
+    }
+}
 
 impl StackGraph for RustGraph {
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> {
@@ -59,7 +69,13 @@ impl StackGraph for RustGraph {
             depth_a.cmp(&depth_b).then_with(|| a.cmp(b))
         });
 
-        let toolchain = rustc_version(root)?;
+        let mut toolchain = rustc_version(root)?;
+        // Other options build other tests: they make every old pass record of
+        // the project invalid. Without options the line is unchanged.
+        if !self.rust_args.is_empty() {
+            toolchain.push_str(&format!(" rust_args {:?}", self.rust_args));
+        }
+        let metadata_options = metadata_args(&self.rust_args);
         let mut seen_manifests: BTreeSet<String> = BTreeSet::new();
         let mut seen_workspaces: BTreeSet<String> = BTreeSet::new();
         let mut excluded_dirs: Vec<String> = Vec::new();
@@ -81,7 +97,7 @@ impl StackGraph for RustGraph {
                 seen_manifests.insert(manifest_rel);
                 continue;
             }
-            let metadata = match cargo_metadata(root, &manifest_abs) {
+            let metadata = match cargo_metadata(root, &manifest_abs, &metadata_options) {
                 Ok(metadata) => metadata,
                 Err(MetadataError::Failed(err)) => {
                     // A crate inside a workspace that does not list it (for example a
@@ -133,6 +149,194 @@ impl StackGraph for RustGraph {
 
         projects.sort_by(|a, b| a.dir.cmp(&b.dir));
         Ok(projects)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cargo options (`[test_select] rust_args`)
+// ---------------------------------------------------------------------------
+
+/// Cargo options that take a value, in the entry itself (`--profile=ci`) or in
+/// the next one.
+const VALUE_OPTIONS: [&str; 7] = [
+    "--features",
+    "--jobs",
+    "--profile",
+    "--target",
+    "--config",
+    "--color",
+    "--lockfile-path",
+];
+
+/// Cargo options that change which tests run (or run none).
+const SELECTING_OPTIONS: [&str; 19] = [
+    "--package",
+    "--workspace",
+    "--all",
+    "--exclude",
+    "--lib",
+    "--bin",
+    "--bins",
+    "--test",
+    "--tests",
+    "--example",
+    "--examples",
+    "--bench",
+    "--benches",
+    "--all-targets",
+    "--doc",
+    "--no-run",
+    "--help",
+    "--version",
+    "--list",
+];
+
+/// Cargo options that change the project or where the output goes.
+const OUTPUT_OPTIONS: [&str; 3] = ["--message-format", "--manifest-path", "--target-dir"];
+
+/// The cargo options `cargo metadata` accepts too.
+const METADATA_OPTIONS: [&str; 6] = [
+    "--features",
+    "--all-features",
+    "--no-default-features",
+    "--locked",
+    "--offline",
+    "--frozen",
+];
+
+/// One option of `[test_select] rust_args`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoOption<'a> {
+    /// The option without its value; `-F` is given as `--features`.
+    pub name: &'a str,
+    /// The value, from the entry itself or from the next one.
+    pub value: Option<&'a str>,
+    /// The entries the option was written with.
+    pub entries: &'a [String],
+}
+
+/// Splits `args` (one argument per entry) into cargo options. The error says
+/// why an entry is refused: it is empty, is no option, lacks its value, or
+/// would change which tests run or where the output goes.
+pub fn cargo_options(args: &[String]) -> Result<Vec<CargoOption<'_>>, String> {
+    let mut options = Vec::new();
+    let mut index = 0;
+    while let Some(entry) = args.get(index).map(String::as_str) {
+        let (name, mut value) = split_option(entry)?;
+        let mut end = index + 1;
+        if value.is_none() && (VALUE_OPTIONS.contains(&name) || matches!(name, "-j" | "-Z")) {
+            value = args
+                .get(end)
+                .map(String::as_str)
+                .filter(|next| !next.trim().is_empty() && !next.starts_with('-'));
+            if value.is_none() {
+                return Err(format!("entry `{entry}` needs a value in the next entry"));
+            }
+            end += 1;
+        }
+        options.push(CargoOption {
+            name,
+            value,
+            entries: args.get(index..end).unwrap_or_default(),
+        });
+        index = end;
+    }
+    Ok(options)
+}
+
+/// The name and the attached value of one `rust_args` entry, or why the entry
+/// is refused.
+fn split_option(entry: &str) -> Result<(&str, Option<&str>), String> {
+    let selects = || format!("entry `{entry}` would change which tests run");
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return Err("contains an empty entry".to_string());
+    }
+    if trimmed == "--" {
+        return Err(
+            "entry `--` would pass the rest to the test programs and change which tests run"
+                .to_string(),
+        );
+    }
+    if trimmed.starts_with("--") {
+        let (name, value) = match trimmed.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (trimmed, None),
+        };
+        if SELECTING_OPTIONS.contains(&name) {
+            return Err(selects());
+        }
+        if OUTPUT_OPTIONS.contains(&name) {
+            return Err(format!(
+                "entry `{entry}` would change where phase finds the project or its output"
+            ));
+        }
+        return Ok((name, value));
+    }
+    let Some(short) = trimmed.strip_prefix('-') else {
+        return Err(format!(
+            "entry `{entry}` is not an option: cargo would take it as a test name filter, which would change which tests run"
+        ));
+    };
+    for (letter, name) in [('F', "--features"), ('j', "-j"), ('Z', "-Z")] {
+        if let Some(rest) = short.strip_prefix(letter) {
+            let value = rest.strip_prefix('=').unwrap_or(rest);
+            return Ok((name, (!value.is_empty()).then_some(value)));
+        }
+    }
+    if short.starts_with('p') {
+        return Err(selects());
+    }
+    // `-vv`, `-q`, `-r`. Other letters could hide a `-p` (`-vpname`).
+    if !short.is_empty() && short.chars().all(|c| matches!(c, 'v' | 'q' | 'r')) {
+        return Ok((trimmed, None));
+    }
+    Err(format!(
+        "entry `{entry}` is not a short cargo option phase can pass on; use the long form"
+    ))
+}
+
+/// The entries of `rust_args` that `cargo metadata` accepts too.
+pub fn metadata_args(rust_args: &[String]) -> Vec<String> {
+    cargo_options(rust_args)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|option| METADATA_OPTIONS.contains(&option.name))
+        .flat_map(|option| option.entries.iter().cloned())
+        .collect()
+}
+
+/// The features `rust_args` turn on or off.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CargoFeatures {
+    /// `--all-features` is given.
+    pub all: bool,
+    /// `--no-default-features` is given.
+    pub no_default: bool,
+    /// The features named with `--features` or `-F`.
+    pub named: BTreeSet<String>,
+}
+
+impl CargoFeatures {
+    /// The features of `rust_args`; none when they are not valid.
+    pub fn of(rust_args: &[String]) -> Self {
+        let mut features = Self::default();
+        for option in cargo_options(rust_args).unwrap_or_default() {
+            match option.name {
+                "--all-features" => features.all = true,
+                "--no-default-features" => features.no_default = true,
+                "--features" => features.named.extend(
+                    option
+                        .value
+                        .unwrap_or_default()
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string),
+                ),
+                _ => {}
+            }
+        }
+        features
     }
 }
 
@@ -254,35 +458,37 @@ fn manifest_has_workspace(manifest_path: &Path) -> bool {
     table.get("workspace").is_some_and(toml::Value::is_table)
 }
 
-fn cargo_metadata(root: &Path, manifest_path: &Path) -> Result<CargoMetadata, MetadataError> {
+/// Runs `cargo metadata` for `manifest_path` with `options` (from
+/// [`metadata_args`]), offline first.
+fn cargo_metadata(
+    root: &Path,
+    manifest_path: &Path,
+    options: &[String],
+) -> Result<CargoMetadata, MetadataError> {
     let manifest_str = manifest_path.to_string_lossy();
-    let offline_args = [
+    let args = [
         "metadata",
         "--format-version",
         "1",
         "--no-deps",
-        "--offline",
         "--manifest-path",
         manifest_str.as_ref(),
     ];
+    // Cargo refuses `--offline` given twice.
+    let configured_offline = options.iter().any(|option| option == "--offline");
     let first = new_command("cargo", root)
-        .args(offline_args)
+        .args(args)
+        .args(options)
+        .args((!configured_offline).then_some("--offline"))
         .output()
         .map_err(|err| MetadataError::Fatal(tool_spawn_error("cargo", err)))?;
 
     let output = if first.status.success() {
         first
     } else {
-        let online_args = [
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--manifest-path",
-            manifest_str.as_ref(),
-        ];
         new_command("cargo", root)
-            .args(online_args)
+            .args(args)
+            .args(options)
             .output()
             .map_err(|err| MetadataError::Fatal(tool_spawn_error("cargo", err)))?
     };

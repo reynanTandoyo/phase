@@ -330,6 +330,8 @@ struct Plan {
     user_ignore: Vec<String>,
     /// The owner's `[test_select] global` entries.
     user_global: Vec<String>,
+    /// The `[test_select] rust_args` of every cargo call.
+    rust_args: Vec<String>,
     store: PassStore,
     selection: Selection,
     tracing: Tracing,
@@ -416,6 +418,7 @@ impl Plan {
             ignore,
             user_ignore: config.test_select_ignore().to_vec(),
             user_global: config.test_select_global().to_vec(),
+            rust_args: config.rust_args().to_vec(),
             store,
             selection,
             tracing,
@@ -1145,7 +1148,13 @@ fn run_traced(
         };
         // Rust units run their test executables, built once per project.
         let rust_build = if project.stack == Stack::Rust {
-            Some(RustBuild::build(root, project, &units, echo)?)
+            Some(RustBuild::build(
+                root,
+                project,
+                &units,
+                &plan.rust_args,
+                echo,
+            )?)
         } else {
             None
         };

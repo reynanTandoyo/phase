@@ -32,6 +32,7 @@ use serde_json::Value;
 
 use crate::error::PhaseError;
 use crate::runner::Echo;
+use crate::select::rust::metadata_args;
 use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// The longest list of exact lib test names (in bytes, with separators) a
@@ -45,8 +46,18 @@ pub const MAX_EXACT_FILTER_LEN: usize = 6000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Runs selected Rust test units using `cargo test`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct RustRunner;
+#[derive(Debug, Default, Clone)]
+pub struct RustRunner {
+    /// The cargo options of `[test_select] rust_args`.
+    rust_args: Vec<String>,
+}
+
+impl RustRunner {
+    /// A runner that passes `rust_args` to every cargo call.
+    pub fn new(rust_args: Vec<String>) -> Self {
+        Self { rust_args }
+    }
+}
 
 impl StackRunner for RustRunner {
     fn run(
@@ -63,7 +74,7 @@ impl StackRunner for RustRunner {
         let cwd = project_cwd(root, project);
 
         // Step 1: Build selected non-doc targets once per package with `--no-run`.
-        let failed_packages = build_selected_targets(&cwd, units, echo)?;
+        let failed_packages = build_selected_targets(&cwd, units, &self.rust_args, echo)?;
 
         // Cache `--lib -- --list --format terse` output per package so multiple
         // lib module units in the same package only list tests once.
@@ -83,7 +94,7 @@ impl StackRunner for RustRunner {
                 continue;
             }
 
-            let result = run_unit(&cwd, unit, &mut lib_test_cache, echo)?;
+            let result = run_unit(&cwd, unit, &self.rust_args, &mut lib_test_cache, echo)?;
             emit_step(&result, echo);
             results.push(result);
         }
@@ -106,7 +117,7 @@ impl StackRunner for RustRunner {
         if unit_key(unit).is_none() {
             return Ok(None);
         }
-        let build = RustBuild::build(root, project, &[unit], Echo::Silent)?;
+        let build = RustBuild::build(root, project, &[unit], &self.rust_args, Echo::Silent)?;
         Ok(build.unit_command(unit))
     }
 }
@@ -186,11 +197,13 @@ impl RustBuild {
     /// flags of [`StackRunner::run`]) and reads every test executable and
     /// dep-info file. Compiler errors are printed to stderr as `echo` says;
     /// a failed build fails every selected unit of its package
-    /// ([`RustBuild::failed`]).
+    /// ([`RustBuild::failed`]). `rust_args` are the cargo options of
+    /// `[test_select] rust_args`.
     pub fn build(
         root: &Path,
         project: &Project,
         units: &[&TestUnit],
+        rust_args: &[String],
         echo: Echo,
     ) -> Result<Self, PhaseError> {
         let cwd = project_cwd(root, project);
@@ -200,11 +213,9 @@ impl RustBuild {
         };
         let mut packages = BTreeMap::new();
         for (pkg, targets) in group_targets(units) {
-            let mut args = vec![
-                "test".to_string(),
-                "--no-run".to_string(),
-                "--message-format=json-render-diagnostics".to_string(),
-            ];
+            let mut args = cargo_test(rust_args);
+            args.push("--no-run".to_string());
+            args.push("--message-format=json-render-diagnostics".to_string());
             args.extend(targets.args(&pkg));
             let started = Instant::now();
             let outcome = run_program(Path::new("cargo"), &cwd, &args, Sink::None, err_sink)?;
@@ -221,7 +232,7 @@ impl RustBuild {
             packages.insert(pkg, build);
         }
         let env = if packages.values().any(|build| !build.binaries.is_empty()) {
-            package_env(&cwd)?
+            package_env(&cwd, rust_args)?
         } else {
             BTreeMap::new()
         };
@@ -477,8 +488,14 @@ fn direct_command(binary: &TestBinary, args: &[String]) -> String {
 /// The variables `cargo test` sets for the test programs of every workspace
 /// package of `cwd`, by its `Cargo.toml`: `CARGO`, `CARGO_MANIFEST_PATH` and
 /// `CARGO_PKG_*`.
-fn package_env(cwd: &Path) -> Result<BTreeMap<PathBuf, Vec<(OsString, OsString)>>, PhaseError> {
-    let args = ["metadata", "--format-version", "1", "--no-deps"].map(str::to_string);
+fn package_env(
+    cwd: &Path,
+    rust_args: &[String],
+) -> Result<BTreeMap<PathBuf, Vec<(OsString, OsString)>>, PhaseError> {
+    let mut args = ["metadata", "--format-version", "1", "--no-deps"]
+        .map(str::to_string)
+        .to_vec();
+    args.extend(metadata_args(rust_args));
     let outcome = run_program(Path::new("cargo"), cwd, &args, Sink::None, Sink::None)?;
     if !outcome.success {
         return Err(PhaseError::command_failed(format!(
@@ -660,19 +677,40 @@ pub fn read_artifacts(stdout: &str) -> Vec<Artifact> {
         .collect()
 }
 
-/// The dep-info file of a non-test artifact: for each produced file
+/// The dep-info file of a non-test artifact.
+///
+/// `target/` can hold builds of the same crate with other features, and cargo
+/// writes `<profile>/<name>.d` only when the target itself is asked for, not
+/// when it is built for a test. So the compiler's own file of the reported
+/// build comes first: the one beside the program that is the same file (a hard
+/// link) as the reported one, and the one of a produced file in the compiler's
+/// output folder (`deps` or `out`).
+///
+/// Then for each produced file
 /// `<dir>/<stem>.<ext>`, `<dir>/<stem>.d` or (for `lib<name>-<hash>.rlib`)
 /// `<dir>/<name>-<hash>.d`, the first that exists (cargo's own dep-info of
 /// an uplifted file has absolute paths); else the one `<crate>-<hash>.d` in
 /// the folder of a produced file (a build script's folder), when there is
-/// exactly one; else, for a program, the one cargo 1.100 and newer keep in
-/// the package's build folder (T-284).
+/// exactly one; else, for a program, the one beside a program with the same
+/// content in the compiler's output folders (T-284).
 pub fn find_dep_info(artifact: &Artifact) -> Option<PathBuf> {
-    let produced: Vec<&PathBuf> = artifact
+    let programs = compiled_programs(artifact);
+    if let Some(program) = artifact.executable.as_deref() {
+        let linked: Vec<&PathBuf> = programs
+            .iter()
+            .filter(|path| is_same_file(program, path).unwrap_or(false))
+            .collect();
+        if !linked.is_empty() {
+            return common_dep_info(&linked);
+        }
+    }
+    let mut produced: Vec<&PathBuf> = artifact
         .filenames
         .iter()
         .chain(artifact.executable.iter())
         .collect();
+    // Stable: the files in the compiler's output folder first.
+    produced.sort_by_key(|file| !in_compiler_dir(file));
     for file in &produced {
         let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
             continue;
@@ -690,6 +728,11 @@ pub fn find_dep_info(artifact: &Artifact) -> Option<PathBuf> {
     let prefix = format!("{}-", artifact.name.replace('-', "_"));
     let dirs: BTreeSet<&Path> = produced.iter().filter_map(|file| file.parent()).collect();
     for dir in dirs {
+        // The shared `deps` folder: a lone file with another hash belongs to
+        // another build.
+        if dir.file_name().is_some_and(|name| name == "deps") {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -707,53 +750,69 @@ pub fn find_dep_info(artifact: &Artifact) -> Option<PathBuf> {
             return Some(only.clone());
         }
     }
-    find_program_dep_info(artifact)
+    let content = fs::read(artifact.executable.as_deref()?).ok()?;
+    let copies: Vec<&PathBuf> = programs
+        .iter()
+        .filter(|path| fs::read(path).is_ok_and(|other| other == content))
+        .collect();
+    common_dep_info(&copies)
 }
 
-/// The dep-info file of a program in the build folder of cargo 1.100 and
-/// newer: cargo compiles `<profile>/build/<package>/<hash>/out/<crate>[.exe]`
-/// with its `.d` file beside it and links it to `<profile>/<name>[.exe]`,
-/// the path it reports.
-///
-/// The hash folders of other features and older builds stay there, so only
-/// the file itself counts: the same file as the reported one or, when there
-/// is none (cargo copies where it cannot link), one with identical content.
-/// `None` when nothing matches, or when several files match and their
-/// dep-info files list different inputs.
-fn find_program_dep_info(artifact: &Artifact) -> Option<PathBuf> {
+/// True for a file in a folder the compiler writes to: `<profile>/deps` or,
+/// since cargo 1.100, `<profile>/build/<package>/<hash>/out`.
+fn in_compiler_dir(file: &Path) -> bool {
+    file.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "deps" || name == "out")
+}
+
+/// The programs in the compiler's output folders that can be the program
+/// `artifact` reports, judged by their size. Cargo compiles
+/// `<profile>/deps/<crate>-<hash>[.exe]` or, since 1.100,
+/// `<profile>/build/<package>/<hash>/out/<crate>[.exe]` with the `.d` file
+/// beside it, and links (or copies) it to `<profile>/<name>[.exe]`, the path
+/// it reports. The programs of other features and older builds stay there, so
+/// only the file itself tells which one was reported. Empty for anything but a
+/// program.
+fn compiled_programs(artifact: &Artifact) -> Vec<PathBuf> {
     if !artifact.kinds.iter().any(|kind| kind == "bin") {
-        return None;
+        return Vec::new();
     }
-    let program = artifact.executable.as_deref()?;
-    let builds = program
-        .parent()?
-        .join("build")
-        .join(package_name(&artifact.package_id)?);
-    let size = fs::metadata(program).ok()?.len();
-    let candidates: Vec<PathBuf> = fs::read_dir(builds)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| fs::read_dir(entry.path().join("out")).ok())
+    let Some(program) = artifact.executable.as_deref() else {
+        return Vec::new();
+    };
+    let (Some(profile), Ok(meta)) = (program.parent(), fs::metadata(program)) else {
+        return Vec::new();
+    };
+    let mut dirs = vec![profile.join("deps")];
+    if let Some(package) = package_name(&artifact.package_id)
+        && let Ok(builds) = fs::read_dir(profile.join("build").join(package))
+    {
+        dirs.extend(
+            builds
+                .filter_map(Result::ok)
+                .map(|entry| entry.path().join("out")),
+        );
+    }
+    dirs.iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
         .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == size))
-        .collect();
+        .filter(|path| {
+            // The `.pdb` and `.d` files are no programs.
+            path.extension() == program.extension()
+                && fs::metadata(path)
+                    .is_ok_and(|other| other.is_file() && other.len() == meta.len())
+        })
+        .collect()
+}
 
-    let mut matches: Vec<&PathBuf> = candidates
-        .iter()
-        .filter(|path| is_same_file(program, path).unwrap_or(false))
-        .collect();
-    if matches.is_empty() {
-        let content = fs::read(program).ok()?;
-        matches = candidates
-            .iter()
-            .filter(|path| fs::read(path).is_ok_and(|other| other == content))
-            .collect();
-    }
-
+/// The dep-info file beside one of `programs`; `None` when there is none, one
+/// cannot be read or they list different inputs.
+fn common_dep_info(programs: &[&PathBuf]) -> Option<PathBuf> {
     let mut found: Option<(PathBuf, Vec<String>)> = None;
-    for path in matches {
+    for path in programs {
         let dep_info = path.with_extension("d");
         let files = parse_dep_info(&fs::read_to_string(&dep_info).ok()?);
         match &found {
@@ -989,11 +1048,13 @@ fn group_targets(units: &[&TestUnit]) -> BTreeMap<String, PackageTargets> {
 fn build_selected_targets(
     cwd: &Path,
     units: &[&TestUnit],
+    rust_args: &[String],
     echo: Echo,
 ) -> Result<BTreeMap<String, f64>, PhaseError> {
     let mut failed_packages = BTreeMap::new();
     for (pkg, targets) in group_targets(units) {
-        let mut args = vec!["test".to_string(), "--no-run".to_string()];
+        let mut args = cargo_test(rust_args);
+        args.push("--no-run".to_string());
         args.extend(targets.args(&pkg));
 
         let started = Instant::now();
@@ -1009,6 +1070,7 @@ fn build_selected_targets(
 fn run_unit(
     cwd: &Path,
     unit: &TestUnit,
+    rust_args: &[String],
     lib_test_cache: &mut BTreeMap<String, Vec<String>>,
     echo: Echo,
 ) -> Result<UnitResult, PhaseError> {
@@ -1016,7 +1078,7 @@ fn run_unit(
 
     let passed = match unit.run.kind.as_str() {
         "test" => {
-            let mut args = vec!["test".to_string()];
+            let mut args = cargo_test(rust_args);
             push_pkg(&mut args, &unit.run.package);
             args.push("--test".to_string());
             args.push(unit.run.target.clone());
@@ -1024,7 +1086,7 @@ fn run_unit(
             run_cargo(cwd, &args, echo)?.success
         }
         "bin" => {
-            let mut args = vec!["test".to_string()];
+            let mut args = cargo_test(rust_args);
             push_pkg(&mut args, &unit.run.package);
             args.push("--bin".to_string());
             args.push(unit.run.target.clone());
@@ -1032,13 +1094,13 @@ fn run_unit(
             run_cargo(cwd, &args, echo)?.success
         }
         "doc" => {
-            let mut args = vec!["test".to_string()];
+            let mut args = cargo_test(rust_args);
             push_pkg(&mut args, &unit.run.package);
             args.push("--doc".to_string());
             args.extend(unit.run.args.iter().cloned());
             run_cargo(cwd, &args, echo)?.success
         }
-        "lib" => run_lib_unit(cwd, unit, lib_test_cache, echo)?,
+        "lib" => run_lib_unit(cwd, unit, rust_args, lib_test_cache, echo)?,
         other => {
             return Err(PhaseError::invalid_args(format!(
                 "unsupported Rust test unit kind `{other}` for `{}`",
@@ -1057,13 +1119,14 @@ fn run_unit(
 fn run_lib_unit(
     cwd: &Path,
     unit: &TestUnit,
+    rust_args: &[String],
     lib_test_cache: &mut BTreeMap<String, Vec<String>>,
     echo: Echo,
 ) -> Result<bool, PhaseError> {
     let all_tests = if let Some(cached) = lib_test_cache.get(&unit.run.package) {
         cached
     } else {
-        let mut list_args = vec!["test".to_string()];
+        let mut list_args = cargo_test(rust_args);
         push_pkg(&mut list_args, &unit.run.package);
         list_args.extend([
             "--lib".to_string(),
@@ -1096,7 +1159,7 @@ fn run_lib_unit(
         return Ok(true);
     }
 
-    let mut args = vec!["test".to_string()];
+    let mut args = cargo_test(rust_args);
     push_pkg(&mut args, &unit.run.package);
     args.push("--lib".to_string());
     args.push("--".to_string());
@@ -1122,6 +1185,13 @@ fn filter_cached_lib_tests(all_tests: &[String], mod_path: &str) -> Vec<String> 
             .cloned()
             .collect()
     }
+}
+
+/// The start of every `cargo test` call: `test` and the configured options.
+fn cargo_test(rust_args: &[String]) -> Vec<String> {
+    let mut args = vec!["test".to_string()];
+    args.extend(rust_args.iter().cloned());
+    args
 }
 
 fn push_pkg(args: &mut Vec<String>, package: &str) {

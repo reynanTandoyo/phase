@@ -76,6 +76,7 @@ live_check_cmd = ""
 # ignore = ["docs/**"]  # extra paths that never trigger tests, added to the built-in list
 # global = ["schema/**"]  # paths whose change triggers every test of the project
 # python_runner = "pytest -q"  # Python test command (default: uv run pytest with uv.lock, else python -m pytest)
+# rust_args = ["--all-features"]  # options for every cargo call, one argument per entry; none may pick packages or targets
 # js_runner = "npm test"  # JS/TS test command (default: detected from the project)
 # dart_integration_tests = false  # also select the tests under integration_test/
 # python_roots = ["src"]  # extra Python import roots, as repository-relative folders

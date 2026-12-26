@@ -193,6 +193,11 @@ pub struct TestSelectConfig {
     /// The command that runs the Python tests. Unset picks [`UV_PYTHON_RUNNER`]
     /// when the project has a `uv.lock`, else [`DEFAULT_PYTHON_RUNNER`].
     pub python_runner: Option<String>,
+    /// Cargo options such as `--all-features`, passed to every cargo call for
+    /// the Rust tests, one argument per entry. An option that changes which
+    /// tests run or where the output goes is refused
+    /// ([`crate::select::rust::cargo_options`]).
+    pub rust_args: Vec<String>,
     /// The command that runs the JS/TS tests. Unset lets phase detect the runner.
     pub js_runner: Option<String>,
     /// Whether the tests under `integration_test/` of Dart packages are selected too.
@@ -216,6 +221,7 @@ impl Default for TestSelectConfig {
             ignore: Vec::new(),
             global: Vec::new(),
             python_runner: None,
+            rust_args: Vec::new(),
             js_runner: None,
             dart_integration_tests: false,
             python_roots: Vec::new(),
@@ -617,6 +623,16 @@ impl PhaseConfig {
                         "name a folder below the repository root; an absolute path or the root itself is not allowed",
                     ));
             }
+        }
+        if let Err(problem) = crate::select::rust::cargo_options(&select.rust_args) {
+            return Err(src
+                .error(
+                    src.key_line("rust_args"),
+                    format!("test_select.rust_args {problem}"),
+                )
+                .with_hint(
+                    "list cargo options that hold for every test, one argument per entry, such as [\"--all-features\"] or [\"--features\", \"a,b\"]",
+                ));
         }
         for (key, value) in [
             ("python_runner", &select.python_runner),
@@ -1099,6 +1115,11 @@ impl CompiledConfig {
             None if project_dir.join(UV_LOCK_FILE_NAME).is_file() => UV_PYTHON_RUNNER.to_owned(),
             None => DEFAULT_PYTHON_RUNNER.to_owned(),
         }
+    }
+
+    /// The cargo options of `[test_select] rust_args`, one argument per entry.
+    pub fn rust_args(&self) -> &[String] {
+        &self.raw.test_select.rust_args
     }
 
     /// The configured JS/TS test command, or `None` when the selection engine

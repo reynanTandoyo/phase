@@ -1697,6 +1697,87 @@ fn test_select_runner_set_but_empty_is_a_config_error_with_its_line() {
 }
 
 #[test]
+fn test_select_rust_args_are_empty_by_default_and_kept_as_written() {
+    assert!(ok(MINIMAL).rust_args().is_empty());
+    for args in [
+        &["--all-features"][..],
+        &["--features", "a,b", "--locked"],
+        &["--features=a,b", "--no-default-features"],
+        &["-F", "a b", "-j", "2", "-vv"],
+        &["-Fa", "-j2", "--release", "--profile", "ci"],
+        &["--target", "x86_64-pc-windows-msvc", "--offline"],
+    ] {
+        let config = ok(&format!(
+            "{MINIMAL}[test_select]\nrust_args = {}\n",
+            serde_json::to_string(args).unwrap()
+        ));
+        assert_eq!(config.rust_args(), strings(args));
+    }
+}
+
+#[test]
+fn test_select_rust_args_refuse_what_changes_the_tests_or_the_output() {
+    let refused = |args: &[&str], reason: &str| {
+        let message = failure(&format!(
+            "{MINIMAL}[test_select]\nrust_args = {}\n",
+            serde_json::to_string(args).unwrap()
+        ));
+        assert!(message.contains("test_select.rust_args"), "{message}");
+        assert!(message.contains(reason), "{args:?}: {message}");
+        assert!(message.contains("line 3"), "{args:?}: {message}");
+    };
+
+    for entry in [
+        "--",
+        "-p",
+        "-pdemo",
+        "--package",
+        "--package=demo",
+        "--workspace",
+        "--all",
+        "--exclude",
+        "--lib",
+        "--bin",
+        "--bin=x",
+        "--bins",
+        "--test",
+        "--test=x",
+        "--tests",
+        "--example",
+        "--examples",
+        "--bench",
+        "--benches",
+        "--all-targets",
+        "--doc",
+        "--no-run",
+        "--help",
+        "some_test",
+    ] {
+        refused(&[entry], "change which tests run");
+        refused(&["--all-features", entry], "change which tests run");
+    }
+    for entry in [
+        "--message-format",
+        "--message-format=json",
+        "--manifest-path",
+        "--manifest-path=x/Cargo.toml",
+        "--target-dir",
+        "--target-dir=out",
+    ] {
+        refused(&[entry], "where phase finds the project or its output");
+    }
+    refused(&["--all-features", " "], "empty entry");
+    // Only the value of the option before it may lack the dash.
+    refused(&["--all-features", "a"], "is not an option");
+    refused(&["--features", "a", "b"], "is not an option");
+    refused(&["--features=a", "b"], "is not an option");
+    refused(&["--features"], "needs a value");
+    refused(&["--features", "--lib"], "needs a value");
+    // A cluster of short options could hide a package.
+    refused(&["-vpdemo"], "use the long form");
+}
+
+#[test]
 fn test_select_unknown_key_and_wrong_type_are_config_errors() {
     let message = failure(&format!("{MINIMAL}[test_select]\nignore_files = []\n"));
     assert!(message.contains("ignore_files"), "{message}");
