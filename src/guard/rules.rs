@@ -154,13 +154,17 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
         return Decision::Allow;
     }
     match first_match(&config.blocked_in_code, command, dialect) {
-        Some(pattern) => block(
+        Some(matched) => block(
             format!(
-                "CODE blocks test runs and builds: `{command}` matches blocked_in_code `{pattern}`"
+                "CODE blocks test runs and builds: `{}` matches blocked_in_code `{}`",
+                matched.snippet, matched.pattern
             ),
-            "write the tests now but run them in TEST: finish the code, then `phase advance`; \
-             a generator that a test target runs (an exact command) can be listed in \
-             allowed_in_code in phase.toml, which the owner accepts (`phase config accept`)",
+            &with_advance_hint(
+                "write the tests now but run them in TEST: finish the code, then `phase advance`; \
+                 a generator that a test target runs (an exact command) can be listed in \
+                 allowed_in_code in phase.toml, which the owner accepts (`phase config accept`)",
+                matched.after_phase_advance,
+            ),
         ),
         None => Decision::Allow,
     }
@@ -170,12 +174,16 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    if let Some(pattern) = first_match(&config.blocked_in_test, command, dialect) {
+    if let Some(matched) = first_match(&config.blocked_in_test, command, dialect) {
         return block(
             format!(
-                "TEST blocks release and app builds: `{command}` matches blocked_in_test `{pattern}`"
+                "TEST blocks release and app builds: `{}` matches blocked_in_test `{}`",
+                matched.snippet, matched.pattern
             ),
-            "builds run in BUILD once the tests pass: finish the test fixes, then `phase advance`",
+            &with_advance_hint(
+                "builds run in BUILD once the tests pass: finish the test fixes, then `phase advance`",
+                matched.after_phase_advance,
+            ),
         );
     }
     if config.test_scope() == TestScope::Changed {
@@ -189,13 +197,21 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
             .collect();
         let starts =
             shell::command_starts_in(command, dialect).unwrap_or_else(|| vec![command.to_string()]);
-        if let Some(reason) = starts
-            .iter()
-            .find_map(|start| whole_suite::whole_suite_reason(start, &presets))
+        if let Some((index, start, reason)) =
+            starts.iter().enumerate().find_map(|(index, start)| {
+                whole_suite::whole_suite_reason(start, &presets)
+                    .map(|reason| (index, start, reason))
+            })
         {
             return block(
-                format!("whole-suite test command in TEST (test_scope = changed): {reason}"),
-                "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); the owner can set test_scope = \"all\"",
+                format!(
+                    "whole-suite test command in TEST (test_scope = changed): `{}` ({reason})",
+                    snippet(start)
+                ),
+                &with_advance_hint(
+                    "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); the owner can set test_scope = \"all\"",
+                    has_phase_advance(&starts[..index]),
+                ),
             );
         }
     }
@@ -211,16 +227,20 @@ fn build_rule(
     let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    let Some(pattern) = first_match(&config.blocked_in_test, command, dialect) else {
+    let Some(matched) = first_match(&config.blocked_in_test, command, dialect) else {
         return Decision::Allow;
     };
     match test_stamp_problem(state, test_stamp_fresh) {
         None => Decision::Allow,
         Some(problem) => block(
             format!(
-                "BUILD needs a passing, fresh test stamp, but {problem}: `{command}` matches blocked_in_test `{pattern}`"
+                "BUILD needs a passing, fresh test stamp, but {problem}: `{}` matches blocked_in_test `{}`",
+                matched.snippet, matched.pattern
             ),
-            "return to TEST with `phase back`, fix the tests until they pass, then `phase advance` again",
+            &with_advance_hint(
+                "return to TEST with `phase back`, fix the tests until they pass, then `phase advance` again",
+                matched.after_phase_advance,
+            ),
         ),
     }
 }
@@ -271,7 +291,7 @@ fn test_stamp_problem(state: &CycleState, test_stamp_fresh: bool) -> Option<&'st
 fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
     let starts =
         shell::command_starts_in(command, dialect).unwrap_or_else(|| vec![command.to_string()]);
-    starts.iter().find_map(|start| {
+    starts.iter().enumerate().find_map(|(index, start)| {
         let words: Vec<&str> = start
             .split_whitespace()
             .map(|word| word.trim_matches(['"', '\'']))
@@ -283,12 +303,17 @@ fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
         if args.iter().any(|word| *word == "-h" || *word == "--help") {
             return None;
         }
+        let after_phase_advance = has_phase_advance(&starts[..index]);
         match todo_subcommand(args)? {
             "verify" => Some(block(
                 format!(
-                    "CODE blocks test runs: `{command}` runs a task's verify command (DEC-029)"
+                    "CODE blocks test runs: `{}` runs a task's verify command (DEC-029)",
+                    snippet(start)
                 ),
-                "the deferred task checks run in TEST: `phase run test` runs `todo verify --wave`",
+                &with_advance_hint(
+                    "the deferred task checks run in TEST: `phase run test` runs `todo verify --wave`",
+                    after_phase_advance,
+                ),
             )),
             "done"
                 if !args
@@ -297,9 +322,13 @@ fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
             {
                 Some(block(
                     format!(
-                        "CODE defers task checks to TEST: `{command}` would run the task's verify command (DEC-029)"
+                        "CODE defers task checks to TEST: `{}` would run the task's verify command (DEC-029)",
+                        snippet(start)
                     ),
-                    "finish with `todo done <id> --commit HEAD --defer-verify --agent <agent> --note \"<result>\"`; `phase run test` runs the check in TEST",
+                    &with_advance_hint(
+                        "finish with `todo done <id> --commit HEAD --defer-verify --agent <agent> --note \"<result>\"`; `phase run test` runs the check in TEST",
+                        after_phase_advance,
+                    ),
                 ))
             }
             _ => None,
@@ -313,12 +342,18 @@ fn todo_check_run(command: &str, dialect: Dialect) -> Option<Decision> {
 fn test_changed_run(command: &str, dialect: Dialect) -> Option<Decision> {
     let starts =
         shell::command_starts_in(command, dialect).unwrap_or_else(|| vec![command.to_string()]);
-    starts.iter().find_map(|start| {
+    starts.iter().enumerate().find_map(|(index, start)| {
         let args = whole_suite::test_changed_args(start)?;
         whole_suite::test_changed_runs(&args).then(|| {
             block(
-                format!("CODE blocks test runs: `{command}` runs `phase test-changed`, which executes tests"),
-                "finish the code, then `phase advance`; `phase test-changed --dry-run` and `--explain` work in every phase",
+                format!(
+                    "CODE blocks test runs: `{}` runs `phase test-changed`, which executes tests",
+                    snippet(start)
+                ),
+                &with_advance_hint(
+                    "finish the code, then `phase advance`; `phase test-changed --dry-run` and `--explain` work in every phase",
+                    has_phase_advance(&starts[..index]),
+                ),
             )
         })
     })
@@ -339,24 +374,182 @@ fn todo_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
     None
 }
 
+/// Maximum length in characters of a command snippet shown in a refusal reason.
+const MAX_SNIPPET_CHARS: usize = 200;
+
+/// Hint prefix when an earlier command start in the same shell command is
+/// `phase advance`.
+const PHASE_ADVANCE_HINT: &str =
+    "run phase advance in its own command first. The command is judged by the phase before it.";
+
+/// The command start (or window around the match when unsplit) and pattern
+/// returned by [`first_match`].
+struct MatchedPattern<'p> {
+    snippet: String,
+    pattern: &'p str,
+    after_phase_advance: bool,
+}
+
 /// The first of `patterns` that matches `command` where a command starts: at
 /// the beginning of one of its command-start texts, split in `dialect`. When
 /// the command cannot be split into command starts, the pattern may match
 /// anywhere in the whole text.
-fn first_match<'p>(patterns: &'p [Regex], command: &str, dialect: Dialect) -> Option<&'p str> {
+fn first_match<'p>(
+    patterns: &'p [Regex],
+    command: &str,
+    dialect: Dialect,
+) -> Option<MatchedPattern<'p>> {
     let starts = shell::command_starts_in(command, dialect);
-    let matches = |regex: &Regex| match &starts {
-        Some(starts) => starts.iter().any(|start| {
+    patterns.iter().find_map(|regex| match &starts {
+        Some(starts) => starts.iter().enumerate().find_map(|(index, start)| {
+            let trimmed = start.trim();
             regex
-                .find(start.trim())
+                .find(trimmed)
                 .is_some_and(|found| found.start() == 0)
+                .then(|| MatchedPattern {
+                    snippet: snippet(trimmed),
+                    pattern: regex.as_str(),
+                    after_phase_advance: has_phase_advance(&starts[..index]),
+                })
         }),
-        None => regex.is_match(command),
+        None => regex.find(command).map(|found| MatchedPattern {
+            snippet: snippet_around(command, found.start(), found.end()),
+            pattern: regex.as_str(),
+            after_phase_advance: false,
+        }),
+    })
+}
+
+/// `text` on one line, cut to at most [`MAX_SNIPPET_CHARS`] characters with
+/// `...` at the end when longer.
+fn snippet(text: &str) -> String {
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MAX_SNIPPET_CHARS {
+        return line;
+    }
+    let mut out: String = line
+        .chars()
+        .take(MAX_SNIPPET_CHARS.saturating_sub(3))
+        .collect();
+    out.push_str("...");
+    out
+}
+
+/// `text` on one line, windowed around the byte range `start..end` to at most
+/// [`MAX_SNIPPET_CHARS`] characters, with `...` where text was cut.
+fn snippet_around(text: &str, start: usize, end: usize) -> String {
+    let mut line = String::new();
+    let mut in_space = true;
+    let mut match_char_start = None;
+    let mut match_char_end = None;
+    let mut char_count = 0usize;
+
+    for (byte_idx, ch) in text.char_indices() {
+        if match_char_start.is_none() && byte_idx >= start {
+            match_char_start = Some(char_count);
+        }
+        if match_char_end.is_none() && byte_idx >= end {
+            match_char_end = Some(char_count);
+        }
+        if ch.is_whitespace() {
+            if !in_space {
+                line.push(' ');
+                char_count += 1;
+                in_space = true;
+            }
+        } else {
+            line.push(ch);
+            char_count += 1;
+            in_space = false;
+        }
+    }
+    if line.ends_with(' ') {
+        line.pop();
+        char_count = char_count.saturating_sub(1);
+    }
+    if char_count <= MAX_SNIPPET_CHARS {
+        return line;
+    }
+
+    let m_start = match_char_start.unwrap_or(char_count).min(char_count);
+    let m_end = match_char_end.unwrap_or(char_count).min(char_count);
+    let match_len = m_end.saturating_sub(m_start);
+    let context_before = MAX_SNIPPET_CHARS.saturating_sub(match_len) / 2;
+    let mut win_start = m_start.saturating_sub(context_before);
+    let mut win_end = win_start + MAX_SNIPPET_CHARS;
+    if win_end > char_count {
+        win_end = char_count;
+        win_start = char_count.saturating_sub(MAX_SNIPPET_CHARS);
+    }
+
+    let cut_left = win_start > 0;
+    let cut_right = win_end < char_count;
+    let slice_start = win_start + if cut_left { 3 } else { 0 };
+    let slice_end = win_end.saturating_sub(if cut_right { 3 } else { 0 });
+
+    let mut out = String::new();
+    if cut_left {
+        out.push_str("...");
+    }
+    out.extend(
+        line.chars()
+            .skip(slice_start)
+            .take(slice_end.saturating_sub(slice_start)),
+    );
+    if cut_right {
+        out.push_str("...");
+    }
+    out
+}
+
+/// True when any start in `earlier` runs `phase advance`.
+fn has_phase_advance(earlier: &[String]) -> bool {
+    earlier.iter().any(|start| is_phase_advance(start))
+}
+
+/// True when `start` is a `phase advance` invocation (not `--help`).
+fn is_phase_advance(start: &str) -> bool {
+    let text = start.trim();
+    let (program, rest) = match text.strip_prefix(['"', '\'']) {
+        Some(quoted) => match quoted.split_once(['"', '\'']) {
+            Some(pair) => pair,
+            None => return false,
+        },
+        None => text.split_once(char::is_whitespace).unwrap_or((text, "")),
     };
-    patterns
-        .iter()
-        .find(|regex| matches(regex))
-        .map(Regex::as_str)
+    if !shell::program_name(program).eq_ignore_ascii_case("phase") {
+        return false;
+    }
+    let words: Vec<&str> = rest
+        .split_whitespace()
+        .map(|word| word.trim_matches(['"', '\'']))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut words = words.as_slice();
+    loop {
+        let Some((word, after)) = words.split_first() else {
+            return false;
+        };
+        if *word == "--dir" {
+            let Some(next) = after.get(1..) else {
+                return false;
+            };
+            words = next;
+        } else if word.starts_with('-') {
+            words = after;
+        } else {
+            return *word == "advance" && !after.iter().any(|arg| matches!(*arg, "-h" | "--help"));
+        }
+    }
+}
+
+/// Prepends [`PHASE_ADVANCE_HINT`] to `hint` when `after_phase_advance` is true.
+fn with_advance_hint(hint: &str, after_phase_advance: bool) -> String {
+    if after_phase_advance {
+        format!("{PHASE_ADVANCE_HINT} {hint}")
+    } else {
+        hint.to_string()
+    }
 }
 
 /// The command of a shell tool call that the phase rules judge, with the

@@ -832,7 +832,7 @@ fn code_keeps_allowing_static_checks_in_chains() {
 }
 
 #[test]
-fn block_reason_names_the_original_command_and_the_pattern() {
+fn block_reason_names_only_the_matched_start_and_the_pattern() {
     let decision = decide(
         &shell("cd x && cargo test"),
         PhaseKind::Code,
@@ -840,8 +840,146 @@ fn block_reason_names_the_original_command_and_the_pattern() {
         false,
     );
     let text = reason(&decision);
-    assert!(text.contains("`cd x && cargo test`"), "{text}");
+    assert!(text.contains("`cargo test`"), "{text}");
+    assert!(!text.contains("cd x"), "{text}");
     assert!(text.contains(r"blocked_in_code `\bcargo\s+test"), "{text}");
+}
+
+// ---- short refusals and phase-advance hint (T-309) ----
+
+fn hint(decision: &Decision) -> &str {
+    match decision {
+        Decision::Block { hint, .. } => hint.as_str(),
+        Decision::Allow => "",
+    }
+}
+
+#[test]
+fn refusal_with_long_heredoc_stays_under_700_chars_and_names_the_pattern() {
+    let body = (1..=40)
+        .map(|i| format!("line {i}: detailed commit message body that must not be repeated"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let command = format!("git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\" && cargo test --all");
+    let decision = decide(
+        &shell(&command),
+        PhaseKind::Code,
+        &CycleState::default(),
+        false,
+    );
+    assert!(blocked(&decision));
+    let r = reason(&decision);
+    let h = hint(&decision);
+    assert!(r.contains("`cargo test --all`"), "{r}");
+    assert!(r.contains(r"blocked_in_code `\bcargo\s+test"), "{r}");
+    assert!(!r.contains("line 1:"), "{r}");
+    assert!(!r.contains('\n'), "{r}");
+    assert!(
+        r.len() + h.len() < 700,
+        "reason+hint too long: {} + {}",
+        r.len(),
+        h.len()
+    );
+}
+
+#[test]
+fn unsplit_long_command_shows_window_around_match_on_one_line() {
+    let body = (1..=40)
+        .map(|i| format!("line {i}: some unbalanced text before the blocked command"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let command = format!("echo \"{body}\n&& cargo test --all\nand more trailing text");
+    let decision = decide(
+        &shell(&command),
+        PhaseKind::Code,
+        &CycleState::default(),
+        false,
+    );
+    assert!(blocked(&decision));
+    let r = reason(&decision);
+    let h = hint(&decision);
+    assert!(r.contains("cargo test"), "{r}");
+    assert!(r.contains("..."), "{r}");
+    assert!(r.contains(r"blocked_in_code `\bcargo\s+test"), "{r}");
+    assert!(!r.contains('\n'), "{r}");
+    assert!(
+        r.len() + h.len() < 700,
+        "reason+hint too long: {} + {}",
+        r.len(),
+        h.len()
+    );
+}
+
+#[test]
+fn multibyte_command_start_and_unsplit_text_are_cut_without_error() {
+    let multibyte = "é🦀日本語".repeat(60);
+    let split_cmd = format!("cargo test {multibyte}");
+    let decision = decide(
+        &shell(&split_cmd),
+        PhaseKind::Code,
+        &CycleState::default(),
+        false,
+    );
+    assert!(blocked(&decision));
+    let r = reason(&decision);
+    assert!(r.contains("...`"), "{r}");
+    assert!(!r.contains('\n'), "{r}");
+
+    let unsplit_cmd = format!("echo \"unterminated {multibyte} cargo test {multibyte}");
+    let decision = decide(
+        &shell(&unsplit_cmd),
+        PhaseKind::Code,
+        &CycleState::default(),
+        false,
+    );
+    assert!(blocked(&decision));
+    let r = reason(&decision);
+    assert!(r.contains("cargo test"), "{r}");
+    assert!(r.contains("..."), "{r}");
+    assert!(!r.contains('\n'), "{r}");
+}
+
+#[test]
+fn earlier_phase_advance_gives_run_in_own_command_hint() {
+    const PREFIX: &str =
+        "run phase advance in its own command first. The command is judged by the phase before it.";
+    let state = CycleState::default();
+    for (command, phase) in [
+        (
+            "git commit -m \"done\" && phase advance && cargo test",
+            PhaseKind::Code,
+        ),
+        ("phase advance && todo done T-1", PhaseKind::Code),
+        ("phase advance && phase test-changed", PhaseKind::Code),
+        ("phase advance && cargo build --release", PhaseKind::Test),
+        ("phase advance && cargo test", PhaseKind::Test),
+        (
+            "phase --json advance && cargo build --release",
+            PhaseKind::Build,
+        ),
+    ] {
+        let decision = decide(&shell(command), phase, &state, false);
+        assert!(blocked(&decision), "{phase} should block `{command}`");
+        assert!(
+            hint(&decision).starts_with(PREFIX),
+            "{phase} / `{command}`: unexpected hint: {}",
+            hint(&decision)
+        );
+    }
+
+    // `phase advance` after the blocked start or inside an argument must not trigger the hint.
+    for command in [
+        "cargo test && phase advance",
+        "git commit -m \"phase advance\" && cargo test",
+    ] {
+        let decision = decide(&shell(command), PhaseKind::Code, &state, false);
+        assert!(blocked(&decision), "CODE should block `{command}`");
+        assert!(
+            !hint(&decision).starts_with(PREFIX),
+            "`{command}` should not get the phase-advance hint: {}",
+            hint(&decision)
+        );
+    }
 }
 
 #[test]

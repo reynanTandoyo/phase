@@ -728,3 +728,93 @@ fn the_guard_never_changes_state_or_journal() {
     assert!(!dir.path().join(".git/phase/journal.jsonl").exists());
     assert!(!dir.path().join(".git/phase/state.lock").exists());
 }
+
+// ---------------------------------------------------------------------------
+// Short refusals, "Nothing in this command was run.", and phase-advance hint (T-309)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn shell_denial_says_nothing_ran_and_keeps_long_heredoc_under_700_chars() {
+    let dir = cycle(PhaseKind::Code);
+    let body = (1..=40)
+        .map(|i| format!("line {i}: long commit message line that should not appear in the denial"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let command = format!("git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\" && cargo test --all");
+    let reason = denied_reason(&guard(&bash(dir.path(), &command)));
+    assert!(
+        reason.contains("Nothing in this command was run."),
+        "{reason}"
+    );
+    assert!(reason.contains("`cargo test --all`"), "{reason}");
+    assert!(
+        reason.contains(r"blocked_in_code `\bcargo\s+test"),
+        "{reason}"
+    );
+    assert!(!reason.contains("line 1:"), "{reason}");
+    assert!(
+        reason.chars().count() < 700,
+        "denial too long ({} chars): {reason}",
+        reason.chars().count()
+    );
+
+    // Protection-rule shell refusals also say nothing ran.
+    let protect_reason = denied_reason(&guard(&bash(dir.path(), "phase off")));
+    assert!(
+        protect_reason.contains("Nothing in this command was run."),
+        "{protect_reason}"
+    );
+}
+
+#[test]
+fn edit_and_subagent_denials_omit_nothing_in_this_command_was_run() {
+    let live = cycle(PhaseKind::LiveTest);
+    let source = text(&live.path().join("src/main.rs"));
+    let edit_reason = denied_reason(&guard(&edit(live.path(), &source)));
+    assert!(
+        !edit_reason.contains("Nothing in this command was run."),
+        "{edit_reason}"
+    );
+
+    let code = cycle(PhaseKind::Code);
+    let toml = text(&code.path().join("phase.toml"));
+    let toml_reason = denied_reason(&guard(&edit(code.path(), &toml)));
+    assert!(
+        !toml_reason.contains("Nothing in this command was run."),
+        "{toml_reason}"
+    );
+
+    let mut state = state_in(PhaseKind::Code);
+    state.open_at_start = vec!["T-022".to_string()];
+    state.start_max_task_id = Some(30);
+    write_state(code.path(), &state);
+    let spawn = json!({
+        "tool_name": "Agent",
+        "tool_input": { "prompt": "Implement task T-022 now", "description": "worker" },
+        "cwd": text(code.path()),
+    });
+    let subagent_reason = denied_reason(&guard(&spawn.to_string()));
+    assert!(
+        !subagent_reason.contains("Nothing in this command was run."),
+        "{subagent_reason}"
+    );
+}
+
+#[test]
+fn chained_phase_advance_and_cargo_test_gives_the_advance_hint() {
+    let dir = cycle(PhaseKind::Code);
+    let reason = denied_reason(&guard(&bash(
+        dir.path(),
+        "git commit -m \"done\" && phase advance && cargo test",
+    )));
+    assert!(
+        reason.contains("Nothing in this command was run."),
+        "{reason}"
+    );
+    assert!(
+        reason.contains(
+            "Instead: run phase advance in its own command first. The command is judged by the phase before it."
+        ),
+        "{reason}"
+    );
+}

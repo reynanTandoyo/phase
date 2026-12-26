@@ -49,7 +49,11 @@ enum Verdict {
     /// Let the tool call run, but say why the guard did not judge it.
     FailOpen(String),
     /// Refuse the tool call.
-    Deny { reason: String, hint: String },
+    Deny {
+        reason: String,
+        hint: String,
+        is_shell: bool,
+    },
 }
 
 /// Runs `phase guard`. Always succeeds: the answer is written here and the
@@ -62,10 +66,14 @@ pub fn run(args: &GuardArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     match &verdict {
         Verdict::Allow => {}
         Verdict::FailOpen(message) => warn(message),
-        Verdict::Deny { reason, hint } => {
+        Verdict::Deny {
+            reason,
+            hint,
+            is_shell,
+        } => {
             let mut stdout = io::stdout().lock();
             // A closed stdout leaves nowhere to report to; the exit code stays 0.
-            let _ = writeln!(stdout, "{}", denial(args.harness, reason, hint));
+            let _ = writeln!(stdout, "{}", denial(args.harness, reason, hint, *is_shell));
             let _ = stdout.flush();
         }
     }
@@ -131,6 +139,8 @@ fn try_judge(input: &str, fallback_dir: &Path) -> Result<Verdict, PhaseError> {
     );
     let action = absolute_edit_path(parsed.action, &dir);
 
+    let is_shell = matches!(action, HookAction::ShellCommand { .. });
+
     let protect_ctx = ProtectContext {
         phase: state.phase,
         state: &state,
@@ -142,7 +152,11 @@ fn try_judge(input: &str, fallback_dir: &Path) -> Result<Verdict, PhaseError> {
     if let protect::Decision::Block { reason, hint } =
         protect::evaluate_protect(&action, &protect_ctx)
     {
-        return Ok(Verdict::Deny { reason, hint });
+        return Ok(Verdict::Deny {
+            reason,
+            hint,
+            is_shell,
+        });
     }
 
     if state.phase == PhaseKind::LiveTest
@@ -157,7 +171,11 @@ fn try_judge(input: &str, fallback_dir: &Path) -> Result<Verdict, PhaseError> {
     let fresh = test_stamp_is_fresh(&action, &config, &state, &repo);
     match rules::evaluate(&action, state.phase, &config, &state, fresh, repo.root()) {
         rules::Decision::Allow => Ok(Verdict::Allow),
-        rules::Decision::Block { reason, hint } => Ok(Verdict::Deny { reason, hint }),
+        rules::Decision::Block { reason, hint } => Ok(Verdict::Deny {
+            reason,
+            hint,
+            is_shell,
+        }),
     }
 }
 
@@ -307,13 +325,19 @@ fn blocked_in_test_at_start(config: &CompiledConfig, command: &str) -> bool {
 }
 
 /// The refusal text the harness shows the agent: what was refused, then what to do.
-fn denial_text(reason: &str, hint: &str) -> String {
+/// For a refused shell command it also says that nothing in the command was run.
+fn denial_text(reason: &str, hint: &str, is_shell: bool) -> String {
     let reason = reason.trim().trim_end_matches('.');
     let hint = hint.trim();
-    if hint.is_empty() {
-        format!("phase guard: {reason}.")
+    let nothing_ran = if is_shell {
+        " Nothing in this command was run."
     } else {
-        format!("phase guard: {reason}. Instead: {hint}")
+        ""
+    };
+    if hint.is_empty() {
+        format!("phase guard: {reason}.{nothing_ran}")
+    } else {
+        format!("phase guard: {reason}.{nothing_ran} Instead: {hint}")
     }
 }
 
@@ -322,8 +346,8 @@ fn denial_text(reason: &str, hint: &str) -> String {
 /// Claude Code reads `hookSpecificOutput.permissionDecision`. Antigravity
 /// parses hook stdout strictly and honors only
 /// `{"decision": "deny", "reason": "..."}` with no extra keys.
-fn denial(harness: GuardHarness, reason: &str, hint: &str) -> Value {
-    let text = denial_text(reason, hint);
+fn denial(harness: GuardHarness, reason: &str, hint: &str, is_shell: bool) -> Value {
+    let text = denial_text(reason, hint, is_shell);
     match harness {
         GuardHarness::Claude => json!({
             "hookSpecificOutput": {
@@ -346,15 +370,27 @@ mod tests {
     #[test]
     fn denial_text_joins_reason_and_hint() {
         assert_eq!(
-            denial_text("CODE blocks test runs.", "run them in TEST"),
+            denial_text("CODE blocks test runs.", "run them in TEST", false),
             "phase guard: CODE blocks test runs. Instead: run them in TEST"
         );
-        assert_eq!(denial_text("blocked", ""), "phase guard: blocked.");
+        assert_eq!(denial_text("blocked", "", false), "phase guard: blocked.");
+    }
+
+    #[test]
+    fn denial_text_adds_nothing_ran_only_for_shell_commands() {
+        assert_eq!(
+            denial_text("CODE blocks test runs.", "run them in TEST", true),
+            "phase guard: CODE blocks test runs. Nothing in this command was run. Instead: run them in TEST"
+        );
+        assert_eq!(
+            denial_text("blocked", "", true),
+            "phase guard: blocked. Nothing in this command was run."
+        );
     }
 
     #[test]
     fn claude_denial_has_the_hook_specific_output_only() {
-        let answer = denial(GuardHarness::Claude, "no", "yes");
+        let answer = denial(GuardHarness::Claude, "no", "yes", false);
         let output = &answer["hookSpecificOutput"];
         assert_eq!(output["hookEventName"], "PreToolUse");
         assert_eq!(output["permissionDecision"], "deny");
@@ -367,7 +403,7 @@ mod tests {
 
     #[test]
     fn antigravity_denial_is_strict_decision_deny() {
-        let answer = denial(GuardHarness::Antigravity, "no", "yes");
+        let answer = denial(GuardHarness::Antigravity, "no", "yes", false);
         let object = answer.as_object().expect("denial must be a JSON object");
         assert_eq!(object.len(), 2);
         assert_eq!(object.get("decision"), Some(&json!("deny")));
