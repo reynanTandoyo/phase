@@ -6880,8 +6880,8 @@
 - note (2026-12-26, phase-T-304-antigravity): done — Built-in Rust land checks in fresh worktrees share target/phase-land-check (when gitignored and CARGO_TARGET_DIR is unset) and serialize via land-check line before the land lock; under-lock checks skip the line; phase finish deletes target/phase-land-check without following links and lists it in --dry-run. Static checks green; tests not run yet (CODE).
 
 ### T-305 · phase dispatch --again records the new worktree also when it has the old name
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-302
 - why: GitHub #33, point 1. locate_worktree skips every folder that an earlier dispatch of the task used. When the first worktree was removed, Orca gives the new one the same name, so the record has neither folder nor branch and phase land refuses. This happened to Zephium's T-1196 on 2026-12-25.
@@ -6897,14 +6897,16 @@
 - accept: After phase dispatch --again the record names the folder and the branch of the new worktree, whether or not it has the name of the old one.
 - verify: cargo test --test dispatch_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 3449bec044837f1047661fe8ca5b7ceaadccbad4
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-305-antigravity): done — Recorded worktrees appearing during launch (including reused folder names on --again), preferred newly appeared worktrees over preexisting ones, and warned when the default launcher finds no worktree.
 - note (2026-12-26, phase): stuck — verify failed after done: dispatch_again_records_a_recreated_worktree_with_the_same_folder_name | test result: FAILED. 50 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.75s | error: test failed, to rerun pass `--test dispatch_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-306 · phase land --already-landed finishes a landing that the orchestrator took over
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-302
 - why: GitHub #33, point 2. When the orchestrator put a worker's commit on the target branch by hand, phase leave, phase advance and phase adopt all refused, and only a new dispatch was offered.
@@ -6924,10 +6926,12 @@
 - accept: After a cherry-pick by the orchestrator, one command records the landing, phase leave removes the worktree and phase advance passes; a commit without all of the worker's changes is refused.
 - verify: cargo test --test land_tests --test git_tests --test gates_tests --test cli_parse_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 66cd6a6f7557bfdd8e15288c7bd67c656328cd47
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-306-claude): done — phase land --already-landed <commit> checks that the commit on the target holds every change of the task branch, moves the task branch to it, records the land with taken_over and runs todo done when needed; records without a branch find their worktree by name; the gate blocker names the new command. Clippy green; tests not run yet (CODE).
 - note (2026-12-26, phase): stuck — verify failed after done: move_branch_to_moves_the_branch_and_keeps_a_local_change_safe | test result: FAILED. 59 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.03s | error: test failed, to rerun pass `--test git_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-307 · phase land waits for a clean main checkout instead of throwing away its check
 - status: done
@@ -7006,8 +7010,8 @@
 - note (2026-12-26, phase-T-309-antigravity): done — Guard refusals show only the matched command start (1 line, 200 chars), add Nothing in this command was run. for shell commands, and prepend the phase advance hint when chained after phase advance
 
 ### T-310 · phase status counts stale files, and is short when no cycle runs
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-302
 - why: GitHub #37. phase status prints the files changed since each of the three stamps, so one list appears three times. It was 13.6 of 16.2 KB in one repository, and the session start hook then cuts off the warnings and the next steps.
@@ -7025,15 +7029,17 @@
 - accept: In DONE and OFF phase status stays under about 2 KB however many files changed, and every list is still available with --full and --json.
 - verify: cargo test --test lifecycle_tests --test cli_parse_tests --test run_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: bcab25185eff8496afb5b483a637da4e47dcf070
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-310-antigravity): files added: tests/cache_size_tests.rs — the short report leaves out the build cache line
 - note (2026-12-26, phase-T-310-antigravity): done — Added stale-file counts, phase status --full with deduplicated stale lists, short DONE/OFF status reports, and tests.
 - note (2026-12-26, phase): stuck — verify failed after done: status_counts_stale_files_and_names_a_single_stale_file | test result: FAILED. 76 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.13s | error: test failed, to rerun pass `--test lifecycle_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-311 · phase help <command> prints the help of that command, and phase help lists all commands
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-302
 - why: GitHub #38. phase help lists status but phase help status is refused. The list is also written by hand and misses land, leave, finish, adopt, history, queue, baseline and test-changed.
@@ -7050,15 +7056,17 @@
 - accept: phase help <command> gives the same text as phase <command> --help for every command that phase help lists, and the list is complete.
 - verify: cargo test --test next_help_tests --test cli_parse_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 9ee6737ad001251b5b880a0b3e3e62447f370119
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-311-claude): claimed beside T-310 (shared files)
 - note (2026-12-26, phase-T-311-claude): done — phase help takes words and prints a command's --help text; the command list comes from clap; clippy clean, tests deferred to TEST
 - note (2026-12-26, phase): stuck — verify failed after done: help_of_a_command_equals_its_help_flag | test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s | error: test failed, to rerun pass `--test next_help_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-312 · Docs, playbook and skill for M44; version 1.6.0
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-302
 - why: Agents in the other projects must know the new commands and the shorter output
@@ -7074,10 +7082,12 @@
 - accept: Every new option is described in the README and the playbook, and the version is 1.6.0.
 - verify: cargo test --test next_help_tests --test skill_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 85ae16e6a2e4efdb3f8beeb63cd3ac64063a2f2c
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-312-claude): done — Documented the M44 land check, --already-landed, main-checkout wait, guard launch rule, status --full and help <command>; skill files regenerated; changelog and version 1.6.0. fmt and clippy clean, tests deferred to TEST.
 - note (2026-12-26, phase): stuck — verify failed after done: help_of_a_command_equals_its_help_flag | test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s | error: test failed, to rerun pass `--test next_help_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-313 · [M45] GitHub #34, #35 and #40: runs after DONE are recorded, tests that fail only under load are told apart, and short measurements are possible
 - status: open
