@@ -56,6 +56,9 @@ const NOT_FOUND_EXIT: i32 = 9009;
 #[cfg(not(windows))]
 const NOT_FOUND_EXIT: i32 = 127;
 
+/// Exit code reported when a command is stopped at its [`RunOptions::time_limit`].
+const TIMEOUT_EXIT: i32 = 124;
+
 /// How often the log file of a [`RunOptions::keep_survivors`] run is polled
 /// for new output while the shell runs.
 const TAIL_INTERVAL: Duration = Duration::from_millis(50);
@@ -97,6 +100,11 @@ pub struct RunOptions {
     /// shell's stdout and stderr both go to a log file instead of pipes, and
     /// the outcome carries that whole text as stdout with an empty stderr.
     pub keep_survivors: bool,
+    /// Hard wall-clock time limit for the command; `None` means no limit.
+    ///
+    /// When the limit is reached, the whole process tree is terminated and the
+    /// outcome reports `timed_out = true` with a failing exit code.
+    pub time_limit: Option<Duration>,
 }
 
 impl RunOptions {
@@ -139,6 +147,13 @@ impl RunOptions {
         self.keep_survivors = keep;
         self
     }
+
+    /// Sets a hard wall-clock time limit for the command.
+    #[must_use]
+    pub fn time_limit(mut self, limit: Duration) -> Self {
+        self.time_limit = Some(limit);
+        self
+    }
 }
 
 /// The result of a command that started and ran to completion.
@@ -162,12 +177,15 @@ pub struct RunOutcome {
     /// `None` in the same cases as `cpu_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_memory_bytes: Option<u64>,
+    /// True when the command was stopped because it reached [`RunOptions::time_limit`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
 }
 
 impl RunOutcome {
-    /// True when the command exited with code 0.
+    /// True when the command exited with code 0 and did not time out.
     pub fn success(&self) -> bool {
-        self.exit_code == 0
+        self.exit_code == 0 && !self.timed_out
     }
 
     /// True when the shell reported that the command does not exist: 127
@@ -257,7 +275,14 @@ fn run_contained(
     let stdout_reader = child.stdout.take().map(|pipe| pump(pipe, out_sink));
     let stderr_reader = child.stderr.take().map(|pipe| pump(pipe, err_sink));
 
-    let status = wait(&mut child);
+    let waited = wait_with_limit(&mut child, started, options.time_limit);
+    let timed_out = matches!(waited, Ok(WaitResult::TimedOut));
+    if !matches!(waited, Ok(WaitResult::Exited(_))) {
+        // End the whole process tree through the Job Object (or process group
+        // on Unix) while keeping the job handle open so usage accounting can
+        // still be read before closing it.
+        tree.terminate(&mut child);
+    }
     // Closing the job discards its accounting, so read it first.
     let (cpu_ms, peak_memory_bytes) = tree.usage();
     // Kill whatever the command left behind before draining the pipes, so a
@@ -265,15 +290,19 @@ fn run_contained(
     tree.kill();
     let stdout = collect(stdout_reader, command, "stdout");
     let stderr = collect(stderr_reader, command, "stderr");
-    let status = status?;
+    let exit_code = match waited? {
+        WaitResult::Exited(status) => exit_code(status),
+        WaitResult::TimedOut => TIMEOUT_EXIT,
+    };
 
     Ok(RunOutcome {
-        exit_code: exit_code(status),
+        exit_code,
         stdout: String::from_utf8_lossy(&stdout?).into_owned(),
         stderr: String::from_utf8_lossy(&stderr?).into_owned(),
         duration_ms: elapsed_ms(started),
         cpu_ms,
         peak_memory_bytes,
+        timed_out,
     })
 }
 
@@ -322,21 +351,30 @@ fn run_keeping_survivors(
     let shell_id = child.id();
 
     let (stop, tail) = tail(reader, sink);
-    let status = wait(&mut child);
+    let waited = wait_with_limit(&mut child, started, options.time_limit);
+    let timed_out = matches!(waited, Ok(WaitResult::TimedOut));
+    if !matches!(waited, Ok(WaitResult::Exited(_))) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     // A failed send means the tail thread already ended on a read error,
     // which `collect` reports.
     let _ = stop.send(());
     let output = collect(Some(tail), command, "output log");
     log.remove_if_unused(Some(shell_id));
-    let status = status?;
+    let exit_code = match waited? {
+        WaitResult::Exited(status) => exit_code(status),
+        WaitResult::TimedOut => TIMEOUT_EXIT,
+    };
 
     Ok(RunOutcome {
-        exit_code: exit_code(status),
+        exit_code,
         stdout: String::from_utf8_lossy(&output?).into_owned(),
         stderr: String::new(),
         duration_ms: elapsed_ms(started),
         cpu_ms: None,
         peak_memory_bytes: None,
+        timed_out,
     })
 }
 
@@ -548,8 +586,90 @@ fn spawn_error(command: &str, options: &RunOptions, err: &io::Error) -> PhaseErr
     }
 }
 
-fn wait(child: &mut Child) -> Result<ExitStatus, PhaseError> {
-    child.wait().map_err(PhaseError::from)
+enum WaitResult {
+    Exited(ExitStatus),
+    TimedOut,
+}
+
+fn wait_with_limit(
+    child: &mut Child,
+    started: Instant,
+    limit: Option<Duration>,
+) -> Result<WaitResult, PhaseError> {
+    let Some(limit) = limit else {
+        return child
+            .wait()
+            .map(WaitResult::Exited)
+            .map_err(PhaseError::from);
+    };
+    match started.checked_add(limit) {
+        Some(deadline) => wait_until(child, deadline),
+        None => child
+            .wait()
+            .map(WaitResult::Exited)
+            .map_err(PhaseError::from),
+    }
+}
+
+#[cfg(windows)]
+fn wait_until(child: &mut Child, deadline: Instant) -> Result<WaitResult, PhaseError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return match child.try_wait().map_err(PhaseError::from)? {
+                Some(status) => Ok(WaitResult::Exited(status)),
+                None => Ok(WaitResult::TimedOut),
+            };
+        }
+        // WaitForSingleObject takes u32 milliseconds; stay below INFINITE (u32::MAX).
+        let millis = u32::try_from(remaining.as_millis())
+            .unwrap_or(u32::MAX - 1)
+            .clamp(1, u32::MAX - 1);
+        // SAFETY: the handle is owned by `child` and remains valid for the call.
+        let waited = unsafe { WaitForSingleObject(child.as_raw_handle() as HANDLE, millis) };
+        match waited {
+            WAIT_OBJECT_0 => {
+                return child
+                    .wait()
+                    .map(WaitResult::Exited)
+                    .map_err(PhaseError::from);
+            }
+            WAIT_TIMEOUT => {
+                if Instant::now() >= deadline {
+                    return match child.try_wait().map_err(PhaseError::from)? {
+                        Some(status) => Ok(WaitResult::Exited(status)),
+                        None => Ok(WaitResult::TimedOut),
+                    };
+                }
+            }
+            WAIT_FAILED => return Err(PhaseError::from(io::Error::last_os_error())),
+            _ => {
+                return match child.try_wait().map_err(PhaseError::from)? {
+                    Some(status) => Ok(WaitResult::Exited(status)),
+                    None => Ok(WaitResult::TimedOut),
+                };
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_until(child: &mut Child, deadline: Instant) -> Result<WaitResult, PhaseError> {
+    const POLL_INTERVAL: Duration = Duration::from_millis(20);
+    loop {
+        if let Some(status) = child.try_wait().map_err(PhaseError::from)? {
+            return Ok(WaitResult::Exited(status));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(WaitResult::TimedOut);
+        }
+        thread::sleep(remaining.min(POLL_INTERVAL));
+    }
 }
 
 #[cfg(unix)]
@@ -734,6 +854,38 @@ impl ProcessTree {
         (None, None)
     }
 
+    /// Terminates every process in the tree while keeping the job handle open
+    /// so [`Self::usage`] can still be queried before [`Self::kill`] closes it.
+    #[cfg(windows)]
+    fn terminate(&self, child: &mut Child) {
+        let terminated = self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.terminate(TIMEOUT_EXIT.cast_unsigned()).is_ok());
+        if !terminated {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+    }
+
+    #[cfg(unix)]
+    fn terminate(&self, child: &mut Child) {
+        if let Ok(group) = libc::pid_t::try_from(self.group) {
+            // SAFETY: killpg only sends a signal to the shell's process group.
+            unsafe {
+                libc::killpg(group, libc::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn terminate(&self, child: &mut Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     /// Kills every process still in the tree; the shell itself has exited.
     #[cfg(windows)]
     fn kill(self) {
@@ -770,7 +922,7 @@ mod job {
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-        QueryInformationJobObject, SetInformationJobObject,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -838,6 +990,17 @@ mod job {
         fn assign_handle(&self, process: HANDLE) -> io::Result<()> {
             // SAFETY: both handles are valid for the duration of the call.
             let ok = unsafe { AssignProcessToJobObject(self.0, process) };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// Terminates every process currently in the job with `exit_code`,
+        /// leaving the job handle open so accounting can still be read.
+        pub(super) fn terminate(&self, exit_code: u32) -> io::Result<()> {
+            // SAFETY: `self.0` is a live Job Object handle owned by `Job`.
+            let ok = unsafe { TerminateJobObject(self.0, exit_code) };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }

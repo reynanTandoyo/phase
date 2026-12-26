@@ -706,6 +706,7 @@ impl Tracer for FakeTracer {
             duration_ms: 10,
             cpu_ms: None,
             peak_memory_bytes: None,
+            timed_out: false,
         };
         Ok((outcome, log))
     }
@@ -816,6 +817,7 @@ impl FakeUntraced {
                 duration_ms: 10,
                 cpu_ms: None,
                 peak_memory_bytes: None,
+                timed_out: false,
             })
         }
     }

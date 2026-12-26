@@ -349,6 +349,7 @@ fn outcome(exit_code: i32) -> RunOutcome {
         duration_ms: 1500,
         cpu_ms: None,
         peak_memory_bytes: None,
+        timed_out: false,
     }
 }
 
