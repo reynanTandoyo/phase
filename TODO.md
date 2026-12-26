@@ -7848,10 +7848,116 @@
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-343-antigravity): done — Added PROMPT to SESSION_ENV_RULES with comment, updated select_trace_tests, README.md, and CHANGELOG.md; cargo fmt --check and cargo check --all-targets pass, cargo test deferred to TEST.
 
+### T-345 · [M49] A run after a small change is really fast, also for tests that start programs
+- status: open
+- owner: —
+- type: milestone
+- goal: phase test-changed runs a test again only when something it depends on changed. In this repository a run without changes picks at most 8 of the 89 test units (today 23), no unit runs twice, and no needed test is missed (phase test-changed --audit reports 0 missed). Released as v1.11.0.
+- summary: Runs after a small change get shorter: phase stops repeating tests because of its own files, a harmless disk query, or programs it lost track of.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-346 · Files that phase and Dart keep about their own runs are no inputs of a test
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: perf
+- milestone: T-345
+- why: 9 of 89 test units of this repository run every time because %LOCALAPPDATA%\phase\queue changes with each phase run, and any Flutter run on the PC changes two telemetry files of Dart that other units opened. Together about 4 of the 10 minutes of test time of a run without changes.
+- summary: Tests no longer run again only because another run changed the waiting list of phase or the usage log of Dart.
+- files: src/select/trace.rs, tests/select_trace_tests.rs
+- read: src/queue.rs
+- steps:
+  1. src/select/trace.rs, TraceRoots::for_repo: after the three push_unique calls, add to roots.dropped: the folder in the variable PHASE_QUEUE_DIR when it is set and not empty, else %LOCALAPPDATA%\phase\queue when LOCALAPPDATA is set; and, when APPDATA is set, the two files %APPDATA%\.dart-tool\dart-flutter-telemetry-session.json and %APPDATA%\.dart-tool\dart-flutter-telemetry.log. Use crate::queue::QUEUE_DIR_ENV for the name.
+  2. Put the paths in one function run_state_paths(get: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf>, so that a test can give the variables, and call it with std::env::var_os.
+  3. Doc comments of TraceRoots::dropped and for_repo: name these paths and why (they only say when something ran, DEC-044).
+  4. tests/select_trace_tests.rs: run_state_paths with both variables, with PHASE_QUEUE_DIR, with none; and Normalizer drops an opened path below the queue folder and the two files, but keeps %LOCALAPPDATA%\phase\other.txt and %APPDATA%\.dart-tool\package_config.json.
+- accept: A change in the queue folder or in the two telemetry files selects no test; every other file next to them still does.
+- verify: cargo test --test select_trace_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-347 · Asking a disk for its name does not make a test run every time
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: perf
+- milestone: T-345
+- why: Programs such as the linker open \??\PhysicalDrive0 to read the disk's name. The hook reports it as an unresolved path, so every unit that starts them always runs (e2e_lifecycle, next_wiring_tests, prereq_tests, select_rust_run_tests here). GetFileType says FILE_TYPE_DISK for the raw disk, so record_open_paths ignores that the name was already classified as NonDiskDevice.
+- summary: A test whose programs ask Windows for the name of the disk can be skipped again when nothing changed.
+- final: C++ hook change with a traced test
+- files: tracer/windows/hook.cpp, tests/select_trace_windows_tests.rs
+- read: src/select/trace_windows.rs
+- steps:
+  1. tracer/windows/hook.cpp: add a helper is_physical_drive_name for the forms \??\PhysicalDrive<digits> and \\.\PhysicalDrive<digits> (any case, digits to the end, nothing after them).
+  2. record_open_paths: when neither the final nor the requested path resolved and the requested name is such a name, return without a U line. Every other unresolved name keeps its line.
+  3. A raw read of the disk could read a file: keep the U line when the call asked for FILE_READ_DATA or a write access. Pass the desired access to record_open_paths from each caller that has it.
+  4. tests/select_trace_windows_tests.rs: a traced python process opens \\.\PhysicalDrive0 with CreateFileW and access 0 through ctypes: the trace is not untraceable. Skip the test like the others when python is missing.
+- accept: A traced process that only asks PhysicalDrive0 for its properties is traceable; one that wants to read the disk is not.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-348 · A test that only fails under the tracer runs once, not twice
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: perf
+- milestone: T-345
+- why: select_completeness_tests, select_trace_windows_tests and test_changed_tests fail under the tracer each time and then run again alone without it. The second run also waits until everything else is done.
+- summary: Tests that cannot be watched by phase are run once without watching instead of failing first and then running again.
+- final: Scheduling decision that must not skip a test
+- files: src/cmd/test_changed.rs, src/select/store.rs, tests/test_changed_tests.rs
+- read: src/select/engine.rs, src/select/trace.rs
+- steps:
+  1. store.rs: TracedPass gets an optional phase_version, written for a pass with TRACER_ONLY_FAILURE_REASON; old records without it stay readable.
+  2. test_changed.rs: a unit whose last pass has that reason and the version of this phase runs once, untraced, in the parallel part, and is recorded with the same reason again. It still runs every time: nothing is skipped that ran before.
+  3. It is tried under the tracer again with --all, with --audit, after a phase update, and when the unit's own source or executable changed.
+  4. The warning 'failed under the tracer but passed untraced' appears only when it was really tried. --dry-run keeps the reason.
+  5. Tests with the fake tracer: runs once, tried again in each case of step 3, an untraced failure is a real failure.
+- accept: Such a unit runs once in a normal run, is still run every time, and is tried under the tracer again after a change, with --all, with --audit and after a phase update.
+- verify: cargo test --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-349 · The tracer follows the programs it loses today, or says exactly which one it lost
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: perf
+- milestone: T-345
+- why: git_tests, land_tests, runner_tests, queue_run_tests and hooks_tests always run: 'child <pid> could not get tracer DLL (error 0)', 'child <pid> was not traced' and 'process <pid> was started outside the traced path'. No program on this PC that they start is 32-bit. The reason names only a process number, so nobody can see which program it was. Every project whose tests start such programs has the same cost.
+- summary: phase can watch more of the programs that tests start, so those tests no longer run every time.
+- final: Cause is open and a wrong fix could miss a test
+- depends: T-347
+- files: tracer/windows/hook.cpp, tracer/windows/launch.cpp, src/select/trace_windows.rs, tests/select_trace_windows_tests.rs
+- read: src/runner.rs, src/cmd/land.rs, tests/runner_tests.rs, tests/git_tests.rs, tracer/windows/detours/creatwth.cpp
+- steps:
+  1. The reasons name the program: the C line and the U lines of a child carry its image name (QueryFullProcessImageNameW), and trace_windows.rs puts it into all three reasons.
+  2. Find the cause of each with small traced commands: Git Bash with and without a subshell (its fork starts a suspended copy of itself), a git hook, cmd start /b, a program that is stopped right after its start, a program with DETACHED_PROCESS or CREATE_BREAKAWAY_FROM_JOB.
+  3. 'error 0' hides the real error: keep the error of DetourUpdateProcessWithDll from before the helper is tried.
+  4. Fix what can be fixed safely. A process that ended before it ran any code of its own read nothing; only when that is proven may it be left out. Whenever it is not certain, the unit keeps running every time (DEC-044).
+  5. A test for each case that is fixed, and one for each that stays untraceable with its reason.
+- accept: Each untraceable reason about a process names its program, every cause is known and written in the module comment, and the safely fixable ones are fixed; a process phase cannot follow still makes the unit always run.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-350 · README, CHANGELOG and version 1.11.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-345
+- why: Release of the milestone.
+- summary: The guides say which files no longer make a test run again.
+- final: A release needs four files, all of them small text changes
+- depends: T-346,T-348,T-349
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
+- read: src/select/trace.rs, src/cmd/test_changed.rs, src/select/trace_windows.rs
+- steps:
+  1. Cargo.toml and Cargo.lock: version 1.11.0.
+  2. CHANGELOG.md: a section ## 1.11.0 in the style of 1.10.0, one line per task T-346 to T-349.
+  3. README.md, section Test selection: the queue folder of phase, the two telemetry files of Dart and a question to PhysicalDrive0 for its properties are no inputs; a unit that fails only under the tracer runs once per run and is tried under the tracer again with --all, --audit, after a phase update and after a change; the reasons name the program that could not be followed.
+- accept: The version is 1.11.0 and the README describes the new behaviour.
+- verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
-- status: open
+- status: dropped
 - owner: —
 - type: idea
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): dropped — Planned as a task of the new milestone about faster runs.
