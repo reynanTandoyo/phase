@@ -1,9 +1,16 @@
-//! `phase finish` (DEC-024): the end-of-cycle cleanup after `DONE`.
+//! `phase finish` (DEC-077): the end-of-cycle cleanup after `DONE`.
 //!
 //! It removes the linked worktrees that `phase dispatch` started and whose
 //! branch is fully merged into `target_branch`, together with that branch,
-//! and then runs the effective clean command (the same one `phase run clean`
-//! runs). A worktree is only ever removed when all of these hold:
+//! removes `<main checkout>/target/phase-land-check`, then measures the build
+//! cache fresh ([`crate::build_cache::measure_build_cache`]) and runs the
+//! effective clean command only when the build cache is above
+//! `max_build_cache_gb` (keeping the cache at or below the limit, and cleaning
+//! every time when `max_build_cache_gb` is `0` or no preset defines a
+//! build-cache folder). After the clean command runs, it measures again and
+//! stores the new size so `phase status` does not warn with the old one.
+//!
+//! A worktree is only ever removed when all of these hold:
 //!
 //! - it is a linked worktree, never the main checkout, and not the checkout
 //!   `phase finish` runs in;
@@ -20,7 +27,9 @@
 //! "kept" with the reason. Removal never forces: Orca removes the worktrees it
 //! manages (`orca worktree rm --delete-branch`), git removes the rest
 //! (`git worktree remove` and `git branch -d`). One failure does not stop the
-//! others. `--dry-run` lists the same entries and changes nothing.
+//! others. `--dry-run` lists the same entries, leaves out the worktrees and
+//! `target/phase-land-check` folder it would remove when measuring, reports
+//! whether it would clean and why, and changes and stores nothing.
 
 use std::env;
 use std::ffi::OsStr;
@@ -32,6 +41,7 @@ use chrono::Utc;
 use serde::Serialize;
 
 use crate::accepted;
+use crate::build_cache::{format_bytes, format_gb, is_link_or_junction, measure_build_cache};
 use crate::cli::FinishArgs;
 use crate::cmd::land::shared_land_check_target_dir;
 use crate::cmd::lifecycle::{ORCHESTRATOR_ACTOR, format_cycle_times};
@@ -39,6 +49,7 @@ use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::{Repo, Worktree, normalize_path};
 use crate::integrity;
+use crate::presets::StackPreset;
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, PhaseKind, StateStore};
 use crate::timing::{self, CycleTimes};
@@ -101,13 +112,45 @@ pub struct NotPhaseEntry {
     pub branch: Option<String>,
 }
 
-/// What happened with the clean command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Why `phase finish` decided to run or skip the clean command (DEC-077).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanReason {
+    /// The build cache is above `max_build_cache_gb`: run the clean command.
+    OverLimit,
+    /// The build cache is at or below `max_build_cache_gb`: keep the cache.
+    UnderLimit,
+    /// `max_build_cache_gb` is `0` (no limit set): clean every time.
+    NoLimit,
+    /// No configured preset defines a build-cache folder: clean every time.
+    NoCacheFolder,
+}
+
+/// What happened with the clean command (DEC-077).
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CleanData {
     /// The effective clean command; `None` when none is configured.
     pub command: Option<String>,
     /// Whether the command ran.
     pub ran: bool,
+    /// Why the clean command ran (or would run) or was skipped. Omitted when
+    /// no clean command is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<CleanReason>,
+    /// Freshly measured build-cache size in bytes before cleaning (after
+    /// removing worktrees and `target/phase-land-check`). Omitted when the
+    /// cache was not measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_bytes: Option<u64>,
+    /// Configured `max_build_cache_gb` when the limit check applied. Omitted
+    /// when no clean command is configured, `max_build_cache_gb` is `0`, or no
+    /// preset defines a build-cache folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_gb: Option<f64>,
+    /// Freshly measured build-cache size in bytes after the clean command ran.
+    /// Omitted when the command did not run or the cache was not measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_bytes_after: Option<u64>,
     /// Its exit code, when it ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -223,8 +266,12 @@ pub fn run_in(
         not_phase: Vec::new(),
         land_check_cache: None,
         clean: CleanData {
-            command: config.effective_clean_cmd_in(repo.root()),
+            command: config.effective_clean_cmd_in(&main_root),
             ran: false,
+            reason: None,
+            cache_bytes: None,
+            limit_gb: None,
+            cache_bytes_after: None,
             exit_code: None,
             duration_ms: None,
             error: None,
@@ -232,6 +279,7 @@ pub fn run_in(
         },
         cycle_time,
     };
+    let mut dry_run_left_out: Vec<PathBuf> = Vec::new();
 
     // `git worktree list` prints the main checkout first; it is never touched.
     for worktree in worktrees.iter().skip(1) {
@@ -284,13 +332,18 @@ pub fn run_in(
                     })
                 };
                 match removal {
-                    Ok(()) => data.removed.push(RemovedEntry {
-                        task_id: record.task_id.clone(),
-                        path: display(&worktree.path),
-                        branch,
-                        method,
-                        line_endings_restored,
-                    }),
+                    Ok(()) => {
+                        if args.dry_run {
+                            dry_run_left_out.push(worktree.path.clone());
+                        }
+                        data.removed.push(RemovedEntry {
+                            task_id: record.task_id.clone(),
+                            path: display(&worktree.path),
+                            branch,
+                            method,
+                            line_endings_restored,
+                        });
+                    }
                     Err(error) => data.failed.push(FailedEntry {
                         task_id: record.task_id.clone(),
                         path: display(&worktree.path),
@@ -304,12 +357,58 @@ pub fn run_in(
     }
 
     data.land_check_cache = clean_land_check_cache(&main_root, args.dry_run);
+    if args.dry_run
+        && data
+            .land_check_cache
+            .as_ref()
+            .is_some_and(|cache| cache.skipped.is_none() && cache.error.is_none())
+    {
+        dry_run_left_out.push(shared_land_check_target_dir(&main_root));
+    }
 
-    if !args.dry_run {
-        if let Some(command) = data.clean.command.clone() {
+    let mut still_over_after_clean = false;
+    if let Some(command) = data.clean.command.clone() {
+        let limit_gb = config.max_build_cache_gb();
+        let has_cache_dirs = !config.build_cache_dirs().is_empty();
+        let (reason, should_clean, measured) = if limit_gb <= 0.0 {
+            (CleanReason::NoLimit, true, None)
+        } else if !has_cache_dirs {
+            (CleanReason::NoCacheFolder, true, None)
+        } else {
+            if args.dry_run && dry_run_left_out.is_empty() {
+                // `measure_build_cache` stores to `build-cache.json` whenever
+                // `left_out` is empty; pass a non-existent path inside the
+                // phase directory so `--dry-run` stores nothing (DEC-077).
+                dry_run_left_out.push(repo.phase_dir().join("dry-run"));
+            }
+            let left_out: &[PathBuf] = if args.dry_run { &dry_run_left_out } else { &[] };
+            let status = measure_build_cache(&repo, &config, left_out);
+            let reason = if status.over {
+                CleanReason::OverLimit
+            } else {
+                CleanReason::UnderLimit
+            };
+            (reason, status.over, Some(status))
+        };
+
+        data.clean.reason = Some(reason);
+        if let Some(status) = &measured {
+            data.clean.cache_bytes = Some(status.bytes);
+            data.clean.limit_gb = Some(status.limit_gb);
+        }
+
+        if !args.dry_run && should_clean {
             run_clean(&command, &main_root, ctx.echo(), &mut data.clean);
             data.clean.failed = data.clean.failed();
+            if data.clean.ran && measured.is_some() {
+                let after = measure_build_cache(&repo, &config, &[]);
+                data.clean.cache_bytes_after = Some(after.bytes);
+                still_over_after_clean = after.over;
+            }
         }
+    }
+
+    if !args.dry_run {
         let details = serde_json::to_value(&data).map_err(|error| {
             PhaseError::command_failed(format!("failed to serialize the finish report: {error}"))
         })?;
@@ -317,7 +416,12 @@ pub fn run_in(
         store.mutate_locked_with_journal(entry, |_| Ok(()))?;
     }
 
-    let mut human = render(&data);
+    let has_rust_preset = config
+        .raw
+        .presets
+        .iter()
+        .any(|name| StackPreset::from_name(name) == Some(StackPreset::Rust));
+    let mut human = render(&data, still_over_after_clean, has_rust_preset);
     let cache_failed = data
         .land_check_cache
         .as_ref()
@@ -706,23 +810,6 @@ fn remove_link(path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
     fs::remove_file(path)
 }
 
-/// True for a symlink or, on Windows, any reparse point (including junctions).
-fn is_link_or_junction(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 /// Runs the effective clean command in the main checkout and records the outcome.
 fn run_clean(command: &str, main_root: &Path, echo: Echo, clean: &mut CleanData) {
     match runner::run_shell(command, &RunOptions::new().cwd(main_root).echo(echo)) {
@@ -746,7 +833,7 @@ fn describe(path: &str, branch: Option<&str>) -> String {
     }
 }
 
-fn render(data: &FinishData) -> String {
+fn render(data: &FinishData, still_over_after_clean: bool, has_rust_preset: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
     if data.dry_run {
         lines.push("Dry run: nothing was changed.".to_owned());
@@ -814,7 +901,12 @@ fn render(data: &FinishData) -> String {
     if let Some(cache) = &data.land_check_cache {
         lines.push(render_land_check_cache(cache, data.dry_run));
     }
-    lines.push(render_clean(&data.clean, data.dry_run));
+    lines.push(render_clean(
+        &data.clean,
+        data.dry_run,
+        still_over_after_clean,
+        has_rust_preset,
+    ));
     if let Some(times) = &data.cycle_time {
         lines.push(format!("Cycle time: {}", format_cycle_times(times)));
     }
@@ -837,21 +929,101 @@ fn render_land_check_cache(cache: &LandCheckCacheData, dry_run: bool) -> String 
     }
 }
 
-fn render_clean(clean: &CleanData, dry_run: bool) -> String {
+fn render_clean(
+    clean: &CleanData,
+    dry_run: bool,
+    still_over: bool,
+    has_rust_preset: bool,
+) -> String {
     let Some(command) = &clean.command else {
         return "Clean: no clean command found (clean_cmd is not set and no preset default applies here, for example no Cargo.toml was found); set clean_cmd in phase.toml.".to_owned();
     };
+    let size_limit = || match (clean.cache_bytes, clean.limit_gb) {
+        (Some(bytes), Some(limit)) => Some((format_bytes(bytes), format_gb(limit))),
+        _ => None,
+    };
+
     if dry_run {
-        return format!("Clean: would run `{command}`.");
+        return match clean.reason {
+            Some(CleanReason::UnderLimit) => match size_limit() {
+                Some((size, limit)) => format!(
+                    "Build cache would be kept: {size} (limit {limit} GB); `{command}` would not run."
+                ),
+                None => format!("Build cache would be kept; `{command}` would not run."),
+            },
+            Some(CleanReason::OverLimit) => match size_limit() {
+                Some((size, limit)) => format!(
+                    "Clean: would run `{command}` (build cache {size} exceeds limit {limit} GB)."
+                ),
+                None => format!("Clean: would run `{command}` (build cache is over the limit)."),
+            },
+            Some(CleanReason::NoLimit) => {
+                format!("Clean: would run `{command}` (max_build_cache_gb is 0; no limit set).")
+            }
+            Some(CleanReason::NoCacheFolder) => {
+                format!("Clean: would run `{command}` (no preset build-cache folder).")
+            }
+            None => format!("Clean: would run `{command}`."),
+        };
     }
-    if let Some(error) = &clean.error {
-        return format!("Clean: `{command}` could not be started: {error}");
+
+    if clean.reason == Some(CleanReason::UnderLimit) {
+        return match size_limit() {
+            Some((size, limit)) => format!("Build cache kept: {size} (limit {limit} GB)."),
+            None => "Build cache kept.".to_owned(),
+        };
     }
-    match (clean.exit_code, clean.duration_ms) {
-        (Some(0), Some(ms)) => format!("Clean: `{command}` passed (exit 0) in {ms} ms."),
-        (Some(code), _) => format!("Clean: `{command}` failed with exit code {code}."),
-        _ => format!("Clean: `{command}` did not run."),
+
+    let detail = match clean.reason {
+        Some(CleanReason::OverLimit) => {
+            match (clean.cache_bytes, clean.cache_bytes_after, clean.limit_gb) {
+                (Some(before), Some(after), Some(limit)) => format!(
+                    " (build cache {} -> {}, limit {} GB)",
+                    format_bytes(before),
+                    format_bytes(after),
+                    format_gb(limit)
+                ),
+                (Some(before), None, Some(limit)) => format!(
+                    " (build cache {}, limit {} GB)",
+                    format_bytes(before),
+                    format_gb(limit)
+                ),
+                _ => String::new(),
+            }
+        }
+        Some(CleanReason::NoLimit) => " (max_build_cache_gb is 0; no limit set)".to_owned(),
+        Some(CleanReason::NoCacheFolder) => " (no preset build-cache folder)".to_owned(),
+        Some(CleanReason::UnderLimit) | None => String::new(),
+    };
+
+    let mut line = if let Some(error) = &clean.error {
+        format!("Clean: `{command}` could not be started{detail}: {error}")
+    } else {
+        match (clean.exit_code, clean.duration_ms) {
+            (Some(0), Some(ms)) => {
+                format!("Clean: `{command}` passed (exit 0) in {ms} ms{detail}.")
+            }
+            (Some(code), _) => {
+                format!("Clean: `{command}` failed with exit code {code}{detail}.")
+            }
+            _ => format!("Clean: `{command}` did not run{detail}."),
+        }
+    };
+
+    if still_over && let (Some(after), Some(limit)) = (clean.cache_bytes_after, clean.limit_gb) {
+        let advice = if has_rust_preset {
+            "for the rust preset the release build stays (run `cargo clean` to remove it, clean kept worktrees, or raise max_build_cache_gb in phase.toml)"
+        } else {
+            "remove remaining build output or kept worktrees, or raise max_build_cache_gb in phase.toml"
+        };
+        line.push_str(&format!(
+            "\nBuild cache is still above the limit after clean: {} (limit {} GB); {advice}.",
+            format_bytes(after),
+            format_gb(limit)
+        ));
     }
+
+    line
 }
 
 #[cfg(test)]
@@ -872,6 +1044,10 @@ mod tests {
         let mut clean = CleanData {
             command: Some("x".to_owned()),
             ran: true,
+            reason: None,
+            cache_bytes: None,
+            limit_gb: None,
+            cache_bytes_after: None,
             exit_code: Some(0),
             duration_ms: Some(1),
             error: None,
@@ -883,5 +1059,30 @@ mod tests {
         clean.exit_code = None;
         clean.error = Some("no shell".to_owned());
         assert!(clean.failed());
+    }
+
+    #[test]
+    fn render_clean_reports_still_over_for_non_rust_preset() {
+        let clean = CleanData {
+            command: Some("flutter clean".to_owned()),
+            ran: true,
+            reason: Some(CleanReason::OverLimit),
+            cache_bytes: Some(30_000_000_000),
+            limit_gb: Some(20.0),
+            cache_bytes_after: Some(22_000_000_000),
+            exit_code: Some(0),
+            duration_ms: Some(10),
+            error: None,
+            failed: false,
+        };
+        let text = render_clean(&clean, false, true, false);
+        assert!(
+            text.contains("Clean: `flutter clean` passed (exit 0) in 10 ms (build cache 30.00 GB -> 22.00 GB, limit 20 GB)."),
+            "{text}"
+        );
+        assert!(
+            text.contains("Build cache is still above the limit after clean: 22.00 GB (limit 20 GB); remove remaining build output or kept worktrees, or raise max_build_cache_gb in phase.toml."),
+            "{text}"
+        );
     }
 }

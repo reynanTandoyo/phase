@@ -52,7 +52,13 @@ pub enum Command {
     Advance(AdvanceArgs),
     /// Return to CODE and clear the stamps.
     Back(BackArgs),
-    /// After DONE: remove merged worktrees started by phase dispatch, then clean.
+    /// After DONE: remove merged worktrees started by phase dispatch, and clean if over max_build_cache_gb.
+    ///
+    /// Removes merged, clean worktrees started by `phase dispatch` and `target/phase-land-check`,
+    /// then measures the build cache fresh. Runs `clean_cmd` (or the preset default) only when the
+    /// build cache is above `max_build_cache_gb`; at or below the limit the cache is kept. When
+    /// `max_build_cache_gb` is 0 or no preset defines a build-cache folder, `clean_cmd` runs every
+    /// time.
     Finish(FinishArgs),
     /// Worker: rebase, check, merge and push the task branch, then finish the task (DEC-037).
     Land(LandArgs),
@@ -271,7 +277,12 @@ pub enum RunTarget {
     LiveCheck,
     /// Run one short measurement in CODE or TEST with a time limit and no stamp (DEC-076).
     Probe(RunProbeArgs),
-    /// Run the effective clean command; only in DONE or OFF.
+    /// Run clean_cmd (or preset default) in DONE or OFF, whatever the build-cache size is.
+    ///
+    /// Always runs `clean_cmd` regardless of `max_build_cache_gb` or current build-cache size,
+    /// unlike `phase finish`. When `clean_cmd` is unset, uses the preset default (`rust`:
+    /// `cargo clean --profile dev`, keeping the release build; `flutter`: `flutter clean`;
+    /// `python` and `node` have no default). Only allowed in DONE or OFF.
     Clean,
 }
 
@@ -317,10 +328,10 @@ pub struct BackArgs {
     pub reason: Option<String>,
 }
 
-/// Arguments of `phase finish` (DEC-024).
+/// Arguments of `phase finish` (DEC-077).
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct FinishArgs {
-    /// List what would be removed, kept and cleaned, and change nothing.
+    /// List what would be removed, kept and whether the build cache would be cleaned, and change nothing.
     #[arg(long)]
     pub dry_run: bool,
 }

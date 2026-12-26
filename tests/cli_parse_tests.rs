@@ -995,3 +995,28 @@ fn history_takes_which_limit_and_all() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn finish_and_run_clean_help_describe_cache_limit_and_defaults() -> TestResult {
+    let finish = phase(&["finish", "--help"])?;
+    assert_eq!(finish.status.code(), Some(0));
+    let finish_help = stdout(&finish);
+    assert!(
+        finish_help.contains("max_build_cache_gb")
+            && finish_help.contains("clean_cmd")
+            && finish_help.contains("kept"),
+        "unexpected finish --help:\n{finish_help}"
+    );
+
+    let clean = phase(&["run", "clean", "--help"])?;
+    assert_eq!(clean.status.code(), Some(0));
+    let clean_help = stdout(&clean);
+    assert!(
+        clean_help.contains("clean_cmd")
+            && clean_help.contains("cargo clean --profile dev")
+            && clean_help.contains("flutter clean")
+            && clean_help.contains("whatever the build-cache size is"),
+        "unexpected run clean --help:\n{clean_help}"
+    );
+    Ok(())
+}
