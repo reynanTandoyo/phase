@@ -395,6 +395,7 @@ fn the_second_run_gets_the_failed_steps_and_the_same_changed_files() {
                 status: StepStatus::Failed,
                 seconds: 1.0,
             }],
+            selection: None,
         });
     });
 

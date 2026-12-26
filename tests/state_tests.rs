@@ -8,6 +8,7 @@ use std::process::Command;
 use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::integrity;
+use phase::select::mark::{StackCounts, TestSelection};
 use phase::state::{
     CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind,
     RunRecord, RunRecords, STATE_VERSION, Stamp, StampOutcome, StateStore,
@@ -481,6 +482,7 @@ fn run_record(sha: &str, outcome: StampOutcome, duration_ms: u64) -> RunRecord {
         exit_code: if outcome == StampOutcome::Pass { 0 } else { 1 },
         outcome,
         steps: Vec::new(),
+        selection: None,
     }
 }
 
@@ -625,4 +627,32 @@ fn record_build_and_live_check_replace_the_previous_run() {
 
     assert!(runs.test.is_none());
     assert!(runs.previous_test.is_none());
+}
+
+#[test]
+fn a_run_record_keeps_its_selection_and_leaves_an_empty_one_out() {
+    let mut record = run_record(&"8".repeat(40), StampOutcome::Pass, 10);
+    let older = serde_json::to_value(&record).expect("serialize");
+    assert!(older.get("selection").is_none(), "{older}");
+    let loaded: RunRecord = serde_json::from_value(older).expect("a record without a selection");
+    assert_eq!(loaded, record);
+
+    let counts = StackCounts {
+        units: 161,
+        picked: 21,
+        skipped: 140,
+    };
+    record.selection = Some(TestSelection {
+        traced: true,
+        stacks: [("rust".to_string(), counts)].into(),
+        ..TestSelection::default()
+    });
+    let value = serde_json::to_value(&record).expect("serialize");
+    assert_eq!(value["selection"]["stacks"]["rust"]["picked"], 21);
+    let loaded: RunRecord = serde_json::from_value(value).expect("a record with a selection");
+    assert_eq!(loaded, record);
+    assert_eq!(
+        loaded.selection.expect("selection").line(),
+        "tests: 21 of 161 picked, 140 skipped"
+    );
 }

@@ -602,6 +602,7 @@ fn a_fresh_cycle_records_its_own_start_sha_and_drops_the_old_runs() {
             exit_code: 0,
             outcome: StampOutcome::Pass,
             steps: Vec::new(),
+            selection: None,
         });
     });
     fx.write("src/lib.rs", "pub fn a() -> u8 {\n    1\n}\n");
@@ -1697,6 +1698,7 @@ fn run(sha: &str, duration_ms: u64, outcome: StampOutcome, steps: Vec<StepResult
         exit_code: if outcome == StampOutcome::Pass { 0 } else { 1 },
         outcome,
         steps,
+        selection: None,
     }
 }
 

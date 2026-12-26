@@ -16,10 +16,12 @@
 //!   units in one call ([`SharedCommand`], DEC-078).
 //!
 //! [`engine`] turns units into inputs, digests and a [`engine::Selection`];
-//! [`store`] keeps the record of every unit's last pass.
+//! [`store`] keeps the record of every unit's last pass; [`mark`] tells
+//! `phase run test` what was picked.
 
 pub mod engine;
 pub mod files;
+pub mod mark;
 pub mod store;
 pub mod trace;
 #[cfg(windows)]

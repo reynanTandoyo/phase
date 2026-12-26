@@ -25,6 +25,7 @@ use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::runner::{RunOptions, RunOutcome};
 use phase::select::dart_run::MAX_COMMAND_CHARS;
+use phase::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR, root_key};
 use phase::select::store::{PassRecord, PassStore, TracedPass};
 use phase::select::trace::{
     NoTracer, Observation, SplitTrace, TraceLog, Tracer, current_env_digest,
@@ -4133,4 +4134,162 @@ fn main() {
         let fl_traced = FlutterProject::new(&["a", "b"], "jobs = 2");
         run_repo(fl_traced.root());
     }
+}
+
+// ------------------------------- the mark for phase run test (DEC-079)
+
+/// The real binary in an untraced Python project of two test files. Its runner
+/// is a fake tool that writes no report, so every unit fails; a failed run
+/// leaves its mark too.
+struct MarkProject {
+    project: PyProject,
+    tools: TempDir,
+}
+
+impl MarkProject {
+    fn new() -> Self {
+        let tools = TempDir::new().expect("tools dir");
+        install_fake_prereqs(tools.path());
+        let toml = "live_check_cmd = \"exit 0\"\n\n[test_select]\ntracer = \"off\"\npython_runner = \"todo\"\n";
+        Self {
+            project: PyProject::new(&[], Some(toml)),
+            tools,
+        }
+    }
+
+    fn phase(&self, args: &[&str], selection_path: Option<&Path>) -> std::process::Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_phase"));
+        cmd.arg("--dir")
+            .arg(self.project.root())
+            .args(args)
+            .env("PATH", path_with_prefix(self.tools.path()))
+            .env("PHASE_QUEUE_DIR", self.tools.path().join("queue"))
+            .env_remove("PHASE_QUEUE_TOKEN")
+            .env_remove(SELECTION_PATH_VAR)
+            .stdin(std::process::Stdio::null());
+        if let Some(path) = selection_path {
+            cmd.env(SELECTION_PATH_VAR, path);
+        }
+        cmd.output().expect("run phase")
+    }
+}
+
+#[test]
+fn a_run_with_the_variable_appends_one_line_and_a_dry_run_none() {
+    let env = MarkProject::new();
+    let file = env.tools.path().join("marks.jsonl");
+    let marks = || -> Vec<Mark> {
+        fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a mark"))
+            .collect()
+    };
+
+    env.phase(&["test-changed", "--dry-run"], Some(&file));
+    env.phase(&["test-changed", "--explain", "src/a.py"], Some(&file));
+    assert!(marks().is_empty());
+
+    env.phase(&["test-changed"], Some(&file));
+    env.phase(&["test-changed", "--all"], Some(&file));
+    env.phase(&["test-changed", "--audit"], Some(&file));
+    let marks = marks();
+    let flags: Vec<(bool, bool)> = marks.iter().map(|mark| (mark.all, mark.audit)).collect();
+    assert_eq!(flags, [(false, false), (true, false), (false, true)]);
+    for mark in &marks {
+        assert_eq!(mark.root, root_key(env.project.root()));
+        assert!(!mark.traced);
+        let python = &mark.stacks["python"];
+        assert_eq!(mark.stacks.len(), 1);
+        assert_eq!(
+            (
+                python.counts.units,
+                python.counts.picked,
+                python.counts.skipped
+            ),
+            (2, 2, 0)
+        );
+        assert_eq!(
+            python.picked_ids,
+            [PY_A, PY_B].map(ToString::to_string).into()
+        );
+    }
+}
+
+#[test]
+fn a_selection_file_that_cannot_be_written_is_only_a_warning() {
+    let env = MarkProject::new();
+    let file = env.tools.path().join("no-such-folder").join("marks.jsonl");
+
+    let plain = env.phase(&["test-changed"], None);
+    let output = env.phase(&["test-changed"], Some(&file));
+
+    let warning = "`phase run test` will not know what this run picked";
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(warning), "{stderr}");
+    assert!(!String::from_utf8_lossy(&plain.stderr).contains(warning));
+    assert_eq!(output.status.code(), plain.status.code());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Ran 2 of 2 test units"), "{stdout}");
+}
+
+#[test]
+fn phase_run_test_sees_a_direct_call_and_a_call_inside_a_script() {
+    let env = MarkProject::new();
+    let root = env.project.root();
+    let call = format!("\"{}\" test-changed", env!("CARGO_BIN_EXE_phase"));
+    let script = if cfg!(windows) {
+        write(root, "check.cmd", &format!("@echo off\r\n{call}\r\n"));
+        ".\\check.cmd"
+    } else {
+        write(root, "check.sh", &format!("{call}\n"));
+        "sh ./check.sh"
+    };
+    let config = fs::read_to_string(root.join("phase.toml")).expect("phase.toml");
+    for cmd in [call.as_str(), script] {
+        let toml = format!("test_cmd = {cmd:?}\n{config}");
+        phase::accepted::write_accepted_bytes(&env.project.repo, toml.as_bytes())
+            .expect("accept the config");
+
+        let output = env.phase(&["run", "test"], None);
+
+        let state = StateStore::from_repo(&env.project.repo)
+            .read_unlocked()
+            .expect("state");
+        let selection = state
+            .after_cycle
+            .test
+            .and_then(|run| run.selection)
+            .unwrap_or_else(|| panic!("no selection for {cmd}: {output:?}"));
+        assert_eq!(selection.line(), "tests: 2 of 2 picked, 0 skipped");
+        assert!(!selection.all && !selection.traced);
+    }
+}
+
+#[test]
+fn an_audit_writes_its_result_next_to_the_pass_store() {
+    let project = PyProject::new(&[], None);
+    let tracer = project.tracer(&[], Duration::ZERO);
+    project.run(&args(), &tracer.factory()).expect("first run");
+    let path = LastAudit::path_in(&project.repo.phase_dir());
+    assert_eq!(path.file_name().expect("name"), "last-audit.json");
+    assert_eq!(path.parent(), project.store().path().parent());
+    assert!(!path.exists(), "only an audit writes it");
+    let read = || -> LastAudit {
+        serde_json::from_str(&fs::read_to_string(&path).expect("last-audit.json"))
+            .expect("an audit")
+    };
+
+    let failing = project.tracer(&["tests/test_b.py"], Duration::ZERO);
+    let untraced = FakeUntraced::new(&["tests/test_b.py"]);
+    project
+        .run_with(&audit(), &failing.factory(), &untraced.runner())
+        .expect("report of a failed audit");
+    let missed = read();
+    assert_eq!(missed.commit, project.repo.head_sha().expect("HEAD"));
+    assert_eq!((missed.units, missed.missed), (2, vec![PY_B.to_string()]));
+    assert!(!missed.at.is_empty());
+
+    project.run(&audit(), &tracer.factory()).expect("audit");
+    assert!(read().missed.is_empty());
 }

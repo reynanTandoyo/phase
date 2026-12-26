@@ -22,6 +22,7 @@ use crate::config::AgentSpec;
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::lock::FileLock;
+use crate::select::mark::TestSelection;
 use crate::steps;
 
 /// Schema version written into `state.json`.
@@ -256,6 +257,10 @@ pub struct RunRecord {
     /// empty so a run without steps serializes as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<steps::StepResult>,
+    /// What `phase test-changed` picked in this test run (DEC-079); `None` when
+    /// it did not run. Skipped then, so an older state keeps its hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<TestSelection>,
 }
 
 /// The second run of the failed steps of one test run, alone (DEC-075).

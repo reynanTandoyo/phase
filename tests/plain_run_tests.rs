@@ -14,6 +14,7 @@ use phase::error::{EXIT_REFUSED, PhaseError};
 use phase::gates::TodoInspector;
 use phase::git::Repo;
 use phase::integrity;
+use phase::select::mark::root_key;
 use phase::state::{
     CycleOutcome, CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
@@ -135,6 +136,7 @@ impl Env {
                 exit_code: 0,
                 outcome: StampOutcome::Pass,
                 steps: Vec::new(),
+                selection: None,
             });
             state.outcome = Some(CycleOutcome::BugsFiled);
         });
@@ -420,4 +422,42 @@ fn phase_start_names_a_passed_plain_test_run_and_gives_no_stamp() {
         report.human
     );
     assert!(env.state().test_stamp.is_none());
+}
+
+#[test]
+fn a_plain_test_records_what_test_changed_picked() {
+    let cmd = if cfg!(windows) {
+        "type .git\\marks >> \"%PHASE_TEST_SELECTION_PATH%\""
+    } else {
+        "cat .git/marks >> \"$PHASE_TEST_SELECTION_PATH\""
+    };
+    for phase in [PhaseKind::Done, PhaseKind::Off] {
+        let env = Env::new(phase, &config(cmd));
+        let mark = json!({
+            "root": root_key(env.repo.root()),
+            "all": true,
+            "audit": false,
+            "traced": false,
+            "stacks": { "rust": { "units": 2, "picked": 2, "skipped": 0, "picked_ids": ["a", "b"] } },
+        });
+        fs::write(env.repo.root().join(".git/marks"), format!("{mark}\n")).unwrap();
+
+        let report = env.run(TEST).unwrap();
+
+        let expected = json!({
+            "all": true,
+            "audit": false,
+            "traced": false,
+            "stacks": { "rust": { "units": 2, "picked": 2, "skipped": 0 } },
+        });
+        assert_eq!(report.data["selection"], expected);
+        assert_eq!(env.last_entry().details["selection"], expected);
+        assert_eq!(json!(env.after("test").unwrap().selection), expected);
+        assert!(
+            report.human.contains("tests: 2 of 2 picked, 0 skipped"),
+            "{}",
+            report.human
+        );
+        integrity::verify(&env.store).unwrap();
+    }
 }

@@ -32,6 +32,7 @@ use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
 use crate::queue::{self, QueueEvent, QueueGuard, Request, Target, WaitStatus};
 use crate::runner::{self, RunOptions, RunOutcome};
+use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
 use crate::state::{
     CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
@@ -1539,7 +1540,8 @@ where
 }
 
 /// Every variable `phase run test` may give test_cmd or a test stage.
-const PHASE_RUN_VARS: [&str; 12] = [
+const PHASE_RUN_VARS: [&str; 13] = [
+    SELECTION_PATH_VAR,
     TASK_CHECKS_PATH_VAR,
     COVERED_CHECKS_PATH_VAR,
     RETRY_ALONE_VAR,
@@ -1884,6 +1886,7 @@ fn stage_failure(
     test_cmd: &str,
     runs: &[StageRun],
     changed: &[String],
+    selection: Option<TestSelection>,
     turn: &Turn,
 ) -> Result<PhaseError, PhaseError> {
     let Some(failed) = runs.last() else {
@@ -1911,6 +1914,7 @@ fn stage_failure(
         exit_code: failed.exit_code,
         outcome: StampOutcome::Fail,
         steps: steps.clone(),
+        selection: selection.clone(),
     };
     let fallback_usage = runs
         .iter()
@@ -1941,6 +1945,9 @@ fn stage_failure(
     usage.add_to(&mut details);
     if let Some(tail) = &failed.output_tail {
         details["output_tail"] = json!(tail);
+    }
+    if let Some(selection) = &selection {
+        details["selection"] = json!(selection);
     }
     let entry = JournalEntry::new("orchestrator", "run_test", details);
     store.mutate_locked_with_journal(entry, |cycle| {
@@ -2058,8 +2065,10 @@ where
     if let Some(ids) = &scope {
         checks.retain(|check| has_id(ids, &check.task));
     }
-    let (check_report, options) =
-        CheckReport::create(&store.phase_dir().join("run"), &checks, options)?;
+    let run_dir = store.phase_dir().join("run");
+    let (check_report, options) = CheckReport::create(&run_dir, &checks, options)?;
+    let selection_file = SelectionFile::create(&run_dir)?;
+    let options = options.env(SELECTION_PATH_VAR, selection_file.path().as_os_str());
     let head_before = repo.head_sha()?;
 
     // DEC-064: the test stages run first, in order, with test_cmd's
@@ -2088,6 +2097,7 @@ where
             cmd,
             &stage_runs,
             &stage_changed,
+            selection_file.read(repo.root()),
             &turn,
         )?);
     }
@@ -2159,6 +2169,8 @@ where
         )),
         _ => None,
     };
+    // The second run added its marks to the same file.
+    let selection = selection_file.read(repo.root());
     let passed_alone = retry.as_ref().is_some_and(Retry::passed);
     let second_run = retry.as_ref().and_then(|retry| retry.second.as_ref());
     changed.extend(second_run.iter().flat_map(|run| run.changed.clone()));
@@ -2275,6 +2287,7 @@ where
         exit_code: outcome.exit_code,
         outcome: stamp_outcome,
         steps: steps.clone(),
+        selection: selection.clone(),
     };
     let mut warnings = run_warnings(
         state.runs.test.as_ref(),
@@ -2314,6 +2327,9 @@ where
         usage.add_to(&mut details);
         if let Some(retry) = retry_json {
             details["retry_alone"] = retry;
+        }
+        if let Some(selection) = &selection {
+            details["selection"] = json!(selection);
         }
         if (!test_passed || passed_alone)
             && let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr)
@@ -2476,6 +2492,9 @@ where
         "shared_with": shared_with,
     });
     usage.add_to(&mut journal_details);
+    if let Some(selection) = &selection {
+        journal_details["selection"] = json!(selection);
+    }
     if !baseline_failures.is_empty() {
         journal_details["baseline_failures"] = json!(baseline_failures);
     }
@@ -2531,6 +2550,10 @@ where
             steps.skipped_count(),
         ));
     }
+    if let Some(selection) = &selection {
+        human.push('\n');
+        human.push_str(&selection.line());
+    }
     if let Some(retry) = &retry {
         human.push('\n');
         human.push_str(&retry.passed_line());
@@ -2561,6 +2584,9 @@ where
     }
     if let Some(retry) = retry_json {
         data["retry_alone"] = retry;
+    }
+    if let Some(selection) = &selection {
+        data["selection"] = json!(selection);
     }
     if let Some(files) = &changed_files {
         data["changed_files"] = json!(files.cycle.len());
@@ -2600,6 +2626,7 @@ fn run_build(
             exit_code: outcome.exit_code,
             outcome: StampOutcome::Fail,
             steps: Vec::new(),
+            selection: None,
         };
         let mut details = json!({
             "from": PhaseKind::Build,
@@ -2648,6 +2675,7 @@ fn run_build(
         exit_code: outcome.exit_code,
         outcome: StampOutcome::Pass,
         steps: Vec::new(),
+        selection: None,
     };
 
     let mut journal_details = json!({
@@ -2749,6 +2777,7 @@ fn run_live_check(
         exit_code: outcome.exit_code,
         outcome: stamp_outcome,
         steps: Vec::new(),
+        selection: None,
     };
 
     let mut warnings = Vec::new();

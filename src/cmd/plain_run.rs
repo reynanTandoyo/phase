@@ -19,6 +19,7 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::queue::Target;
 use crate::runner::{self, RunOutcome};
+use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
 use crate::state::{CycleState, JournalEntry, PhaseKind, RunRecord, StampOutcome, StateStore};
 use crate::steps::{self, StepList, StepResult};
 
@@ -40,6 +41,8 @@ struct Ran {
     usage: RunUsage,
     steps: Vec<StepResult>,
     stages: Vec<StageRun>,
+    /// What `phase test-changed` picked, when it ran.
+    selection: Option<TestSelection>,
     /// The output tail of a failed run.
     tail: Option<String>,
 }
@@ -53,6 +56,7 @@ impl Ran {
             usage: RunUsage::of(outcome),
             steps: Vec::new(),
             stages: Vec::new(),
+            selection: None,
             tail: (!outcome.success())
                 .then(|| output_tail(&outcome.stdout, &outcome.stderr))
                 .flatten(),
@@ -167,6 +171,9 @@ pub(super) fn run(
     if let Some(stage) = ran.failed_stage() {
         details["failed_stage"] = json!(stage);
     }
+    if let Some(selection) = &ran.selection {
+        details["selection"] = json!(selection);
+    }
     if !changed.is_empty() {
         details["changed_by_command"] = json!(changed);
     }
@@ -183,6 +190,7 @@ pub(super) fn run(
         exit_code: ran.exit_code,
         outcome,
         steps: ran.steps.clone(),
+        selection: ran.selection.clone(),
     };
     let entry = JournalEntry::new("orchestrator", ACTION, details);
     let recorded = store.mutate_locked_with_journal(entry, |current| {
@@ -247,6 +255,7 @@ pub(super) fn run(
             ran.steps.skipped_count()
         ));
     }
+    lines.extend(ran.selection.as_ref().map(TestSelection::line));
     lines.extend(warnings);
     data["plain"] = json!(true);
     data["recorded"] = json!(recorded);
@@ -287,7 +296,10 @@ fn run_tests(
     last_run: Option<&RunRecord>,
 ) -> Result<Ran, PhaseError> {
     let (options, _) = test_options(repo, config, store, state, ctx, last_run)?;
-    let (_, options) = CheckReport::create(&store.phase_dir().join("run"), &[], options)?;
+    let run_dir = store.phase_dir().join("run");
+    let (_, options) = CheckReport::create(&run_dir, &[], options)?;
+    let selection_file = SelectionFile::create(&run_dir)?;
+    let options = options.env(SELECTION_PATH_VAR, selection_file.path().as_os_str());
 
     let stages = run_stages(config.test_stages(), &options, ctx)?;
     let stages_ms: u64 = stages.iter().map(|stage| stage.duration_ms).sum();
@@ -304,6 +316,7 @@ fn run_tests(
             total_ms: stages_ms,
             usage: stages_usage.unwrap_or(RunUsage::UNKNOWN),
             steps,
+            selection: selection_file.read(repo.root()),
             tail: failed.output_tail.clone(),
             stages,
         });
@@ -320,6 +333,7 @@ fn run_tests(
         usage: stages_usage.map_or(ran.usage, |usage| usage.and(ran.usage)),
         steps,
         stages,
+        selection: selection_file.read(repo.root()),
         ..ran
     })
 }

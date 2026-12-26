@@ -63,6 +63,11 @@
 //!   selected, <m> skipped)`.
 //!
 
+//! Mark (DEC-079): a run that starts tests appends what it picked to the file
+//! in [`SELECTION_PATH_VAR`], when `phase run test` set it, see
+//! [`select::mark`]. An audit also writes [`LastAudit`]. A file that cannot be
+//! written is a warning, never a failure.
+//!
 //! Phase rule: running tests is refused in `CODE`; `--dry-run` and
 //! `--explain` are allowed in every phase. With no cycle running (`OFF` or
 //! `DONE`) everything is allowed.
@@ -93,6 +98,7 @@ use crate::runner::{self, Echo, RunOptions, RunOutcome};
 use crate::select::engine::{
     NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
 };
+use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::rust_run::{RustBuild, UnitInputs, format_step_line};
 use crate::select::store::{
     PassRecord, PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now,
@@ -1088,6 +1094,7 @@ fn run_selected(
     }
 
     let (results, warnings) = execute(repo, ctx, plan, tracers, untraced, jobs)?;
+    leave_mark(ctx, plan, all, false);
     Ok(run_report(plan, all, &results, &warnings))
 }
 
@@ -1144,15 +1151,49 @@ fn run_audit(
     select_skipped(&mut plan.selection, |_| true, &Reason::All);
 
     let (results, warnings) = execute(repo, ctx, &plan, tracers, untraced, jobs)?;
-    Ok(audit_report(&plan, &chosen, &results, &warnings))
+    leave_mark(ctx, &plan, false, true);
+    let missed = missed_units(&chosen, &results);
+    let audit = LastAudit {
+        at: timestamp_now(),
+        commit: repo.head_sha().unwrap_or_default(),
+        units: plan.unit_count(),
+        missed: missed.iter().map(ToString::to_string).collect(),
+    };
+    if let Err(error) = audit.save(&repo.phase_dir()) {
+        warn_line(
+            ctx,
+            &format!("warning: the result of the audit could not be saved: {error}"),
+        );
+    }
+    Ok(audit_report(&plan, &chosen, &results, &missed, &warnings))
 }
 
-fn audit_report(
-    plan: &Plan,
-    chosen: &Selection,
-    results: &[UnitResult],
-    warnings: &[String],
-) -> Report {
+/// Tells the `phase run test` around this run, if any, what ran (DEC-079).
+fn leave_mark(ctx: &Ctx, plan: &Plan, all: bool, audit: bool) {
+    let Some(path) = std::env::var_os(SELECTION_PATH_VAR).filter(|path| !path.is_empty()) else {
+        return;
+    };
+    let stacks = plan.projects.iter().map(|project| project.stack.name());
+    let mark = Mark {
+        all,
+        audit,
+        traced: plan.tracing.traced(),
+        ..Mark::new(&plan.root, stacks, &plan.selection)
+    };
+    let path = PathBuf::from(path);
+    if let Err(error) = mark.append_to(&path) {
+        warn_line(
+            ctx,
+            &format!(
+                "warning: `phase run test` will not know what this run picked: {} cannot be written: {error}",
+                path.display()
+            ),
+        );
+    }
+}
+
+/// The units that failed although `chosen` would have skipped them, sorted.
+fn missed_units<'a>(chosen: &Selection, results: &'a [UnitResult]) -> Vec<&'a str> {
     let skipped: BTreeSet<&str> = chosen.skipped_ids().into_iter().collect();
     let mut missed: Vec<&str> = results
         .iter()
@@ -1160,9 +1201,19 @@ fn audit_report(
         .map(|result| result.id.as_str())
         .collect();
     missed.sort_unstable();
+    missed
+}
+
+fn audit_report(
+    plan: &Plan,
+    chosen: &Selection,
+    results: &[UnitResult],
+    missed: &[&str],
+    warnings: &[String],
+) -> Report {
     let mut failed_selected: Vec<&str> = results
         .iter()
-        .filter(|result| !result.passed && !skipped.contains(result.id.as_str()))
+        .filter(|result| !result.passed && !missed.contains(&result.id.as_str()))
         .map(|result| result.id.as_str())
         .collect();
     failed_selected.sort_unstable();
@@ -1176,7 +1227,7 @@ fn audit_report(
     for id in &failed_selected {
         lines.push(format!("failed {id}  (it was selected)"));
     }
-    for id in &missed {
+    for id in missed {
         lines.push(format!("MISSED {id}"));
     }
     if missed.is_empty() {
