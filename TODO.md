@@ -7586,8 +7586,8 @@
 - note (2026-12-26, phase-T-333-claude): done — Added [test_select] enforce (default true) and [[test_select.exception]] (stack, reason, until) with validation, is_expired(version, today), accessors test_select_enforced() and test_select_exception(stack), and change classification. phase init writes test_cmd = "phase test-changed" and commented lint stages when a preset is found. Static checks are green, tests not run yet (CODE). For T-335: configure_commands_and_hooks in tests/e2e_lifecycle.rs replaces the old commented test_cmd line, which phase init no longer writes for the rust preset; it must replace test_cmd = "phase test-changed" instead.
 
 ### T-334 · phase test-changed leaves a mark that phase run test records
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-332
 - why: GitHub #46: phase knows for sure whether phase test-changed ran; the text of a command does not say it.
@@ -7607,11 +7607,13 @@
 - accept: After phase run test the record says which stacks phase test-changed handled and how many tests it picked and skipped, also when a script called it.
 - verify: cargo test --test test_changed_tests --test run_tests --test plain_run_tests --test state_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 4ec95b0654363b7cba359c2c9bc90c91e70339a8
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-334-claude): files added: tests/lifecycle_tests.rs, tests/retry_alone_tests.rs — The new RunRecord field needs selection: None in their literals; approved by the coordinator
 - note (2026-12-26, phase-T-334-claude): done — phase run test (cycle, second run and plain run) gives its commands a fresh file in PHASE_TEST_SELECTION_PATH; phase test-changed appends one JSON line per run (src/select/mark.rs: Mark). The joined TestSelection (all, audit, traced, counts per stack name) is in RunRecord.selection, the journal and the JSON, and the report prints 'tests: X of Y picked, Z skipped'. selection is None when phase test-changed did not run. --audit writes test-select/last-audit.json (LastAudit). fmt and clippy pass; the new tests have not run yet, they wait for TEST.
 - note (2026-12-26, phase): stuck — verify failed after done: phase_run_test_all_passes_env_var_directly_and_through_a_script_and_runs_every_unit | test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.80s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-335 · A cycle gets no test stamp and no start without phase test-changed
 - status: done
@@ -7645,8 +7647,8 @@
 - note (2026-12-26, phase-T-335-claude): done — phase start and phase run test refuse commands that visibly do not use phase test-changed (or only with --all/--audit) when a stack with tests has no valid exception; after the tests passed the marks decide per stack, and --all or --audit alone gives no stamp. New: src/select/rule.rs (check_start, check_commands, check_selection, waiting_refusals), CycleState.test_rule (TestRule with the exceptions valid at start), TestSelection.whole in mark.rs (stacks that only --all/--audit ran), journal key unselected. phase test-changed leaves out stacks with an accepted exception. phase status warns in DONE and OFF from the presets and the command text only. fmt and clippy pass; the tests have not run yet (CODE). For T-336: check_selection fails a run whose stacks are only in TestSelection.whole, so the owner's phase run test --all must be exempt. For the owner: phase.toml of this repository runs cargo test, so phase start of 1.10.0 will refuse here until lint moves to [[test_stages]] and test_cmd is phase test-changed. The first accepted phase.toml of a repository may still hold enforce = false or an exception without the owner (accepted.rs, as for every other setting).
 
 ### T-336 · phase run test --all runs every test on request
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-332
 - why: GitHub #46: a whole run must stay possible, for example before a release.
@@ -7663,11 +7665,13 @@
 - accept: phase run test --all runs every test: in a cycle only for the owner, in DONE and OFF for anyone.
 - verify: cargo test --test run_tests --test plain_run_tests --test cli_parse_tests --test owner_tests --test test_changed_tests --test guard_protect_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 7656af4c83e455b889c7b0862f043e294df6d862
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-336-antigravity): files added: src/guard/protect.rs, tests/guard_protect_tests.rs — the guard must block --all in a cycle
 - note (2026-12-26, phase-T-336-antigravity): done — Added phase run test --all (usable with --alone): sets PHASE_TEST_ALL=1 (unset otherwise) so phase test-changed selects every unit directly and through scripts, requires interactive owner confirmation in a cycle (allowed for anyone in DONE and OFF), blocks agents via guard owner_command only while a cycle runs, exempts owner --all runs from TestSelection.whole in check_selection while still refusing direct --all/--audit test_cmd, --audit marks, and missing stacks, and records all: true in reports and journal. Added tests across cli_parse_tests, guard_protect_tests, owner_tests, plain_run_tests, run_tests, and test_changed_tests. fmt, clippy, and land check pass; tests deferred to TEST (CODE).
 - note (2026-12-26, phase): stuck — verify failed after done: phase_run_test_all_passes_env_var_directly_and_through_a_script_and_runs_every_unit | test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.21s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-337 · phase status and phase history show how many tests were picked
 - status: done
@@ -7744,8 +7748,8 @@
 - note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-340 · A new agent session or shell must not make every test run again
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-332
 - why: Found in the live test of 1.9.0: the environment digest counts every variable, also ones that only name the session (CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_MESSAGING_TOKEN, CLAUDE_PID, ORCA_AGENT_SESSION_ID, SHLVL, PWD, _). All 165 units of the todo repository ran again from another shell. With phase test-changed enforced, every new session would run everything.
@@ -7764,11 +7768,13 @@
 - accept: Another session, terminal or agent selects no unchanged unit, the tests do not see the left-out variables, and a real change of the environment is named in the reason.
 - verify: cargo test --test select_trace_tests --test select_engine_tests --test test_changed_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 54187ddfba696e69446413c7d612132c26aeb26b
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-340-antigravity): files added: src/select/rust_run.rs, src/select/dart_run.rs, src/select/python_run.rs, src/select/js_run.rs — Coordinator approved editing the four stack runners to unset session env vars on child commands
 - note (2026-12-26, phase-T-340-antigravity): done — Added grouped case-insensitive SESSION_ENV_RULES and shared env-stripping helpers in src/select/trace.rs, stripped session vars from all traced/untraced unit runs and Rust build/list calls while keeping PHASE_* intact, made env_digest case-insensitive on Windows, stored per-digest variable value hashes (pruned when unused) in PassStore to name up to 5 changed env vars in Reason::EnvChanged, added one-line report note for pre-update env digests, and added tests across select_trace_tests, select_engine_tests and test_changed_tests. Static checks (fmt, check, clippy --all-targets -D warnings, land check) passed; tests await TEST.
 - note (2026-12-26, phase): stuck — verify failed after done: phase_run_test_all_passes_env_var_directly_and_through_a_script_and_runs_every_unit | test result: FAILED. 62 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.26s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-341 · The first phase start does not accept a weakened test rule without the owner
 - status: done
