@@ -7847,3 +7847,11 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-343-antigravity): done — Added PROMPT to SESSION_ENV_RULES with comment, updated select_trace_tests, README.md, and CHANGELOG.md; cargo fmt --check and cargo check --all-targets pass, cargo test deferred to TEST.
+
+## Ideas
+
+### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
+- status: open
+- owner: —
+- type: idea
+- note (2026-12-26, claude-opus-5.5): added
