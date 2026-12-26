@@ -7,7 +7,8 @@
 //! marks the task checks it reports as covered, retries the tasks a failed check
 //! gave back and runs the other deferred task checks via `todo verify --wave`
 //! (DEC-071), stamps `HEAD` on completion, and bounces failed builds back to
-//! `CODE`.
+//! `CODE`. In `DONE` and `OFF` the three targets are plain runs instead, see
+//! [`crate::cmd::plain_run`].
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -22,7 +23,7 @@ use crate::accepted;
 use crate::atomic::write_atomic_str;
 use crate::cli::{RunArgs, RunTarget};
 use crate::cmd::lifecycle::cycle_check_ids;
-use crate::cmd::{Ctx, Report};
+use crate::cmd::{Ctx, Report, plain_run};
 use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
@@ -158,6 +159,18 @@ where
     let store = StateStore::from_repo(repo);
     let (config, state) = load_config_and_state(repo, &store)?;
 
+    if plain_run::applies(state.phase) {
+        let plain = match args.target {
+            RunTarget::Test(test_args) => Some((Target::Test, test_args.alone)),
+            RunTarget::Build => Some((Target::Build, false)),
+            RunTarget::LiveCheck => Some((Target::LiveCheck, false)),
+            RunTarget::Clean => None,
+        };
+        if let Some((target, alone)) = plain {
+            return plain_run::run(repo, &config, &store, ctx, target, args.no_wait, alone);
+        }
+    }
+
     // The cheap refusals come first, so a refused run never waits.
     let (target, alone) = match args.target {
         RunTarget::Test(test_args) => {
@@ -187,7 +200,7 @@ where
     }
 }
 
-fn load_config_and_state(
+pub(super) fn load_config_and_state(
     repo: &Repo,
     store: &StateStore,
 ) -> Result<(CompiledConfig, CycleState), PhaseError> {
@@ -444,8 +457,8 @@ fn pass_token_to_children(guard: &QueueGuard) {
 }
 
 /// Expected duration and peak memory of `target` from the last run of that
-/// target in the journal that did not fail. Only informs the queue, so an
-/// unreadable journal counts as no run.
+/// target in the journal that did not fail, in a cycle or as a plain run. Only
+/// informs the queue, so an unreadable journal counts as no run.
 pub fn last_run_needs(store: &StateStore, target: Target) -> (Option<u64>, Option<u64>) {
     let action = match target {
         Target::Test => "run_test",
@@ -458,7 +471,9 @@ pub fn last_run_needs(store: &StateStore, target: Target) -> (Option<u64>, Optio
         return (None, None);
     };
     let Some(entry) = journal.iter().rev().find(|entry| {
-        entry.action == action && entry.details["outcome"] != json!(StampOutcome::Fail)
+        let same_target = entry.action == action
+            || (entry.action == plain_run::ACTION && entry.details["target"] == target.as_str());
+        same_target && entry.details["outcome"] != json!(StampOutcome::Fail)
     }) else {
         return (None, None);
     };
@@ -534,7 +549,10 @@ fn live_check_command<'a>(
     Ok(config.raw.live_check_cmd.trim())
 }
 
-fn configured_command<'a>(value: Option<&'a str>, key: &str) -> Result<&'a str, PhaseError> {
+pub(super) fn configured_command<'a>(
+    value: Option<&'a str>,
+    key: &str,
+) -> Result<&'a str, PhaseError> {
     value
         .map(str::trim)
         .filter(|cmd| !cmd.is_empty())
@@ -545,7 +563,7 @@ fn configured_command<'a>(value: Option<&'a str>, key: &str) -> Result<&'a str, 
         })
 }
 
-fn echo_line(ctx: &Ctx, line: &str) {
+pub(super) fn echo_line(ctx: &Ctx, line: &str) {
     if ctx.quiet {
         return;
     }
@@ -558,7 +576,7 @@ fn echo_line(ctx: &Ctx, line: &str) {
     };
 }
 
-fn run_options(repo: &Repo, ctx: &Ctx) -> RunOptions {
+pub(super) fn run_options(repo: &Repo, ctx: &Ctx) -> RunOptions {
     let echo = ctx.echo();
     RunOptions::new().cwd(repo.root()).echo(echo)
 }
@@ -619,14 +637,18 @@ fn require_fresh_passing_stamp(
     Ok(())
 }
 
-fn short_sha(sha: &str) -> &str {
+pub(super) fn short_sha(sha: &str) -> &str {
     sha.get(..8).unwrap_or(sha)
 }
 
 /// The paths that a run command changed or created (DEC-033): the paths that
 /// are dirty after it and were not dirty before it, minus the `clean_ignore`
 /// paths. Sorted and unique.
-fn changed_by_command(before: &[String], after: &[String], clean_ignore: &[String]) -> Vec<String> {
+pub(super) fn changed_by_command(
+    before: &[String],
+    after: &[String],
+    clean_ignore: &[String],
+) -> Vec<String> {
     let before: HashSet<&str> = before.iter().map(String::as_str).collect();
     let mut changed: Vec<String> = after
         .iter()
@@ -1203,7 +1225,7 @@ const SINCE_LAST_RUN_CHANGED: ChangedListVars = ChangedListVars {
 };
 
 /// The two changed-file lists of one `phase run test` (T-168).
-struct ChangedFiles {
+pub(super) struct ChangedFiles {
     /// The files changed since the cycle's start commit.
     cycle: Vec<String>,
     /// The files changed since the last test run, or `cycle` when there is none.
@@ -1237,13 +1259,14 @@ fn without_clean_ignored(paths: Vec<String>, clean_ignore: &[String]) -> Vec<Str
 fn changed_files_for_run(
     repo: &Repo,
     state: &CycleState,
+    last_run: Option<&RunRecord>,
     clean_ignore: &[String],
 ) -> Result<Option<ChangedFiles>, PhaseError> {
     let Some(start) = state.start_sha.as_deref() else {
         return Ok(None);
     };
     let cycle = without_clean_ignored(repo.changed_paths(start)?, clean_ignore);
-    let since_last_run = match &state.runs.test {
+    let since_last_run = match last_run {
         Some(last) => without_clean_ignored(repo.changed_paths(&last.sha)?, clean_ignore),
         None => cycle.clone(),
     };
@@ -1302,7 +1325,7 @@ fn without_ids(ids: &[String], excluded: &[String]) -> Vec<String> {
 
 /// The pending checks of one `phase run test` and the file in which `test_cmd`
 /// reports the ones it covered (DEC-071).
-struct CheckReport {
+pub(super) struct CheckReport {
     /// The IDs of the tasks in scope with a pending check.
     pending: Vec<String>,
     /// The report file.
@@ -1312,7 +1335,7 @@ struct CheckReport {
 impl CheckReport {
     /// Writes the list of `checks` and an empty report file to `run_dir`, both
     /// new for this run, and adds their paths to `options`.
-    fn create(
+    pub(super) fn create(
         run_dir: &Path,
         checks: &[PendingCheck],
         options: RunOptions,
@@ -1683,30 +1706,30 @@ impl RunUsage {
 }
 
 /// The result of one `[[test_stages]]` command (DEC-064).
-struct StageRun {
+pub(super) struct StageRun {
     /// The stage's name.
-    name: String,
+    pub(super) name: String,
     /// The command the stage ran.
-    cmd: String,
+    pub(super) cmd: String,
     /// The command's exit code.
-    exit_code: i32,
+    pub(super) exit_code: i32,
     /// How long the command ran.
-    duration_ms: u64,
+    pub(super) duration_ms: u64,
     /// The CPU time and peak memory of the command.
-    usage: RunUsage,
+    pub(super) usage: RunUsage,
     /// The PHASE-STEP lines the command printed.
-    steps: Vec<StepResult>,
+    pub(super) steps: Vec<StepResult>,
     /// Tail of the output when the stage failed (T-290).
-    output_tail: Option<String>,
+    pub(super) output_tail: Option<String>,
 }
 
 impl StageRun {
-    fn passed(&self) -> bool {
+    pub(super) fn passed(&self) -> bool {
         self.exit_code == 0
     }
 
     /// The `stage <name>: passed|failed in <duration>` line.
-    fn line(&self) -> String {
+    pub(super) fn line(&self) -> String {
         format!(
             "stage {}: {} in {}",
             self.name,
@@ -1715,7 +1738,7 @@ impl StageRun {
         )
     }
 
-    fn to_json(&self) -> Value {
+    pub(super) fn to_json(&self) -> Value {
         json!({
             "name": self.name,
             "cmd": self.cmd,
@@ -1739,7 +1762,7 @@ fn format_duration(duration_ms: u64) -> String {
 /// Adds `more` to the steps of a run, as [`steps::parse_steps`] does within one
 /// command: a name reported again keeps its last result at the position where
 /// it was first reported.
-fn merge_steps(steps: &mut Vec<StepResult>, more: Vec<StepResult>) {
+pub(super) fn merge_steps(steps: &mut Vec<StepResult>, more: Vec<StepResult>) {
     for step in more {
         if let Some(known) = steps.iter_mut().find(|known| known.name == step.name) {
             known.status = step.status;
@@ -1754,7 +1777,7 @@ fn merge_steps(steps: &mut Vec<StepResult>, more: Vec<StepResult>) {
 /// (DEC-064), printing a line before each stage starts and one when it ends.
 /// Stops after the first stage that fails; that stage is the last of the
 /// returned runs.
-fn run_stages(
+pub(super) fn run_stages(
     stages: &[TestStage],
     options: &RunOptions,
     ctx: &Ctx,
@@ -1888,6 +1911,44 @@ fn stage_failure(
     Ok(attach_shared_failure_hint(error, &shared_with))
 }
 
+/// The options of test_cmd and the test stages, with the variables about the run
+/// before (`last_run`) and the changed files, and those files.
+pub(super) fn test_options(
+    repo: &Repo,
+    config: &CompiledConfig,
+    store: &StateStore,
+    state: &CycleState,
+    ctx: &Ctx,
+    last_run: Option<&RunRecord>,
+) -> Result<(RunOptions, Option<ChangedFiles>), PhaseError> {
+    // A phase run inside another phase run (the phase repo's own tests) must
+    // not inherit the outer run's variables: only the ones set below apply.
+    let mut options = PHASE_RUN_VARS
+        .iter()
+        .fold(run_options(repo, ctx), |options, var| options.unset(*var));
+    let rerun_steps = last_run
+        .map(|last| last.steps.failed_names().join(","))
+        .unwrap_or_default();
+    if let Some(last) = last_run {
+        options = options.env("PHASE_CHANGED_SINCE", &last.sha);
+    }
+    options = options.env("PHASE_RERUN_STEPS", rerun_steps);
+
+    // T-168: test_cmd receives the changed files, so it need not compute them.
+    let changed_files = changed_files_for_run(repo, state, last_run, config.clean_ignore())?;
+    if let Some(files) = &changed_files {
+        let run_dir = store.phase_dir().join("run");
+        options = changed_list_options(options, &run_dir, &CYCLE_CHANGED, &files.cycle)?;
+        options = changed_list_options(
+            options,
+            &run_dir,
+            &SINCE_LAST_RUN_CHANGED,
+            &files.since_last_run,
+        )?;
+    }
+    Ok((options, changed_files))
+}
+
 fn run_test<W>(
     repo: &Repo,
     config: &CompiledConfig,
@@ -1902,34 +1963,8 @@ where
 {
     let cmd = test_command(config, state)?;
 
-    // A phase run inside another phase run (the phase repo's own tests) must
-    // not inherit the outer run's variables: only the ones set below apply.
-    let mut options = PHASE_RUN_VARS
-        .iter()
-        .fold(run_options(repo, ctx), |options, var| options.unset(*var));
-    let rerun_steps = state
-        .runs
-        .test
-        .as_ref()
-        .map(|last| last.steps.failed_names().join(","))
-        .unwrap_or_default();
-    if let Some(last) = &state.runs.test {
-        options = options.env("PHASE_CHANGED_SINCE", &last.sha);
-    }
-    options = options.env("PHASE_RERUN_STEPS", rerun_steps);
-
-    // T-168: test_cmd receives the changed files, so it need not compute them.
-    let changed_files = changed_files_for_run(repo, state, config.clean_ignore())?;
-    if let Some(files) = &changed_files {
-        let run_dir = store.phase_dir().join("run");
-        options = changed_list_options(options, &run_dir, &CYCLE_CHANGED, &files.cycle)?;
-        options = changed_list_options(
-            options,
-            &run_dir,
-            &SINCE_LAST_RUN_CHANGED,
-            &files.since_last_run,
-        )?;
-    }
+    let (options, changed_files) =
+        test_options(repo, config, store, state, ctx, state.runs.test.as_ref())?;
 
     // DEC-038: `phase run test` checks only the cycle's tasks unless
     // deferred_checks = "all", which checks every task (`None`).
@@ -2489,6 +2524,15 @@ fn run_build(
 /// Exit code that most commands use for a usage error rather than a failed check.
 const USAGE_ERROR_EXIT: i32 = 2;
 
+/// The refusal of a live check whose program does not exist (DEC-034).
+pub(super) fn live_check_not_found(cmd: &str, exit_code: i32) -> PhaseError {
+    PhaseError::config_error(format!(
+        "live_check_cmd (`{cmd}`) could not be started: the program was not found (exit {exit_code}); no live-check stamp was recorded"
+    ))
+    .with_hint("correct live_check_cmd in phase.toml and ask the owner to run `phase config accept`")
+    .with_fix("phase status")
+}
+
 fn run_live_check(
     repo: &Repo,
     config: &CompiledConfig,
@@ -2510,12 +2554,7 @@ fn run_live_check(
     // A command that cannot be found is a misconfiguration, not a failed live
     // run: refuse before any stamp or journal entry (DEC-034).
     if outcome.command_not_found() {
-        return Err(PhaseError::config_error(format!(
-            "live_check_cmd (`{cmd}`) could not be started: the program was not found (exit {}); no live-check stamp was recorded",
-            outcome.exit_code
-        ))
-        .with_hint("correct live_check_cmd in phase.toml and ask the owner to run `phase config accept`")
-        .with_fix("phase status"));
+        return Err(live_check_not_found(cmd, outcome.exit_code));
     }
     let after = repo.dirty_paths().unwrap_or_default();
     let changed = changed_by_command(&before, &after, config.clean_ignore());

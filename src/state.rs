@@ -407,6 +407,12 @@ pub struct CycleState {
     /// Final outcome when the cycle reaches `DONE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<CycleOutcome>,
+    /// The last plain run of each target: `phase run test`, `build` or
+    /// `live-check` in `DONE` or `OFF`. No gate reads it, and `phase start`
+    /// clears it. Skipped when empty so the state hash of a state written before
+    /// this field existed does not change.
+    #[serde(default, skip_serializing_if = "RunRecords::is_empty")]
+    pub after_cycle: RunRecords,
     /// Hash of the latest journal entry (populated by T-036 integrity chaining).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_head: Option<String>,
@@ -436,6 +442,7 @@ impl Default for CycleState {
             baseline: None,
             live_start_max_task_id: None,
             outcome: None,
+            after_cycle: RunRecords::default(),
             journal_head: None,
         }
     }

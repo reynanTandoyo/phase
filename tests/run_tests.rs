@@ -1283,13 +1283,8 @@ fn run_test_refuses_in_wrong_phase() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 0", "exit 0", "exit 0");
 
-    for phase in [
-        PhaseKind::Off,
-        PhaseKind::Code,
-        PhaseKind::Build,
-        PhaseKind::LiveTest,
-        PhaseKind::Done,
-    ] {
+    // DONE and OFF make a plain run, see plain_run_tests.
+    for phase in [PhaseKind::Code, PhaseKind::Build, PhaseKind::LiveTest] {
         env.set_state(|s| s.phase = phase);
         let err = run_cmd(
             &RunArgs {
@@ -4329,6 +4324,23 @@ fn last_run_needs_reads_duration_and_peak_memory_from_last_passed_run() {
         .mutate_locked_with_journal(older, |_| Ok(()))
         .unwrap();
     assert_eq!(last_run_needs(&env.store, Target::Test), (Some(1234), None));
+
+    // A plain run counts for its own target, unless it failed.
+    for (outcome, duration_ms) in [("pass", 700), ("fail", 5)] {
+        let entry = JournalEntry::new(
+            "orchestrator",
+            "plain_run",
+            json!({ "target": "test", "outcome": outcome, "duration_ms": duration_ms }),
+        );
+        env.store
+            .mutate_locked_with_journal(entry, |_| Ok(()))
+            .unwrap();
+    }
+    assert_eq!(last_run_needs(&env.store, Target::Test), (Some(700), None));
+    assert_eq!(
+        last_run_needs(&env.store, Target::Build),
+        (Some(9000), Some(900_000_000))
+    );
 }
 
 #[test]

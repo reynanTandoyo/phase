@@ -794,6 +794,9 @@ fn no_wait_exits_with_3_when_the_lane_is_taken() {
         (PhaseKind::Test, &["test-changed", "--no-wait"]),
         (PhaseKind::LiveTest, &["run", "live-check", "--no-wait"]),
         (PhaseKind::Build, &["advance", "--no-wait"]),
+        (PhaseKind::Done, &["run", "test", "--no-wait"]),
+        (PhaseKind::Off, &["run", "build", "--no-wait"]),
+        (PhaseKind::Done, &["run", "live-check", "--no-wait"]),
     ] {
         let late = Project::new(phase);
         let text = late.spawn(queue.path(), args).fail_with(EXIT_LOCK_BUSY);
@@ -1518,4 +1521,86 @@ fn shared_passing_test_has_no_hint_and_shared_json_failure_sets_next() {
         alpha.last_details("run_test")["shared_with"],
         json!([{ "project": "beta", "target": "test" }])
     );
+}
+
+#[test]
+fn a_plain_live_check_holds_the_live_lane_but_claims_no_screen() {
+    let queue = TempDir::new().unwrap();
+    let project = Project::new(PhaseKind::Done);
+    let run = project.spawn(queue.path(), &["run", "live-check"]);
+    project.wait_for_start();
+    let live = Queue::at(queue.path()).snapshot().live;
+    assert_eq!(live.holders.len(), 1);
+    assert_eq!(live.claim, None);
+
+    project.release();
+    run.succeed();
+    let live = Queue::at(queue.path()).snapshot().live;
+    assert!(live.holders.is_empty());
+    assert_eq!(live.claim, None);
+    let details = project.last_details("plain_run");
+    assert_eq!(details["target"], "live-check");
+    assert_eq!(details["outcome"], "pass");
+    assert_eq!(project.phase(), PhaseKind::Done);
+}
+
+#[test]
+fn a_plain_test_records_its_neighbour_and_usage_and_alone_waits() {
+    let queue = TempDir::new().unwrap();
+    let first = Project::named("first", PhaseKind::Done);
+    let first_run = first.spawn(queue.path(), &["run", "test", "--alone"]);
+    first.wait_for_start();
+
+    let second = Project::named("second", PhaseKind::Off);
+    let second_run = second.spawn(queue.path(), &["run", "test"]);
+    wait_for_queue(queue.path(), "the second run", |s| {
+        s.compute.waiting.len() == 1
+    });
+    assert!(!second.has("start"));
+
+    second.release();
+    first.release();
+    first_run.succeed();
+    second_run.succeed();
+    for project in [&first, &second] {
+        let details = project.last_details("plain_run");
+        assert_eq!(details["target"], "test");
+        assert_eq!(details["shared_with"], json!([]));
+        #[cfg(windows)]
+        {
+            assert!(details["cpu_ms"].is_u64(), "{details}");
+            assert!(details["peak_memory_bytes"].is_u64(), "{details}");
+        }
+        assert!(project.state().after_cycle.test.is_some());
+    }
+}
+
+#[test]
+fn a_cycle_that_starts_during_a_plain_run_does_not_get_its_result() {
+    let queue = TempDir::new().unwrap();
+    // The cycle starts while the command runs: the run is only in the journal.
+    let project = Project::new(PhaseKind::Done);
+    let run = project.spawn(queue.path(), &["run", "build"]);
+    project.wait_for_start();
+    project.set_phase(PhaseKind::Code);
+
+    // The cycle starts while the plain run waits: it does not run at all.
+    let waiting = Project::new(PhaseKind::Done);
+    let waiting_run = waiting.spawn(queue.path(), &["run", "test", "--alone"]);
+    wait_for_queue(queue.path(), "the waiting run", |s| {
+        s.compute.waiting.len() == 1
+    });
+    waiting.set_phase(PhaseKind::Code);
+
+    project.release();
+    let text = run.succeed();
+    assert!(text.contains("only in the journal"), "{text}");
+    assert_eq!(project.last_details("plain_run")["target"], "build");
+    assert!(project.state().after_cycle.is_empty());
+    assert_eq!(project.phase(), PhaseKind::Code);
+
+    let text = waiting_run.fail_with(EXIT_REFUSED);
+    assert!(text.contains("in phase CODE"), "{text}");
+    assert!(!waiting.has("start"));
+    integrity::verify(&project.store()).unwrap();
 }

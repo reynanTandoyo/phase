@@ -24,6 +24,7 @@ pub mod hooks;
 pub mod init;
 pub mod land;
 pub mod lifecycle;
+pub mod plain_run;
 pub mod queue;
 pub mod repair;
 pub mod run;
