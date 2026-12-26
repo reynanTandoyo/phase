@@ -527,7 +527,7 @@ Tests are chosen by `phase test-changed`. Never write your own selection and nev
 
 1. Move lint and format commands out of `test_cmd` into `[[test_stages]]`.
 2. Set `test_cmd = "phase test-changed"`.
-3. Run `phase test-changed --all` once in DONE.
+3. Run `phase test-changed --all` once in DONE, from the same kind of shell the cycles use (Git Bash and PowerShell give tests a different environment, so a change between them runs every test again).
 4. Run `phase test-changed --audit` once.
 5. Have the owner run `phase config accept`.
 

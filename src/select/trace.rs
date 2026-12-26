@@ -239,6 +239,8 @@ pub const SESSION_ENV_RULES: &[EnvRule] = &[
     EnvRule::Exact("PWD"),
     EnvRule::Exact("OLDPWD"),
     EnvRule::Exact("_"),
+    // The prompt text that cmd.exe sets for everything it starts.
+    EnvRule::Exact("PROMPT"),
     // Electron / Chromium host process handles.
     EnvRule::Prefix("EFC_"),
     EnvRule::Exact("CHROME_CRASHPAD_PIPE_NAME"),
