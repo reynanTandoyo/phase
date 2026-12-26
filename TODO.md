@@ -6819,3 +6819,378 @@
 - note (2026-12-25, phase-T-301-claude): done — The compute record keeps the free memory at its start; check_room counts only what the running command still needs of its peak. Tests written, not run (CODE); clippy clean.
 - note (2026-12-25, phase): stuck — verify failed after done: an_unknown_free_memory_at_the_start_counts_the_whole_peak | test result: FAILED. 49 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s | error: test failed, to rerun pass `--test queue_tests`
 - note (2026-12-25, phase): done — verify passed again after give-back
+
+### T-302 · [M44] GitHub #32, #33, #36 to #39: landing without needless checks, a guard that judges only real work orders, and short output
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase land runs the built-in Rust check only when a changed file can really affect it, and fresh worktrees share the compiled dependencies. A task that was dispatched again or landed by the orchestrator can be finished. The guard refuses a direct worker start only while a cycle runs and only for a real work order, and its refusals are short. phase status is short in DONE and OFF. phase help <command> works. Released as v1.6.0.
+- why: Six reports from the projects that use phase 1.5.0. In Zephium 3,510 of 3,584 files outside the Rust packages force a full Rust check at every land, although only about 166 can matter.
+- summary: Fixes six reported problems: slow landings, tasks that could not be finished after a restart, a wrong refusal, and output that is too long.
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-303 · phase land skips the Rust check unless a Rust file really names the changed file
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-302
+- why: GitHub #32, points 1 to 3. referenced_from_packages compares every single part of a path with the text of every Rust file that can leave its package, so a common folder name such as src always counts as a reference. In Zephium 3,510 of 3,584 outside files are affected today; a trial of the rule below gave 166.
+- summary: Changes to interface files no longer start a long Rust check when nothing in the Rust code uses them.
+- final: The rule, its exceptions and its output only make sense together
+- files: src/presets.rs, tests/presets_tests.rs, src/cmd/land.rs, tests/land_tests.rs
+- steps:
+  1. Replace the rule of referenced_from_packages in src/presets.rs. For a Rust file that is not a build script, take its string literals that contain .. (normal and raw strings, backslashes read as /). Resolve each against the folder of the file and against its package folder, because concat!(env!("CARGO_MANIFEST_DIR"), "/../x") starts there. An outside path is referenced when a literal resolves to the path itself or to a folder above it. The repository root itself never counts.
+  2. A build script (build.rs, or the file named by package.build) can put a path together from parts, so its rule stays wider: the path is referenced when a literal of the script has the file name or the first folder of the path as one whole part. Use the escape markers only to decide which files are read, as today.
+  3. Never match one folder name in the middle of a path, such as src, lib, components or tests, on its own.
+  4. Compare without case on Windows, as the other path helpers of this file do. A file that cannot be read still gives Unsure, so the check runs.
+  5. Return the Rust file that caused the match with each referenced path. phase land prints it before the check, for example: Land check needed: ui/src/a.json is named by crates/app/src/lib.rs. Put it in data.land_check and the journal as well, as an optional field.
+  6. Tests: a workspace with a crate that has include_str!("../../ui/src/a.json"): a change to ui/src/b.svelte skips the check and a change to ui/src/a.json runs it; #[path] and CARGO_MANIFEST_DIR forms; a folder literal; a build script that joins the parts; a literal that resolves to the repository root references nothing. Keep the README.md test of tests/presets_tests.rs.
+- accept: A change to files that no Rust file names skips the built-in check; a change to a file that a Rust file or a build script names still runs it, and the output says which Rust file caused it.
+- verify: cargo test --test presets_tests --test land_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-304 · Fresh worktrees share the compiled dependencies of the land check and check one after the other
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-302
+- why: GitHub #32, point 4. Every new worktree compiles all dependencies for its own check, so four landing workers started more than 50 rustc processes and left under 3 GB of memory.
+- summary: When several workers finish together, their checks take turns and reuse what is already compiled, so the computer stays usable.
+- final: One part, but the order of two locks has to be understood
+- depends: T-303
+- files: src/cmd/land.rs, src/queue.rs, src/cmd/finish.rs, tests/land_tests.rs, tests/queue_tests.rs, tests/finish_tests.rs
+- read: src/runner.rs, src/lock.rs, src/cmd/status.rs
+- steps:
+  1. Only for the built-in Rust check, never for an owner's land_check_cmd, and only when the worktree has no target folder of its own at its root and CARGO_TARGET_DIR is not set. In every other case nothing changes.
+  2. In that case set CARGO_TARGET_DIR to <main checkout>/target/phase-land-check, but only when git ignores that folder in the main checkout. When it does not, run the check as today.
+  3. Before such a check, wait in a line of its own in the phase folder of the repository, built with the same Line type as LandLine in src/queue.rs under the name land-check. Order of arrival, no time limit, a killed waiter leaves the line. Print one line when the wait starts and when the place changes.
+  4. A check that runs under the land lock does not join this line, so the land line never waits for it; it still uses the shared folder. Cargo itself locks the folder.
+  5. phase finish deletes target/phase-land-check of the main checkout, because cargo clean --profile dev keeps it. Follow no links there. phase finish --dry-run lists it.
+  6. Tests with a fake check command: two worktrees without a target folder run one after the other and see the same CARGO_TARGET_DIR; a worktree with its own target folder does not wait and gets no variable; an owner's land_check_cmd gets none; a folder that git does not ignore is not used; phase finish removes the folder.
+- accept: Two workers with fresh worktrees never compile the dependencies at the same time, the second one reuses them, and phase finish leaves no shared check folder behind.
+- verify: cargo test --test land_tests --test queue_tests --test finish_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-305 · phase dispatch --again records the new worktree also when it has the old name
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-302
+- why: GitHub #33, point 1. locate_worktree skips every folder that an earlier dispatch of the task used. When the first worktree was removed, Orca gives the new one the same name, so the record has neither folder nor branch and phase land refuses. This happened to Zephium's T-1196 on 2026-12-25.
+- summary: A task that is started a second time can be landed like any other.
+- final: Small and clear, inside one function and its caller
+- files: src/cmd/dispatch.rs, tests/dispatch_tests.rs
+- read: src/git.rs
+- steps:
+  1. Read the list of linked worktrees before the launch command runs. After it, an earlier worktree is skipped only when it was already in that list; a worktree that appeared since then is the new one, whatever its name.
+  2. Prefer a worktree that appeared during the launch over one that was there before. Keep the order of today otherwise: the receipt first, then the folder name, then the branch name.
+  3. When no worktree is found after a launch with the default launcher, print a warning in the report that phase land will not know the branch, instead of staying silent.
+  4. Tests: dispatch, remove the worktree, dispatch --again with a launcher that makes the same folder again: folder and branch are recorded; dispatch --again while the old worktree still exists and the launcher makes <id>-2: the new one is recorded, not the old one.
+- accept: After phase dispatch --again the record names the folder and the branch of the new worktree, whether or not it has the name of the old one.
+- verify: cargo test --test dispatch_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-306 · phase land --already-landed finishes a landing that the orchestrator took over
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-302
+- why: GitHub #33, point 2. When the orchestrator put a worker's commit on the target branch by hand, phase leave, phase advance and phase adopt all refused, and only a new dispatch was offered.
+- summary: Work that was merged by hand can be recorded, so the task counts as finished without starting a new worker.
+- final: The check of the contents, the record and the gate only work together
+- depends: T-304, T-305
+- files: src/cmd/land.rs, src/cli.rs, src/git.rs, src/gates.rs, tests/land_tests.rs, tests/cli_parse_tests.rs, tests/git_tests.rs, tests/gates_tests.rs
+- read: src/cmd/dispatch.rs, src/cmd/adopt.rs, src/worktree_ops.rs, src/state.rs
+- steps:
+  1. Add --already-landed <COMMIT> to phase land; it conflicts with --check. It works in CODE from the main checkout or the task worktree and needs a dispatch record of this cycle.
+  2. Refuse unless the commit is contained in the target branch of the main checkout and is newer than the start commit of the cycle.
+  3. Check that the worker's changes are really there: for every path the task branch changed since its merge base with the parent of the commit, the content at the commit equals the content at the tip of the task branch. A deleted file must be missing in both. Otherwise refuse and list up to ten differing paths. There is no way around this check; the hint says to resolve it in the worktree and run phase land as usual.
+  4. When it holds, write the land record and a land journal entry with taken_over: true. Push nothing and run no land check. When the task is not done yet, run todo done under the agent name of the dispatch record, as a normal land does; when it is done, leave it.
+  5. When a dispatch record names no branch, find_dispatch and phase leave use the linked worktree whose folder or branch name matches the task, with the rule of matches_task_worktree_name. More than one match refuses and names them. This also helps records written by older versions.
+  6. The gate blocker for a task finished by somebody else names phase land <id> --already-landed <commit> as its fix when the dispatched worker has no land record, and phase dispatch <id> --again as the other way in its text.
+  7. Tests: a cherry-picked commit is accepted, then phase leave and the CODE gate pass; a commit that misses one change is refused with the path; a commit outside the target is refused; a record without a branch lands.
+- accept: After a cherry-pick by the orchestrator, one command records the landing, phase leave removes the worktree and phase advance passes; a commit without all of the worker's changes is refused.
+- verify: cargo test --test land_tests --test git_tests --test gates_tests --test cli_parse_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-307 · phase land waits for a clean main checkout instead of throwing away its check
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-302
+- why: GitHub #33, point 3. A land ended with a refusal after a check of many minutes, only because the main checkout had uncommitted changes in the same files.
+- summary: A finished worker waits a while when the main folder has unsaved changes, and a repeated try does not start the long check again.
+- final: The wait and the kept check both live in the same loop
+- depends: T-306, T-310
+- files: src/cmd/land.rs, src/queue.rs, src/cmd/status.rs, tests/land_tests.rs, tests/queue_tests.rs
+- read: src/git.rs, src/atomic.rs
+- steps:
+  1. Before the land check, compare the dirty paths of the main checkout with the files the branch changes. When they overlap, print one line that names them, so that they can be committed while the check runs. Do not refuse yet.
+  2. When the fast-forward is refused because of local changes, keep the land lock and try again every five seconds for at most ten minutes. Print the files once, and again when they change. Then refuse as today. Keep both times as named constants, and let tests set them.
+  3. While it waits, the target may move: go through the same loop as for a moved target, so that the rebase and the check rules of DEC-070 still hold.
+  4. The land record that phase status reads gets an optional reason. The Land: line then says, for example: Land: T-012 waits for a clean main checkout (TODO.md, src/a.rs).
+  5. After a passed land check, write command, source, target commit and head commit to run/land-check-<task>.json in the phase folder. The next phase land of the task starts from that pass when the command, the source and the rebased head commit are the same; the rules for a moved target decide the rest. Delete the file after the land.
+  6. Tests: a dirty file is committed during the wait and the land finishes; the time runs out and the refusal names the file; the second phase land does not run the check command again; a changed head runs it again.
+- accept: Uncommitted changes in the main checkout delay a land but do not end it at once, phase status names them, and a passed check of the same commit is not run again.
+- verify: cargo test --test land_tests --test queue_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-308 · The guard refuses a direct worker start only for a real work order of the running cycle
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-302
+- why: GitHub #39. The guard refused a research subagent because its text named a form called T-1, although no cycle was running. evaluate_protect applies the rule in every phase and takes any T- with a digit for a task.
+- summary: Helper agents are no longer stopped because their text happens to contain something that looks like a task number.
+- final: The rule for a work order needs a few decisions that stay inside the task
+- files: src/guard/protect.rs, src/cmd/guard.rs, tests/guard_protect_tests.rs, tests/guard_cmd_tests.rs
+- read: src/state.rs, src/gates.rs, src/guard/shell.rs
+- steps:
+  1. In OFF and DONE the rule does not apply, neither to subagents nor to orca commands.
+  2. Give ProtectContext the cycle state. While a cycle runs, only a task of that cycle counts: listed in open_at_start, scope_only or a dispatch record, or numbered above start_max_task_id; not excluded, not deferred and not landed yet. Compare the numbers, so T-1 and T-001 are the same task. Look at every ID in the text, not only at the first one.
+  3. For a subagent the text must also be a work order for that ID: a todo claim, todo brief, todo done, phase land or phase leave command with the ID; or the path of its brief; or an instruction such as implement, fix, build, write, do, finish, complete, solve or work on, followed by the ID with at most three words between them. Naming a task, as in see T-123, review T-123 or the finding of T-123, is allowed.
+  4. The three orca launch commands start a worker anyway, so for them a task of the running cycle anywhere in the command is enough, as today.
+  5. The DONE and CODE gates stay the safety net: they still refuse a task that was finished without a dispatch record. Say so in the comment of the rule.
+  6. Correct the existing tests that expect a refusal in every phase. New tests: the text of GitHub #39 in DONE and in CODE; a task closed before the cycle; see T-123 and review T-123 for an open task; implement T-123 and todo claim T-123 are refused; a landed task is allowed; T-1 against T-001.
+- accept: With no cycle running nothing is refused; in a cycle only an instruction to work on an unfinished task of that cycle is refused.
+- verify: cargo test --test guard_protect_tests --test guard_cmd_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-309 · A refusal of the guard shows only the part that matched and says that nothing ran
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-302
+- why: GitHub #36. A refusal repeats the whole command, which can be 40 lines with a commit message in it, and does not say that the commands before the blocked one did not run either.
+- summary: When a command is refused, the message is short and clear about what happened.
+- final: Small and clear; the steps are written down
+- depends: T-308
+- files: src/guard/rules.rs, src/cmd/guard.rs, tests/guard_rules_tests.rs, tests/guard_cmd_tests.rs
+- read: src/guard/shell.rs, src/guard/whole_suite.rs, src/guard/protect.rs
+- steps:
+  1. first_match returns the command start that matched together with the pattern. todo_check_run, test_changed_run and the whole-suite rule already know their start.
+  2. Every reason in src/guard/rules.rs shows that start instead of the whole command: on one line, cut to 200 characters with ... at the end. Cut at a character, not inside one. When the command could not be split, show the text around the match in the same length.
+  3. For a refused shell command, denial_text adds the sentence: Nothing in this command was run. Not for file edits and subagents.
+  4. When an earlier start of the same command is phase advance, the hint begins with: run phase advance in its own command first. The command is judged by the phase before it.
+  5. Tests: a command with a 40-line here-document stays under 700 characters and names the pattern; the sentence is there for a shell command and missing for an edit; git commit && phase advance && cargo test gives the hint; text with characters of several bytes is cut without an error.
+- accept: A refusal names the matching part and the pattern, is never longer because of the rest of the command, and says that nothing ran.
+- verify: cargo test --test guard_rules_tests --test guard_cmd_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-310 · phase status counts stale files, and is short when no cycle runs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-302
+- why: GitHub #37. phase status prints the files changed since each of the three stamps, so one list appears three times. It was 13.6 of 16.2 KB in one repository, and the session start hook then cuts off the warnings and the next steps.
+- summary: The status overview stays short, so that its important lines at the end are not lost.
+- final: Small and clear; the steps are written down
+- files: src/cmd/status.rs, src/cli.rs, tests/lifecycle_tests.rs, tests/cli_parse_tests.rs, tests/run_tests.rs
+- read: src/cmd/hooks.rs, src/next.rs
+- steps:
+  1. The human report prints a count: test: pass at 4d0c5be1 (stale: 84 files changed since). One file is named instead of counted.
+  2. New option phase status --full. It lists the stale files; stamps with the same list share one list that names them all.
+  3. In DONE and OFF the default report is short: phase, outcome, scope, time, one line for the stamps, deferred and adopted tasks that still need something, pending checks, configuration problems, warnings, the build cache when it is over its limit, integrity and the next steps. Leave out the runs, the finished tasks (only their count) and the worker models. The last line before the next steps names phase status --full. With --full everything is printed as today.
+  4. While a cycle runs, only the count of the stale files changes.
+  5. The JSON does not change: it always has all lists.
+  6. Tests: 84 changed files give a report under 2,000 characters in DONE; --full has the list once; a warning and the next steps are in the short report; the JSON still has stale_paths for every stamp.
+- accept: In DONE and OFF phase status stays under about 2 KB however many files changed, and every list is still available with --full and --json.
+- verify: cargo test --test lifecycle_tests --test cli_parse_tests --test run_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-311 · phase help <command> prints the help of that command, and phase help lists all commands
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-302
+- why: GitHub #38. phase help lists status but phase help status is refused. The list is also written by hand and misses land, leave, finish, adopt, history, queue, baseline and test-changed.
+- summary: The built-in help works for every command.
+- final: Small and clear; the steps are written down
+- files: src/cmd/help.rs, src/cli.rs, tests/next_help_tests.rs, tests/cli_parse_tests.rs
+- read: src/owner.rs, src/output.rs
+- steps:
+  1. phase help takes one or more words. orchestrator and worker stay the playbooks and win over a command name.
+  2. Any other words are looked up in the clap definition, also below a command (phase help run test). Print the same text as phase <command> --help. With --json the data has topic and content, as for a playbook.
+  3. An unknown word is still refused with exit code 2. The hint names phase help and, when a command name is similar, that command.
+  4. Build the list of commands of phase help from the clap definition instead of the COMMANDS table, so that it cannot miss one. Hidden commands stay hidden. Mark the owner-only commands as today.
+  5. Tests: phase help status equals phase status --help; phase help run test; every visible command of the clap definition is in the list; an unknown topic is refused.
+- accept: phase help <command> gives the same text as phase <command> --help for every command that phase help lists, and the list is complete.
+- verify: cargo test --test next_help_tests --test cli_parse_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-312 · Docs, playbook and skill for M44; version 1.6.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-302
+- why: Agents in the other projects must know the new commands and the shorter output
+- summary: The guides describe the changes, and the version is raised.
+- final: Small and clear; the steps are written down
+- depends: T-307, T-309, T-311
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/, .claude/skills/phase/, .agents/skills/phase/, tests/next_help_tests.rs, tests/skill_tests.rs
+- read: src/cli.rs, src/cmd/land.rs, src/cmd/status.rs, src/guard/protect.rs
+- steps:
+  1. README: the land check (when the built-in Rust check is skipped, the shared folder and the turns), phase land --already-landed, the wait for a clean main checkout, when the guard refuses a worker start, phase status --full, phase help <command>.
+  2. Orchestrator playbook and skill: after a landing by hand use phase land <id> --already-landed <commit>; commit the main checkout when phase status says a land waits for it.
+  3. Changelog and version 1.6.0, with the issue numbers. Take option names and messages from the source, and show real output or none.
+- accept: Every new option is described in the README and the playbook, and the version is 1.6.0.
+- verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-313 · [M45] GitHub #34, #35 and #40: runs after DONE are recorded, tests that fail only under load are told apart, and short measurements are possible
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: After DONE, phase run test, build and live-check record a plain run that opens no gate. A project can switch on that failed test steps run once more, alone, and phase shows which ones passed only then. phase run probe runs one short measurement in CODE or TEST with a time limit and never gives a stamp. Released as v1.7.0. The owner decides on the last two before the start: the repeated steps differ from a point DEC-074 rejected, and the probe loosens the rule that nothing is built in CODE.
+- why: Three wishes from the projects that use phase 1.5.0. Each one is work that agents now do by hand, outside the queue and without a record.
+- summary: Three new abilities: checks after a finished cycle are remembered, tests that only fail on a busy computer are recognised, and an agent can take a quick measurement before it writes code.
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-314 · phase run test, build and live-check work in DONE and OFF as plain runs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-313
+- why: GitHub #40. After small fixes outside a cycle the checks are run by hand: outside the queue, and phase keeps saying live-check: fail.
+- summary: Checks that are repeated after a finished cycle wait their turn and are remembered.
+- final: One new module, but it must not touch the finished cycle
+- depends: T-312
+- files: src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/mod.rs, src/state.rs, tests/run_tests.rs, tests/state_tests.rs, tests/plain_run_tests.rs, tests/queue_run_tests.rs
+- read: src/queue.rs, src/integrity.rs, src/cmd/lifecycle.rs, src/history.rs
+- steps:
+  1. In DONE and OFF, phase run test, build and live-check go to a new module src/cmd/plain_run.rs. In the four phases of a cycle nothing changes, also not their refusals.
+  2. A plain run uses the commands of the accepted configuration. When phase.toml differs from it, print a warning that names phase start. Without an accepted configuration it refuses as today.
+  3. It takes its turn in the machine-wide queue like any other run, with --no-wait and --alone. A live check takes the Live lane only while its command runs and claims no screen, because no project is in LIVE_TEST.
+  4. test runs the test stages and test_cmd with the variables of a normal run, but no task checks. build and live-check need no earlier stamp.
+  5. The result goes to a new optional state field after_cycle with the last run of each target (RunRecord), and to the journal as plain_run with target, commit, outcome, times, CPU, memory and neighbour. Stamps, runs, outcome and phase of the finished cycle do not change. phase start clears the field. An older state file without it still reads.
+  6. A failed plain run exits with 1, keeps its output tail in the journal and changes no phase; a failed build does not go back to CODE. last_run_needs also reads plain runs.
+  7. Tests: each target in DONE and in OFF; the stamps and the outcome stay as they were; phase start clears the field; the task checks do not run; phase run test in CODE is still refused; the integrity check passes afterwards.
+- accept: In DONE and OFF the three commands run through the queue and are recorded with commit, time and duration, while the finished cycle stays exactly as it was.
+- verify: cargo test --test plain_run_tests --test run_tests --test state_tests --test queue_run_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-315 · phase status, phase history and phase start show the runs made after a cycle
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-313
+- why: GitHub #40. The next agent must see that everything passed after the fixes, so that it does not repeat 20 minutes of checks.
+- summary: The overview says when the checks passed again after a cycle had ended with a problem.
+- final: Small and clear; the steps are written down
+- depends: T-314
+- files: src/cmd/status.rs, src/history.rs, src/cmd/history.rs, src/cmd/lifecycle.rs, tests/history_tests.rs, tests/history_cmd_tests.rs, tests/lifecycle_tests.rs, tests/plain_run_tests.rs
+- read: src/state.rs, src/cmd/plain_run.rs
+- steps:
+  1. phase status in DONE and OFF prints one line right after the outcome: Since the cycle: test pass, build pass, live-check pass at 3a8ad50. Different commits are named one by one. A result whose files changed since says stale. The line is also in the short report; the JSON has after_cycle.
+  2. History: a plain_run entry belongs to the cycle that closed last, as later_runs. The text shows them in one line under the cycle and in full in the detail view. They do not count in the times and totals of the cycle. Entries before the first cycle are skipped without an error.
+  3. phase start on a commit whose plain test run passed prints that as information. It gives no stamp.
+  4. Tests: a cycle that ended with bugs_filed and three passing plain runs shows both; a changed file makes the line stale; the totals do not change; phase start names the run.
+- accept: After fixes outside a cycle, phase status and phase history show that the checks passed, and at which commit.
+- verify: cargo test --test history_tests --test history_cmd_tests --test lifecycle_tests --test plain_run_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-316 · Failed test steps can run once more, alone, in the same phase run test
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-313
+- why: GitHub #35. Six tests failed only because the PC was busy. Finding that out took a look by hand, a rerun by hand and a second full run.
+- summary: A project can choose that failed tests get one second try on a quiet computer, so that real errors and overload are told apart.
+- final: Giving the seat back and joining again must not block two projects; it cannot be split safely
+- depends: T-314
+- files: src/cmd/run.rs, src/cmd/retry_alone.rs, src/cmd/mod.rs, src/config.rs, src/accepted.rs, src/cmd/init.rs, src/state.rs, tests/run_tests.rs, tests/retry_alone_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs, tests/queue_run_tests.rs
+- read: src/queue.rs, src/runner.rs, src/steps.rs, src/cmd/baseline.rs
+- steps:
+  1. New key retry_failed_alone in phase.toml, false by default. Switching it on loosens the rules, so the owner accepts it; switching it off is stricter.
+  2. It applies when test_cmd failed, the run reported steps, at least one step failed and no accepted baseline excuses the failure. A failed test stage and a run without steps are never repeated. Failed task checks keep their own rules.
+  3. Give the compute seat back and join the line again with alone = true. Never wait for the neighbour while holding a seat: two runs that both want to be alone would block each other. The queue token of the environment has to follow the new seat, and the whole-run Job Object must not be attached twice.
+  4. Run test_cmd a second time with PHASE_RERUN_STEPS set to the failed steps and the new variable PHASE_RETRY_ALONE=1. Use the same changed-file variables.
+  5. A step that is reported as ok in the second run passed only alone. A step that fails again, is skipped or is not reported counts as failed. When HEAD or a tracked file changed between the two runs, the retry does not count.
+  6. When every failed step passed alone, the run passes and gives a stamp. The report lists the steps under Passed only when alone, warns that they are sensitive to load and puts one todo add for each into next. Otherwise the run fails and shows two lists: failed twice, and passed only when alone.
+  7. The journal and the run record get passed_only_alone and the time of the second run; the record of the first run stays complete. At most one retry for each phase run test.
+  8. Tests with a script that fails only on its first call: pass, fail twice, a mix, a step that is missing in the second run, a file changed in between, the key switched off, two repositories that both retry at the same time and both finish.
+- accept: With the key on, one phase run test says which failed steps are real and which passed alone; with the key off nothing changes; two projects that retry at the same time never block each other.
+- verify: cargo test --test retry_alone_tests --test run_tests --test config_tests --test accepted_tests --test init_tests --test queue_run_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-317 · phase history and phase status show steps that passed only when alone
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-313
+- why: GitHub #35. Tests that are sensitive to load must be found and fixed, not forgotten.
+- summary: The record lists the tests that only pass on a quiet computer, and how often that happened.
+- final: Small and clear; the steps are written down
+- depends: T-315, T-316
+- files: src/history.rs, src/cmd/history.rs, src/cmd/status.rs, tests/history_tests.rs, tests/history_cmd_tests.rs, tests/lifecycle_tests.rs
+- read: src/state.rs, src/cmd/retry_alone.rs
+- steps:
+  1. Each test run in phase history shows passed_only_alone in the text and the JSON. Older entries have null.
+  2. The totals count how often each step passed only alone, the most frequent first, at most ten in the text and all in the JSON.
+  3. The Runs block of phase status names the number of such steps of the last test run.
+  4. Tests: two cycles with the same step count two; old entries read; the text stops at ten.
+- accept: phase history names every step that passed only alone and how often.
+- verify: cargo test --test history_tests --test history_cmd_tests --test lifecycle_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-318 · Commands started by phase can have a time limit
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-313
+- why: GitHub #34 needs a hard limit, and src/runner.rs has none
+- summary: A command can be stopped after a set time, together with everything it started.
+- final: Small and clear, inside one file
+- files: src/runner.rs, tests/runner_tests.rs, tests/select_dart_run_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs, tests/test_changed_tests.rs
+- steps:
+  1. RunOptions gets time_limit (optional duration, none by default) and RunOutcome gets timed_out.
+  2. When the limit is reached, end the whole process tree through the Job Object that exists already, not only the shell. Return the output so far, the real duration, timed_out = true and a failing exit code.
+  3. CPU time and peak memory are read before the job is closed, as for a normal end.
+  4. Tests: a command that starts a child and sleeps is stopped after one second and the child is gone; a fast command is not touched; without a limit nothing changes.
+- accept: A command with a time limit ends in time with all its children, and the outcome says that it was stopped.
+- verify: cargo test --test runner_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-319 · phase run probe runs one short measurement in CODE or TEST
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-313
+- why: GitHub #34. A fix needed one measured number first, but a small release program can be built neither in CODE nor in TEST, so the value was chosen before it was measured.
+- summary: An agent can build and run a small measuring program for a few minutes before it writes the real code.
+- final: The limits, the guard and the record of a probe only make sense together
+- depends: T-317, T-318
+- files: src/cmd/probe.rs, src/cmd/run.rs, src/cmd/mod.rs, src/cli.rs, src/config.rs, src/accepted.rs, src/presets.rs, src/cmd/init.rs, src/state.rs, src/queue.rs, src/history.rs, src/cmd/history.rs, tests/probe_tests.rs, tests/cli_parse_tests.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/history_tests.rs, tests/guard_rules_tests.rs, tests/queue_tests.rs
+- read: src/runner.rs, src/guard/shell.rs, src/guard/whole_suite.rs
+- steps:
+  1. phase run probe --reason "<what is measured>" -- <command>. It works in CODE and TEST, from the main checkout or a task worktree, and runs in the folder it was started in. In other phases it refuses and says why.
+  2. Two keys in phase.toml: probe_minutes, 10 by default, 0 switches it off; probes_per_cycle, 5 by default. A higher value loosens the rules and needs the owner; a lower one is stricter.
+  3. Refuse a command that starts a test runner (one list for each preset in src/presets.rs, matched at the command starts of src/guard/shell.rs) or that contains test_cmd, build_cmd or live_check_cmd. A command that cannot be split is refused.
+  4. It waits in the Compute lane like a test and runs with the time limit of src/runner.rs. The time in the line does not count.
+  5. Count the probes of the cycle in the state under the lock before the command starts, so that two workers cannot both take the last one. phase start sets the count to zero.
+  6. Journal entry probe with command, reason, agent, task (from the dispatch record of the worktree), outcome, duration, CPU and memory. Never a stamp and never a run record. phase history shows the probes of a cycle in one line, and all of them in the detail view.
+  7. The guard lets phase run probe through as it lets every phase command through; a test makes sure of it, also for a build command after the --.
+  8. Tests: a build command runs in CODE; cargo test and test_cmd are refused; the limit stops the command; the sixth probe is refused; 0 switches it off; no stamp and no gate changes; it waits its turn.
+- accept: In CODE and TEST an agent can run a few short measurements for each cycle; tests, the app build and anything over the time limit are refused or stopped, and every probe is in the record.
+- verify: cargo test --test probe_tests --test cli_parse_tests --test config_tests --test accepted_tests --test history_tests --test guard_rules_tests --test queue_tests
+- note (2026-12-26, claude-opus-5.5): added
+
+### T-320 · Docs, playbook and skill for M45; version 1.7.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-313
+- why: Agents in the other projects must know when to use the new runs, and the owner must know the new settings
+- summary: The guides describe the three new abilities, and the version is raised.
+- final: Small and clear; the steps are written down
+- depends: T-315, T-319
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, AGENTS.md, src/assets/, .claude/skills/phase/, .agents/skills/phase/, tests/next_help_tests.rs, tests/skill_tests.rs
+- read: src/cmd/plain_run.rs, src/cmd/retry_alone.rs, src/cmd/probe.rs, src/config.rs
+- steps:
+  1. README: plain runs in DONE and OFF, retry_failed_alone with PHASE_RETRY_ALONE and what a test script has to do for it, phase run probe with its two keys and limits.
+  2. Orchestrator playbook and skill: after fixes outside a cycle use phase run test, build and live-check instead of the commands themselves; file a task for each step that passed only alone; use a probe only for a number that decides the design.
+  3. AGENTS.md: the table of commands and the rules for each phase name the probe and the plain runs.
+  4. Changelog and version 1.7.0, with the issue numbers. Take names and messages from the source, and show real output or none.
+- accept: Every new command, key and variable is described, and the version is 1.7.0.
+- verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-26, claude-opus-5.5): added
