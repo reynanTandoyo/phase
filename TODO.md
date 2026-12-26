@@ -7407,13 +7407,16 @@
 - note (2026-12-26, phase-T-325-claude): done — Documented clean_cmd, max_build_cache_gb and the DEC-077 clean rule in README, playbook, skill and init template; version 1.8.0 with CHANGELOG. Tests deferred to TEST.
 
 ### T-326 · [M47] GitHub #44 and #45: Flutter test files share one traced call, and cargo options for phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: The selected Flutter test files of a package run in one flutter test call with a trace, a result and a pass record per file (DEC-078). [test_select] rust_args passes cargo options such as --all-features to every cargo call of phase test-changed. --explain names the import path to a Dart file. Released as v1.9.0.
 - why: phase test-changed is slower than a whole Flutter run today, and projects with a cargo feature cannot use it. Both must work before it is enforced (GitHub #46).
 - summary: Choosing only the needed tests becomes fast for Flutter apps and possible for Rust projects that need special build options.
+- commit: 4b3b8c0
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, claude-opus-5.5): done — Flutter test files that were picked run in one call and still get their own results: 40 files took 11 seconds. Rust projects can name the build options their tests need. 1976 tests and the live checks with a real Flutter app and a copy of todo passed.
 
 ### T-327 · [test_select] rust_args reaches every cargo call of phase test-changed
 - status: done
