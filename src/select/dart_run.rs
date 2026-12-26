@@ -28,6 +28,7 @@ use crate::error::PhaseError;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::dart::parse_pubspec;
 use crate::select::rust_run::format_step_line;
+use crate::select::trace;
 use crate::select::{
     Project, SharedCommand, StackRunner, TestUnit, UnitCommand, UnitResult, in_dir,
 };
@@ -69,7 +70,8 @@ impl StackRunner for DartRunner {
         let flutter = package_uses_flutter(&cwd, &project.dir);
         // The JSON event stream is parsed, not echoed: it is not meant to be
         // read. Failures and stderr are printed below instead.
-        let options = RunOptions::new().cwd(&cwd).echo(Echo::Silent);
+        let options =
+            trace::strip_session_env_options(RunOptions::new().cwd(&cwd).echo(Echo::Silent));
         let mut results = Vec::with_capacity(units.len());
         for call in split_calls(flutter, &project.dir, units) {
             let command = build_dart_command(flutter, &project.dir, &call);

@@ -21,6 +21,7 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::rust_run::format_step_line;
+use crate::select::trace;
 use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// Relative path under `<phase_dir>` where Vitest/Jest writes its JSON report.
@@ -129,7 +130,7 @@ impl StackRunner for JsRunner {
             &project.dir,
             units,
         );
-        let options = RunOptions::new().cwd(&cwd).echo(echo);
+        let options = trace::strip_session_env_options(RunOptions::new().cwd(&cwd).echo(echo));
         let outcome = run_shell(&command, &options)?;
         let results = report_results(&project.dir, &cwd, units, &report_path, &outcome, echo);
 

@@ -32,11 +32,15 @@ use sha2::{Digest, Sha256};
 use crate::error::PhaseError;
 use crate::select::files::{FileUniverse, is_ignored};
 use crate::select::store::PassStore;
-use crate::select::trace::{self, ABS_PREFIX, DigestContext, Observation};
+use crate::select::trace::{self, ABS_PREFIX, DigestContext, EnvSnapshot, Observation};
 use crate::select::{Deps, Project, Stack, TestUnit, id_path, in_dir, normalize_dir};
 
 /// How many changed paths a [`Reason::Changed`] names before `and N more`.
 pub const CHANGED_PATHS_SHOWN: usize = 3;
+
+/// How many changed environment variable names a [`Reason::EnvChanged`] names
+/// before `and N more` (T-340).
+pub const CHANGED_ENV_VARS_SHOWN: usize = 5;
 
 /// Untraceable reason recorded when a trace does not contain the unit itself
 /// (M25, T-199).
@@ -50,12 +54,29 @@ pub struct TraceContext<'a> {
     /// The environment digest now (from [`crate::select::trace::env_digest`]
     /// or [`crate::select::trace::current_env_digest`]).
     pub env_digest: &'a str,
+    /// Counted variable names -> short value hashes of the environment now,
+    /// when available, so [`Reason::EnvChanged`] can name what changed (T-340).
+    pub env_vars: Option<&'a BTreeMap<String, String>>,
 }
 
 impl<'a> TraceContext<'a> {
     /// A context for the work tree at `root` with environment digest `env_digest`.
     pub fn new(root: &'a Path, env_digest: &'a str) -> Self {
-        Self { root, env_digest }
+        Self {
+            root,
+            env_digest,
+            env_vars: None,
+        }
+    }
+
+    /// A context for the work tree at `root` with the environment snapshot
+    /// `env`, so a changed environment names which variables differed.
+    pub fn with_env(root: &'a Path, env: &'a EnvSnapshot) -> Self {
+        Self {
+            root,
+            env_digest: &env.digest,
+            env_vars: Some(&env.vars),
+        }
     }
 }
 
@@ -79,7 +100,10 @@ pub enum Reason {
     /// The toolchain line differs from the one recorded at the last pass.
     ToolchainChanged,
     /// The environment digest differs from the one recorded at the last pass.
-    EnvChanged,
+    /// `vars` holds the first [`CHANGED_ENV_VARS_SHOWN`] changed variable
+    /// names (added, modified or removed), sorted; `more` counts the rest.
+    /// Empty when the pass store has no variable map for the recorded digest.
+    EnvChanged { vars: Vec<String>, more: usize },
     /// The digest or one or more traced observations differ from the last
     /// pass. `paths` holds the first [`CHANGED_PATHS_SHOWN`] changed paths
     /// (added, modified or removed), sorted; `more` counts the rest.
@@ -113,7 +137,16 @@ impl fmt::Display for Reason {
             Reason::Failed => f.write_str("failed last run"),
             Reason::Untraceable(reason) => write!(f, "always runs: {reason}"),
             Reason::ToolchainChanged => f.write_str("toolchain changed"),
-            Reason::EnvChanged => f.write_str("environment changed"),
+            Reason::EnvChanged { vars, more } => {
+                if vars.is_empty() {
+                    return f.write_str("environment changed");
+                }
+                write!(f, "environment changed: {}", vars.join(", "))?;
+                if *more > 0 {
+                    write!(f, ", and {more} more")?;
+                }
+                Ok(())
+            }
             Reason::Changed { paths, more } => {
                 if paths.is_empty() {
                     return f.write_str("changed: inputs differ");
@@ -761,7 +794,7 @@ fn decide(
             return Reason::Untraceable("no trace context available".to_string());
         };
         if traced.env != trace_ctx.env_digest {
-            return Reason::EnvChanged;
+            return env_changed_reason(store.env(&traced.env), trace_ctx.env_vars);
         }
         let mut changed: BTreeSet<String> = BTreeSet::new();
         if record.digest != digest {
@@ -811,6 +844,27 @@ fn decide(
     let more = changed.len().saturating_sub(CHANGED_PATHS_SHOWN);
     Reason::Changed {
         paths: changed.into_iter().take(CHANGED_PATHS_SHOWN).collect(),
+        more,
+    }
+}
+
+/// Builds [`Reason::EnvChanged`] naming up to [`CHANGED_ENV_VARS_SHOWN`]
+/// variables that changed between `recorded` and `current`, or an empty list
+/// when either variable map is missing.
+fn env_changed_reason(
+    recorded: Option<&BTreeMap<String, String>>,
+    current: Option<&BTreeMap<String, String>>,
+) -> Reason {
+    let (Some(recorded), Some(current)) = (recorded, current) else {
+        return Reason::EnvChanged {
+            vars: Vec::new(),
+            more: 0,
+        };
+    };
+    let changed = trace::changed_env_vars(recorded, current);
+    let more = changed.len().saturating_sub(CHANGED_ENV_VARS_SHOWN);
+    Reason::EnvChanged {
+        vars: changed.into_iter().take(CHANGED_ENV_VARS_SHOWN).collect(),
         more,
     }
 }

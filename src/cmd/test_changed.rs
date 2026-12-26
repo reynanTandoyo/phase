@@ -98,7 +98,8 @@ use crate::select::store::{
     PassRecord, PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now,
 };
 use crate::select::trace::{
-    self, DigestContext, Normalizer, Observation, SplitTrace, TraceLog, TraceRoots, Tracer,
+    self, DigestContext, EnvSnapshot, Normalizer, Observation, SplitTrace, TraceLog, TraceRoots,
+    Tracer,
 };
 use crate::select::{
     self, Choice, Deps, FileUniverse, Project, Reason, Selection, SharedCommand, Stack, StackEntry,
@@ -125,6 +126,10 @@ pub const NOT_TRACED_REASON: &str = "its last pass was not traced";
 /// Untraceable reason recorded when a unit fails alone under the tracer but
 /// passes when run without the tracer (M25, T-216, DEC-045).
 pub const TRACER_ONLY_FAILURE_REASON: &str = "fails only under the tracer";
+
+/// Note printed when every unit is selected because older pass records lack a
+/// stored environment variable map and carry a different digest (T-340).
+pub const OLD_ENV_DIGEST_NOTE: &str = "Note: pass records from before the update have another environment digest, so every unit runs once.";
 
 /// How often the pass store is saved at most while traced units finish; it is
 /// always saved at the end.
@@ -349,8 +354,8 @@ struct Plan {
     store: PassStore,
     selection: Selection,
     tracing: Tracing,
-    /// The environment digest of this run, recorded with every traced pass.
-    env: String,
+    /// The environment snapshot of this run, recorded with every traced pass.
+    env: EnvSnapshot,
     /// The base that judged the units without pass history, if any (DEC-054).
     no_history: Option<NoHistoryBase>,
 }
@@ -382,7 +387,7 @@ impl Plan {
         ignore.extend(config.test_select_ignore().iter().cloned());
 
         let store = PassStore::load(&repo.phase_dir())?;
-        let env = trace::current_env_digest();
+        let env = trace::current_env_snapshot();
         let selection = match &tracing {
             Tracing::On => {
                 let mut selection = select_traced_since(
@@ -392,7 +397,7 @@ impl Plan {
                     config.test_select_separate(),
                     &store,
                     all,
-                    TraceContext::new(root, &env),
+                    TraceContext::with_env(root, &env),
                     config.test_select_ignore(),
                     config.test_select_global(),
                     no_history.as_ref(),
@@ -537,10 +542,15 @@ struct DryRunHint {
 
 fn dry_run_report(plan: &Plan, all: bool) -> Report {
     let hints = dry_run_hints(plan);
+    let old_env_note = old_env_digest_line(plan);
     let mut human = selection_text(&plan.selection, plan.unit_count());
     if let Some(line) = no_history_line(plan) {
         human.push('\n');
         human.push_str(&line);
+    }
+    if let Some(line) = old_env_note {
+        human.push('\n');
+        human.push_str(line);
     }
     for hint in &hints {
         human.push('\n');
@@ -549,7 +559,7 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
     if let Some(warning) = plan.tracing.warning() {
         human = format!("{warning}\n{human}");
     }
-    let data = json!({
+    let mut data = json!({
         "dry_run": true,
         "all": all,
         "no_history": no_history_json(plan),
@@ -568,6 +578,9 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
         })).collect::<Vec<_>>(),
         "results": [],
     });
+    if let Some(line) = old_env_note {
+        data["note"] = json!(line);
+    }
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed".to_string()])
 }
 
@@ -688,7 +701,7 @@ fn unit_changed_deps(plan: &Plan, unit: &TestUnit, choice: &Choice) -> Option<BT
         | Reason::Failed
         | Reason::Untraceable(_)
         | Reason::ToolchainChanged
-        | Reason::EnvChanged
+        | Reason::EnvChanged { .. }
         | Reason::Unchanged { .. } => None,
     }
 }
@@ -739,6 +752,39 @@ fn no_history_line(plan: &Plan) -> Option<String> {
             base.short()
         )
     })
+}
+
+/// True when `choice` was selected because its recorded environment digest
+/// differs from the current one and the pass store has no stored variable map
+/// for that recorded digest (a pass record written before T-340).
+fn is_old_env_digest(plan: &Plan, choice: &Choice) -> bool {
+    matches!(&choice.reason, Reason::EnvChanged { vars, .. } if vars.is_empty())
+        && plan
+            .store
+            .get(&choice.id)
+            .and_then(|record| record.trace.as_ref())
+            .is_some_and(|traced| plan.store.env(&traced.env).is_none())
+}
+
+/// One-line explanation when every unit is selected because pre-update pass
+/// records lack a stored environment variable map and carry another digest
+/// (T-340). Units that always run (such as Rust doc tests) do not suppress it.
+fn old_env_digest_line(plan: &Plan) -> Option<&'static str> {
+    if !plan.tracing.traced()
+        || plan.selection.selected.is_empty()
+        || !plan.selection.skipped.is_empty()
+    {
+        return None;
+    }
+    let mut any_old_env = false;
+    for choice in &plan.selection.selected {
+        if is_old_env_digest(plan, choice) {
+            any_old_env = true;
+        } else if !matches!(choice.reason, Reason::Untraceable(_)) {
+            return None;
+        }
+    }
+    any_old_env.then_some(OLD_ENV_DIGEST_NOTE)
 }
 
 /// The `no_history` object of the JSON data: the base commit (`null` without
@@ -1510,7 +1556,7 @@ fn run_traced(
                     toolchain: &project.toolchain,
                     universe: &plan.universe,
                     observations: BTreeMap::new(),
-                    env: plan.env.clone(),
+                    env: plan.env.digest.clone(),
                     untraceable: Some(reason.clone()),
                     executable: None,
                 };
@@ -1668,9 +1714,11 @@ fn run_job_untraced(
     untraced(&job.command.command, &run_options(&job.command, echo))
 }
 
-/// The options of a run of `command`: its folder and its variables.
+/// The options of a run of `command`: its folder, with session variables
+/// removed so the test cannot see variables left out of the environment digest
+/// (DEC-044), and its own variables added on top.
 fn run_options(command: &UnitCommand, echo: Echo) -> RunOptions {
-    let options = RunOptions::new().cwd(&command.cwd).echo(echo);
+    let options = trace::strip_session_env_options(RunOptions::new().cwd(&command.cwd).echo(echo));
     command
         .env
         .iter()
@@ -1949,7 +1997,7 @@ impl TracedRuns<'_> {
                 toolchain: &project.toolchain,
                 universe: &plan.universe,
                 observations: BTreeMap::new(),
-                env: plan.env.clone(),
+                env: plan.env.digest.clone(),
                 untraceable: Some(TRACER_ONLY_FAILURE_REASON.to_string()),
                 executable: None,
             };
@@ -2007,7 +2055,7 @@ impl TracedRuns<'_> {
                 toolchain: &project.toolchain,
                 universe: &plan.universe,
                 observations,
-                env: plan.env.clone(),
+                env: plan.env.digest.clone(),
                 untraceable: observed.untraceable.clone().or(digest_error),
                 executable: executable.as_deref(),
             };
@@ -2172,6 +2220,9 @@ fn record_traced_result(
     sha: &str,
     at: &str,
 ) {
+    if passed {
+        store.record_env(&plan.env);
+    }
     // Without owner entries traced_inputs equals static_deps, which the store
     // records itself; with an ignore entry alone the recorded inputs must
     // still leave the ignored paths out, or the unit would never be skipped.
@@ -2450,7 +2501,11 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String
     if plan.unit_count() == 0 {
         human = "No test units found.".to_string();
     }
+    let old_env_note = old_env_digest_line(plan);
     if let Some(line) = no_history_line(plan) {
+        human.push_str(&format!("\n{line}"));
+    }
+    if let Some(line) = old_env_note {
         human.push_str(&format!("\n{line}"));
     }
     for id in &failed {
@@ -2470,7 +2525,7 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String
         Some(all_warnings.join("\n"))
     };
 
-    let data = json!({
+    let mut data = json!({
         "dry_run": false,
         "all": all,
         "no_history": no_history_json(plan),
@@ -2489,6 +2544,9 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String
         "failed": failed.len(),
         "ok": failed.is_empty(),
     });
+    if let Some(line) = old_env_note {
+        data["note"] = json!(line);
+    }
     let report = Report::new(COMMAND, data, human);
     if failed.is_empty() {
         report.with_next(vec!["phase status".to_string()])

@@ -2,7 +2,8 @@
 //! logs, normalizing raw tracer paths into observations, and the digest of
 //! each observation and of the environment.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -12,9 +13,11 @@ use phase::error::PhaseError;
 use phase::runner::{RunOptions, RunOutcome};
 use phase::select::FileUniverse;
 use phase::select::trace::{
-    ABSENT, CANNOT_SPLIT_REASON, DIR, DigestContext, MAX_CONTENT_HASH_BYTES, NoTracer, OUTPUT,
-    Observation, Observed, SplitTrace, TraceLog, TraceRoots, Tracer, digest, digest_all,
-    digest_matches, env_digest, is_run_variable, normalize,
+    ABSENT, CANNOT_SPLIT_REASON, DIR, DigestContext, ENV_VALUE_HASH_LEN, MAX_CONTENT_HASH_BYTES,
+    NoTracer, OUTPUT, Observation, Observed, SplitTrace, TraceLog, TraceRoots, Tracer,
+    changed_env_vars_for, digest, digest_all, digest_matches, env_digest, env_digest_for,
+    env_snapshot, env_snapshot_for, env_value_hash, is_run_variable, is_session_variable,
+    normalize, session_env_names_in,
 };
 
 fn set(paths: &[&str]) -> BTreeSet<String> {
@@ -911,4 +914,182 @@ fn env_digest_sorts_pairs_and_leaves_out_run_variables() {
     assert!(is_run_variable("Phase_x"));
     assert!(!is_run_variable("PHASER"));
     assert!(!is_run_variable("MY_PHASE_X"));
+}
+
+#[test]
+fn session_variables_of_every_group_are_left_out_case_insensitively() {
+    let base = env_digest([("PATH", r"C:\bin"), ("LANG", "en")]);
+
+    // One or more representatives for every exact name and prefix in the
+    // built-in session/terminal/agent list, including mixed case.
+    let session_vars = [
+        ("CLAUDE_CODE_SESSION_ID", "s1"),
+        ("claude_pid", "1234"),
+        ("CLAUDECODE", "1"),
+        ("claudecode", "2"),
+        ("AI_AGENT", "claude"),
+        ("ai_agent", "antigravity"),
+        ("ORCA_AGENT_SESSION_ID", "o1"),
+        ("orca_worktree", "wt-1"),
+        ("ANTIGRAVITY_SESSION_ID", "ag1"),
+        ("antigravity_mode", "xhigh"),
+        ("GEMINI_CLI", "1"),
+        ("GEMINI_CLI_SESSION_ID", "g1"),
+        ("gemini_cli_token", "tok"),
+        ("CODEX_THREAD_ID", "c1"),
+        ("codex_session", "c2"),
+        ("TODO_AGENT", "phase-T-340-antigravity"),
+        ("todo_session", "ts1"),
+        ("DOSSIER_AGENT", "phase-T-340-antigravity"),
+        ("SHLVL", "3"),
+        ("shlvl", "4"),
+        ("PWD", "/repo"),
+        ("OLDPWD", "/prev"),
+        ("_", "/usr/bin/phase"),
+        ("EFC_12345", "1"),
+        ("efc_pipe", "p"),
+        ("CHROME_CRASHPAD_PIPE_NAME", r"\\.\pipe\crashpad_1"),
+        ("WT_SESSION", "wt-guid-1"),
+        ("WT_PROFILE_ID", "wt-prof-1"),
+        ("TERM_SESSION_ID", "term-1"),
+        ("VSCODE_IPC_HOOK_CLI", "/tmp/vscode.sock"),
+        ("vscode_git_ipc_handle", "/tmp/git.sock"),
+        ("SESSIONNAME", "Console"),
+        ("FPS_BROWSER_APP_PROFILE_STRING", "Internet Explorer"),
+        ("fps_browser_user_profile_string", "Default"),
+    ];
+
+    for (name, _) in session_vars {
+        assert!(is_session_variable(name), "{name} should be a session var");
+    }
+
+    // Adding all session variables with one set of values, or changing every
+    // single value, keeps the digest identical to the base environment.
+    let mut with_first = vec![("PATH", r"C:\bin"), ("LANG", "en")];
+    with_first.extend(session_vars);
+    assert_eq!(env_digest(with_first), base);
+
+    let mut with_second: Vec<(&str, String)> =
+        vec![("PATH", r"C:\bin".to_string()), ("LANG", "en".to_string())];
+    for (name, val) in session_vars {
+        with_second.push((name, format!("{val}-changed")));
+    }
+    assert_eq!(env_digest(with_second), base);
+
+    // Non-matching neighbours and PHASE_* are NOT session variables.
+    let non_session = [
+        "CLAUDE",
+        "CLAUDECODE_EXTRA",
+        "MY_AI_AGENT",
+        "ORCA",
+        "ANTIGRAVITY",
+        "GEMINI_API_KEY",
+        "CODEX",
+        "TODO_FILE",
+        "DOSSIER_DIR",
+        "MY_PWD",
+        "_EXTRA",
+        "EFC",
+        "VSCODE",
+        "FPS_BROWSER",
+        "PATH",
+        "JAVA_HOME",
+        "PHASE_CHANGED_FILES",
+        "PHASE_QUEUE_TOKEN",
+    ];
+    for name in non_session {
+        assert!(
+            !is_session_variable(name),
+            "{name} must not be treated as a session var"
+        );
+    }
+    for name in ["GEMINI_API_KEY", "TODO_FILE", "JAVA_HOME"] {
+        assert_ne!(
+            env_digest([("PATH", r"C:\bin"), ("LANG", "en"), (name, "v1")]),
+            base,
+            "{name} must affect env_digest"
+        );
+    }
+
+    // `session_env_names_in` preserves exact OS spelling and keeps `PHASE_*`.
+    let input_names = [
+        "PATH",
+        "PHASE_CHANGED_FILES",
+        "PHASE_QUEUE_TOKEN",
+        "Claude_Pid",
+        "ORCA_AGENT_SESSION_ID",
+        "wt_session",
+        "GEMINI_API_KEY",
+    ]
+    .map(OsString::from);
+    let stripped = session_env_names_in(input_names);
+    assert_eq!(
+        stripped,
+        ["Claude_Pid", "ORCA_AGENT_SESSION_ID", "wt_session"].map(OsString::from)
+    );
+}
+
+#[test]
+fn env_digest_compares_names_without_case_on_windows_and_with_case_on_unix() {
+    let win_mixed = env_snapshot_for([("Path", r"C:\bin"), ("ComSpec", r"C:\cmd.exe")], true);
+    let win_upper = env_snapshot_for([("PATH", r"C:\bin"), ("COMSPEC", r"C:\cmd.exe")], true);
+    assert_eq!(win_mixed.digest, win_upper.digest);
+    assert_eq!(win_mixed.vars, win_upper.vars);
+    assert!(win_mixed.vars.contains_key("PATH"));
+    assert!(win_mixed.vars.contains_key("COMSPEC"));
+
+    assert_ne!(
+        env_digest_for([("Path", "/bin")], false),
+        env_digest_for([("PATH", "/bin")], false)
+    );
+
+    if cfg!(windows) {
+        assert_eq!(
+            env_digest([("Path", r"C:\bin")]),
+            env_digest([("PATH", r"C:\bin")])
+        );
+    }
+}
+
+#[test]
+fn env_snapshot_hashes_values_and_changed_env_vars_diffs_sorted() {
+    let secret = "super-secret-value-12345";
+    let snap1 = env_snapshot([
+        ("PATH", "/usr/bin"),
+        ("SECRET_TOKEN", secret),
+        ("REMOVED_VAR", "gone"),
+    ]);
+    let hashed = snap1.vars.get("SECRET_TOKEN").expect("SECRET_TOKEN entry");
+    assert_eq!(hashed.len(), ENV_VALUE_HASH_LEN);
+    assert!(hashed.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(hashed, &env_value_hash(secret));
+    assert!(!hashed.contains("secret"));
+
+    let snap2 = env_snapshot([
+        ("PATH", "/usr/local/bin"),
+        ("SECRET_TOKEN", secret),
+        ("ADDED_VAR", "new"),
+    ]);
+    assert_eq!(
+        changed_env_vars_for(&snap1.vars, &snap2.vars, false),
+        vec!["ADDED_VAR", "PATH", "REMOVED_VAR"]
+    );
+
+    // Case-insensitive diff on Windows treats Path and PATH as one variable.
+    let old_mixed = BTreeMap::from([
+        ("Path".to_string(), env_value_hash(r"C:\a")),
+        ("Lang".to_string(), env_value_hash("en")),
+    ]);
+    let new_upper = BTreeMap::from([
+        ("PATH".to_string(), env_value_hash(r"C:\b")),
+        ("LANG".to_string(), env_value_hash("en")),
+    ]);
+    assert_eq!(
+        changed_env_vars_for(&old_mixed, &new_upper, true),
+        vec!["PATH"]
+    );
+    assert_eq!(
+        changed_env_vars_for(&old_mixed, &new_upper, false),
+        vec!["LANG", "Lang", "PATH", "Path"]
+    );
 }

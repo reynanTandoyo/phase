@@ -21,7 +21,11 @@
 //!   other observation before it ([`Observation::after_run`]); the caller
 //!   decides when to call. [`digest_matches`] compares a recorded non-listing
 //!   digest against what is on disk now, hashing lazily at most once per path.
-//! - [`env_digest`] hashes the environment a unit ran with.
+//! - [`env_digest`] and [`env_snapshot`] hash the environment a unit ran with,
+//!   leaving out `PHASE_*` run variables and the session/terminal/agent
+//!   variables of [`SESSION_ENV_RULES`]. Every unit run and test build starts
+//!   without the session variables ([`strip_session_env`],
+//!   [`strip_session_env_options`]), so selection stays complete (DEC-044).
 //!
 //! # Outputs are not inputs (T-228)
 //!
@@ -41,6 +45,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::{self, Read as _, Write as _};
@@ -180,8 +185,71 @@ pub const OUTPUT: &str = "output";
 pub const MAX_CONTENT_HASH_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Environment variables with this prefix (any case) are phase's own run
-/// variables, such as `PHASE_CHANGED_FILES`; [`env_digest`] leaves them out.
+/// variables, such as `PHASE_CHANGED_FILES`; [`env_digest`] leaves them out
+/// while unit runs keep them.
 pub const RUN_ENV_PREFIX: &str = "PHASE_";
+
+/// Number of hex characters stored per variable value in [`EnvSnapshot::vars`]
+/// (first 8 bytes of SHA-256).
+pub const ENV_VALUE_HASH_LEN: usize = 16;
+
+/// How a session, terminal or agent environment variable name is matched
+/// (ASCII case-insensitively).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvRule {
+    /// Exact variable name, compared without ASCII case.
+    Exact(&'static str),
+    /// Variable name prefix, compared without ASCII case.
+    Prefix(&'static str),
+}
+
+impl EnvRule {
+    /// True when `name` matches this rule (ASCII case-insensitive).
+    pub fn matches(self, name: &str) -> bool {
+        match self {
+            EnvRule::Exact(exact) => name.eq_ignore_ascii_case(exact),
+            EnvRule::Prefix(prefix) => name
+                .as_bytes()
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes())),
+        }
+    }
+}
+
+/// Built-in list of environment variables that only identify a session, a
+/// terminal or an agent (T-340). Every unit run and test build of
+/// `phase test-changed` starts without them ([`strip_session_env`],
+/// [`strip_session_env_options`]), so [`env_digest`] can leave them out while
+/// keeping selection complete (DEC-044). `PHASE_*` variables stay untouched.
+pub const SESSION_ENV_RULES: &[EnvRule] = &[
+    // AI coding agents and their session/messaging handles.
+    EnvRule::Prefix("CLAUDE_"),
+    EnvRule::Exact("CLAUDECODE"),
+    EnvRule::Exact("AI_AGENT"),
+    EnvRule::Prefix("ORCA_"),
+    EnvRule::Prefix("ANTIGRAVITY_"),
+    EnvRule::Prefix("GEMINI_CLI"),
+    EnvRule::Prefix("CODEX_"),
+    // Workflow tools (todo / dossier) agent and session identifiers.
+    EnvRule::Exact("TODO_AGENT"),
+    EnvRule::Exact("TODO_SESSION"),
+    EnvRule::Exact("DOSSIER_AGENT"),
+    // Shell invocation depth, working directory and last command.
+    EnvRule::Exact("SHLVL"),
+    EnvRule::Exact("PWD"),
+    EnvRule::Exact("OLDPWD"),
+    EnvRule::Exact("_"),
+    // Electron / Chromium host process handles.
+    EnvRule::Prefix("EFC_"),
+    EnvRule::Exact("CHROME_CRASHPAD_PIPE_NAME"),
+    // Terminal emulators, editors and Windows session markers.
+    EnvRule::Exact("WT_SESSION"),
+    EnvRule::Exact("WT_PROFILE_ID"),
+    EnvRule::Exact("TERM_SESSION_ID"),
+    EnvRule::Prefix("VSCODE_"),
+    EnvRule::Exact("SESSIONNAME"),
+    EnvRule::Prefix("FPS_BROWSER_"),
+];
 
 /// Python's compiled-module folder (PEP 3147).
 const PYCACHE: &str = "__pycache__";
@@ -1244,38 +1312,82 @@ fn names_digest<I: IntoIterator<Item = String>>(names: I) -> String {
     hex(hasher.finalize().as_slice())
 }
 
-/// The digest of the environment a unit ran with: SHA-256 (lower-case hex)
-/// over the sorted `NAME=VALUE` pairs, each ended by NUL. Phase's own run
-/// variables ([`RUN_ENV_PREFIX`], any case) and names with `=` (such as
-/// the hidden per-drive `=C:` variables of Windows) are left out, so no two
-/// environments hash the same text.
-pub fn env_digest<I, K, V>(vars: I) -> String
+/// The digest of an environment together with a short hash of each counted
+/// variable's value (never the raw value), so a changed environment can name
+/// which variables differed (T-340).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvSnapshot {
+    /// SHA-256 (lower-case hex) over the counted `NAME=VALUE` pairs.
+    pub digest: String,
+    /// Counted variable name -> [`ENV_VALUE_HASH_LEN`]-character SHA-256 prefix
+    /// of its value (never the raw value). On Windows names are canonicalized
+    /// to upper case so `Path` and `PATH` compare equal.
+    pub vars: BTreeMap<String, String>,
+}
+
+/// Short lower-case hex hash of one environment variable's value (never the
+/// value itself).
+pub fn env_value_hash(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    hex(&digest[..ENV_VALUE_HASH_LEN / 2])
+}
+
+/// Computes [`EnvSnapshot`] under explicit Windows (`windows = true`,
+/// case-insensitive variable names) or Unix (`windows = false`, case-sensitive)
+/// rules. Phase's own run variables ([`RUN_ENV_PREFIX`]), session/terminal/agent
+/// variables ([`SESSION_ENV_RULES`]) and names that are empty or contain `=`
+/// (such as Windows' hidden per-drive `=C:` variables) are left out.
+pub fn env_snapshot_for<I, K, V>(vars: I, windows: bool) -> EnvSnapshot
 where
     I: IntoIterator<Item = (K, V)>,
     K: AsRef<str>,
     V: AsRef<str>,
 {
-    let pairs: BTreeSet<(String, String)> = vars
-        .into_iter()
-        .filter(|(name, _)| {
-            let name = name.as_ref();
-            !name.is_empty() && !name.contains('=') && !is_run_variable(name)
-        })
-        .map(|(name, value)| (name.as_ref().to_string(), value.as_ref().to_string()))
-        .collect();
+    let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in vars {
+        let name = name.as_ref();
+        if name.is_empty()
+            || name.contains('=')
+            || is_run_variable(name)
+            || is_session_variable(name)
+        {
+            continue;
+        }
+        let key = if windows {
+            name.to_uppercase()
+        } else {
+            name.to_string()
+        };
+        entries.insert(key, value.as_ref().to_string());
+    }
     let mut hasher = Sha256::new();
-    for (name, value) in &pairs {
+    for (name, value) in &entries {
         hasher.update(name.as_bytes());
         hasher.update(b"=");
         hasher.update(value.as_bytes());
         hasher.update(b"\0");
     }
-    hex(hasher.finalize().as_slice())
+    let digest = hex(hasher.finalize().as_slice());
+    let vars = entries
+        .into_iter()
+        .map(|(name, value)| (name, env_value_hash(&value)))
+        .collect();
+    EnvSnapshot { digest, vars }
 }
 
-/// [`env_digest`] of this process's environment.
-pub fn current_env_digest() -> String {
-    env_digest(std::env::vars_os().map(|(name, value)| {
+/// [`env_snapshot_for`] using this platform's variable-name case rules.
+pub fn env_snapshot<I, K, V>(vars: I) -> EnvSnapshot
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    env_snapshot_for(vars, cfg!(windows))
+}
+
+/// [`env_snapshot`] of this process's environment.
+pub fn current_env_snapshot() -> EnvSnapshot {
+    env_snapshot(std::env::vars_os().map(|(name, value)| {
         (
             name.to_string_lossy().into_owned(),
             value.to_string_lossy().into_owned(),
@@ -1283,11 +1395,126 @@ pub fn current_env_digest() -> String {
     }))
 }
 
+/// The digest of the environment a unit ran with: SHA-256 (lower-case hex)
+/// over the sorted `NAME=VALUE` pairs, each ended by NUL. Phase's own run
+/// variables ([`RUN_ENV_PREFIX`], any case), session/terminal/agent variables
+/// ([`SESSION_ENV_RULES`], any case) and names with `=` (such as the hidden
+/// per-drive `=C:` variables of Windows) are left out. On Windows variable
+/// names compare without case.
+pub fn env_digest<I, K, V>(vars: I) -> String
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    env_snapshot(vars).digest
+}
+
+/// [`env_digest`] under explicit Windows (`windows = true`) or Unix
+/// (`windows = false`) variable-name case rules.
+pub fn env_digest_for<I, K, V>(vars: I, windows: bool) -> String
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    env_snapshot_for(vars, windows).digest
+}
+
+/// [`env_digest`] of this process's environment.
+pub fn current_env_digest() -> String {
+    current_env_snapshot().digest
+}
+
+/// Variable names added, removed or whose value hash differs between `old` and
+/// `new`, sorted. Compares names without case when `windows` is true.
+pub fn changed_env_vars_for(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    windows: bool,
+) -> Vec<String> {
+    fn fold_map(map: &BTreeMap<String, String>, windows: bool) -> BTreeMap<String, &str> {
+        map.iter()
+            .map(|(name, hash)| {
+                let key = if windows {
+                    name.to_uppercase()
+                } else {
+                    name.clone()
+                };
+                (key, hash.as_str())
+            })
+            .collect()
+    }
+    let old = fold_map(old, windows);
+    let new = fold_map(new, windows);
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    for (name, hash) in &new {
+        if old.get(name) != Some(hash) {
+            changed.insert(name.clone());
+        }
+    }
+    for name in old.keys() {
+        if !new.contains_key(name) {
+            changed.insert(name.clone());
+        }
+    }
+    changed.into_iter().collect()
+}
+
+/// Like [`changed_env_vars_for`] using this platform's case rules.
+pub fn changed_env_vars(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+) -> Vec<String> {
+    changed_env_vars_for(old, new, cfg!(windows))
+}
+
 /// True for phase's own run variables (`PHASE_*`, any case).
 pub fn is_run_variable(name: &str) -> bool {
     name.as_bytes()
         .get(..RUN_ENV_PREFIX.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(RUN_ENV_PREFIX.as_bytes()))
+}
+
+/// True when `name` matches one of [`SESSION_ENV_RULES`] (ASCII case-insensitive).
+pub fn is_session_variable(name: &str) -> bool {
+    SESSION_ENV_RULES.iter().any(|rule| rule.matches(name))
+}
+
+/// Returns every name from `names` that matches [`SESSION_ENV_RULES`], keeping
+/// its exact OS spelling so [`Command::env_remove`] removes it on any platform.
+pub fn session_env_names_in<I>(names: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    names
+        .into_iter()
+        .filter(|name| is_session_variable(&name.to_string_lossy()))
+        .collect()
+}
+
+/// Names of every session, terminal or agent variable currently set in this
+/// process's environment, in their exact OS spelling.
+pub fn current_session_env_names() -> Vec<OsString> {
+    session_env_names_in(std::env::vars_os().map(|(name, _)| name))
+}
+
+/// Removes every session, terminal or agent variable from `cmd` so a test run
+/// or test build cannot observe variables left out of the environment digest
+/// (DEC-044). `PHASE_*` variables stay untouched.
+pub fn strip_session_env(cmd: &mut Command) {
+    for name in current_session_env_names() {
+        cmd.env_remove(name);
+    }
+}
+
+/// Returns `options` with every session, terminal or agent variable scheduled
+/// for removal before the command starts (DEC-044). `PHASE_*` variables stay
+/// untouched.
+pub fn strip_session_env_options(options: RunOptions) -> RunOptions {
+    current_session_env_names()
+        .into_iter()
+        .fold(options, |options, name| options.unset(name))
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -26,7 +26,7 @@ use crate::select::engine::{
     Choice, MISSING_SELF_REASON, digest, static_deps, trace_contains_unit,
 };
 use crate::select::files::FileUniverse;
-use crate::select::trace::Observation;
+use crate::select::trace::{EnvSnapshot, Observation};
 
 /// Directory of the store inside the phase directory.
 pub const STORE_DIR: &str = "test-select";
@@ -199,6 +199,11 @@ struct StoreFile {
         skip_serializing_if = "BTreeSet::is_empty"
     )]
     serial: BTreeSet<String>,
+    /// Environment digest -> variable name -> short hash of its value (never
+    /// the raw value). Only digests referenced by at least one traced record in
+    /// `units` are kept (T-340).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    envs: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// The pass records of every unit, loaded from and saved to one file.
@@ -211,10 +216,16 @@ pub struct PassStore {
     /// Units that must run one at a time (after parallel batches) because they
     /// clashed with another unit.
     serial: BTreeSet<String>,
+    /// Environment digest -> variable name -> short hash of its value (never
+    /// the raw value), kept once per digest in use (T-340).
+    envs: BTreeMap<String, BTreeMap<String, String>>,
     /// Records set (`Some`) or removed (`None`) since the last load or save.
     changes: BTreeMap<String, Option<PassRecord>>,
     /// Serial flags set (`true`) or cleared (`false`) since the last load or save.
     serial_changes: BTreeMap<String, bool>,
+    /// Environment maps added since the last load or save; pruned on save to
+    /// only the digests still referenced by recorded units.
+    env_changes: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl PassStore {
@@ -230,8 +241,10 @@ impl PassStore {
             records: BTreeMap::new(),
             failed: BTreeSet::new(),
             serial: BTreeSet::new(),
+            envs: BTreeMap::new(),
             changes: BTreeMap::new(),
             serial_changes: BTreeMap::new(),
+            env_changes: BTreeMap::new(),
         }
     }
 
@@ -250,8 +263,10 @@ impl PassStore {
             records: file.units,
             failed: file.failed,
             serial: file.serial,
+            envs: file.envs,
             changes: BTreeMap::new(),
             serial_changes: BTreeMap::new(),
+            env_changes: BTreeMap::new(),
         })
     }
 
@@ -296,14 +311,44 @@ impl PassStore {
         &self.serial
     }
 
+    /// The stored variable name -> value-hash map for environment digest
+    /// `digest`, when recorded (T-340).
+    pub fn env(&self, digest: &str) -> Option<&BTreeMap<String, String>> {
+        self.envs.get(digest)
+    }
+
+    /// Every stored environment map, keyed by environment digest.
+    pub fn envs(&self) -> &BTreeMap<String, BTreeMap<String, String>> {
+        &self.envs
+    }
+
+    /// Stores the variable value-hash map for `snapshot.digest` (never raw
+    /// values) so a future environment change can name which variables differed
+    /// (T-340). Digests that no record references are pruned when records
+    /// change and when saving.
+    pub fn record_env(&mut self, snapshot: &EnvSnapshot) {
+        if snapshot.digest.is_empty() {
+            return;
+        }
+        if self.envs.get(&snapshot.digest) != Some(&snapshot.vars) {
+            self.envs
+                .insert(snapshot.digest.clone(), snapshot.vars.clone());
+        }
+        if !self.env_changes.contains_key(&snapshot.digest) {
+            self.env_changes
+                .insert(snapshot.digest.clone(), snapshot.vars.clone());
+        }
+    }
+
     /// True when no unit has a pass, failure or serial record.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty() && self.failed.is_empty() && self.serial.is_empty()
     }
 
-    /// True when records or serial flags changed since the last load or save.
+    /// True when records, serial flags or environment maps changed since the
+    /// last load or save.
     pub fn is_dirty(&self) -> bool {
-        !self.changes.is_empty() || !self.serial_changes.is_empty()
+        !self.changes.is_empty() || !self.serial_changes.is_empty() || !self.env_changes.is_empty()
     }
 
     /// Marks unit `id` as serial so future runs execute it one at a time.
@@ -328,6 +373,7 @@ impl PassStore {
         self.records.insert(id.to_string(), record.clone());
         self.failed.remove(id);
         self.changes.insert(id.to_string(), Some(record));
+        prune_unused_envs(&self.records, &mut self.envs);
     }
 
     /// Records that unit `id` failed: its pass record is removed and its id is
@@ -336,6 +382,7 @@ impl PassStore {
         self.records.remove(id);
         self.failed.insert(id.to_string());
         self.changes.insert(id.to_string(), None);
+        prune_unused_envs(&self.records, &mut self.envs);
     }
 
     /// Records the result of the unit of `choice`: a pass at commit `sha`
@@ -392,11 +439,16 @@ impl PassStore {
                 current.serial.remove(id);
             }
         }
+        for (digest, vars) in &self.env_changes {
+            current.envs.insert(digest.clone(), vars.clone());
+        }
+        prune_unused_envs(&current.units, &mut current.envs);
         let file = StoreFile {
             version: STORE_VERSION,
             units: current.units,
             failed: current.failed,
             serial: current.serial,
+            envs: current.envs,
         };
         let mut text = serde_json::to_string_pretty(&file).map_err(|err| {
             PhaseError::command_failed(format!("cannot serialize the pass store: {err}"))
@@ -406,10 +458,30 @@ impl PassStore {
         self.records = file.units;
         self.failed = file.failed;
         self.serial = file.serial;
+        self.envs = file.envs;
         self.changes.clear();
         self.serial_changes.clear();
+        self.env_changes.clear();
         Ok(())
     }
+}
+
+/// Drops every entry in `envs` whose digest is not referenced by any traced
+/// record in `records`.
+fn prune_unused_envs(
+    records: &BTreeMap<String, PassRecord>,
+    envs: &mut BTreeMap<String, BTreeMap<String, String>>,
+) {
+    if envs.is_empty() {
+        return;
+    }
+    let used: BTreeSet<&str> = records
+        .values()
+        .filter_map(|record| record.trace.as_ref())
+        .map(|traced| traced.env.as_str())
+        .filter(|digest| !digest.is_empty())
+        .collect();
+    envs.retain(|digest, _| used.contains(digest.as_str()));
 }
 
 /// True when both `old` and `new` carry traced observations and the set of

@@ -19,6 +19,7 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::rust_run::format_step_line;
+use crate::select::trace;
 use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// Pytest exit code when no tests were collected.
@@ -84,7 +85,7 @@ impl StackRunner for PythonRunner {
 
         let base_cmd = self.resolve_command(&cwd);
         let command = build_pytest_command(&base_cmd, &report_path, &project.dir, units);
-        let options = RunOptions::new().cwd(&cwd).echo(echo);
+        let options = trace::strip_session_env_options(RunOptions::new().cwd(&cwd).echo(echo));
         let outcome = run_shell(&command, &options)?;
         let results = report_results(&project.dir, units, &report_path, &outcome, echo);
 

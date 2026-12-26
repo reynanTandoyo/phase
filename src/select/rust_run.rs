@@ -33,6 +33,7 @@ use serde_json::Value;
 use crate::error::PhaseError;
 use crate::runner::Echo;
 use crate::select::rust::metadata_args;
+use crate::select::trace;
 use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// The longest list of exact lib test names (in bytes, with separators) a
@@ -218,7 +219,7 @@ impl RustBuild {
             args.push("--message-format=json-render-diagnostics".to_string());
             args.extend(targets.args(&pkg));
             let started = Instant::now();
-            let outcome = run_program(Path::new("cargo"), &cwd, &args, Sink::None, err_sink)?;
+            let outcome = run_test_program(Path::new("cargo"), &cwd, &args, Sink::None, err_sink)?;
             let mut build = PackageBuild::default();
             if !outcome.success {
                 build.failed = Some(started.elapsed().as_secs_f64());
@@ -403,7 +404,7 @@ impl PackageBuild {
             return Ok(Err("the build reported no lib test executable".to_string()));
         };
         let args = ["--list", "--format", "terse"].map(str::to_string);
-        let outcome = run_program(
+        let outcome = run_test_program(
             &binary.executable,
             &binary.package_dir,
             &args,
@@ -1249,7 +1250,20 @@ fn run_cargo(cwd: &Path, args: &[String], echo: Echo) -> Result<CargoOutcome, Ph
         Echo::Split => (Sink::Stdout, Sink::Stderr),
         Echo::Stderr => (Sink::Stderr, Sink::Stderr),
     };
-    run_program(Path::new("cargo"), cwd, args, out_sink, err_sink)
+    run_test_program(Path::new("cargo"), cwd, args, out_sink, err_sink)
+}
+
+/// Like [`run_program`], but strips session, terminal and agent variables so a
+/// test build, test binary or test listing cannot see variables left out of
+/// the environment digest (DEC-044).
+fn run_test_program(
+    program: &Path,
+    cwd: &Path,
+    args: &[String],
+    out_sink: Sink,
+    err_sink: Sink,
+) -> Result<CargoOutcome, PhaseError> {
+    run_program_with_env(program, cwd, args, out_sink, err_sink, true)
 }
 
 /// Runs `program` with `args` in `cwd`, copying its stdout and stderr to the
@@ -1261,12 +1275,26 @@ fn run_program(
     out_sink: Sink,
     err_sink: Sink,
 ) -> Result<CargoOutcome, PhaseError> {
+    run_program_with_env(program, cwd, args, out_sink, err_sink, false)
+}
+
+fn run_program_with_env(
+    program: &Path,
+    cwd: &Path,
+    args: &[String],
+    out_sink: Sink,
+    err_sink: Sink,
+    strip_session: bool,
+) -> Result<CargoOutcome, PhaseError> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if strip_session {
+        trace::strip_session_env(&mut cmd);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
