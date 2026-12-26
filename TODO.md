@@ -7325,8 +7325,8 @@
 - note (2026-12-26, claude-opus-5.5): added
 
 ### T-323 · The build cache is measured in one shared place, also for Rust projects in a subfolder
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-323-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-322
 - why: GitHub #43, DEC-077. phase finish has to use the same measurement as phase status. That measurement looks only at target in the top folder, so a project with crates/Cargo.toml or src-tauri/Cargo.toml counts as 0 GB; with the new rule its cache would never be cleaned.
@@ -7342,11 +7342,14 @@
   5. Tests: target of crates/Cargo.toml and of src-tauri/Cargo.toml is counted in the main checkout and in a linked worktree; root target is counted once when both exist; left-out paths are not counted and not stored; links are still not followed; python and node have no folder.
 - accept: phase status shows the real size for a Rust project in a subfolder, its JSON keeps its shape, and phase finish can call one function that measures fresh and leaves out given paths.
 - verify: cargo test --test cache_size_tests --test config_tests --test next_wiring_tests
+- commit: 62e041270f8259f7050c3077fc7e72bf423f836b
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-323-claude): done — New src/build_cache.rs; phase finish can call measure_build_cache(repo, config, left_out). Clippy passes; tests are written but not run yet (CODE).
 
 ### T-324 · phase finish runs the clean command only when the build cache is above max_build_cache_gb
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-324-antigravity
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-322
 - why: GitHub #43, DEC-077. The clean after every cycle costs 1.5 to 2 minutes of compiling in the next TEST, while the worker folders it was made for are already removed.
@@ -7368,11 +7371,14 @@
   10. Tests in tests/finish_tests.rs: below the limit (kept, command not run), above the limit (cleaned, size after reported), limit 0, a preset without a cache folder, a Rust workspace in a subfolder above the limit, a merged worktree whose target alone is above the limit (removed, then kept), --dry-run for the same case says kept, --dry-run above the limit says it would clean, an old stored size is not used. The existing clean tests stay valid.
 - accept: phase finish keeps a cache below the limit and cleans one above it, says which and why in text and JSON, and --dry-run predicts the same result.
 - verify: cargo test --test finish_tests --test cli_parse_tests --test cache_size_tests
+- commit: 4c5920dc59f1478bec9bacf3dc0d76c0537f749b
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-324-antigravity): done — Updated phase finish to clean only when the freshly measured build cache exceeds max_build_cache_gb (DEC-077), added CleanReason and cache size fields to CleanData, updated CLI help, and added integration/help tests. cargo fmt, check, clippy, and land check pass; tests deferred to TEST.
 
 ### T-325 · README, playbook, skill and phase init describe clean_cmd and the new clean rule; version 1.8.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-325-claude
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-322
 - why: GitHub #42: clean_cmd works but the table of phase.toml does not list it. GitHub #43 changes when phase finish cleans.
@@ -7389,4 +7395,7 @@
   5. Version 1.8.0 in Cargo.toml and Cargo.lock, and a CHANGELOG entry in the style of 1.7.0 with #42 and #43.
 - accept: A reader finds clean_cmd and max_build_cache_gb with their defaults and the owner rule in the README, and every guide describes the rule that phase finish follows.
 - verify: cargo test --test init_tests --test next_help_tests --test skill_tests
+- commit: fd5554f936148d9c7a87c74e8f24440f9f36c48f
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-325-claude): done — Documented clean_cmd, max_build_cache_gb and the DEC-077 clean rule in README, playbook, skill and init template; version 1.8.0 with CHANGELOG. Tests deferred to TEST.
