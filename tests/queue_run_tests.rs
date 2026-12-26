@@ -136,6 +136,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 }
 
 /// Not a test by itself: the body of `test_cmd`, `build_cmd` and `live_check_cmd`.
+/// The second run of failed steps (DEC-075) has marks of its own and passes.
 #[test]
 fn helper_process() {
     use std::io::Write;
@@ -143,6 +144,12 @@ fn helper_process() {
     let Some(marks) = std::env::var_os(MARKS_ENV).map(PathBuf::from) else {
         return;
     };
+    if std::env::var_os("PHASE_RETRY_ALONE").is_some() {
+        fs::write(marks.join("retry_start"), "").unwrap();
+        wait_until("the release", || marks.join("retry_release").exists());
+        println!("\nPHASE-STEP helper ok 0.1");
+        return;
+    }
     fs::write(marks.join("start"), priority_class().to_string()).unwrap();
     wait_until("the release", || marks.join("release").exists());
     fs::write(marks.join("end"), "").unwrap();
@@ -385,6 +392,18 @@ impl Project {
         fs::write(self.mark("fail"), "").unwrap();
     }
 
+    /// Lets the failed steps run once more, alone, and drops the stamp of the setup.
+    fn retry_failed_alone(&self) {
+        let toml = fs::read_to_string(self.repo.root().join("phase.toml")).unwrap();
+        let toml = format!("retry_failed_alone = true\n{toml}");
+        accepted::write_accepted_bytes(&self.repo, toml.as_bytes()).unwrap();
+        self.clear_test_stamp();
+    }
+
+    fn release_retry(&self) {
+        fs::write(self.mark("retry_release"), "").unwrap();
+    }
+
     fn set_max_task_id(&self, max_id: u32) {
         fs::write(self.dir.path().join("max_task_id"), max_id.to_string()).unwrap();
     }
@@ -440,6 +459,7 @@ impl Project {
             .arg(self.repo.root())
             .env("PHASE_QUEUE_DIR", queue)
             .env_remove("PHASE_QUEUE_TOKEN")
+            .env_remove("PHASE_RETRY_ALONE")
             .env_remove(CHECK_EXE_ENV)
             .env_remove(BUSY_MEM_ENV)
             .env(MARKS_ENV, self.dir.path().join("marks"))
@@ -1603,4 +1623,168 @@ fn a_cycle_that_starts_during_a_plain_run_does_not_get_its_result() {
     assert!(text.contains("in phase CODE"), "{text}");
     assert!(!waiting.has("start"));
     integrity::verify(&project.store()).unwrap();
+}
+
+/// Runs a failing test of `alpha` while `beta` waits in line. The failed step of
+/// `alpha` then waits for `beta`; `during_wait` runs in that wait. Returns the
+/// ended run of `alpha`.
+fn retry_behind_beta(alpha: &Project, during_wait: impl FnOnce()) -> (ExitStatus, String, String) {
+    let queue = TempDir::new().unwrap();
+    let beta = Project::named("beta", PhaseKind::Test);
+    alpha.retry_failed_alone();
+    alpha.fail_on_release();
+
+    let alpha_run = alpha.spawn_live(queue.path(), &["run", "test", "--json"]);
+    alpha.wait_for_start();
+    let beta_run = beta.spawn(queue.path(), &["run", "test"]);
+    wait_for_queue(queue.path(), "beta in line", |s| {
+        s.compute.waiting.len() == 1
+    });
+
+    // Alpha gives its seat back, or beta could not start.
+    alpha.release();
+    beta.wait_for_start();
+    wait_for_queue(queue.path(), "the second run in line", |s| {
+        let holder = s.compute.holder.as_ref();
+        holder.is_some_and(|entry| entry.project == "beta")
+            && s.compute
+                .waiting
+                .first()
+                .is_some_and(|entry| entry.project == "alpha" && entry.alone)
+    });
+    during_wait();
+    assert!(!alpha.has("retry_start"), "alpha must wait for beta");
+
+    alpha.release_retry();
+    beta.release();
+    beta_run.succeed();
+    alpha_run.finish()
+}
+
+#[test]
+fn a_second_run_gives_its_seat_back_and_waits_in_line() {
+    let alpha = Project::named("alpha", PhaseKind::Test);
+    let (status, stdout, stderr) = retry_behind_beta(&alpha, || {});
+    assert!(status.success(), "{stdout}{stderr}");
+
+    let body: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["data"]["passed_only_alone"], json!(["helper"]));
+    assert!(alpha.state().test_stamp.is_some());
+    assert!(
+        stderr.contains("1 failed step runs once more, alone: helper"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Your turn after "), "{stderr}");
+
+    let details = alpha.last_details("run_test");
+    let waited = details["retry_alone"]["waited_ms"].as_u64();
+    assert!(waited > Some(0), "{details}");
+    assert_eq!(details["waited_ms"].as_u64(), waited);
+    // One Job Object measures both runs.
+    #[cfg(windows)]
+    assert!(details["cpu_ms"].is_u64(), "{details}");
+    integrity::verify(&alpha.store()).unwrap();
+}
+
+#[test]
+fn a_file_or_phase_changed_during_the_wait_stops_the_second_run() {
+    let edited = Project::named("alpha", PhaseKind::Test);
+    edited.commit_change("app.txt", "one\n", "add app.txt");
+    let edit = || fs::write(edited.repo.root().join("app.txt"), "two\n").unwrap();
+    let returned = Project::named("alpha", PhaseKind::Test);
+    let go_back = || returned.set_phase(PhaseKind::Code);
+
+    let edited_run = retry_behind_beta(&edited, edit);
+    let returned_run = retry_behind_beta(&returned, go_back);
+
+    for (project, (status, stdout, stderr), reason) in [
+        (&edited, edited_run, "since the first run started: app.txt"),
+        (
+            &returned,
+            returned_run,
+            "the cycle or its accepted phase.toml",
+        ),
+    ] {
+        assert_eq!(status.code(), Some(EXIT_REFUSED), "{stdout}{stderr}");
+        let body: Value = serde_json::from_str(&stdout).unwrap();
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{message}");
+        assert!(!project.has("retry_start"), "{message}");
+        let details = project.last_details("run_test");
+        assert_eq!(details["outcome"], "fail");
+        assert_eq!(details["passed_only_alone"], json!([]));
+    }
+    assert!(edited.state().test_stamp.is_none());
+}
+
+#[test]
+fn a_second_run_that_calls_phase_does_not_wait_for_itself() {
+    let queue = TempDir::new().unwrap();
+    let phase = env!("CARGO_BIN_EXE_phase");
+    let cmd = if cfg!(windows) {
+        format!(
+            "\"{phase}\" test-changed && (if defined PHASE_RETRY_ALONE (echo PHASE-STEP own ok 1) else (echo PHASE-STEP own failed 1& exit 1))"
+        )
+    } else {
+        format!(
+            "\"{phase}\" test-changed && if [ -n \"$PHASE_RETRY_ALONE\" ]; then echo PHASE-STEP own ok 1; else echo PHASE-STEP own failed 1; exit 1; fi"
+        )
+    };
+    let project = Project::with_cmd(PhaseKind::Test, &cmd);
+    project.retry_failed_alone();
+
+    let text = project.spawn(queue.path(), &["run", "test"]).succeed();
+
+    assert!(text.contains("No test units found."), "{text}");
+    assert!(!text.contains("Waiting for"), "{text}");
+    assert!(text.contains("Passed only when alone: own"), "{text}");
+}
+
+#[cfg(windows)]
+#[test]
+fn two_neighbours_that_both_retry_alone_both_finish() {
+    let queue = TempDir::new().unwrap();
+    let alpha = Project::named("alpha", PhaseKind::Test);
+    let beta = Project::named("beta", PhaseKind::Test);
+    for project in [&alpha, &beta] {
+        project.seed_run("run_test", "pass", 60_000, 1_000_000);
+        project.retry_failed_alone();
+        project.fail_on_release();
+    }
+
+    let alpha_run = alpha.spawn_live(queue.path(), &["run", "test"]);
+    alpha.wait_for_start();
+    let beta_run = beta.spawn_live(queue.path(), &["run", "test"]);
+    beta.wait_for_start();
+    assert_eq!(Queue::at(queue.path()).snapshot().compute.holders.len(), 2);
+
+    // Both fail at the same time, and both want to be alone.
+    alpha.release();
+    beta.release();
+    wait_until("one second run", || {
+        alpha.has("retry_start") || beta.has("retry_start")
+    });
+    wait_for_queue(queue.path(), "the other one in line", |s| {
+        s.compute.holders.len() == 1
+            && s.compute.holders[0].alone
+            && s.compute.waiting.len() == 1
+            && s.compute.waiting[0].alone
+    });
+    assert_ne!(alpha.has("retry_start"), beta.has("retry_start"));
+
+    alpha.release_retry();
+    beta.release_retry();
+    alpha_run.succeed();
+    beta_run.succeed();
+    for (project, neighbour) in [(&alpha, "beta"), (&beta, "alpha")] {
+        let details = project.last_details("run_test");
+        assert_eq!(details["outcome"], "pass", "{details}");
+        assert_eq!(details["passed_only_alone"], json!(["helper"]));
+        // The neighbour of the first run stays in the record.
+        assert_eq!(
+            details["shared_with"],
+            json!([{ "project": neighbour, "target": "test" }])
+        );
+        assert!(project.state().test_stamp.is_some());
+    }
 }

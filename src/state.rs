@@ -236,6 +236,15 @@ pub struct RunRecord {
     pub steps: Vec<steps::StepResult>,
 }
 
+/// The second run of the failed steps of one test run, alone (DEC-075).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryRecord {
+    /// The steps that failed in the first run and passed in this one.
+    pub passed_only_alone: Vec<String>,
+    /// How long this run took, in milliseconds.
+    pub duration_ms: u64,
+}
+
 /// The last run of each verification target (T-165).
 ///
 /// `test` is the most recent `phase run test` and `previous_test` the one it
@@ -247,6 +256,10 @@ pub struct RunRecords {
     /// The most recent test run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<RunRecord>,
+    /// The second run of the failed steps of [`Self::test`], when there was one.
+    /// `test` keeps the results of the first run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_retry: Option<RetryRecord>,
     /// The test run before [`Self::test`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_test: Option<RunRecord>,
@@ -262,15 +275,17 @@ impl RunRecords {
     /// True when no target has a recorded run.
     pub fn is_empty(&self) -> bool {
         self.test.is_none()
+            && self.test_retry.is_none()
             && self.previous_test.is_none()
             && self.build.is_none()
             && self.live_check.is_none()
     }
 
     /// Records a test run: the current test run moves to `previous_test` and
-    /// `record` becomes the current one.
+    /// `record` becomes the current one, without a second run.
     pub fn record_test(&mut self, record: RunRecord) {
         self.previous_test = self.test.replace(record);
+        self.test_retry = None;
     }
 
     /// Records a build run, replacing the previous build run.

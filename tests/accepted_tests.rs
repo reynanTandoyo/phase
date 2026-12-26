@@ -6,7 +6,7 @@ use std::process::Command;
 
 use phase::accepted::{
     self, Change, ChangeKind, OWNER_ACCEPT_COMMAND, accept_for_start, accepted_path, classify,
-    diff_working, load_accepted,
+    diff_working, load_accepted, write_accepted_bytes,
 };
 use phase::cli::{ConfigAcceptArgs, ConfigAction, ConfigArgs, ConfigDiffArgs};
 use phase::cmd::{self, Ctx};
@@ -469,6 +469,46 @@ fn classify_max_test_minutes_unchanged_reports_nothing() {
     let mut set = unset.clone();
     set.max_test_minutes = Some(30.0);
     assert!(classify(&set, &set.clone()).is_empty());
+}
+
+#[test]
+fn classify_retry_failed_alone_on_loosens_and_off_tightens() {
+    let off = base_config();
+    let mut on = off.clone();
+    on.retry_failed_alone = true;
+
+    for (old, new, kind, summary) in [
+        (&off, &on, ChangeKind::Loosening, "turned on"),
+        (&on, &off, ChangeKind::Stricter, "turned off"),
+    ] {
+        let changes = classify(old, new);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].key, "retry_failed_alone");
+        assert_eq!(changes[0].kind, kind);
+        assert_eq!(changes[0].summary, summary);
+    }
+    assert!(classify(&on, &on.clone()).is_empty());
+}
+
+#[test]
+fn turning_retry_failed_alone_on_needs_the_owner_and_off_does_not() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    accept_for_start(&repo).expect("first accept");
+
+    let with_retry = format!("retry_failed_alone = true\n{BASE_TOML}");
+    write_phase_toml(repo.root(), &with_retry);
+    let err = accept_for_start(&repo).expect_err("turning it on is loosening");
+    assert!(err.to_string().contains("retry_failed_alone"), "{err}");
+    assert_eq!(err.fixes(), ["phase config accept"]);
+    let loaded = load_accepted(&repo).unwrap().unwrap();
+    assert!(!loaded.retry_failed_alone());
+
+    write_accepted_bytes(&repo, with_retry.as_bytes()).unwrap();
+    write_phase_toml(repo.root(), BASE_TOML);
+    let outcome = accept_for_start(&repo).expect("turning it off is stricter");
+    assert!(outcome.updated);
+    assert!(!outcome.config.retry_failed_alone());
 }
 
 #[test]

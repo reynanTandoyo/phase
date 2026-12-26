@@ -1514,6 +1514,21 @@ fn max_test_minutes_that_is_not_a_number_is_a_config_error() {
     assert!(!failure("live_check_cmd = \"x\"\nmax_test_minutes = \"30\"\n").is_empty());
 }
 
+#[test]
+fn retry_failed_alone_is_off_by_default_and_takes_only_true_or_false() {
+    assert!(!ok(MINIMAL).retry_failed_alone());
+    assert!(!PhaseConfig::default().retry_failed_alone);
+    for value in [true, false] {
+        let config = ok(&format!(
+            "live_check_cmd = \"x\"\nretry_failed_alone = {value}\n"
+        ));
+        assert_eq!(config.raw.retry_failed_alone, value);
+        assert_eq!(config.retry_failed_alone(), value);
+    }
+    let message = failure("live_check_cmd = \"x\"\nretry_failed_alone = \"yes\"\n");
+    assert!(message.contains("line 2"), "{message}");
+}
+
 // --------------------------------------------------------------- test_select
 
 #[test]

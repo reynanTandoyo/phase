@@ -3,12 +3,13 @@
 //!
 //! Executes the configured command from the frozen accepted `phase.toml`,
 //! streams output to the terminal while capturing it, runs the configured test
-//! stages first and stops at the first failing one (DEC-064), then runs `test_cmd`,
-//! marks the task checks it reports as covered, retries the tasks a failed check
-//! gave back and runs the other deferred task checks via `todo verify --wave`
-//! (DEC-071), stamps `HEAD` on completion, and bounces failed builds back to
-//! `CODE`. In `DONE` and `OFF` the three targets are plain runs instead, see
-//! [`crate::cmd::plain_run`].
+//! stages first and stops at the first failing one (DEC-064), then runs `test_cmd`
+//! and, when the project wants it, its failed steps once more, alone (DEC-075, see
+//! [`crate::cmd::retry_alone`]), marks the task checks it reports as covered,
+//! retries the tasks a failed check gave back and runs the other deferred task
+//! checks via `todo verify --wave` (DEC-071), stamps `HEAD` on completion, and
+//! bounces failed builds back to `CODE`. In `DONE` and `OFF` the three targets
+//! are plain runs instead, see [`crate::cmd::plain_run`].
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -23,6 +24,7 @@ use crate::accepted;
 use crate::atomic::write_atomic_str;
 use crate::cli::{RunArgs, RunTarget};
 use crate::cmd::lifecycle::cycle_check_ids;
+use crate::cmd::retry_alone::{self, FirstRun, RETRY_ALONE_VAR, Retry, Tree};
 use crate::cmd::{Ctx, Report, plain_run};
 use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
@@ -193,7 +195,7 @@ where
     // Each run function repeats its refusals.
     let (config, state) = load_config_and_state(repo, &store)?;
     match args.target {
-        RunTarget::Test(_) => run_test(repo, &config, &store, &state, ctx, verifier, &turn),
+        RunTarget::Test(_) => run_test(repo, &config, &store, &state, ctx, verifier, turn),
         RunTarget::Build => run_build(repo, &config, &store, &state, ctx, &turn),
         RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx, turn),
         RunTarget::Clean => run_clean(repo, &config, &store, &state, ctx),
@@ -298,6 +300,10 @@ pub(crate) struct Turn {
     pub(crate) waited_ms: u64,
     /// `None` for in-process callers, which do not queue.
     guard: Option<QueueGuard>,
+    /// True when no other compute run may be beside this one.
+    alone: bool,
+    /// The runs that were beside this one in a seat it has given back.
+    met_before: Vec<SharedWith>,
     /// Whole-run Job Object for compute runs started on the command line.
     meter: Option<runner::RunMeter>,
 }
@@ -330,13 +336,40 @@ impl Turn {
     /// or has ended), in the order they met. Read just before the journal entry
     /// is written, while the lane is still held.
     pub(crate) fn shared_with(&self) -> Vec<SharedWith> {
-        self.guard.as_ref().map_or_else(Vec::new, |guard| {
-            guard
-                .shared_with()
-                .into_iter()
-                .map(SharedWith::from)
-                .collect()
-        })
+        let now = self.guard.iter().flat_map(QueueGuard::shared_with);
+        self.met_before
+            .iter()
+            .cloned()
+            .chain(now.map(SharedWith::from))
+            .collect()
+    }
+
+    /// Gives the compute seat back and waits in line for one without a
+    /// neighbour (DEC-075). It must not wait while it holds the seat: two runs
+    /// that both want to be alone would block each other. The whole-run Job
+    /// Object stays, because this process cannot leave it.
+    ///
+    /// A turn that is alone already, or that holds no seat, stays as it is.
+    pub(super) fn retake_alone(&mut self, ctx: &Ctx, repo: &Repo) -> Result<(), PhaseError> {
+        if self.alone || !self.guard.as_ref().is_some_and(QueueGuard::holds_lane) {
+            return Ok(());
+        }
+        self.met_before = self.shared_with();
+        self.guard = None;
+        // A few steps, so the usual time of a whole run would mislead the others.
+        let request = Request {
+            target: Target::Test,
+            repo_root: repo.root().to_path_buf(),
+            expected_ms: None,
+            alone: true,
+            expected_peak_bytes: None,
+        };
+        // `--no-wait` is only about the start of the run, which is over.
+        let guard = wait_for_seat(ctx, &request, false)?;
+        self.waited_ms = self.waited_ms.saturating_add(guard.waited_ms);
+        self.guard = Some(guard);
+        self.alone = true;
+        Ok(())
     }
 
     /// Whole-run CPU time and peak memory from the process Job Object, falling
@@ -384,6 +417,8 @@ pub(crate) fn take_turn_with(
         return Ok(Turn {
             waited_ms: 0,
             guard: None,
+            alone,
+            met_before: Vec::new(),
             meter: None,
         });
     }
@@ -395,9 +430,30 @@ pub(crate) fn take_turn_with(
         alone,
         expected_peak_bytes,
     };
+    let guard = wait_for_seat(ctx, &request, no_wait)?;
+    let meter = if target.lane() == queue::Lane::Compute {
+        if let Some(warning) = queue::lower_priority() {
+            echo_line(ctx, &format!("warning: {warning}"));
+        }
+        runner::RunMeter::attach_current()
+    } else {
+        None
+    };
+    Ok(Turn {
+        waited_ms: guard.waited_ms,
+        guard: Some(guard),
+        alone,
+        met_before: Vec::new(),
+        meter,
+    })
+}
+
+/// Waits in line for the seat of `request`, reports the wait and the
+/// neighbours, and hands the token of the seat to later child processes.
+fn wait_for_seat(ctx: &Ctx, request: &Request, no_wait: bool) -> Result<QueueGuard, PhaseError> {
     let mut waited = false;
     let mut screen_hint_printed = false;
-    let guard = queue::acquire(&request, !no_wait, |event| match event {
+    let guard = queue::acquire(request, !no_wait, |event| match event {
         QueueEvent::Started(status)
         | QueueEvent::Moved(status)
         | QueueEvent::StillWaiting(status) => {
@@ -428,26 +484,15 @@ pub(crate) fn take_turn_with(
         echo_line(ctx, &line);
     }
     pass_token_to_children(&guard);
-    let meter = if target.lane() == queue::Lane::Compute {
-        if let Some(warning) = queue::lower_priority() {
-            echo_line(ctx, &format!("warning: {warning}"));
-        }
-        runner::RunMeter::attach_current()
-    } else {
-        None
-    };
-    Ok(Turn {
-        waited_ms: guard.waited_ms,
-        guard: Some(guard),
-        meter,
-    })
+    Ok(guard)
 }
 
 /// Sets the token in this process's own environment, so that every child gets
 /// it: the configured commands, `todo verify` and the test runners alike.
 fn pass_token_to_children(guard: &QueueGuard) {
     // SAFETY: only the command line gets here (in-process callers are quiet),
-    // on its main thread and before it starts any other thread.
+    // on its main thread, and no other thread runs: `run_shell` joins the
+    // reader threads of a command before it returns.
     unsafe {
         match guard.child_token() {
             Some(token) => std::env::set_var(queue::QUEUE_TOKEN_ENV, token),
@@ -1393,6 +1438,9 @@ enum TestResult {
     Passed,
     /// It failed, but an accepted baseline excuses every failed step.
     Excused,
+    /// It failed, but every failed step that no baseline excuses passed in the
+    /// second run, alone (DEC-075).
+    PassedAlone,
     /// It failed.
     Failed,
 }
@@ -1411,11 +1459,13 @@ struct Coverage {
     warnings: Vec<String>,
 }
 
-/// Reads the covered-checks report and marks its checks as verified, but only
-/// when `test_cmd` exited 0 and HEAD is still the commit the run started on
-/// (DEC-071). When todo cannot mark them, they run like the others.
+/// Marks the checks that `test_cmd` reported, as [`CheckReport::read`] gives
+/// them, as verified, but only when it exited 0 and HEAD is still the commit the
+/// run started on (DEC-071). When todo cannot mark them, they run like the
+/// others. `pending` is the number of pending checks.
 fn apply_coverage<W>(
-    report: &CheckReport,
+    (reported, unknown): (Vec<String>, Vec<String>),
+    pending: usize,
     result: TestResult,
     head_changed: bool,
     cmd: &str,
@@ -1425,7 +1475,6 @@ fn apply_coverage<W>(
 where
     W: WaveVerifier + ?Sized,
 {
-    let (reported, unknown) = report.read();
     let mut coverage = Coverage::default();
     if !unknown.is_empty() {
         coverage.warnings.push(format!(
@@ -1457,11 +1506,15 @@ where
                 format!(
                     "task checks: {} covered by test_cmd, {} to run",
                     coverage.covered.len(),
-                    report.pending.len().saturating_sub(coverage.covered.len())
+                    pending.saturating_sub(coverage.covered.len())
                 )
             }
             TestResult::Excused => {
                 "task checks: test_cmd passed only with its accepted baseline, so none counts as covered"
+                    .to_owned()
+            }
+            TestResult::PassedAlone => {
+                "task checks: some steps of test_cmd passed only when alone, so none counts as covered"
                     .to_owned()
             }
             TestResult::Failed => {
@@ -1478,9 +1531,10 @@ where
 }
 
 /// Every variable `phase run test` may give test_cmd or a test stage.
-const PHASE_RUN_VARS: [&str; 11] = [
+const PHASE_RUN_VARS: [&str; 12] = [
     TASK_CHECKS_PATH_VAR,
     COVERED_CHECKS_PATH_VAR,
+    RETRY_ALONE_VAR,
     "PHASE_STAGE",
     "PHASE_RERUN_STEPS",
     "PHASE_CHANGED_SINCE",
@@ -1750,7 +1804,7 @@ impl StageRun {
 }
 
 /// A duration for the stage lines: `12.3 s` under a minute, else `4 min 05 s`.
-fn format_duration(duration_ms: u64) -> String {
+pub(super) fn format_duration(duration_ms: u64) -> String {
     if duration_ms < MS_PER_MINUTE {
         format!("{:.1} s", duration_ms as f64 / 1000.0)
     } else {
@@ -1867,6 +1921,7 @@ fn stage_failure(
         "waited_ms": turn.waited_ms,
         "stages": runs.iter().map(StageRun::to_json).collect::<Vec<_>>(),
         "failed_stage": failed.name,
+        "passed_only_alone": [],
         "deferred_checks": "not run",
         "steps": steps,
         "warnings": warnings,
@@ -1937,16 +1992,26 @@ pub(super) fn test_options(
     // T-168: test_cmd receives the changed files, so it need not compute them.
     let changed_files = changed_files_for_run(repo, state, last_run, config.clean_ignore())?;
     if let Some(files) = &changed_files {
-        let run_dir = store.phase_dir().join("run");
-        options = changed_list_options(options, &run_dir, &CYCLE_CHANGED, &files.cycle)?;
-        options = changed_list_options(
-            options,
-            &run_dir,
-            &SINCE_LAST_RUN_CHANGED,
-            &files.since_last_run,
-        )?;
+        options = changed_files_options(options, store, files)?;
     }
     Ok((options, changed_files))
+}
+
+/// Writes both changed-file lists to the run folder and adds their variables to
+/// `options` (T-168).
+pub(super) fn changed_files_options(
+    options: RunOptions,
+    store: &StateStore,
+    files: &ChangedFiles,
+) -> Result<RunOptions, PhaseError> {
+    let run_dir = store.phase_dir().join("run");
+    let options = changed_list_options(options, &run_dir, &CYCLE_CHANGED, &files.cycle)?;
+    changed_list_options(
+        options,
+        &run_dir,
+        &SINCE_LAST_RUN_CHANGED,
+        &files.since_last_run,
+    )
 }
 
 fn run_test<W>(
@@ -1956,7 +2021,7 @@ fn run_test<W>(
     state: &CycleState,
     ctx: &Ctx,
     verifier: &W,
-    turn: &Turn,
+    mut turn: Turn,
 ) -> Result<Report, PhaseError>
 where
     W: WaveVerifier + ?Sized,
@@ -2015,7 +2080,7 @@ where
             cmd,
             &stage_runs,
             &stage_changed,
-            turn,
+            &turn,
         )?);
     }
     let stages_json: Vec<Value> = stage_runs.iter().map(StageRun::to_json).collect();
@@ -2025,23 +2090,25 @@ where
         merge_steps(&mut steps, run.steps.clone());
     }
 
+    let tree = config
+        .retry_failed_alone()
+        .then(|| Tree::read(repo, config.clean_ignore()))
+        .transpose()?;
     let before = repo.dirty_paths().unwrap_or_default();
     let outcome = runner::run_shell(cmd, &options)?;
     let after = repo.dirty_paths().unwrap_or_default();
     let mut changed = changed_by_command(&before, &after, config.clean_ignore());
     changed.extend(stage_changed);
-    changed.sort();
-    changed.dedup();
+    // Read before a second run, whose wait lets other runs replace the file.
+    let reported_checks = check_report.read();
     // PHASE-STEP lines of the stages and of test_cmd are the steps of one run.
-    merge_steps(
-        &mut steps,
-        steps::parse_steps(&outcome.stdout, &outcome.stderr),
-    );
+    let cmd_steps = steps::parse_steps(&outcome.stdout, &outcome.stderr);
+    let cmd_failed_steps = cmd_steps.failed_names();
+    merge_steps(&mut steps, cmd_steps);
     // The run record and the duration warnings count the stages too.
     let run_ms = stages_ms.saturating_add(outcome.duration_ms);
 
     let sha = repo.head_sha()?;
-    let at = Utc::now().to_rfc3339();
     let failed_steps = steps.failed_names();
     let accepted_baseline = state
         .baseline
@@ -2052,16 +2119,49 @@ where
         .as_ref()
         .filter(|baseline| baseline.accepted_at.is_none());
 
-    // T-174: a non-zero exit passes when an accepted baseline excuses every failed step.
-    let baseline_failures: Vec<String> = if !outcome.success()
-        && let Some(baseline) = accepted_baseline
-        && !steps.is_empty()
-        && !failed_steps.is_empty()
-        && failed_steps
-            .iter()
-            .all(|name| baseline.failed_steps.iter().any(|b| b == name))
-    {
-        failed_steps.clone()
+    let excused: &[String] = accepted_baseline.map_or(&[], |baseline| &baseline.failed_steps);
+    let (baseline_steps, new_failed_steps): (Vec<String>, Vec<String>) = failed_steps
+        .iter()
+        .cloned()
+        .partition(|name| excused.contains(name));
+
+    // DEC-075: the failed steps of test_cmd that no accepted baseline excuses
+    // run once more, alone, when the project wants it.
+    let retry_steps: Vec<String> = cmd_failed_steps
+        .into_iter()
+        .filter(|name| !excused.contains(name))
+        .collect();
+    let retry: Option<Retry> = match &tree {
+        Some(tree) if !outcome.success() && !retry_steps.is_empty() => Some(retry_alone::run(
+            &FirstRun {
+                repo,
+                config,
+                store,
+                state,
+                ctx,
+                cmd,
+                options: &options,
+                changed_files: changed_files.as_ref(),
+                checks: &checks,
+                tree,
+                failed: &retry_steps,
+                excused,
+            },
+            &mut turn,
+        )),
+        _ => None,
+    };
+    let passed_alone = retry.as_ref().is_some_and(Retry::passed);
+    let second_run = retry.as_ref().and_then(|retry| retry.second.as_ref());
+    changed.extend(second_run.iter().flat_map(|run| run.changed.clone()));
+    changed.sort();
+    changed.dedup();
+    let at = Utc::now().to_rfc3339();
+
+    // T-174: a non-zero exit passes when an accepted baseline excuses every
+    // failed step that did not pass in the second run.
+    let baseline_failures = if !outcome.success() && (passed_alone || new_failed_steps.is_empty()) {
+        baseline_steps
     } else {
         Vec::new()
     };
@@ -2069,13 +2169,16 @@ where
     // DEC-071: the task checks run after test_cmd, without the ones it covered.
     let test_result = if outcome.success() {
         TestResult::Passed
+    } else if passed_alone {
+        TestResult::PassedAlone
     } else if baseline_failures.is_empty() {
         TestResult::Failed
     } else {
         TestResult::Excused
     };
     let coverage = apply_coverage(
-        &check_report,
+        reported_checks,
+        check_report.pending.len(),
         test_result,
         sha != head_before,
         cmd,
@@ -2121,6 +2224,7 @@ where
     let fallback_usage = stage_runs
         .iter()
         .map(|run| run.usage)
+        .chain(second_run.map(|run| run.usage))
         .chain(checks_unmeasured.then_some(RunUsage::UNKNOWN))
         .fold(RunUsage::of(&outcome), RunUsage::and);
     // When todo cannot run the checks, the finished test run is still recorded.
@@ -2171,6 +2275,15 @@ where
         config.max_test_minutes(),
     );
     warnings.extend(coverage.warnings);
+    if passed_alone {
+        warnings.extend(retry.as_ref().map(Retry::warning));
+    }
+    let passed_only_alone = retry
+        .as_ref()
+        .map(|retry| retry.passed_only_alone.clone())
+        .unwrap_or_default();
+    let retry_json = retry.as_ref().map(Retry::to_json);
+    let retry_record = retry.as_ref().and_then(Retry::record);
 
     if !passed {
         let usage = turn.usage(fallback_usage);
@@ -2186,18 +2299,32 @@ where
             "stages": stages_json,
             "deferred_checks": deferred_checks,
             "steps": steps,
+            "passed_only_alone": passed_only_alone,
             "warnings": warnings,
             "shared_with": shared_with,
         });
         usage.add_to(&mut details);
-        if !test_passed && let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
+        if let Some(retry) = retry_json {
+            details["retry_alone"] = retry;
+        }
+        if (!test_passed || passed_alone)
+            && let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr)
+        {
             details["output_tail"] = json!(tail);
         }
         let entry = JournalEntry::new("orchestrator", "run_test", details);
         store.mutate_locked_with_journal(entry, |cycle| {
             cycle.runs.record_test(record);
+            cycle.runs.test_retry = retry_record;
             Ok(())
         })?;
+        // The second run already showed what the failed steps do without a
+        // neighbour, so nothing is gained by `phase run test --alone`.
+        let neighbours = if retry.as_ref().is_some_and(Retry::counts) {
+            Vec::new()
+        } else {
+            shared_with
+        };
 
         // A failed run returns an error and no report, so its warnings go to the terminal.
         for warning in &warnings {
@@ -2260,6 +2387,10 @@ where
             )
         };
 
+        if !test_passed && let Some(retry) = &retry {
+            test_message.push_str("; ");
+            test_message.push_str(&retry.failure_text());
+        }
         if !coverage.left_pending.is_empty() {
             test_message.push_str(&format!(
                 "; the task checks test_cmd reported as covered did not run and stay pending: {}",
@@ -2279,22 +2410,27 @@ where
                 )
                 .with_fix("phase run test")
             };
-            return Err(attach_shared_failure_hint(error, &shared_with));
+            return Err(attach_shared_failure_hint(error, &neighbours));
         }
 
         if !deferred_failures.is_empty() {
-            let test_part = if test_passed {
-                Ok(if outcome.success() {
-                    "test command passed (exit 0), but no stamp is written while task checks fail"
-                } else {
-                    "test command passed with its accepted baseline, but no stamp is written while task checks fail"
-                })
-            } else {
-                Err(test_message.as_str())
+            let passed_alone_note = format!(
+                "test command passed only after a second run, alone, of {}, but no stamp is written while task checks fail",
+                passed_only_alone.join(", ")
+            );
+            let test_part = match test_result {
+                TestResult::Passed => Ok(
+                    "test command passed (exit 0), but no stamp is written while task checks fail",
+                ),
+                TestResult::Excused => Ok(
+                    "test command passed with its accepted baseline, but no stamp is written while task checks fail",
+                ),
+                TestResult::PassedAlone => Ok(passed_alone_note.as_str()),
+                TestResult::Failed => Err(test_message.as_str()),
             };
             return Err(attach_shared_failure_hint(
                 deferred_checks_failure(&deferred_failures, test_part),
-                &shared_with,
+                &neighbours,
             ));
         }
 
@@ -2302,7 +2438,7 @@ where
             PhaseError::command_failed(test_message)
                 .with_hint("fix the failing tests and re-run `phase run test`")
                 .with_fix("phase run test"),
-            &shared_with,
+            &neighbours,
         ));
     }
 
@@ -2327,6 +2463,7 @@ where
         "stages": stages_json,
         "deferred_checks": deferred_checks,
         "steps": steps,
+        "passed_only_alone": passed_only_alone,
         "warnings": warnings,
         "shared_with": shared_with,
     });
@@ -2334,15 +2471,30 @@ where
     if !baseline_failures.is_empty() {
         journal_details["baseline_failures"] = json!(baseline_failures);
     }
+    if let Some(retry) = &retry_json {
+        journal_details["retry_alone"] = retry.clone();
+        // It shows why the steps failed when they were not alone.
+        if let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
+            journal_details["output_tail"] = json!(tail);
+        }
+    }
     let entry = JournalEntry::new("orchestrator", "run_test", journal_details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.test_stamp = Some(stamp.clone());
         cycle.runs.record_test(record);
+        cycle.runs.test_retry = retry_record;
         Ok(())
     })?;
 
-    let mut human = if baseline_failures.is_empty() {
+    let mut human = if baseline_failures.is_empty() && passed_alone {
+        format!(
+            "{deferred_human}\nTests passed after the failed steps ran once more, alone.\nStamped HEAD {} (exit {}) in {} ms.",
+            short_sha(&stamp.sha),
+            outcome.exit_code,
+            outcome.duration_ms,
+        )
+    } else if baseline_failures.is_empty() {
         format!(
             "{deferred_human}\nTests passed (exit 0) in {} ms. Stamped HEAD {}.",
             outcome.duration_ms,
@@ -2371,6 +2523,10 @@ where
             steps.skipped_count(),
         ));
     }
+    if let Some(retry) = &retry {
+        human.push('\n');
+        human.push_str(&retry.passed_line());
+    }
     for warning in &warnings {
         human.push('\n');
         human.push_str(warning);
@@ -2387,6 +2543,7 @@ where
         "stages": stages_json,
         "deferred_checks": deferred_checks,
         "steps": steps,
+        "passed_only_alone": passed_only_alone,
         "warnings": warnings,
         "shared_with": shared_with,
     });
@@ -2394,10 +2551,14 @@ where
     if !baseline_failures.is_empty() {
         data["baseline_failures"] = json!(baseline_failures);
     }
+    if let Some(retry) = retry_json {
+        data["retry_alone"] = retry;
+    }
     if let Some(files) = &changed_files {
         data["changed_files"] = json!(files.cycle.len());
     }
-    let mut next = vec!["phase advance".to_string()];
+    let mut next = retry.as_ref().map(Retry::todo_commands).unwrap_or_default();
+    next.push("phase advance".to_string());
     report_changed_files(&changed, &mut data, &mut human, &mut next);
 
     Ok(Report::new("run test", data, human).with_next(next))

@@ -321,9 +321,11 @@ fn every_optional_key_can_be_uncommented_and_stays_top_level() {
         )
         .replace("# deferred_checks = \"cycle\"", "deferred_checks = \"all\"")
         .replace("# test_scope = \"changed\"", "test_scope = \"all\"")
-        .replace("# max_test_minutes = 30", "max_test_minutes = 30");
+        .replace("# max_test_minutes = 30", "max_test_minutes = 30")
+        .replace("# retry_failed_alone = false", "retry_failed_alone = true");
     let config = PhaseConfig::from_toml(&text, "phase.toml")
         .expect("the uncommented optional keys should parse as top-level keys");
+    assert!(config.retry_failed_alone);
     assert!(!config.block_edits_in_live_test);
     assert_eq!(config.test_scope, TestScope::All);
     assert_eq!(config.max_test_minutes, Some(30.0));

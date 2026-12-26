@@ -60,6 +60,10 @@ live_check_cmd = ""
 # test_scope = "changed"
 # max_test_minutes: phase run test warns when a run takes longer than this many minutes (DEC-040).
 # max_test_minutes = 30
+# retry_failed_alone: true lets phase run test run the failed steps of test_cmd once more, without another test or
+# build beside them. Steps that pass only then count as passed and are listed. test_cmd must print PHASE-STEP lines
+# and, when PHASE_RETRY_ALONE is 1, run only the steps in PHASE_RERUN_STEPS. The owner accepts the change (DEC-075).
+# retry_failed_alone = false
 
 # Test selection for `phase test-changed` (M23). Uncomment the header and the keys you need.
 # [test_select]
