@@ -2454,6 +2454,48 @@ fn flutter_files_share_one_traced_call_and_each_has_its_own_record() {
 }
 
 #[test]
+fn a_dart_source_only_an_unselected_test_imports_does_not_count_for_the_call() {
+    let names = ["a", "b", "c"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(project.state(&names));
+    let untraced = FakeUntraced::new(&[]);
+
+    let first = project.run(&args(), &tracer, &untraced);
+    assert!(first.failed.is_none(), "{}", first.human);
+    assert_eq!(calls_of(&tracer), ["a b c"]);
+
+    // Edit a and b so only they run in the next shared call; c stays unselected.
+    // With a warm build cache, the compiler also reads lib/c.dart (imported only
+    // by c) as well as lib/registrant.dart (imported by nobody).
+    write(project.root(), "lib/a.dart", "int value() => 2;\n");
+    write(project.root(), "lib/b.dart", "int value() => 2;\n");
+    let mut warm_state = project.state(&names);
+    warm_state.shared_reads.push("lib/c.dart".to_string());
+    let warm = FakeTracer::new(warm_state);
+
+    let second = project.run(&args(), &warm, &untraced);
+    assert!(second.failed.is_none(), "{}", second.human);
+    assert_eq!(calls_of(&warm), ["a b"]);
+    assert_eq!(project.reads("a"), own_reads("a"));
+    assert_eq!(project.reads("b"), own_reads("b"));
+
+    // Changing lib/c.dart selects only c, not a or b.
+    write(project.root(), "lib/c.dart", "int value() => 2;\n");
+    let dry = project.run(&dry_run(), &warm, &untraced);
+    assert_eq!(ids(&dry, "selected"), [dart_id("c")], "{}", dry.human);
+    assert_eq!(ids(&dry, "skipped"), dart_ids(&["a", "b"]), "{}", dry.human);
+
+    // Changing lib/registrant.dart (in nobody's graph) still selects every file.
+    write(
+        project.root(),
+        "lib/registrant.dart",
+        "void register() {}\n\n",
+    );
+    let dry = project.run(&dry_run(), &warm, &untraced);
+    assert_eq!(ids(&dry, "selected"), dart_ids(&names), "{}", dry.human);
+}
+
+#[test]
 fn a_failing_file_and_one_that_does_not_compile_do_not_touch_the_others() {
     let names = ["a", "b", "c", "d"];
     let project = FlutterProject::new(&names, "jobs = 4");

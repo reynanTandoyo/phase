@@ -22,9 +22,9 @@
 //! [`Tracer::run_split`], and each file still gets its own result, trace and
 //! pass record. A file observed what its own processes observed and what the
 //! shared ones (the Flutter tool and the compiler) did, except the Dart sources
-//! that only other files of the call import. When the trace cannot be split,
-//! every file gets everything the call observed. A file that fails runs again
-//! alone; a file marked serial never joins a call.
+//! that only other test files of the package import. When the trace cannot be
+//! split, every file gets everything the call observed. A file that fails runs
+//! again alone; a file marked serial never joins a call.
 //!
 //! Rust (T-205): the selected targets of each project are built once,
 //! untraced ([`RustBuild::build`]); each unit then runs its test executable
@@ -1785,10 +1785,19 @@ impl TracedRuns<'_> {
         traces: &mut Vec<(&'j str, trace::Observed)>,
         recorder: &mut Recorder,
     ) -> Vec<Retry<'j>> {
-        let Some(entry) = owner(self.plan, job.project) else {
+        let (Some(project), Some(entry)) = (
+            self.plan.projects.get(job.project),
+            owner(self.plan, job.project),
+        ) else {
             return Vec::new();
         };
-        let files = trace_files(&self.normalizer, std::slice::from_ref(job), &[job], trace);
+        let files = trace_files(
+            &self.normalizer,
+            &project.units,
+            std::slice::from_ref(job),
+            &[job],
+            trace,
+        );
         if files.own.is_empty() {
             let id = job.unit.id.as_str();
             traces.extend(files.passes.iter().map(|(_, all)| (id, all.clone())));
@@ -1826,7 +1835,10 @@ impl TracedRuns<'_> {
         traces: &mut Vec<(&'j str, trace::Observed)>,
         recorder: &mut Recorder,
     ) -> Vec<Retry<'j>> {
-        let Some(entry) = owner(self.plan, call.project) else {
+        let (Some(project), Some(entry)) = (
+            self.plan.projects.get(call.project),
+            owner(self.plan, call.project),
+        ) else {
             return Vec::new();
         };
         let retry = |failed_itself| move |job| Retry { job, failed_itself };
@@ -1848,7 +1860,7 @@ impl TracedRuns<'_> {
             .iter()
             .partition(|job| passed_result(job).is_some());
 
-        let files = trace_files(&self.normalizer, &call.jobs, &passed, trace);
+        let files = trace_files(&self.normalizer, &project.units, &call.jobs, &passed, trace);
         if let Some(reason) = files.not_split
             && !passed.is_empty()
         {
@@ -2049,12 +2061,13 @@ struct FileTraces<'a> {
     not_split: Option<String>,
 }
 
-/// Splits the `trace` of a call of `jobs`, of which `passed` passed (DEC-078).
-/// A unit observed what its own processes observed and what the
-/// shared ones did. Only a Dart source that other files of the call import and
-/// the unit does not is left out: the compiler read it for them. A Dart source
-/// that no file of the call imports stays, and a unit without an import graph
-/// ([`Deps::Global`]) keeps everything.
+/// Splits the `trace` of a call of `jobs` (from a project with
+/// `project_units`), of which `passed` passed (DEC-078). A unit observed what
+/// its own processes observed and what the shared ones did. Only a Dart source
+/// that other units of the project import and the unit does not (and its own
+/// process did not touch) is left out: the compiler read it for them or from a
+/// warm build cache. A Dart source that no unit of the project imports stays,
+/// and a unit without an import graph ([`Deps::Global`]) keeps everything.
 ///
 /// A unit without a process of its own ran no test: its file did not compile,
 /// or it is skipped as a whole. When the tracer could not split the run, or a
@@ -2062,6 +2075,7 @@ struct FileTraces<'a> {
 /// missing from their unit, so every unit gets everything the call observed.
 fn trace_files<'a>(
     normalizer: &Normalizer,
+    project_units: &[TestUnit],
     jobs: &'a [TracedJob<'a>],
     passed: &[&'a TracedJob<'a>],
     trace: &SplitTrace,
@@ -2106,9 +2120,9 @@ fn trace_files<'a>(
             Some((id, observe(normalizer, logs.get(id)?, job)))
         })
         .collect();
-    let imported: BTreeSet<&str> = jobs
+    let imported: BTreeSet<&str> = project_units
         .iter()
-        .filter_map(|job| match &job.unit.deps {
+        .filter_map(|unit| match &unit.deps {
             Deps::Files(files) => Some(files),
             Deps::Global => None,
         })
@@ -2574,7 +2588,7 @@ mod tests {
                     inputs: UnitInputs::default(),
                 })
                 .collect();
-            let files = trace_files(&normalizer, &jobs, &[&jobs[1]], &trace);
+            let files = trace_files(&normalizer, &units, &jobs, &[&jobs[1]], &trace);
             assert_eq!(files.not_split, None);
             let (_, observed) = &files.passes[0];
             let reads = observed.observations.iter();
