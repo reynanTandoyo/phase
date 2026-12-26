@@ -405,3 +405,122 @@ fn later_runs_are_one_line_in_the_list_and_full_in_the_detail() {
     let detail = shown(&which("last"));
     assert!(detail.contains("Later run build: passed"), "{detail}");
 }
+
+#[test]
+fn passed_only_alone_is_shown_in_detail_and_totals_stops_at_ten() {
+    let entries = vec![
+        // Old cycle: no passed_only_alone field.
+        entry(
+            "2026-01-01T10:00:00Z",
+            "start",
+            json!({"cycle_id": "old", "scope": {"only": ["T-10"], "exclude": []}}),
+        ),
+        entry(
+            "2026-01-01T10:10:00Z",
+            "run_test",
+            json!({"sha": "aaa", "outcome": "pass", "exit_code": 0, "duration_ms": 60_000}),
+        ),
+        entry(
+            "2026-01-01T10:15:00Z",
+            "off",
+            json!({"from": "TEST", "to": "OFF"}),
+        ),
+        // Cycle 1: 11 steps passed only alone, including "api".
+        entry(
+            "2026-01-02T10:00:00Z",
+            "start",
+            json!({"cycle_id": "c1", "scope": {"only": ["T-10"], "exclude": []}}),
+        ),
+        entry(
+            "2026-01-02T10:10:00Z",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 60_000, "waited_ms": 5_000,
+                "passed_only_alone": [
+                    "api", "s01", "s02", "s03", "s04", "s05",
+                    "s06", "s07", "s08", "s09", "s10",
+                ],
+                "retry_alone": {"duration_ms": 30_000, "waited_ms": 2_000},
+            }),
+        ),
+        entry(
+            "2026-01-02T10:15:00Z",
+            "off",
+            json!({"from": "TEST", "to": "OFF"}),
+        ),
+        // Cycle 2: "api" passes only alone again (count 2) and "s11" makes 12 distinct steps.
+        entry(
+            "2026-01-03T10:00:00Z",
+            "start",
+            json!({"cycle_id": "c2", "scope": {"only": ["T-11"], "exclude": []}}),
+        ),
+        entry(
+            "2026-01-03T10:10:00Z",
+            "run_test",
+            json!({
+                "sha": "ccc", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 45_000, "waited_ms": 0,
+                "passed_only_alone": ["api", "s11"],
+                "retry_alone": {"duration_ms": 12_000, "waited_ms": 0},
+            }),
+        ),
+        entry(
+            "2026-01-03T10:15:00Z",
+            "off",
+            json!({"from": "TEST", "to": "OFF"}),
+        ),
+    ];
+
+    let rec = record(&entries);
+
+    // Totals in text stop at ten, most frequent first, and point to --json for the rest.
+    let list = report(&HistoryArgs::default(), &rec, &[], &titles()).unwrap();
+    assert!(
+        list.human.contains(
+            "Passed only alone: api (2), s01 (1), s02 (1), s03 (1), s04 (1), s05 (1), s06 (1), s07 (1), s08 (1), s09 (1); 2 more: phase history --json"
+        ),
+        "{}",
+        list.human
+    );
+    assert!(!list.human.contains("s10 (1)"), "{}", list.human);
+    assert!(!list.human.contains("s11 (1)"), "{}", list.human);
+
+    // Totals in JSON contain all 12 steps, most frequent first.
+    let totals_alone = list.data["totals"]["passed_only_alone"].as_array().unwrap();
+    assert_eq!(totals_alone.len(), 12);
+    assert_eq!(totals_alone[0], json!({"step": "api", "count": 2}));
+    assert_eq!(totals_alone[11], json!({"step": "s11", "count": 1}));
+
+    // Detail view shows retry time next to first-run time and lists passed_only_alone.
+    let detail = report(&which("c2"), &rec, &[], &titles()).unwrap();
+    assert!(
+        detail
+            .human
+            .contains("time 45s, retry alone 12s, waited 0s"),
+        "{}",
+        detail.human
+    );
+    assert!(
+        detail.human.contains("    Passed only alone: api, s11"),
+        "{}",
+        detail.human
+    );
+    assert_eq!(
+        detail.data["cycles"][0]["runs"][0]["passed_only_alone"],
+        json!(["api", "s11"])
+    );
+    assert_eq!(
+        detail.data["cycles"][0]["runs"][0]["retry_alone_seconds"],
+        json!(12.0)
+    );
+
+    // Old cycle has null in JSON and no Passed only alone line in text.
+    let old_detail = report(&which("old"), &rec, &[], &titles()).unwrap();
+    assert!(
+        !old_detail.human.contains("Passed only alone"),
+        "{}",
+        old_detail.human
+    );
+    assert!(old_detail.data["cycles"][0]["runs"][0]["passed_only_alone"].is_null());
+}

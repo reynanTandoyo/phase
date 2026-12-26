@@ -4,8 +4,8 @@ use std::fs;
 
 use chrono::{DateTime, Utc};
 use phase::history::{
-    History, Outcome, ReturnCause, RunTarget, SharedRuns, SharedWith, history, parse_journal,
-    totals,
+    History, Outcome, ReturnCause, RunTarget, SharedRuns, SharedWith, StepCount, history,
+    parse_journal, totals,
 };
 use phase::state::{JournalEntry, PhaseKind, StampOutcome};
 use phase::timing::cycle_times;
@@ -413,6 +413,8 @@ fn entries_of_phase_0_2_give_null_for_what_they_do_not_say() {
         "failed_checks",
         "stages",
         "failed_steps",
+        "passed_only_alone",
+        "retry_alone_seconds",
         "warnings",
         "output_tail",
         "average_cores",
@@ -692,4 +694,138 @@ fn plain_runs_belong_to_the_cycle_that_closed_last_and_change_no_totals() {
         [RunTarget::Test, RunTarget::Build, RunTarget::LiveCheck]
     );
     assert_eq!(result.totals, without.totals);
+}
+
+#[test]
+fn passed_only_alone_counts_across_cycles_and_retry_time_in_start_and_cores() {
+    let entries = vec![
+        // Old cycle: no passed_only_alone or retry_alone.
+        start("09:00:00", "old"),
+        advance("09:01:00", "CODE", "TEST"),
+        entry(
+            "09:05:00",
+            "run_test",
+            json!({"sha": "aaa", "outcome": "pass", "exit_code": 0, "duration_ms": 60_000}),
+        ),
+        entry("09:06:00", "off", json!({"from": "TEST", "to": "OFF"})),
+        // First cycle with retry_alone: 60s first run + 10s stage + 20s checks + 30s retry + 15s retry wait = 135s.
+        // cpu_ms = 270_000 -> 2.0 average cores.
+        start("10:00:00", "c1"),
+        advance("10:01:00", "CODE", "TEST"),
+        entry(
+            "10:10:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 60_000, "checks_ms": 20_000, "waited_ms": 25_000,
+                "stages": [{"name": "quick", "passed": true, "seconds": 10.0}],
+                "deferred_checks": {"checked": 1, "given_back": [], "retried": []},
+                "cpu_ms": 270_000,
+                "passed_only_alone": ["api", "db"],
+                "retry_alone": {
+                    "duration_ms": 30_000,
+                    "waited_ms": 15_000,
+                    "failed_twice": [],
+                    "problem": null,
+                },
+            }),
+        ),
+        entry("10:11:00", "off", json!({"from": "TEST", "to": "OFF"})),
+        // Second cycle: same step "api" passes only alone again, plus a run whose
+        // retry waited 10s and did not start (no duration_ms).
+        start("11:00:00", "c2"),
+        advance("11:01:00", "CODE", "TEST"),
+        entry(
+            "11:05:00",
+            "run_test",
+            json!({
+                "sha": "ccc", "outcome": "fail", "exit_code": 1,
+                "duration_ms": 40_000, "waited_ms": 10_000,
+                "cpu_ms": 100_000,
+                "passed_only_alone": [],
+                "retry_alone": {
+                    "waited_ms": 10_000,
+                    "failed_twice": [],
+                    "problem": "files changed",
+                },
+            }),
+        ),
+        entry(
+            "11:10:00",
+            "run_test",
+            json!({
+                "sha": "ccc", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 50_000, "waited_ms": 0,
+                "passed_only_alone": ["api"],
+                "retry_alone": {
+                    "duration_ms": 5_000,
+                    "waited_ms": 0,
+                    "failed_twice": [],
+                    "problem": null,
+                },
+            }),
+        ),
+        entry("11:11:00", "off", json!({"from": "TEST", "to": "OFF"})),
+    ];
+
+    let result = build(&entries, "12:00:00");
+    assert_eq!(result.skipped_entries, 0);
+
+    // Old entry reads with None (null in JSON).
+    let old_run = &result.cycles[0].runs[0];
+    assert_eq!(old_run.passed_only_alone, None);
+    assert_eq!(old_run.retry_alone_seconds, None);
+
+    // First cycle test run: first-run seconds stays 60s; retry_alone_seconds is 30s;
+    // started_at subtracts all 135s; average_cores divides 270s by 135s = 2.0.
+    let c1_run = &result.cycles[1].runs[0];
+    assert_eq!(c1_run.seconds, Some(60.0));
+    assert_eq!(c1_run.retry_alone_seconds, Some(30.0));
+    assert_eq!(c1_run.waited_seconds, Some(25.0));
+    assert_eq!(c1_run.started_at, Some(at("10:07:45").to_rfc3339()));
+    assert_eq!(c1_run.average_cores, Some(2.0));
+    assert_eq!(
+        c1_run.passed_only_alone,
+        Some(vec!["api".to_owned(), "db".to_owned()])
+    );
+
+    // Second cycle first run: retry waited 10s without starting -> total 50s,
+    // started_at 11:04:10, average_cores = 100 / 50 = 2.0, retry_alone_seconds None.
+    let c2_aborted = &result.cycles[2].runs[0];
+    assert_eq!(c2_aborted.seconds, Some(40.0));
+    assert_eq!(c2_aborted.retry_alone_seconds, None);
+    assert_eq!(c2_aborted.started_at, Some(at("11:04:10").to_rfc3339()));
+    assert_eq!(c2_aborted.average_cores, Some(2.0));
+    assert_eq!(c2_aborted.passed_only_alone, Some(Vec::new()));
+
+    // Totals: "api" appears in two cycles (count 2), "db" in one (count 1), most frequent first.
+    assert_eq!(
+        result.totals.passed_only_alone,
+        vec![
+            StepCount {
+                step: "api".to_owned(),
+                count: 2,
+            },
+            StepCount {
+                step: "db".to_owned(),
+                count: 1,
+            },
+        ]
+    );
+
+    let value = serde_json::to_value(&result).unwrap();
+    assert!(value["cycles"][0]["runs"][0]["passed_only_alone"].is_null());
+    assert!(value["cycles"][0]["runs"][0]["retry_alone_seconds"].is_null());
+    assert_eq!(
+        value["cycles"][1]["runs"][0]["passed_only_alone"],
+        json!(["api", "db"])
+    );
+    assert_eq!(
+        value["cycles"][1]["runs"][0]["retry_alone_seconds"],
+        json!(30.0)
+    );
+    assert_eq!(
+        value["totals"]["passed_only_alone"],
+        json!([{"step": "api", "count": 2}, {"step": "db", "count": 1}])
+    );
 }

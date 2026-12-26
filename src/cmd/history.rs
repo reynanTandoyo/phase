@@ -36,6 +36,8 @@ const LIST_FAILURES: usize = 2;
 const LIST_TAIL_LINES: usize = 2;
 /// Known names listed when `<which>` matches nothing.
 const KNOWN_NAMES: usize = 20;
+/// Most `passed_only_alone` steps shown in the totals text; JSON has all of them.
+const TOTALS_ALONE_STEPS: usize = 10;
 
 /// Titles and parent milestones of the entries of `todo`, by upper-case ID.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -630,6 +632,24 @@ fn render_totals(totals: &Totals) -> Vec<String> {
             shared.unshared_tests
         ),
     ];
+    if !totals.passed_only_alone.is_empty() {
+        let shown: Vec<String> = totals
+            .passed_only_alone
+            .iter()
+            .take(TOTALS_ALONE_STEPS)
+            .map(|entry| format!("{} ({})", entry.step, entry.count))
+            .collect();
+        let more = totals
+            .passed_only_alone
+            .len()
+            .saturating_sub(TOTALS_ALONE_STEPS);
+        let tail = if more > 0 {
+            format!("; {more} more: phase history --json")
+        } else {
+            String::new()
+        };
+        lines.push(format!("Passed only alone: {}{tail}", shown.join(", ")));
+    }
     for model in totals.models.iter().take(6) {
         lines.push(format!(
             "Model {} {}: {} tasks, median {}, repeated dispatches {}",
@@ -845,8 +865,11 @@ fn render_detail(cycle: &CycleRecord, titles: &Titles) -> String {
 /// Everything about one run, headed by `label`.
 fn run_detail(label: &str, run: &Run) -> Vec<String> {
     let mut lines = Vec::new();
+    let retry_time = run.retry_alone_seconds.map_or_else(String::new, |secs| {
+        format!(", retry alone {}", duration(secs))
+    });
     lines.push(format!(
-        "  {label} {}: {} at {}, time {}, waited {}, {}, {}, {}, commit {}",
+        "  {label} {}: {} at {}, time {}{retry_time}, waited {}, {}, {}, {}, commit {}",
         target_name(run.target),
         result_name(run.result),
         date(&run.ended_at),
@@ -887,6 +910,9 @@ fn run_detail(label: &str, run: &Run) -> Vec<String> {
     }
     if let Some(given) = run.checks_given_back.as_ref().filter(|g| !g.is_empty()) {
         lines.push(format!("    Given back: {}", given.join(", ")));
+    }
+    if let Some(alone) = run.passed_only_alone.as_ref().filter(|a| !a.is_empty()) {
+        lines.push(format!("    Passed only alone: {}", alone.join(", ")));
     }
     if let Some(warnings) = run.warnings.as_ref().filter(|w| !w.is_empty()) {
         lines.push(format!("    Warnings: {}", warnings.join("; ")));

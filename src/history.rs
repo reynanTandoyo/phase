@@ -251,6 +251,12 @@ pub struct Run {
     pub failed_stage: Option<String>,
     /// The failed steps; `None` when the command reported no steps at all.
     pub failed_steps: Option<Vec<String>>,
+    /// Steps that failed in the first run and passed only when alone (DEC-075).
+    /// `None` for older entries and non-test runs.
+    pub passed_only_alone: Option<Vec<String>>,
+    /// Seconds the second run of failed steps took, alone (DEC-075). `None`
+    /// when there was no second run.
+    pub retry_alone_seconds: Option<f64>,
     pub warnings: Option<Vec<String>>,
     /// The end of the output of a failed run. It can hold private data and must
     /// not be copied out of the git common dir.
@@ -338,8 +344,18 @@ pub struct Totals {
     /// Runs that shared the PC with another project, and test failure counts
     /// for shared vs unshared runs.
     pub shared_runs: SharedRuns,
+    /// Steps that passed only when alone across the selected cycles, most
+    /// frequent first (DEC-075).
+    pub passed_only_alone: Vec<StepCount>,
     /// Dispatched tasks per runner and model, in the order they first appear.
     pub models: Vec<ModelStats>,
+}
+
+/// How often one test step passed only when alone (DEC-075).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StepCount {
+    pub step: String,
+    pub count: usize,
 }
 
 /// Number of cycles per outcome.
@@ -752,6 +768,10 @@ fn read_run(target: RunTarget, bounced: bool, at: DateTime<Utc>, details: &Value
             .map(|stages| stages.iter().map(read_stage).collect()),
         failed_stage: read(details, "failed_stage"),
         failed_steps: read_failed_steps(details),
+        passed_only_alone: read(details, "passed_only_alone"),
+        retry_alone_seconds: details
+            .get("retry_alone")
+            .and_then(|retry| millis(retry, "duration_ms")),
         warnings: read(details, "warnings"),
         output_tail: read(details, "output_tail"),
         average_cores: average_cores(target, details),
@@ -761,7 +781,8 @@ fn read_run(target: RunTarget, bounced: bool, at: DateTime<Utc>, details: &Value
 }
 
 /// Total wall-clock seconds of all commands in a run: `duration_ms`, plus the
-/// stages and task checks for a test run that was not stopped by a stage.
+/// stages, second run alone (DEC-075) and task checks for a test run that was
+/// not stopped by a stage.
 fn run_total_seconds(target: RunTarget, details: &Value) -> Option<f64> {
     let mut seconds = millis(details, "duration_ms")?;
     // For a run stopped by a stage, duration_ms already is the time of the stages.
@@ -770,6 +791,17 @@ fn run_total_seconds(target: RunTarget, details: &Value) -> Option<f64> {
         if let Some(stages) = details.get("stages").and_then(Value::as_array) {
             for stage in stages {
                 seconds += read_stage(stage).seconds?;
+            }
+        }
+        if let Some(retry) = details.get("retry_alone").filter(|value| !value.is_null()) {
+            if !retry.is_object() {
+                return None;
+            }
+            if retry.get("duration_ms").is_some() {
+                seconds += millis(retry, "duration_ms")?;
+            }
+            if retry.get("waited_ms").is_some() {
+                seconds += millis(retry, "waited_ms")?;
             }
         }
         if details.get("deferred_checks").is_some() {
@@ -988,8 +1020,27 @@ pub fn totals(cycles: &[CycleRecord]) -> Totals {
         first_try_test_passes,
         failed_runs,
         shared_runs,
+        passed_only_alone: passed_only_alone_counts(cycles),
         models: model_stats(cycles),
     }
+}
+
+fn passed_only_alone_counts(cycles: &[CycleRecord]) -> Vec<StepCount> {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for run in cycles.iter().flat_map(|cycle| &cycle.runs) {
+        if run.target != RunTarget::Test {
+            continue;
+        }
+        for step in run.passed_only_alone.iter().flatten() {
+            *counts.entry(step.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut result: Vec<StepCount> = counts
+        .into_iter()
+        .map(|(step, count)| StepCount { step, count })
+        .collect();
+    result.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.step.cmp(&b.step)));
+    result
 }
 
 fn phase_stats(cycles: &[CycleRecord], pick: fn(&PhaseSeconds) -> f64) -> TimeStats {

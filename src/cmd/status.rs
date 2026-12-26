@@ -42,8 +42,8 @@ use crate::levels;
 use crate::next;
 use crate::queue::{self, LandLine, LandSnapshot, Lane, Snapshot, Target, spoken_duration};
 use crate::state::{
-    Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RunRecord,
-    RunRecords, Stamp, StampOutcome, StateStore,
+    Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RetryRecord,
+    RunRecord, RunRecords, Stamp, StampOutcome, StateStore,
 };
 use crate::steps::{StepList, StepResult};
 use crate::timing::{self, CycleTimes};
@@ -1433,20 +1433,20 @@ fn stamp_text(stamp: Option<&StampStatus>) -> String {
 /// The `Runs:` block (T-169): the last run of each target that ran, in test,
 /// build, live-check order. Empty when no target has run, so the block is left out.
 fn run_lines(runs: &RunRecords) -> Vec<String> {
-    let recorded: Vec<(&str, &RunRecord)> = [
-        ("test", runs.test.as_ref()),
-        ("build", runs.build.as_ref()),
-        ("live-check", runs.live_check.as_ref()),
+    let recorded: Vec<(&str, &RunRecord, Option<&RetryRecord>)> = [
+        ("test", runs.test.as_ref(), runs.test_retry.as_ref()),
+        ("build", runs.build.as_ref(), None),
+        ("live-check", runs.live_check.as_ref(), None),
     ]
     .into_iter()
-    .filter_map(|(label, run)| run.map(|run| (label, run)))
+    .filter_map(|(label, run, retry)| run.map(|run| (label, run, retry)))
     .collect();
     if recorded.is_empty() {
         return Vec::new();
     }
     let mut lines = vec!["Runs:".to_owned()];
-    for (label, run) in recorded {
-        lines.push(format!("  {label}: {}", run_text(run)));
+    for (label, run, retry) in recorded {
+        lines.push(format!("  {label}: {}", run_text(run, retry)));
     }
     lines
 }
@@ -1489,7 +1489,9 @@ fn failing_steps_text(steps: &[String]) -> String {
 }
 
 /// One run: its outcome, duration, short SHA and, when it reported any, its steps.
-fn run_text(run: &RunRecord) -> String {
+/// When a test run had steps that passed only when alone (DEC-075), names how many
+/// and how long the second run took.
+fn run_text(run: &RunRecord, retry: Option<&RetryRecord>) -> String {
     let outcome = match run.outcome {
         StampOutcome::Pass => "passed",
         StampOutcome::Fail => "failed",
@@ -1499,6 +1501,16 @@ fn run_text(run: &RunRecord) -> String {
     let mut text = format!("{outcome} in {duration} at {sha}");
     if !run.steps.is_empty() {
         text.push_str(&format!(" (steps: {})", steps_text(&run.steps)));
+    }
+    if let Some(retry) = retry
+        && !retry.passed_only_alone.is_empty()
+    {
+        let count = retry.passed_only_alone.len();
+        let noun = if count == 1 { "step" } else { "steps" };
+        let retry_duration = duration_text(retry.duration_ms as f64 / 1000.0);
+        text.push_str(&format!(
+            "; {count} {noun} passed only alone (retry alone {retry_duration})"
+        ));
     }
     text
 }

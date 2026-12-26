@@ -31,7 +31,7 @@ use phase::output;
 use phase::queue::{Queue, Request, Target};
 use phase::state::{
     Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry,
-    LandRecord, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
+    LandRecord, PhaseKind, RetryRecord, RunRecord, Stamp, StampOutcome, StateStore,
 };
 use phase::steps::{StepResult, StepStatus};
 use phase::todo_cli::TaskInfo;
@@ -1757,6 +1757,75 @@ fn status_shows_the_last_run_of_each_target_with_its_steps() {
     assert_eq!(report.data["runs"]["test"]["steps"][1]["status"], "failed");
     assert_eq!(report.data["runs"]["build"]["outcome"], "pass");
     assert!(report.data["runs"]["build"].get("steps").is_none());
+}
+
+#[test]
+fn status_runs_block_names_the_number_of_steps_that_passed_only_alone() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::with(&[task("T-001", "open", 2)]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let sha = fx.head();
+    let short = &sha[..8];
+    fx.edit_state(|state| {
+        state.runs.record_test(run(
+            &sha,
+            120_000,
+            StampOutcome::Pass,
+            vec![
+                step("unit", StepStatus::Failed, 3.0),
+                step("api", StepStatus::Failed, 5.0),
+                step("lint", StepStatus::Ok, 1.0),
+            ],
+        ));
+        state.runs.test_retry = Some(RetryRecord {
+            passed_only_alone: vec!["unit".to_string(), "api".to_string()],
+            duration_ms: 4_500,
+        });
+    });
+
+    let report = status_run_in(&fx.repo(), &todo).unwrap();
+
+    assert_eq!(
+        runs_block(&report.human),
+        vec![format!(
+            "  test: passed in 2.0 min at {short} (steps: 1 ok, 2 failed: unit, api; slowest: api 5.0 s); 2 steps passed only alone (retry alone 4.5 s)"
+        )],
+        "{}",
+        report.human
+    );
+    assert_eq!(
+        report.data["runs"]["test_retry"]["passed_only_alone"],
+        json!(["unit", "api"])
+    );
+    assert_eq!(report.data["runs"]["test_retry"]["duration_ms"], 4_500);
+
+    // Singular phrasing for one step.
+    fx.edit_state(|state| {
+        state.runs.test_retry = Some(RetryRecord {
+            passed_only_alone: vec!["unit".to_string()],
+            duration_ms: 1_200,
+        });
+    });
+    let one = status_run_in(&fx.repo(), &todo).unwrap();
+    assert!(
+        runs_block(&one.human)[0].ends_with("; 1 step passed only alone (retry alone 1.2 s)"),
+        "{}",
+        one.human
+    );
+
+    // No note when the second run had zero steps passing only alone.
+    fx.edit_state(|state| {
+        state.runs.test_retry = Some(RetryRecord {
+            passed_only_alone: Vec::new(),
+            duration_ms: 1_000,
+        });
+    });
+    let none = status_run_in(&fx.repo(), &todo).unwrap();
+    assert!(
+        !runs_block(&none.human)[0].contains("passed only alone"),
+        "{}",
+        none.human
+    );
 }
 
 #[test]
