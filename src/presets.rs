@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use regex::{Regex, RegexBuilder};
+use serde::Serialize;
 
 use crate::error::PhaseError;
 use crate::git::is_clean_ignored;
@@ -39,8 +40,20 @@ pub enum LandCheckDependency {
     Independent(SkipReason),
     /// At least one changed path can affect the built-in check.
     Affected(Vec<String>),
+    /// No changed path belongs to the check's own files, but Rust files of the
+    /// packages name these ones.
+    Referenced(Vec<ReferencedPath>),
     /// The manifests or layout could not be proven safe, so the check must run.
     Unsure(String),
+}
+
+/// A changed path outside every Cargo package that a Rust file names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReferencedPath {
+    /// The changed path, relative to the repository root.
+    pub path: String,
+    /// The Rust file that names it, relative to the repository root.
+    pub named_by: String,
 }
 
 /// Why a set of changed paths does not affect the built-in land check (DEC-070).
@@ -142,7 +155,7 @@ impl StackPreset {
     ///
     /// For Rust, a file does not matter only when it matches `clean_ignore` or
     /// lies outside every Cargo package and workspace file set and no Rust file
-    /// of the packages may read it from there; whenever the
+    /// of the packages names it there; whenever the
     /// manifests or layout cannot be proven safe, [`LandCheckDependency::Unsure`]
     /// is returned so the caller runs the check.
     pub fn land_check_dependency(
@@ -291,6 +304,11 @@ struct CargoFileSet {
     /// `cargo check` (workspace manifests, lockfiles, `.cargo/config.toml`,
     /// `rust-toolchain.toml`, external build scripts).
     exact_files: BTreeSet<String>,
+    /// Build scripts, each with the directory of the package it belongs to.
+    build_scripts: BTreeSet<(String, String)>,
+    /// Directories of targets outside their package, each with the directory of
+    /// that package, which is `CARGO_MANIFEST_DIR` for their code.
+    external_target_dirs: BTreeSet<(String, String)>,
     /// Workspace member and exclude patterns, used to catch deleted or newly
     /// added member crates whose `Cargo.toml` may no longer be on disk.
     workspaces: Vec<WorkspaceSpec>,
@@ -374,51 +392,94 @@ fn rust_land_check_dependency(root: &Path, non_ignored: &[String]) -> LandCheckD
         Ok(referenced) if referenced.is_empty() => {
             LandCheckDependency::Independent(SkipReason::OutsideRustPackages(non_ignored.to_vec()))
         }
-        Ok(referenced) => LandCheckDependency::Affected(referenced),
+        Ok(referenced) => LandCheckDependency::Referenced(referenced),
     }
 }
 
 /// How Rust code reaches files outside its own package, for example
 /// `include_str!("../../README.md")`, `#[path = "../../shared/mod.rs"]` or a
-/// build script that climbs with `.parent()`.
+/// build script that climbs with `.parent()`. Only files with one of these are
+/// searched for references.
 const ESCAPE_MARKERS: [&str; 4] = ["../", "..\\", ".parent()", ".ancestors()"];
 
-/// The `outside` paths that some Rust file of the packages may read: a file
-/// that can leave its package (see [`ESCAPE_MARKERS`]) and names the path's file
-/// or one of its folders. A match may be a coincidence; the check then runs
-/// once more than needed.
+/// What one Rust file that can leave its package names outside of it.
+struct EscapingSource {
+    /// The Rust file, relative to the repository root.
+    file: String,
+    /// The repository paths its string literals with `..` resolve to.
+    targets: Vec<String>,
+    /// Every path part of every string literal; filled for build scripts only.
+    parts: BTreeSet<String>,
+}
+
+impl EscapingSource {
+    /// True when the file names `path` or a folder above it. A build script can
+    /// put a path together from parts, so there the file name or the first
+    /// folder of `path` is enough. A folder in the middle, such as `src`, never
+    /// counts on its own.
+    fn names(&self, path: &str) -> bool {
+        if self
+            .targets
+            .iter()
+            .any(|target| path_under_dir(path, target))
+        {
+            return true;
+        }
+        let first = path.split('/').next().unwrap_or(path);
+        let name = path.rsplit('/').next().unwrap_or(path);
+        self.parts
+            .iter()
+            .any(|part| paths_equal(part, first) || paths_equal(part, name))
+    }
+}
+
+/// The `outside` paths that some Rust file of the packages names, each with the
+/// first such file.
 fn referenced_from_packages(
     root: &Path,
     file_set: &CargoFileSet,
     outside: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<ReferencedPath>, String> {
     let mut sources = Vec::new();
+    for (script, package) in &file_set.build_scripts {
+        if join_path(root, script).is_file() {
+            read_escaping_source(root, script, &[package], true, &mut sources)?;
+        }
+    }
     for dir in &file_set.package_dirs {
         // A deleted package is caught by its manifest or workspace pattern.
         if join_path(root, dir).is_dir() {
-            read_escaping_sources(root, dir, &mut sources)?;
-        }
-    }
-    for file in &file_set.exact_files {
-        if file.ends_with(".rs") && join_path(root, file).is_file() {
-            read_escaping_source(root, file, &mut sources)?;
+            let mut manifest_dirs = vec![dir.as_str()];
+            manifest_dirs.extend(
+                file_set
+                    .external_target_dirs
+                    .iter()
+                    .filter(|(target_dir, _)| target_dir == dir)
+                    .map(|(_, package)| package.as_str()),
+            );
+            read_escaping_sources(root, dir, &manifest_dirs, &mut sources)?;
         }
     }
     Ok(outside
         .iter()
-        .filter(|path| {
-            normalize_rel(path)
-                .to_lowercase()
-                .split('/')
-                .any(|name| sources.iter().any(|source| source.contains(name)))
+        .filter_map(|path| {
+            let normalized = normalize_rel(path);
+            let source = sources.iter().find(|source| source.names(&normalized))?;
+            Some(ReferencedPath {
+                path: path.clone(),
+                named_by: source.file.clone(),
+            })
         })
-        .cloned()
         .collect())
 }
 
-/// Adds the lowercase text of every Rust file below `root/rel` that can leave
-/// its package.
-fn read_escaping_sources(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
+/// Reads every Rust file below `root/rel` that can leave its package.
+fn read_escaping_sources(
+    root: &Path,
+    rel: &str,
+    manifest_dirs: &[&str],
+    out: &mut Vec<EscapingSource>,
+) -> Result<(), String> {
     let unreadable = |err| format!("cannot read directory {}: {err}", display_rel(rel));
     for entry in fs::read_dir(join_path(root, rel)).map_err(unreadable)? {
         let entry = entry.map_err(unreadable)?;
@@ -434,23 +495,159 @@ fn read_escaping_sources(root: &Path, rel: &str, out: &mut Vec<String>) -> Resul
         }
         if meta.is_dir() {
             if !WALK_SKIP_DIRS.contains(&name) {
-                read_escaping_sources(root, &child, out)?;
+                read_escaping_sources(root, &child, manifest_dirs, out)?;
             }
         } else if name.ends_with(".rs") {
-            read_escaping_source(root, &child, out)?;
+            read_escaping_source(root, &child, manifest_dirs, false, out)?;
         }
     }
     Ok(())
 }
 
-fn read_escaping_source(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<(), String> {
+/// Reads the Rust file `rel` and adds what it names when it can leave its
+/// package. A literal is resolved against the folder of the file, as
+/// `include_str!` does, and against `manifest_dirs`, because
+/// `concat!(env!("CARGO_MANIFEST_DIR"), "/../x")` starts there.
+fn read_escaping_source(
+    root: &Path,
+    rel: &str,
+    manifest_dirs: &[&str],
+    is_build_script: bool,
+    out: &mut Vec<EscapingSource>,
+) -> Result<(), String> {
     let bytes =
         fs::read(join_path(root, rel)).map_err(|err| format!("cannot read {rel}: {err}"))?;
     let text = String::from_utf8_lossy(&bytes);
-    if ESCAPE_MARKERS.iter().any(|marker| text.contains(marker)) {
-        out.push(text.to_lowercase());
+    if !ESCAPE_MARKERS.iter().any(|marker| text.contains(marker)) {
+        return Ok(());
+    }
+    let mut source = EscapingSource {
+        file: rel.to_owned(),
+        targets: Vec::new(),
+        parts: BTreeSet::new(),
+    };
+    for literal in string_literals(&text) {
+        let literal = literal.replace('\\', "/");
+        if is_build_script {
+            source.parts.extend(
+                literal
+                    .split('/')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        if literal.contains("..") {
+            let relative = literal.trim_start_matches('/');
+            source.targets.extend(
+                std::iter::once(parent_dir(rel))
+                    .chain(manifest_dirs.iter().copied())
+                    .filter_map(|base| resolve_rel(base, relative))
+                    // The repository root would name every file.
+                    .filter(|target| !target.is_empty()),
+            );
+        }
+    }
+    if !source.targets.is_empty() || !source.parts.is_empty() {
+        out.push(source);
     }
     Ok(())
+}
+
+/// The contents of all normal and raw string literals of Rust source `text`, as
+/// written (escapes are kept). Comments and character literals are skipped, so
+/// a quote inside them does not start a string.
+fn string_literals(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
+    let mut literals = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let rest = &bytes[pos..];
+        if rest.starts_with(b"//") {
+            pos += rest
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .unwrap_or(rest.len());
+        } else if rest.starts_with(b"/*") {
+            pos += block_comment_len(rest);
+        } else if rest[0] == b'"' {
+            let mut len = 1;
+            while len < rest.len() && rest[len] != b'"' {
+                len += if rest[len] == b'\\' { 2 } else { 1 };
+            }
+            let end = (pos + len).min(bytes.len());
+            literals.extend(text.get(pos + 1..end));
+            pos = end + 1;
+        } else if rest[0] == b'\'' {
+            pos += char_literal_len(&text[pos..]);
+        } else if is_word(&rest[0]) {
+            let word_len = rest
+                .iter()
+                .position(|byte| !is_word(byte))
+                .unwrap_or(rest.len());
+            let word = &rest[..word_len];
+            pos += word_len;
+            if matches!(word, b"r" | b"br" | b"cr") {
+                let hashes = bytes[pos..]
+                    .iter()
+                    .take_while(|byte| **byte == b'#')
+                    .count();
+                let start = pos + hashes + 1;
+                if bytes.get(pos + hashes) == Some(&b'"')
+                    && let Some(body) = text.get(start..)
+                {
+                    let close = format!("\"{}", "#".repeat(hashes));
+                    let len = body.find(&close).unwrap_or(body.len());
+                    literals.extend(body.get(..len));
+                    pos = start + len + close.len();
+                }
+            }
+        } else {
+            pos += 1;
+        }
+    }
+    literals
+}
+
+/// Length of the block comment at the start of `bytes`; block comments nest.
+fn block_comment_len(bytes: &[u8]) -> usize {
+    let mut depth = 0_usize;
+    let mut len = 0;
+    while len < bytes.len() {
+        if bytes[len..].starts_with(b"/*") {
+            depth += 1;
+            len += 2;
+        } else if bytes[len..].starts_with(b"*/") {
+            depth -= 1;
+            len += 2;
+            if depth == 0 {
+                break;
+            }
+        } else {
+            len += 1;
+        }
+    }
+    len
+}
+
+/// Length of the character literal at the start of `text`, or 1 when its quote
+/// starts a lifetime or a label.
+fn char_literal_len(text: &str) -> usize {
+    let mut chars = text.char_indices().skip(1);
+    match chars.next() {
+        Some((_, '\\')) => {
+            // The escaped character itself may be a quote.
+            chars.next();
+            chars
+                .find(|(_, ch)| *ch == '\'')
+                .map_or(text.len(), |(idx, _)| idx + 1)
+        }
+        Some(_) => match chars.next() {
+            Some((idx, '\'')) => idx + 1,
+            _ => 1,
+        },
+        None => 1,
+    }
 }
 
 /// Builds the [`CargoFileSet`] for `root` by inspecting the Cargo manifests.
@@ -563,6 +760,8 @@ fn inspect_cargo_manifest(
 
     if let Some(pkg) = pkg_table {
         set.package_dirs.insert(dir.to_owned());
+        set.build_scripts
+            .insert((join_rel(dir, "build.rs"), dir.to_owned()));
         if dir.is_empty() {
             // The repository root is a Cargo package: every non-ignored file
             // sits inside it.
@@ -574,7 +773,8 @@ fn inspect_cargo_manifest(
             let resolved = resolve_rel(dir, build_str).ok_or_else(|| {
                 format!("{manifest_rel} sets package.build outside repository: {build_str}")
             })?;
-            set.exact_files.insert(resolved);
+            set.exact_files.insert(resolved.clone());
+            set.build_scripts.insert((resolved, dir.to_owned()));
         }
         if let Some(ws_val) = pkg.get("workspace") {
             let ws_str = ws_val
@@ -794,6 +994,8 @@ fn register_target_path(
             ));
         }
         set.package_dirs.insert(parent.to_owned());
+        set.external_target_dirs
+            .insert((parent.to_owned(), dir.to_owned()));
     }
     Ok(())
 }

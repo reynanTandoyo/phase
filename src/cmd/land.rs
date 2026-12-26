@@ -44,7 +44,7 @@ use crate::cmd::{Ctx, Report};
 use crate::config::{CompiledConfig, LandCheckSource};
 use crate::error::PhaseError;
 use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, is_clean_ignored, normalize_path};
-use crate::presets::{LandCheckDependency, SkipReason};
+use crate::presets::{LandCheckDependency, ReferencedPath, SkipReason};
 use crate::queue::{self, LandLine};
 use crate::runner::{self, Echo, RunOptions};
 use crate::state::{CycleState, DispatchRecord, JournalEntry, LandRecord, PhaseKind, StateStore};
@@ -506,6 +506,10 @@ struct LandCheckReport {
     /// Why a check was skipped or repeated, when one was.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// Changed files outside every Cargo package that made the check necessary,
+    /// each with the Rust file that names it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    referenced: Vec<ReferencedPath>,
 }
 
 impl LandCheckReport {
@@ -514,6 +518,7 @@ impl LandCheckReport {
             status: "none",
             runs: 0,
             reason: None,
+            referenced: Vec::new(),
         }
     }
 
@@ -522,14 +527,36 @@ impl LandCheckReport {
             status: "skipped",
             runs: 0,
             reason: Some(reason),
+            referenced: Vec::new(),
         }
     }
 
-    fn passed() -> Self {
-        Self {
-            status: "passed",
-            runs: 1,
-            reason: None,
+    fn note_passed(&mut self) {
+        self.status = "passed";
+        self.runs = 1;
+        self.reason = None;
+    }
+
+    /// Prints which Rust file names a changed file, and keeps it for the report.
+    fn note_referenced(&mut self, ctx: &Ctx, referenced: &[ReferencedPath]) {
+        let Some(first) = referenced.first() else {
+            return;
+        };
+        let more = match referenced.len() - 1 {
+            0 => String::new(),
+            count => format!(" (and {count} more)"),
+        };
+        echo_line(
+            ctx,
+            &format!(
+                "Land check needed: {} is named by {}{more}.",
+                first.path, first.named_by
+            ),
+        );
+        for item in referenced {
+            if !self.referenced.contains(item) {
+                self.referenced.push(item.clone());
+            }
         }
     }
 
@@ -585,20 +612,25 @@ fn pre_lock_land_check(
         return Ok(CheckState::None);
     };
     let branch_changed = land.worktree.changed_paths(pre_target)?;
-    if let LandCheckSource::Preset(preset) = check.source
-        && let LandCheckDependency::Independent(skip_reason) = preset.land_check_dependency(
+    let dependency = match check.source {
+        LandCheckSource::Preset(preset) => Some(preset.land_check_dependency(
             land.worktree.root(),
             &branch_changed,
             land.config.clean_ignore(),
-        )
-    {
-        let reason = branch_skip_reason(&skip_reason);
+        )),
+        LandCheckSource::Configured => None,
+    };
+    if let Some(LandCheckDependency::Independent(skip_reason)) = &dependency {
+        let reason = branch_skip_reason(skip_reason);
         echo_line(ctx, &format!("Land check skipped: {reason}."));
         *report = LandCheckReport::skipped(reason);
         return Ok(CheckState::SkippedBranch);
     }
+    if let Some(LandCheckDependency::Referenced(referenced)) = &dependency {
+        report.note_referenced(ctx, referenced);
+    }
     execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
-    *report = LandCheckReport::passed();
+    report.note_passed();
     Ok(CheckState::Passed {
         command: check.command.to_owned(),
         source: check.source,
@@ -622,15 +654,17 @@ fn under_lock_land_check(
         return Ok(());
     };
     let branch_changed = land.worktree.changed_paths(target_now)?;
-    if let LandCheckSource::Preset(preset) = check.source
-        && let LandCheckDependency::Independent(skip_reason) = preset.land_check_dependency(
+    let dependency = match check.source {
+        LandCheckSource::Preset(preset) => Some(preset.land_check_dependency(
             land.worktree.root(),
             &branch_changed,
             land.config.clean_ignore(),
-        )
-    {
+        )),
+        LandCheckSource::Configured => None,
+    };
+    if let Some(LandCheckDependency::Independent(skip_reason)) = &dependency {
         if !matches!(state, CheckState::SkippedBranch) {
-            let reason = branch_skip_reason(&skip_reason);
+            let reason = branch_skip_reason(skip_reason);
             echo_line(ctx, &format!("Land check skipped: {reason}."));
             if report.runs == 0 {
                 *report = LandCheckReport::skipped(reason);
@@ -711,7 +745,13 @@ fn under_lock_land_check(
                 return Ok(());
             }
             LandCheckSource::Preset(preset) => {
-                match preset.land_check_dependency(
+                let depends_on = |paths: &[String]| {
+                    format!(
+                        "{subject} moved in files the check depends on ({})",
+                        format_path_sample(paths)
+                    )
+                };
+                let reason = match preset.land_check_dependency(
                     land.worktree.root(),
                     &delta,
                     land.config.clean_ignore(),
@@ -727,38 +767,27 @@ fn under_lock_land_check(
                         report.note_reused(reason);
                         return Ok(());
                     }
-                    LandCheckDependency::Affected(affected) => {
-                        let reason = format!(
-                            "{subject} moved in files the check depends on ({})",
-                            format_path_sample(&affected)
-                        );
-                        echo_line(ctx, &format!("Repeating land check: {reason}."));
-                        execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
-                        report.note_repeated(reason);
-                        *state = CheckState::Passed {
-                            command: check.command.to_owned(),
-                            source: check.source,
-                            target_sha: target_now.to_owned(),
-                            head_sha: current_head.to_owned(),
-                        };
-                        return Ok(());
+                    LandCheckDependency::Affected(affected) => depends_on(&affected),
+                    LandCheckDependency::Referenced(referenced) => {
+                        report.note_referenced(ctx, &referenced);
+                        let paths: Vec<String> =
+                            referenced.into_iter().map(|item| item.path).collect();
+                        depends_on(&paths)
                     }
-                    LandCheckDependency::Unsure(detail) => {
-                        let reason = format!(
-                            "{subject} moved and check dependencies could not be determined ({detail})"
-                        );
-                        echo_line(ctx, &format!("Repeating land check: {reason}."));
-                        execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
-                        report.note_repeated(reason);
-                        *state = CheckState::Passed {
-                            command: check.command.to_owned(),
-                            source: check.source,
-                            target_sha: target_now.to_owned(),
-                            head_sha: current_head.to_owned(),
-                        };
-                        return Ok(());
-                    }
-                }
+                    LandCheckDependency::Unsure(detail) => format!(
+                        "{subject} moved and check dependencies could not be determined ({detail})"
+                    ),
+                };
+                echo_line(ctx, &format!("Repeating land check: {reason}."));
+                execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
+                report.note_repeated(reason);
+                *state = CheckState::Passed {
+                    command: check.command.to_owned(),
+                    source: check.source,
+                    target_sha: target_now.to_owned(),
+                    head_sha: current_head.to_owned(),
+                };
+                return Ok(());
             }
         }
     }
@@ -769,6 +798,9 @@ fn under_lock_land_check(
         "{} moved so branch changes now affect the check",
         land.target
     );
+    if let Some(LandCheckDependency::Referenced(referenced)) = &dependency {
+        report.note_referenced(ctx, referenced);
+    }
     echo_line(ctx, &format!("Running land check under lock: {reason}."));
     execute_land_check_or_fail(ctx, land, check.command, &branch_changed)?;
     report.note_ran_under_lock(reason);

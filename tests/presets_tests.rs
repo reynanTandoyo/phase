@@ -4,7 +4,7 @@ use std::path::Path;
 use phase::config::{CompiledConfig, EffectiveLandCheck, LandCheckSource, PhaseConfig};
 use phase::presets::{
     ANTIGRAVITY_EDIT_TOOLS, CLAUDE_CODE_EDIT_TOOLS, LIVE_TEST_EDIT_ALLOWLIST, LandCheckDependency,
-    SkipReason, StackPreset,
+    ReferencedPath, SkipReason, StackPreset,
 };
 use regex::Regex;
 use tempfile::TempDir;
@@ -389,49 +389,172 @@ fn rust_land_check_dependency_for_root_and_nested_packages() {
     }
 }
 
+/// Judges one changed file in a workspace whose package `crates/app` has the
+/// Rust file `file` (relative to the package) with the text `source`.
+fn judge_source(file: &str, source: &str, changed: &str) -> LandCheckDependency {
+    let dir = TempDir::new().unwrap();
+    write_file(
+        dir.path(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    );
+    write_file(
+        dir.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write_file(dir.path(), &format!("crates/app/{file}"), source);
+    // The changed file is not on disk, as after a delete or a rename.
+    StackPreset::Rust.land_check_dependency(
+        dir.path(),
+        &strings(&[changed]),
+        &default_clean_ignore(),
+    )
+}
+
+fn referenced(path: &str, named_by: &str) -> LandCheckDependency {
+    LandCheckDependency::Referenced(vec![ReferencedPath {
+        path: path.to_owned(),
+        named_by: named_by.to_owned(),
+    }])
+}
+
+fn independent(path: &str) -> LandCheckDependency {
+    LandCheckDependency::Independent(SkipReason::OutsideRustPackages(strings(&[path])))
+}
+
 #[test]
 fn rust_land_check_depends_on_files_that_packages_read_from_outside() {
-    let ignore = default_clean_ignore();
-    let judge = |source: &str, changed: &str| {
-        let dir = TempDir::new().unwrap();
-        write_file(
-            dir.path(),
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/*\"]\n",
-        );
-        write_file(
-            dir.path(),
-            "crates/app/Cargo.toml",
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        );
-        write_file(dir.path(), "crates/app/src/lib.rs", source);
-        // The changed file is not on disk, as after a delete or a rename.
-        StackPreset::Rust.land_check_dependency(dir.path(), &strings(&[changed]), &ignore)
-    };
-    let affected = |path: &str| LandCheckDependency::Affected(strings(&[path]));
-    let independent = |path: &str| {
-        LandCheckDependency::Independent(SkipReason::OutsideRustPackages(strings(&[path])))
-    };
+    let judge = |source: &str, changed: &str| judge_source("src/lib.rs", source, changed);
+    let named = |path: &str| referenced(path, "crates/app/src/lib.rs");
 
     let include = "#![doc = include_str!(\"../../../README.md\")]\n";
-    assert_eq!(judge(include, "README.md"), affected("README.md"));
+    assert_eq!(judge(include, "README.md"), named("README.md"));
     assert_eq!(
         judge(include, "docs/guide.md"),
         independent("docs/guide.md")
     );
 
-    let module = "#[path = \"../../../shared/mod.rs\"]\nmod shared;\n";
-    assert_eq!(judge(module, "shared/sub.rs"), affected("shared/sub.rs"));
+    // Resolved against the folder of the file and against the package folder.
+    for source in [
+        "const A: &str = include_str!(\"../../../ui/src/a.json\");\n",
+        "const A: &str = include_str!(\"../../ui/src/a.json\");\n",
+        "const A: &str = include_str!(r\"..\\..\\..\\ui\\src\\a.json\");\n",
+        "const A: &str = include_str!(\"..\\\\..\\\\..\\\\ui\\\\src\\\\a.json\");\n",
+        "const A: &str = include_str!(r#\"../../../ui/src/a.json\"#);\n",
+        "const A: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../ui/src/a.json\"));\n",
+    ] {
+        assert_eq!(
+            judge(source, "ui/src/a.json"),
+            named("ui/src/a.json"),
+            "{source}"
+        );
+        // The shared folder names `ui` and `src` are no reference.
+        for other in ["ui/src/b.svelte", "ui/a.json", "web/src/a.json"] {
+            assert_eq!(judge(source, other), independent(other), "{source}");
+        }
+    }
 
-    let climbs = "fn f(d: &std::path::Path) { d.parent().unwrap().join(\"proto\"); }\n";
-    assert_eq!(
-        judge(climbs, "proto/api.proto"),
-        affected("proto/api.proto")
-    );
+    let module = "#[path = \"../../../shared/mod.rs\"]\nmod shared;\n";
+    assert_eq!(judge(module, "shared/mod.rs"), named("shared/mod.rs"));
+    assert_eq!(judge(module, "shared/sub.rs"), independent("shared/sub.rs"));
+
+    let folder = "static D: Dir = include_dir!(\"../../../proto/\");\n";
+    assert_eq!(judge(folder, "proto/v1/a.proto"), named("proto/v1/a.proto"));
+    assert_eq!(judge(folder, "protocol/a.md"), independent("protocol/a.md"));
 
     // Naming a file without a way out of the package is no dependency.
     let mention = "//! See README.md.\n";
     assert_eq!(judge(mention, "README.md"), independent("README.md"));
+
+    // Outside a build script the parts of a path are not put together.
+    let climbs = "fn f(d: &std::path::Path) { d.parent().unwrap().join(\"proto\"); }\n";
+    assert_eq!(judge(climbs, "proto/a.proto"), independent("proto/a.proto"));
+}
+
+#[test]
+fn a_literal_that_resolves_to_the_repository_root_references_nothing() {
+    for source in [
+        "const ROOT: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../..\");\n",
+        "const ROOT: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../\");\n",
+    ] {
+        for path in ["README.md", "ui/src/a.json"] {
+            assert_eq!(
+                judge_source("src/lib.rs", source, path),
+                independent(path),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn comments_and_character_literals_do_not_hide_or_fake_a_reference() {
+    let judge = |source: &str| judge_source("src/lib.rs", source, "ui/a.json");
+
+    for comment in [
+        "// include_str!(\"../../../ui/a.json\")\n",
+        "/* outer /* inner */ \"../../../ui/a.json\" */\n",
+    ] {
+        assert_eq!(judge(comment), independent("ui/a.json"), "{comment}");
+    }
+    for before in [
+        "// one \" quote\n",
+        "/* one \" quote */\n",
+        "const Q: char = '\"';\n",
+        "const Q: char = '\\'';\nconst P: u8 = b'\"';\n",
+        "fn f<'a>(x: &'a str) -> &'a str { x }\n",
+        "const S: &str = \"an escaped \\\" quote\";\n",
+        "const S: &str = r#\"a raw \" quote\"#;\n",
+        "const S: &str = \"\u{e4}\u{20ac}\";\nconst C: char = '\u{20ac}';\n",
+    ] {
+        let source = format!("{before}const A: &str = include_str!(\"../../../ui/a.json\");\n");
+        assert_eq!(
+            judge(&source),
+            referenced("ui/a.json", "crates/app/src/lib.rs"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_build_script_that_joins_path_parts_references_the_file_name_and_the_first_folder() {
+    let script = "fn main() {\n    let dir = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\"));\n    let root = dir.parent().unwrap().parent().unwrap();\n    root.join(\"proto\").join(\"src\");\n    root.join(\"ui\\\\schema.json\");\n}\n";
+    let judge = |changed: &str| judge_source("build.rs", script, changed);
+    for path in ["proto/v1/api.proto", "web/deep/schema.json"] {
+        assert_eq!(judge(path), referenced(path, "crates/app/build.rs"));
+    }
+    // `src` is only a folder in the middle, and `proto` must be a whole part.
+    for path in ["web/src/b.svelte", "protocol/a.md"] {
+        assert_eq!(judge(path), independent(path));
+    }
+
+    // The file named by package.build follows the same rule.
+    let dir = TempDir::new().unwrap();
+    write_file(
+        dir.path(),
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\nbuild = \"../../scripts/gen.rs\"\n",
+    );
+    write_file(dir.path(), "scripts/gen.rs", script);
+    assert_eq!(
+        StackPreset::Rust.land_check_dependency(
+            dir.path(),
+            &strings(&["proto/v1/api.proto"]),
+            &default_clean_ignore()
+        ),
+        referenced("proto/v1/api.proto", "scripts/gen.rs")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn references_ignore_case_on_windows() {
+    let source = "const A: &str = include_str!(\"../../../UI/A.json\");\n";
+    assert_eq!(
+        judge_source("src/lib.rs", source, "ui/a.json"),
+        referenced("ui/a.json", "crates/app/src/lib.rs")
+    );
 }
 
 #[test]

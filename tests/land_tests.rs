@@ -2270,6 +2270,48 @@ fn a_docs_only_branch_outside_the_packages_skips_the_builtin_rust_check() {
 }
 
 #[test]
+fn the_builtin_rust_check_runs_only_for_the_outside_file_that_a_rust_file_names() {
+    let env = TestRepo::new();
+    fs::create_dir_all(env.root().join("ui/src")).unwrap();
+    env.commit_on_main("ui/src/a.json", "{}\n", "add a.json");
+    setup_virtual_rust_workspace(
+        &env,
+        "pub const A: &str = include_str!(\"../../../ui/src/a.json\");\n",
+    );
+    env.use_builtin_rust_land_check();
+
+    let wt1 = env.add_empty_worktree("t-001");
+    fs::write(wt1.join("ui/src/b.svelte"), "<p>b</p>\n").unwrap();
+    git(&wt1, &["add", "ui/src/b.svelte"]);
+    git(&wt1, &["commit", "-m", "T-001: b.svelte"]);
+    let wt2 = env.add_empty_worktree("t-002");
+    fs::write(wt2.join("ui/src/a.json"), "{\"a\": 1}\n").unwrap();
+    git(&wt2, &["add", "ui/src/a.json"]);
+    git(&wt2, &["commit", "-m", "T-002: a.json"]);
+    env.set_state(
+        PhaseKind::Code,
+        vec![
+            record("T-001", &wt1, "t-001"),
+            record("T-002", &wt2, "t-002"),
+        ],
+    );
+
+    let skipped = env.land("T-001", &wt1).unwrap();
+    assert_eq!(skipped.data["land_check"]["status"], "skipped");
+    assert!(skipped.data["land_check"].get("referenced").is_none());
+
+    let checked = env.land("T-002", &wt2).unwrap();
+    assert_eq!(checked.data["land_check"]["status"], "passed");
+    assert_eq!(checked.data["land_check"]["runs"], 1);
+    let expected = serde_json::json!([
+        { "path": "ui/src/a.json", "named_by": "crates/app/src/lib.rs" }
+    ]);
+    assert_eq!(checked.data["land_check"]["referenced"], expected);
+    let entry = last_land_journal_entry(&env.store);
+    assert_eq!(entry["details"]["land_check"]["referenced"], expected);
+}
+
+#[test]
 fn owner_configured_land_check_never_skips_docs_branch_and_repeats_outside_clean_ignore() {
     let env = TestRepo::new();
     setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
