@@ -7093,13 +7093,16 @@
 - note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-313 · [M45] GitHub #34, #35 and #40: runs after DONE are recorded, tests that fail only under load are told apart, and short measurements are possible
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: After DONE, phase run test, build and live-check record a plain run that opens no gate. A project can switch on that failed test steps run once more, alone, and phase shows which ones passed only then (DEC-075). phase run probe runs one short measurement in CODE or TEST with a time limit and never gives a stamp (DEC-076). Released as v1.7.0.
 - why: Three wishes from the projects that use phase 1.5.0. Each one is work that agents now do by hand, outside the queue and without a record.
 - summary: Three new abilities: checks after a finished cycle are remembered, tests that only fail on a busy computer are recognised, and an agent can take a quick measurement before it writes code.
+- commit: c48349e
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, claude-opus-5.5): done — Checks after a finished cycle are remembered, tests that fail only on a busy computer are told apart, and agents can take a short measurement before they write code. 1902 tests and 45 live checks passed.
 
 ### T-314 · phase run test, build and live-check work in DONE and OFF as plain runs
 - status: done
