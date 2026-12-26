@@ -7316,13 +7316,16 @@
 - note (2026-12-26, phase-T-321-claude): done — Shared Rust files outside the packages are read as sources with their folder; macro crates and split build scripts follow the build script rule; tests written, not run in CODE
 
 ### T-322 · [M46] GitHub #42 and #43: phase finish keeps the build cache until it is over the limit
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase finish still removes merged worktrees every time, but runs the clean command only when the build cache is above max_build_cache_gb (DEC-077). It says why it kept or cleaned the cache, also with --dry-run and --json. clean_cmd and max_build_cache_gb are documented. Released as v1.8.0.
 - why: The clean after every cycle makes the next test run compile everything again: 1.5 to 2 minutes per cycle, measured in a Rust and web project.
 - summary: The compiled files of a project stay after a finished cycle, so the next tests start faster. They are deleted only when they take too much disk space.
+- commit: e2e3f50
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, claude-opus-5.5): done — The compiled files stay after a finished cycle and are deleted only when they take more space than the limit; phase says which of the two happened. 1925 tests and 21 live checks passed.
 
 ### T-323 · The build cache is measured in one shared place, also for Rust projects in a subfolder
 - status: done
