@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
 use crate::build_cache::{build_cache_status, format_bytes, format_gb};
@@ -30,20 +31,25 @@ use crate::cmd::lifecycle::{
 use crate::cmd::queue::{self as queue_cmd, LaneView, QueueData};
 use crate::cmd::{Ctx, Report};
 use crate::config::{
-    self, AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DeferredChecks, PhaseConfig,
+    self, AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DeferredChecks, ExceptionEnd,
+    PhaseConfig,
 };
 use crate::dossier_cli::DossierCli;
 use crate::error::PhaseError;
 use crate::gates::{self, CustomCommands, DossierInspector, GateBlocker, TodoInspector};
 use crate::git::Repo;
+use crate::guard::{shell, whole_suite};
 use crate::integrity;
 use crate::levels;
 use crate::next;
 use crate::queue::{self, LandLine, LandSnapshot, Lane, Snapshot, Target, spoken_duration};
+use crate::select::Stack;
+use crate::select::mark::{LastAudit, TestSelection};
 use crate::select::rule;
+use crate::select::store::{STORE_DIR, STORE_FILE};
 use crate::state::{
-    Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RetryRecord,
-    RunRecord, RunRecords, Stamp, StampOutcome, StateStore,
+    Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry,
+    PhaseKind, RetryRecord, RunRecord, RunRecords, Stamp, StampOutcome, StateStore,
 };
 use crate::steps::{StepList, StepResult};
 use crate::timing::{self, CycleTimes};
@@ -51,6 +57,59 @@ use crate::todo_cli::{TaskInfo, TodoCli};
 
 /// `BuildCacheStatus` lives in `build_cache`; this path stays for existing callers.
 pub use crate::build_cache::BuildCacheStatus;
+
+/// Finished cycles since the last audit (or without one) before `phase status`
+/// hints to run `phase test-changed --audit` in DONE or OFF (DEC-079).
+pub const AUDIT_HINT_CYCLES: usize = 10;
+
+/// What `phase test-changed` picked in the latest test run (DEC-079).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestSelectionStatus {
+    /// Total test units found across all stacks.
+    pub units: usize,
+    /// Total test units picked across all stacks.
+    pub picked: usize,
+    /// Total test units skipped across all stacks.
+    pub skipped: usize,
+    /// The recorded selection per stack.
+    #[serde(flatten)]
+    pub selection: TestSelection,
+}
+
+impl TestSelectionStatus {
+    fn from_selection(selection: &TestSelection) -> Self {
+        let total = selection.total();
+        Self {
+            units: total.units,
+            picked: total.picked,
+            skipped: total.skipped,
+            selection: selection.clone(),
+        }
+    }
+}
+
+/// One open `[[test_select.exception]]` as `phase status` reports it (DEC-079).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestExceptionStatus {
+    /// The stack the exception is for.
+    pub stack: Stack,
+    /// Why the stack cannot use `phase test-changed`.
+    pub reason: String,
+    /// The phase version or date from which on the exception no longer holds.
+    pub until: ExceptionEnd,
+    /// True when `until` has been reached for this phase version or today's date.
+    pub expired: bool,
+}
+
+/// The last `phase test-changed --audit`, with how many cycles finished after it (DEC-079).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LastAuditStatus {
+    /// The recorded audit from `last-audit.json`.
+    #[serde(flatten)]
+    pub audit: LastAudit,
+    /// Number of cycles finished after [`LastAudit::at`].
+    pub cycles_since: usize,
+}
 
 /// Everything `phase status` reports.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -78,6 +137,19 @@ pub struct StatusData {
     /// The last run of each target with its duration and steps (T-169). Empty
     /// when nothing ran this cycle.
     pub runs: RunRecords,
+    /// What `phase test-changed` picked in the latest test run, if any (DEC-079).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_selection: Option<TestSelectionStatus>,
+    /// Open `[[test_select.exception]]` entries in the active config (DEC-079).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub test_exceptions: Vec<TestExceptionStatus>,
+    /// The last `phase test-changed --audit`, if `last-audit.json` exists (DEC-079).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_audit: Option<LastAuditStatus>,
+    /// Hint to run `phase test-changed --audit` in DONE or OFF when ten or more
+    /// cycles finished since the last audit (or without one) (DEC-079).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_hint: Option<String>,
     /// The failures already present on the cycle's start commit (T-172): proposed
     /// until the owner accepts them (T-173). `None` when none was recorded.
     pub baseline: Option<Baseline>,
@@ -561,7 +633,7 @@ where
     let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
 
-    let (config_status, config) = config_status(repo, &state);
+    let (config_status, config, working) = config_status(repo, &state);
     let clean_ignore: Vec<String> = config.as_ref().map_or_else(
         || {
             DEFAULT_CLEAN_IGNORE
@@ -640,16 +712,51 @@ where
         },
     };
 
-    let warnings = warnings(repo, &state, config.as_ref());
+    let warnings = warnings(repo, &state, config.as_ref(), working.as_ref());
     let now = Utc::now();
+    let journal_entries = store.read_journal().ok();
+    let cycle_list = journal_entries
+        .as_deref()
+        .map(|entries| timing::cycle_times(entries, now));
     let time = if state.phase == PhaseKind::Off {
         None
     } else {
-        store
-            .read_journal()
-            .ok()
-            .and_then(|entries| timing::cycle_times(&entries, now).pop())
+        cycle_list
+            .as_ref()
+            .and_then(|cycles| cycles.last().cloned())
     };
+    let latest_test = if is_active(state.phase) {
+        state.runs.test.as_ref()
+    } else {
+        state.after_cycle.test.as_ref().or(state.runs.test.as_ref())
+    };
+    let test_selection = latest_test
+        .and_then(|run| run.selection.as_ref())
+        .map(TestSelectionStatus::from_selection);
+    let test_exceptions = config
+        .as_ref()
+        .map(open_test_exceptions)
+        .unwrap_or_default();
+    let cycles_slice = cycle_list.as_deref().unwrap_or(&[]);
+    let raw_audit = read_last_audit(store.phase_dir());
+    let last_audit = raw_audit.as_ref().map(|audit| LastAuditStatus {
+        audit: audit.clone(),
+        cycles_since: finished_cycles_since(cycles_slice, Some(&audit.at)),
+    });
+    let uses_selection = uses_test_selection(
+        store.phase_dir(),
+        config.as_ref(),
+        working.as_ref(),
+        test_selection.as_ref(),
+        last_audit.as_ref(),
+        journal_entries.as_deref(),
+    );
+    let audit_hint = audit_hint(
+        state.phase,
+        uses_selection,
+        last_audit.as_ref(),
+        cycles_slice,
+    );
     let build_passed = stamps
         .build
         .as_ref()
@@ -677,6 +784,10 @@ where
         stamps,
         after_cycle,
         runs: state.runs.clone(),
+        test_selection,
+        test_exceptions,
+        last_audit,
+        audit_hint,
         baseline: state.baseline.clone(),
         live_start_max_task_id: state.live_start_max_task_id,
         gates,
@@ -703,17 +814,155 @@ where
 /// The config warnings of `phase status`. A cycle that an older phase started
 /// keeps the warnings it had. With no cycle running, `phase start` reads the
 /// working phase.toml next, so that one is judged for the rule of DEC-079.
-fn warnings(repo: &Repo, state: &CycleState, config: Option<&CompiledConfig>) -> Vec<String> {
+fn warnings(
+    repo: &Repo,
+    state: &CycleState,
+    config: Option<&CompiledConfig>,
+    working: Option<&CompiledConfig>,
+) -> Vec<String> {
     let active = is_active(state.phase);
     let mut warnings = config.map_or_else(Vec::new, |config| {
         let rule_applies =
             config.test_select_enforced() && (!active || state.active_test_rule().is_some());
         config_warnings(config, rule_applies)
     });
-    if !active && let Ok(Some(working)) = config::load_discovered(repo.root()) {
-        warnings.extend(rule::waiting_refusals(repo.root(), &working));
+    if !active && let Some(working) = working {
+        warnings.extend(rule::waiting_refusals(repo.root(), working));
     }
     warnings
+}
+
+/// The `[[test_select.exception]]` entries of `config`, each marked with
+/// whether its `until` has passed (DEC-079).
+fn open_test_exceptions(config: &CompiledConfig) -> Vec<TestExceptionStatus> {
+    config
+        .raw
+        .test_select
+        .exception
+        .iter()
+        .map(|exception| TestExceptionStatus {
+            stack: exception.stack,
+            reason: exception.reason.clone(),
+            until: exception.until,
+            expired: rule::is_expired(exception),
+        })
+        .collect()
+}
+
+/// Reads `<phase_dir>/test-select/last-audit.json`; `None` when absent or unreadable.
+fn read_last_audit(phase_dir: &Path) -> Option<LastAudit> {
+    let raw = fs::read_to_string(LastAudit::path_in(phase_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn parse_rfc3339(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.with_timezone(&Utc))
+}
+
+/// Number of finished cycles (those with `ended_at`). With `since` set, counts
+/// only cycles finished strictly after that timestamp; without it, counts all
+/// finished cycles.
+fn finished_cycles_since(cycles: &[CycleTimes], since: Option<&str>) -> usize {
+    match since {
+        None => cycles
+            .iter()
+            .filter(|cycle| cycle.ended_at.is_some())
+            .count(),
+        Some(since) => {
+            let Some(cutoff) = parse_rfc3339(since) else {
+                return 0;
+            };
+            cycles
+                .iter()
+                .filter_map(|cycle| cycle.ended_at.as_deref())
+                .filter_map(parse_rfc3339)
+                .filter(|ended| *ended > cutoff)
+                .count()
+        }
+    }
+}
+
+/// True when `test_cmd` or a `[[test_stages]]` command runs `phase test-changed`
+/// to select tests (excluding `--all` and `--audit`).
+fn config_uses_test_changed(config: &CompiledConfig) -> bool {
+    config
+        .test_stages()
+        .iter()
+        .map(|stage| stage.cmd.as_str())
+        .chain(config.raw.test_cmd.as_deref())
+        .any(command_runs_test_changed)
+}
+
+fn command_runs_test_changed(command: &str) -> bool {
+    let Some(starts) = shell::command_starts(command) else {
+        return false;
+    };
+    starts.iter().any(|start| {
+        whole_suite::test_changed_args(start).is_some_and(|args| {
+            whole_suite::test_changed_runs(&args)
+                && !args.contains(&"--all")
+                && !args.contains(&"--audit")
+        })
+    })
+}
+
+/// True when the project uses `phase test-changed`: either its latest test run,
+/// pass store, last audit, journal or configured commands use it.
+fn uses_test_selection(
+    phase_dir: &Path,
+    config: Option<&CompiledConfig>,
+    working: Option<&CompiledConfig>,
+    test_selection: Option<&TestSelectionStatus>,
+    last_audit: Option<&LastAuditStatus>,
+    journal: Option<&[JournalEntry]>,
+) -> bool {
+    if test_selection.is_some() || last_audit.is_some() {
+        return true;
+    }
+    if config.is_some_and(config_uses_test_changed) || working.is_some_and(config_uses_test_changed)
+    {
+        return true;
+    }
+    if phase_dir.join(STORE_DIR).join(STORE_FILE).is_file() {
+        return true;
+    }
+    journal.is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            matches!(entry.action.as_str(), "run_test" | "plain_run")
+                && entry.details.get("selection").is_some_and(Value::is_object)
+        })
+    })
+}
+
+/// Hint to run `phase test-changed --audit` in DONE or OFF when the project uses
+/// `phase test-changed` and at least [`AUDIT_HINT_CYCLES`] cycles finished since
+/// the last audit (or in total when there was no audit).
+fn audit_hint(
+    phase: PhaseKind,
+    uses_selection: bool,
+    last_audit: Option<&LastAuditStatus>,
+    cycles: &[CycleTimes],
+) -> Option<String> {
+    if is_active(phase) || !uses_selection {
+        return None;
+    }
+    match last_audit {
+        Some(audit) if audit.cycles_since >= AUDIT_HINT_CYCLES => Some(format!(
+            "{} cycles finished since the last audit; run `phase test-changed --audit` in DONE",
+            audit.cycles_since
+        )),
+        Some(_) => None,
+        None => {
+            let finished = finished_cycles_since(cycles, None);
+            (finished >= AUDIT_HINT_CYCLES).then(|| {
+                format!(
+                    "{finished} cycles finished without an audit; run `phase test-changed --audit` in DONE"
+                )
+            })
+        }
+    }
 }
 
 /// The next commands for a gathered status. With a config the next-step rules
@@ -769,8 +1018,12 @@ fn baseline_next(baseline: Option<&Baseline>) -> Vec<String> {
 }
 
 /// Loads the accepted and the working config, classifies the differences and
-/// returns the config to use: the accepted copy, else the working file.
-fn config_status(repo: &Repo, state: &CycleState) -> (ConfigStatus, Option<CompiledConfig>) {
+/// returns the config to use (accepted copy, else working file) plus the
+/// working config itself.
+fn config_status(
+    repo: &Repo,
+    state: &CycleState,
+) -> (ConfigStatus, Option<CompiledConfig>, Option<CompiledConfig>) {
     let mut errors: Vec<String> = Vec::new();
     let accepted = accepted::load_accepted(repo).unwrap_or_else(|err| {
         errors.push(format!("accepted copy: {err}"));
@@ -795,7 +1048,7 @@ fn config_status(repo: &Repo, state: &CycleState) -> (ConfigStatus, Option<Compi
         .iter()
         .flat_map(|config| old_default_levels(&config.raw))
         .collect();
-    let (source, chosen) = match (accepted, working) {
+    let (source, chosen) = match (accepted, working.clone()) {
         (Some(acc), _) => (ConfigSource::Accepted, Some(acc)),
         (None, Some(work)) => (ConfigSource::Working, Some(work)),
         (None, None) => (ConfigSource::None, None),
@@ -839,7 +1092,7 @@ fn config_status(repo: &Repo, state: &CycleState) -> (ConfigStatus, Option<Compi
             Some(errors.join("; "))
         },
     };
-    (status, chosen)
+    (status, chosen, working)
 }
 
 /// The levels where `config` holds the defaults an older `phase init` wrote.
@@ -1175,6 +1428,7 @@ pub fn render_human_full(data: &StatusData, list_deferred: bool, full: bool) -> 
         lines.extend(full_stale_file_lines(&data.stamps));
     }
     lines.extend(run_lines(&data.runs));
+    lines.extend(selection_lines(data.test_selection.as_ref()));
     lines.extend(baseline_lines(data.baseline.as_ref()));
     if let Some(max) = data.live_start_max_task_id {
         lines.push(format!("LIVE_TEST began at task T-{max:03}"));
@@ -1191,6 +1445,11 @@ pub fn render_human_full(data: &StatusData, list_deferred: bool, full: bool) -> 
     }
 
     lines.extend(config_lines(&data.config));
+    lines.extend(test_exception_lines(&data.test_exceptions));
+    lines.extend(last_audit_line(data.last_audit.as_ref()));
+    if let Some(hint) = &data.audit_hint {
+        lines.push(format!("hint: {hint}"));
+    }
     for warning in &data.warnings {
         lines.push(format!("warning: {warning}"));
     }
@@ -1205,6 +1464,7 @@ fn render_short_human(data: &StatusData, list_deferred: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.extend(header_lines(data));
     lines.push(short_stamps_line(&data.stamps));
+    lines.extend(selection_lines(data.test_selection.as_ref()));
     lines.extend(short_task_lines(data));
 
     let pending_deferred: Vec<DeferralStatus> = data
@@ -1228,6 +1488,11 @@ fn render_short_human(data: &StatusData, list_deferred: bool) -> String {
     }
 
     lines.extend(short_config_lines(&data.config));
+    lines.extend(test_exception_lines(&data.test_exceptions));
+    lines.extend(last_audit_line(data.last_audit.as_ref()));
+    if let Some(hint) = &data.audit_hint {
+        lines.push(format!("hint: {hint}"));
+    }
     for warning in &data.warnings {
         lines.push(format!("warning: {warning}"));
     }
@@ -1316,6 +1581,100 @@ fn short_task_lines(data: &StatusData) -> Vec<String> {
             "Tasks: {finished} finished, {unfinished} unfinished"
         )]
     }
+}
+
+/// `tests: 21 of 161 picked, 140 skipped`, followed by one line per stack when
+/// several stacks ran (DEC-079).
+fn selection_lines(status: Option<&TestSelectionStatus>) -> Vec<String> {
+    let Some(status) = status else {
+        return Vec::new();
+    };
+    let sel = &status.selection;
+    let whole_run = if sel.stacks.is_empty() || sel.whole.is_empty() {
+        sel.all || sel.audit
+    } else {
+        sel.stacks.keys().all(|name| sel.whole.contains(name))
+    };
+    let suffix = if !whole_run {
+        ""
+    } else if sel.audit {
+        " (all tests, audit)"
+    } else {
+        " (all tests)"
+    };
+    let mut lines = vec![format!(
+        "tests: {} of {} picked, {} skipped{suffix}",
+        status.picked, status.units, status.skipped
+    )];
+    if sel.stacks.len() > 1 {
+        for (stack, counts) in &sel.stacks {
+            let stack_suffix = if !whole_run && sel.whole.contains(stack) {
+                " (all tests)"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "  {stack}: {} of {} picked, {} skipped{stack_suffix}",
+                counts.picked, counts.units, counts.skipped
+            ));
+        }
+    }
+    lines
+}
+
+/// The open `[[test_select.exception]]` block, empty when there are none (DEC-079).
+fn test_exception_lines(exceptions: &[TestExceptionStatus]) -> Vec<String> {
+    if exceptions.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!("Test exceptions ({}):", exceptions.len())];
+    for exception in exceptions {
+        let state = if exception.expired { ", expired" } else { "" };
+        lines.push(format!(
+            "  {}: {} (until {}{state})",
+            exception.stack, exception.reason, exception.until
+        ));
+    }
+    lines
+}
+
+/// Most missed unit names named on the one-line `Last audit:` summary.
+const LAST_AUDIT_MISSED_SHOWN: usize = 5;
+
+/// One line about the last `phase test-changed --audit`, or `None` when none ran.
+fn last_audit_line(status: Option<&LastAuditStatus>) -> Option<String> {
+    let status = status?;
+    let audit = &status.audit;
+    let when = parse_rfc3339(&audit.at).map_or_else(
+        || audit.at.clone(),
+        |time| time.format("%Y-%m-%d %H:%M UTC").to_string(),
+    );
+    let commit = if audit.commit.trim().is_empty() {
+        String::new()
+    } else {
+        let short = audit.commit.get(..8).unwrap_or(&audit.commit);
+        format!(" at {short}")
+    };
+    let unit_noun = if audit.units == 1 { "unit" } else { "units" };
+    let missed = if audit.missed.is_empty() {
+        "0 missed".to_owned()
+    } else {
+        let shown = audit.missed.len().min(LAST_AUDIT_MISSED_SHOWN);
+        let mut names = audit.missed[..shown].join(", ");
+        if audit.missed.len() > shown {
+            names.push_str(&format!(", and {} more", audit.missed.len() - shown));
+        }
+        format!("{} missed: {names}", audit.missed.len())
+    };
+    let cycle_noun = if status.cycles_since == 1 {
+        "cycle"
+    } else {
+        "cycles"
+    };
+    Some(format!(
+        "Last audit: {when}{commit} ({} {unit_noun}, {missed}; {} {cycle_noun} since)",
+        audit.units, status.cycles_since
+    ))
 }
 
 fn deferred_lines(deferred: &[DeferralStatus]) -> Vec<String> {

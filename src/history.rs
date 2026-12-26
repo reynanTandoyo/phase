@@ -11,12 +11,15 @@
 //! The functions here are pure and never fail. An entry that cannot be read is
 //! skipped and counted in [`History::skipped_entries`].
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::queue::Lane;
+use crate::select::mark::{StackCounts, TestSelection};
 use crate::state::{JournalEntry, PhaseKind, ProbeOutcome, StampOutcome};
 use crate::timing::{self, CycleTimes};
 
@@ -75,6 +78,11 @@ pub struct CycleRecord {
     pub deferred: Vec<TaskNote>,
     /// Every test, build and live check, oldest first.
     pub runs: Vec<Run>,
+    /// What `phase test-changed` picked across the test runs of this cycle
+    /// (DEC-079). `None` for cycles from before this version or when no test
+    /// run recorded a selection; left out of JSON then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_selection: Option<CycleSelection>,
     /// Every `phase run probe` measurement, oldest first (DEC-076).
     pub probes: Vec<Probe>,
     /// Every return to CODE, oldest first.
@@ -272,6 +280,96 @@ pub struct Run {
     /// Other projects' runs that were active beside this one (DEC-074). `None`
     /// for older entries; `Some([])` when the run was alone.
     pub shared_with: Option<Vec<SharedWith>>,
+    /// What `phase test-changed` picked in this test run (DEC-079). `None` for
+    /// older entries, non-test runs and runs where `phase test-changed` did not
+    /// run; left out of JSON then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<RunSelection>,
+}
+
+/// What `phase test-changed` picked in one test run, with totals over all
+/// stacks (DEC-079).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunSelection {
+    /// Total test units found across all stacks.
+    pub units: usize,
+    /// Total test units picked across all stacks.
+    pub picked: usize,
+    /// Total test units skipped across all stacks.
+    pub skipped: usize,
+    /// Share of units picked (`picked / units`), `None` when `units == 0`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<f64>,
+    /// True when a call ran with `--all` (or the run was requested with `--all`).
+    pub all: bool,
+    /// True when a call ran with `--audit`.
+    pub audit: bool,
+    /// True when every call ran its units under the tracer.
+    pub traced: bool,
+    /// Stack name -> its counts, for every stack found.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stacks: BTreeMap<String, StackCounts>,
+    /// Stacks that only calls with `--all` or `--audit` ran.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub whole: BTreeSet<String>,
+}
+
+impl RunSelection {
+    /// Builds a [`RunSelection`] from a recorded [`TestSelection`].
+    pub fn from_selection(selection: TestSelection) -> Self {
+        let total = selection.total();
+        Self {
+            units: total.units,
+            picked: total.picked,
+            skipped: total.skipped,
+            share: picked_share(total.picked, total.units),
+            all: selection.all,
+            audit: selection.audit,
+            traced: selection.traced,
+            stacks: selection.stacks,
+            whole: selection.whole,
+        }
+    }
+
+    /// True when every stack of this run ran all tests (via `--all` or `--audit`).
+    pub fn ran_all_tests(&self) -> bool {
+        if self.stacks.is_empty() || self.whole.is_empty() {
+            self.all || self.audit
+        } else {
+            self.stacks.keys().all(|name| self.whole.contains(name))
+        }
+    }
+}
+
+/// Test selection summed over all test runs of one cycle that recorded a
+/// selection (DEC-079).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CycleSelection {
+    /// Number of test runs in this cycle that recorded a selection.
+    pub runs: usize,
+    /// Number of those runs that ran all tests (`--all` or `--audit`).
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub all_runs: usize,
+    /// Sum of `units` across those runs.
+    pub units: usize,
+    /// Sum of `picked` across those runs.
+    pub picked: usize,
+    /// Sum of `skipped` across those runs.
+    pub skipped: usize,
+    /// Share of units picked (`picked / units`), `None` when `units == 0`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<f64>,
+    /// Per-stack counts summed across those runs.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stacks: BTreeMap<String, StackCounts>,
+}
+
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
+fn picked_share(picked: usize, units: usize) -> Option<f64> {
+    (units > 0).then(|| picked as f64 / units as f64)
 }
 
 /// Another project's run that was active beside this one (DEC-074).
@@ -524,6 +622,7 @@ struct TaskParts {
 
 impl Parts {
     fn into_record(self, times: &CycleTimes) -> CycleRecord {
+        let test_selection = cycle_selection(&self.runs);
         CycleRecord {
             id: times.cycle_id.clone(),
             started_at: times.started_at.clone(),
@@ -537,6 +636,7 @@ impl Parts {
             adopted: self.adopted,
             deferred: self.deferred,
             runs: self.runs,
+            test_selection,
             probes: self.probes,
             returns_to_code: self.returns_to_code,
             forced_changes: self.forced_changes,
@@ -819,7 +919,60 @@ fn read_run(target: RunTarget, bounced: bool, at: DateTime<Utc>, details: &Value
         average_cores: average_cores(target, details),
         peak_memory_bytes: read::<u64>(details, "peak_memory_bytes").filter(|&b| b > 0),
         shared_with: read_shared_with(details),
+        selection: read_selection(target, details),
     }
+}
+
+fn read_selection(target: RunTarget, details: &Value) -> Option<RunSelection> {
+    if target != RunTarget::Test {
+        return None;
+    }
+    let mut selection: TestSelection = read(details, "selection")?;
+    if read::<bool>(details, "all") == Some(true) {
+        selection.all = true;
+    }
+    Some(RunSelection::from_selection(selection))
+}
+
+fn cycle_selection(runs: &[Run]) -> Option<CycleSelection> {
+    let mut count = 0usize;
+    let mut all_runs = 0usize;
+    let mut units = 0usize;
+    let mut picked = 0usize;
+    let mut skipped = 0usize;
+    let mut stacks: BTreeMap<String, StackCounts> = BTreeMap::new();
+
+    for run in runs {
+        if run.target != RunTarget::Test {
+            continue;
+        }
+        let Some(selection) = &run.selection else {
+            continue;
+        };
+        count += 1;
+        if selection.ran_all_tests() {
+            all_runs += 1;
+        }
+        units = units.saturating_add(selection.units);
+        picked = picked.saturating_add(selection.picked);
+        skipped = skipped.saturating_add(selection.skipped);
+        for (name, counts) in &selection.stacks {
+            let entry = stacks.entry(name.clone()).or_default();
+            entry.units = entry.units.saturating_add(counts.units);
+            entry.picked = entry.picked.saturating_add(counts.picked);
+            entry.skipped = entry.skipped.saturating_add(counts.skipped);
+        }
+    }
+
+    (count > 0).then(|| CycleSelection {
+        runs: count,
+        all_runs,
+        units,
+        picked,
+        skipped,
+        share: picked_share(picked, units),
+        stacks,
+    })
 }
 
 /// Wall-clock seconds of all parts of a run: `duration_ms`, plus the stages,

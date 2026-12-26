@@ -12,6 +12,7 @@ use phase::error::PhaseError;
 use phase::gates::{DossierInspector, TodoInspector};
 use phase::git::Repo;
 use phase::output;
+use phase::select::mark::LastAudit;
 use phase::state::{JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore};
 use phase::timing::{CycleTimes, cycle_times};
 use phase::todo_cli::TaskInfo;
@@ -645,4 +646,77 @@ fn advance_wait_before_live_test_does_not_count_as_build_time() {
         "expected advance wait in log --cycles:\n{}",
         log_report.human
     );
+}
+
+#[test]
+fn status_counts_finished_cycles_since_last_audit_from_journal() {
+    let fx = Fixture::new();
+    write_file(
+        &fx.root,
+        "phase.toml",
+        &format!("{PHASE_TOML}test_cmd = \"phase test-changed\"\n"),
+    );
+    commit_all(&fx.root, "configure test-changed");
+
+    let store = fx.store();
+    // Write 10 finished cycles before an audit, plus 9 after it.
+    let write_cycle = |day: u32| {
+        let start = JournalEntry {
+            at: format!("2026-02-{day:02}T09:00:00Z"),
+            agent: "orchestrator".to_owned(),
+            action: "start".to_owned(),
+            details: json!({"phase": "CODE", "cycle_id": format!("c-{day:02}")}),
+            prev_hash: None,
+            state_hash: None,
+            hash: None,
+        };
+        let done = JournalEntry {
+            at: format!("2026-02-{day:02}T10:00:00Z"),
+            agent: "orchestrator".to_owned(),
+            action: "advance".to_owned(),
+            details: json!({"from": "LIVE_TEST", "to": "DONE", "outcome": "clean"}),
+            prev_hash: None,
+            state_hash: None,
+            hash: None,
+        };
+        store.append_journal(&start).unwrap();
+        store.append_journal(&done).unwrap();
+    };
+    for day in 1..=10 {
+        write_cycle(day);
+    }
+
+    let audit = LastAudit {
+        at: "2026-02-10T11:00:00Z".to_owned(),
+        commit: fx.head(),
+        units: 42,
+        missed: Vec::new(),
+    };
+    audit.save(store.phase_dir()).unwrap();
+
+    for day in 11..=19 {
+        write_cycle(day);
+    }
+
+    store
+        .mutate_locked_with_journal(JournalEntry::new("test", "setup", json!({})), |state| {
+            state.phase = PhaseKind::Done;
+            Ok(())
+        })
+        .unwrap();
+
+    let nine = status::run_in_with_dossier(&fx.repo(), &EmptyTodo, &EmptyDossier, false).unwrap();
+    assert_eq!(nine.data["last_audit"]["cycles_since"], json!(9));
+    assert!(nine.data.get("audit_hint").is_none());
+
+    // One more finished cycle brings cycles_since to 10 and turns on the hint.
+    write_cycle(20);
+    let ten = status::run_in_with_dossier(&fx.repo(), &EmptyTodo, &EmptyDossier, false).unwrap();
+    assert_eq!(ten.data["last_audit"]["cycles_since"], json!(10));
+    assert!(
+        ten.human.contains("phase test-changed --audit"),
+        "{}",
+        ten.human
+    );
+    assert!(ten.data["audit_hint"].is_string());
 }

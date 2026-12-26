@@ -6,12 +6,13 @@
 //! needs the marks of `phase test-changed`, `test_cmd` is a script that writes
 //! them ([`Fixture::write_marks`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use phase::accepted;
-use phase::cli::{RunArgs, RunTarget, RunTestArgs, StartArgs, TestChangedArgs};
+use phase::cli::{RunArgs, RunTarget, RunTestArgs, StartArgs, StatusArgs, TestChangedArgs};
 use phase::cmd::lifecycle::{Lifecycle, run_in};
 use phase::cmd::run::{WaveVerifier, run_with_verifier};
 use phase::cmd::{Ctx, Report, status, test_changed};
@@ -20,9 +21,11 @@ use phase::gates::TodoInspector;
 use phase::git::Repo;
 use phase::integrity;
 use phase::select::Stack;
-use phase::select::mark::root_key;
+use phase::select::mark::{LastAudit, StackCounts, TestSelection, root_key};
 use phase::select::rule::TEST_CMD_LINE;
-use phase::state::{CycleState, JournalEntry, PhaseKind, StampOutcome, StateStore, TestRule};
+use phase::state::{
+    CycleState, JournalEntry, PhaseKind, RunRecord, StampOutcome, StateStore, TestRule,
+};
 use phase::todo_cli::{TaskInfo, VerifyWaveOutcome};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -719,4 +722,394 @@ fn status_judges_the_working_file_and_only_without_a_cycle() {
         state.test_rule = Some(TestRule::default());
     });
     assert!(fx.status_warnings().is_empty(), "phase run test refuses");
+}
+
+fn selection_of(
+    stacks: &[(&str, usize, usize)],
+    all: bool,
+    audit: bool,
+    whole: &[&str],
+) -> TestSelection {
+    let map: BTreeMap<String, StackCounts> = stacks
+        .iter()
+        .map(|(name, units, picked)| {
+            (
+                (*name).to_owned(),
+                StackCounts {
+                    units: *units,
+                    picked: *picked,
+                    skipped: units - picked,
+                },
+            )
+        })
+        .collect();
+    TestSelection {
+        all,
+        audit,
+        traced: true,
+        stacks: map,
+        whole: whole
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<BTreeSet<_>>(),
+    }
+}
+
+fn run_with_selection(sha: &str, selection: Option<TestSelection>) -> RunRecord {
+    RunRecord {
+        sha: sha.to_owned(),
+        at: "2026-12-26T10:00:00Z".to_owned(),
+        duration_ms: 1_500,
+        exit_code: 0,
+        outcome: StampOutcome::Pass,
+        steps: Vec::new(),
+        selection,
+    }
+}
+
+fn status_report(fx: &Fixture, full: bool) -> Report {
+    let args = StatusArgs {
+        full,
+        ..StatusArgs::default()
+    };
+    status::run_in_with_args(&fx.repo, &NoTasks, &args).unwrap()
+}
+
+/// Appends `count` finished cycles to the journal starting on `start_day` of January 2026.
+fn append_finished_cycles(store: &StateStore, start_day: u32, count: u32) {
+    for index in 0..count {
+        let day = start_day + index;
+        let id = format!("c-{day:02}");
+        let start = JournalEntry {
+            at: format!("2026-01-{day:02}T10:00:00Z"),
+            agent: "orchestrator".to_owned(),
+            action: "start".to_owned(),
+            details: json!({"phase": "CODE", "cycle_id": id}),
+            prev_hash: None,
+            state_hash: None,
+            hash: None,
+        };
+        let end = JournalEntry {
+            at: format!("2026-01-{day:02}T11:00:00Z"),
+            agent: "orchestrator".to_owned(),
+            action: "advance".to_owned(),
+            details: json!({"from": "LIVE_TEST", "to": "DONE", "outcome": "clean"}),
+            prev_hash: None,
+            state_hash: None,
+            hash: None,
+        };
+        store.append_journal(&start).unwrap();
+        store.append_journal(&end).unwrap();
+    }
+}
+
+#[test]
+fn status_shows_picked_and_skipped_tests_in_short_and_full() {
+    let fx = Fixture::in_test(&[JS], &toml("phase test-changed", ""));
+    let head = fx.repo.head_sha().unwrap();
+
+    // Before a test run: no selection line and JSON key omitted.
+    let before = status_report(&fx, false);
+    assert!(!before.human.contains("tests:"), "{}", before.human);
+    assert!(
+        before.data.get("test_selection").is_none(),
+        "{}",
+        before.data
+    );
+
+    // Single stack in an active cycle and in DONE (short and full).
+    let single = selection_of(&[("rust", 161, 21)], false, false, &[]);
+    fx.set_state(|state| {
+        state
+            .runs
+            .record_test(run_with_selection(&head, Some(single)));
+    });
+    let active = status_report(&fx, false);
+    assert_contains(&active.human, &["tests: 21 of 161 picked, 140 skipped"]);
+    assert!(!active.human.contains("  rust:"), "{}", active.human);
+    assert_eq!(active.data["test_selection"]["units"], 161);
+    assert_eq!(active.data["test_selection"]["picked"], 21);
+    assert_eq!(active.data["test_selection"]["skipped"], 140);
+    assert_eq!(
+        active.data["test_selection"]["stacks"]["rust"]["picked"],
+        21
+    );
+
+    fx.set_state(|state| state.phase = PhaseKind::Done);
+    for full in [false, true] {
+        let report = status_report(&fx, full);
+        assert_contains(&report.human, &["tests: 21 of 161 picked, 140 skipped"]);
+        assert!(!report.human.contains("  rust:"), "{}", report.human);
+    }
+
+    // Multiple stacks: total line plus one line per stack in short and full.
+    let multi = selection_of(&[("js", 11, 1), ("rust", 150, 20)], false, false, &[]);
+    fx.set_state(|state| {
+        state
+            .runs
+            .record_test(run_with_selection(&head, Some(multi)));
+    });
+    for full in [false, true] {
+        let report = status_report(&fx, full);
+        assert_contains(
+            &report.human,
+            &[
+                "tests: 21 of 161 picked, 140 skipped",
+                "  js: 1 of 11 picked, 10 skipped",
+                "  rust: 20 of 150 picked, 130 skipped",
+            ],
+        );
+        assert_eq!(report.data["test_selection"]["stacks"]["js"]["units"], 11);
+        assert_eq!(
+            report.data["test_selection"]["stacks"]["rust"]["units"],
+            150
+        );
+    }
+
+    // All-tests run is marked on the line.
+    let whole = selection_of(&[("rust", 161, 161)], true, false, &["rust"]);
+    fx.set_state(|state| {
+        state
+            .after_cycle
+            .record_test(run_with_selection(&head, Some(whole)));
+    });
+    let plain = status_report(&fx, false);
+    assert_contains(
+        &plain.human,
+        &["tests: 161 of 161 picked, 0 skipped (all tests)"],
+    );
+    assert_eq!(plain.data["test_selection"]["all"], true);
+
+    // Mixed multi-stack run marks only the whole stack.
+    let mixed = selection_of(&[("js", 11, 1), ("python", 5, 5)], true, false, &["python"]);
+    fx.set_state(|state| {
+        state
+            .after_cycle
+            .record_test(run_with_selection(&head, Some(mixed)));
+    });
+    let mixed_report = status_report(&fx, false);
+    assert_contains(
+        &mixed_report.human,
+        &[
+            "tests: 6 of 16 picked, 10 skipped\n",
+            "  js: 1 of 11 picked, 10 skipped\n",
+            "  python: 5 of 5 picked, 0 skipped (all tests)",
+        ],
+    );
+}
+
+#[test]
+fn status_lists_open_exceptions_with_expiry_in_short_and_full() {
+    let plain = Fixture::new(&[JS], &toml("phase test-changed", ""));
+    let without = status_report(&plain, false);
+    assert!(
+        !without.human.contains("Test exceptions"),
+        "{}",
+        without.human
+    );
+    assert!(
+        without.data.get("test_exceptions").is_none(),
+        "{}",
+        without.data
+    );
+
+    let rest = format!(
+        "{}\n{}\n{}",
+        exception("dart", "9999-12-31"),
+        "[[test_select.exception]]\nstack = \"js\"\nreason = \"legacy runner\"\nuntil = \"1.0.0\"\n",
+        "[[test_select.exception]]\nstack = \"python\"\nreason = \"old suite\"\nuntil = \"2020-01-01\"\n",
+    );
+    let config_text = toml("phase test-changed", &rest);
+    let fx = Fixture::new(&[NO_TESTS], &config_text);
+    fx.accept(&config_text);
+
+    for (phase, full) in [
+        (PhaseKind::Off, false),
+        (PhaseKind::Done, false),
+        (PhaseKind::Done, true),
+        (PhaseKind::Code, false),
+    ] {
+        fx.set_state(|state| state.phase = phase);
+        let report = status_report(&fx, full);
+        assert_contains(
+            &report.human,
+            &[
+                "Test exceptions (3):",
+                "  dart: needs a device (until 9999-12-31)\n",
+                "  js: legacy runner (until 1.0.0, expired)",
+                "  python: old suite (until 2020-01-01, expired)",
+            ],
+        );
+        let list = report.data["test_exceptions"].as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            list[0],
+            json!({
+                "stack": "dart",
+                "reason": "needs a device",
+                "until": "9999-12-31",
+                "expired": false,
+            })
+        );
+        assert_eq!(list[1]["expired"], true);
+        assert_eq!(list[2]["expired"], true);
+    }
+}
+
+#[test]
+fn status_shows_last_audit_and_hints_after_ten_cycles_in_done_and_off() {
+    let fx = Fixture::new(&[JS], &toml("phase test-changed", ""));
+    fx.accept(&toml("phase test-changed", ""));
+    fx.set_state(|state| state.phase = PhaseKind::Done);
+
+    // Neither audit nor hint at 0 cycles.
+    let initial = status_report(&fx, false);
+    assert!(!initial.human.contains("Last audit:"), "{}", initial.human);
+    assert!(!initial.human.contains("hint:"), "{}", initial.human);
+    assert!(initial.data.get("last_audit").is_none(), "{}", initial.data);
+    assert!(initial.data.get("audit_hint").is_none(), "{}", initial.data);
+
+    // 9 finished cycles without an audit: still no hint.
+    append_finished_cycles(&fx.store, 1, 9);
+    for (phase, full) in [
+        (PhaseKind::Done, false),
+        (PhaseKind::Done, true),
+        (PhaseKind::Off, false),
+    ] {
+        fx.set_state(|state| state.phase = phase);
+        let report = status_report(&fx, full);
+        assert!(
+            report.data.get("audit_hint").is_none(),
+            "9 cycles must not hint ({phase}, full={full}): {}",
+            report.human
+        );
+        assert!(!report.human.contains("--audit"), "{}", report.human);
+    }
+
+    // 10 finished cycles without an audit: hint in DONE and OFF (short and full), none in active cycle.
+    append_finished_cycles(&fx.store, 10, 1);
+    for (phase, full) in [
+        (PhaseKind::Done, false),
+        (PhaseKind::Done, true),
+        (PhaseKind::Off, false),
+        (PhaseKind::Off, true),
+    ] {
+        fx.set_state(|state| state.phase = phase);
+        let report = status_report(&fx, full);
+        assert_contains(
+            &report.human,
+            &[
+                "hint: 10 cycles finished without an audit; run `phase test-changed --audit` in DONE",
+            ],
+        );
+        assert!(
+            report.data["audit_hint"]
+                .as_str()
+                .is_some_and(|text| text.contains("phase test-changed --audit")),
+            "{}",
+            report.data
+        );
+    }
+    for active in [
+        PhaseKind::Code,
+        PhaseKind::Test,
+        PhaseKind::Build,
+        PhaseKind::LiveTest,
+    ] {
+        fx.set_state(|state| state.phase = active);
+        let report = status_report(&fx, false);
+        assert!(
+            report.data.get("audit_hint").is_none(),
+            "active cycle {active} must not hint: {}",
+            report.human
+        );
+        assert!(!report.human.contains("--audit"), "{}", report.human);
+    }
+
+    // Record an audit after cycle 10 -> 0 cycles since, last audit shown, hint gone.
+    let audit = LastAudit {
+        at: "2026-01-10T12:00:00Z".to_owned(),
+        commit: "1234567890abcdef".to_owned(),
+        units: 161,
+        missed: vec!["python:api:tests/test_b.py".to_owned()],
+    };
+    audit.save(fx.store.phase_dir()).unwrap();
+
+    fx.set_state(|state| state.phase = PhaseKind::Done);
+    let right_after = status_report(&fx, false);
+    assert_contains(
+        &right_after.human,
+        &[
+            "Last audit: 2026-01-10 12:00 UTC at 12345678 (161 units, 1 missed: python:api:tests/test_b.py; 0 cycles since)",
+        ],
+    );
+    assert_eq!(right_after.data["last_audit"]["units"], 161);
+    assert_eq!(right_after.data["last_audit"]["cycles_since"], 0);
+    assert_eq!(
+        right_after.data["last_audit"]["missed"],
+        json!(["python:api:tests/test_b.py"])
+    );
+    assert!(right_after.data.get("audit_hint").is_none());
+
+    // 9 cycles after the audit: Last audit shows 9 cycles since, still no hint.
+    append_finished_cycles(&fx.store, 11, 9);
+    let nine_after = status_report(&fx, false);
+    assert_contains(&nine_after.human, &["9 cycles since"]);
+    assert_eq!(nine_after.data["last_audit"]["cycles_since"], 9);
+    assert!(nine_after.data.get("audit_hint").is_none());
+
+    // 10th cycle after the audit: hint returns in DONE and OFF, stays hidden in CODE.
+    append_finished_cycles(&fx.store, 20, 1);
+    let clean_audit = LastAudit {
+        missed: Vec::new(),
+        ..audit
+    };
+    clean_audit.save(fx.store.phase_dir()).unwrap();
+
+    for (phase, full) in [
+        (PhaseKind::Done, false),
+        (PhaseKind::Done, true),
+        (PhaseKind::Off, false),
+    ] {
+        fx.set_state(|state| state.phase = phase);
+        let report = status_report(&fx, full);
+        assert_contains(
+            &report.human,
+            &[
+                "Last audit: 2026-01-10 12:00 UTC at 12345678 (161 units, 0 missed; 10 cycles since)",
+                "hint: 10 cycles finished since the last audit; run `phase test-changed --audit` in DONE",
+            ],
+        );
+        assert_eq!(report.data["last_audit"]["cycles_since"], 10);
+        assert!(report.data["audit_hint"].is_string());
+    }
+
+    fx.set_state(|state| state.phase = PhaseKind::Code);
+    let active_after = status_report(&fx, false);
+    assert_contains(&active_after.human, &["Last audit: 2026-01-10 12:00 UTC"]);
+    assert!(active_after.data.get("audit_hint").is_none());
+    assert!(
+        !active_after.human.contains("hint:"),
+        "{}",
+        active_after.human
+    );
+}
+
+#[test]
+fn status_shows_no_audit_hint_when_project_does_not_use_selection() {
+    let off_toml = toml("cargo test", "[test_select]\nenforce = false\n");
+    let fx = Fixture::new(&[NO_TESTS], &off_toml);
+    fx.accept(&off_toml);
+    append_finished_cycles(&fx.store, 1, 12);
+
+    for phase in [PhaseKind::Done, PhaseKind::Off] {
+        fx.set_state(|state| state.phase = phase);
+        let report = status_report(&fx, false);
+        assert!(
+            report.data.get("audit_hint").is_none(),
+            "{phase}: {}",
+            report.human
+        );
+        assert!(!report.human.contains("--audit"), "{}", report.human);
+    }
 }

@@ -20,8 +20,8 @@ use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::history::{
-    CycleRecord, History, Outcome, Probe, Run, RunTarget, SharedWith, TaskRecord, Totals, history,
-    parse_journal, totals,
+    CycleRecord, History, Outcome, Probe, Run, RunSelection, RunTarget, SharedWith, TaskRecord,
+    Totals, history, parse_journal, totals,
 };
 use crate::integrity;
 use crate::state::{ProbeOutcome, StampOutcome, StateStore};
@@ -714,6 +714,7 @@ fn render_short(cycle: &CycleRecord, titles: &Titles) -> String {
         runs(RunTarget::Build),
         runs(RunTarget::LiveCheck)
     ));
+    lines.extend(cycle_selection_line(cycle));
     lines.extend(probes_line(cycle));
     let failures: Vec<&Run> = cycle
         .runs
@@ -748,6 +749,105 @@ fn render_short(cycle: &CycleRecord, titles: &Titles) -> String {
     }
     lines.extend(later_runs_line(cycle));
     lines.join("\n")
+}
+
+/// Formats a picked share `0.0..=1.0` as a rounded percentage such as `13%`.
+fn format_share(share: Option<f64>) -> Option<String> {
+    let ratio = share?;
+    if !ratio.is_finite() {
+        return None;
+    }
+    let percent = (ratio * 100.0).round().clamp(0.0, 100.0) as u64;
+    Some(format!("{percent}%"))
+}
+
+/// One line summarizing how many tests `phase test-changed` picked across a
+/// cycle (DEC-079). `None` when no test run recorded a selection.
+fn cycle_selection_line(cycle: &CycleRecord) -> Option<String> {
+    let sel = cycle.test_selection.as_ref()?;
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(pct) = format_share(sel.share) {
+        notes.push(pct);
+    }
+    if sel.all_runs > 0 {
+        if sel.all_runs == sel.runs {
+            notes.push("all tests".to_owned());
+        } else {
+            notes.push(format!(
+                "{} of {} runs with all tests",
+                sel.all_runs, sel.runs
+            ));
+        }
+    }
+    let stacks = (sel.stacks.len() > 1).then(|| {
+        sel.stacks
+            .iter()
+            .map(|(name, counts)| format!("{name} {}/{}", counts.picked, counts.units))
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let tail = match (notes.is_empty(), stacks) {
+        (true, None) => String::new(),
+        (false, None) => format!(" ({})", notes.join(", ")),
+        (true, Some(stacks)) => format!(" ({stacks})"),
+        (false, Some(stacks)) => format!(" ({}; {stacks})", notes.join(", ")),
+    };
+    Some(format!(
+        "  Tests: {} of {} picked, {} skipped{tail}",
+        sel.picked, sel.units, sel.skipped
+    ))
+}
+
+/// Detail lines for what `phase test-changed` picked in one test run (DEC-079).
+fn run_selection_lines(selection: &RunSelection) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(pct) = format_share(selection.share) {
+        notes.push(pct);
+    }
+    let whole_run = selection.ran_all_tests();
+    if whole_run {
+        if selection.audit {
+            notes.push("all tests, audit".to_owned());
+        } else {
+            notes.push("all tests".to_owned());
+        }
+    }
+    let tail = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join(", "))
+    };
+    let mut lines = vec![format!(
+        "    Tests: {} of {} picked, {} skipped{tail}",
+        selection.picked, selection.units, selection.skipped
+    )];
+    if selection.stacks.len() > 1 {
+        for (name, counts) in &selection.stacks {
+            let mut stack_notes: Vec<String> = Vec::new();
+            let stack_share =
+                (counts.units > 0).then(|| counts.picked as f64 / counts.units as f64);
+            if let Some(pct) = format_share(stack_share) {
+                stack_notes.push(pct);
+            }
+            if !whole_run && selection.whole.contains(name) {
+                if selection.audit {
+                    stack_notes.push("all tests, audit".to_owned());
+                } else {
+                    stack_notes.push("all tests".to_owned());
+                }
+            }
+            let stack_tail = if stack_notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", stack_notes.join(", "))
+            };
+            lines.push(format!(
+                "      {name}: {} of {} picked, {} skipped{stack_tail}",
+                counts.picked, counts.units, counts.skipped
+            ));
+        }
+    }
+    lines
 }
 
 /// One line summarizing all `phase run probe` runs of a cycle (DEC-076).
@@ -955,6 +1055,9 @@ fn run_detail(label: &str, run: &Run) -> Vec<String> {
             },
             known_duration(stage.seconds)
         ));
+    }
+    if let Some(selection) = &run.selection {
+        lines.extend(run_selection_lines(selection));
     }
     if run.target == RunTarget::Test {
         lines.push(format!(

@@ -9,6 +9,7 @@ use phase::history::{
     History, Outcome, ReturnCause, RunTarget, SharedRuns, SharedWith, StepCount, history,
     parse_journal, totals,
 };
+use phase::select::mark::StackCounts;
 use phase::state::{JournalEntry, PhaseKind, ProbeOutcome, StampOutcome};
 use phase::timing::cycle_times;
 use serde_json::{Value, json};
@@ -984,5 +985,204 @@ fn probes_are_parsed_kept_out_of_cycle_waited_and_shown_in_list_and_detail() {
         !plain_list.human.contains("Probes:"),
         "{}",
         plain_list.human
+    );
+}
+
+#[test]
+fn test_selection_is_recorded_for_runs_and_cycles_and_omitted_when_absent() {
+    let entries = vec![
+        // Old cycle: no selection field at all.
+        start("09:00:00", "old"),
+        advance("09:01:00", "CODE", "TEST"),
+        entry(
+            "09:05:00",
+            "run_test",
+            json!({"sha": "aaa", "outcome": "pass", "exit_code": 0, "duration_ms": 10_000}),
+        ),
+        entry("09:06:00", "off", json!({"from": "TEST", "to": "OFF"})),
+        // Cycle with a stage-failed run (no selection), a multi-stack selective run,
+        // and an --all run, plus a later plain run with selection.
+        start("10:00:00", "multi"),
+        advance("10:01:00", "CODE", "TEST"),
+        entry(
+            "10:02:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "fail", "exit_code": 1, "duration_ms": 5_000,
+                "failed_stage": "lint", "deferred_checks": "not run",
+            }),
+        ),
+        entry(
+            "10:05:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "fail", "exit_code": 1, "duration_ms": 10_000,
+                "selection": {
+                    "all": false,
+                    "audit": false,
+                    "traced": true,
+                    "stacks": {
+                        "js": {"units": 11, "picked": 1, "skipped": 10},
+                        "rust": {"units": 150, "picked": 20, "skipped": 130},
+                    },
+                },
+            }),
+        ),
+        entry(
+            "10:10:00",
+            "run_test",
+            json!({
+                "sha": "bbb", "outcome": "pass", "exit_code": 0, "duration_ms": 60_000,
+                "selection": {
+                    "all": true,
+                    "audit": false,
+                    "traced": true,
+                    "stacks": {
+                        "js": {"units": 11, "picked": 11, "skipped": 0},
+                        "rust": {"units": 150, "picked": 150, "skipped": 0},
+                    },
+                    "whole": ["js", "rust"],
+                },
+            }),
+        ),
+        advance("10:11:00", "TEST", "BUILD"),
+        entry(
+            "10:12:00",
+            "run_build",
+            json!({"sha": "bbb", "outcome": "pass", "exit_code": 0, "duration_ms": 10_000}),
+        ),
+        entry(
+            "10:13:00",
+            "advance",
+            json!({"from": "BUILD", "to": "DONE", "outcome": "clean"}),
+        ),
+        entry(
+            "10:15:00",
+            "plain_run",
+            json!({
+                "target": "test", "sha": "bbb", "outcome": "pass", "exit_code": 0,
+                "duration_ms": 5_000, "all": true,
+                "selection": {
+                    "all": false,
+                    "audit": false,
+                    "traced": true,
+                    "stacks": {"rust": {"units": 150, "picked": 150, "skipped": 0}},
+                },
+            }),
+        ),
+        // Cycle with 0 units and malformed selection on a second run.
+        start("11:00:00", "zero"),
+        advance("11:01:00", "CODE", "TEST"),
+        entry(
+            "11:02:00",
+            "run_test",
+            json!({
+                "sha": "ccc", "outcome": "pass", "exit_code": 0, "duration_ms": 1_000,
+                "selection": {
+                    "all": false, "audit": false, "traced": true, "stacks": {},
+                },
+            }),
+        ),
+        entry(
+            "11:03:00",
+            "run_test",
+            json!({
+                "sha": "ccc", "outcome": "pass", "exit_code": 0, "duration_ms": 1_000,
+                "selection": "not-an-object",
+            }),
+        ),
+        entry("11:04:00", "off", json!({"from": "TEST", "to": "OFF"})),
+    ];
+
+    let result = build(&entries, "12:00:00");
+    assert_eq!(result.skipped_entries, 0);
+
+    // Old cycle: None in Rust and keys completely omitted in JSON.
+    let old = &result.cycles[0];
+    assert_eq!(old.test_selection, None);
+    assert_eq!(old.runs[0].selection, None);
+
+    // Multi-stack cycle: stage-failed run skipped in selection aggregate; plain run excluded.
+    let multi = &result.cycles[1];
+    assert_eq!(multi.runs[0].selection, None);
+    let selective = multi.runs[1].selection.as_ref().unwrap();
+    assert_eq!(
+        (selective.units, selective.picked, selective.skipped),
+        (161, 21, 140)
+    );
+    assert!(!selective.ran_all_tests());
+    let whole = multi.runs[2].selection.as_ref().unwrap();
+    assert_eq!((whole.units, whole.picked, whole.skipped), (161, 161, 0));
+    assert!(whole.ran_all_tests());
+    assert_eq!(multi.runs[3].selection, None);
+
+    let cycle_sel = multi.test_selection.as_ref().unwrap();
+    assert_eq!((cycle_sel.runs, cycle_sel.all_runs), (2, 1));
+    assert_eq!(
+        (cycle_sel.units, cycle_sel.picked, cycle_sel.skipped),
+        (322, 182, 140)
+    );
+    assert_eq!(cycle_sel.share, Some(182.0 / 322.0));
+    assert_eq!(
+        cycle_sel.stacks.get("js"),
+        Some(&StackCounts {
+            units: 22,
+            picked: 12,
+            skipped: 10,
+        })
+    );
+    assert_eq!(
+        cycle_sel.stacks.get("rust"),
+        Some(&StackCounts {
+            units: 300,
+            picked: 170,
+            skipped: 130,
+        })
+    );
+
+    // Later plain run keeps its own selection and honours top-level `all: true`.
+    let later_sel = multi.later_runs[0].selection.as_ref().unwrap();
+    assert!(later_sel.all);
+    assert!(later_sel.ran_all_tests());
+
+    // Zero-unit selection has share None; malformed selection is ignored.
+    let zero = &result.cycles[2];
+    let zero_sel = zero.test_selection.as_ref().unwrap();
+    assert_eq!((zero_sel.runs, zero_sel.units, zero_sel.picked), (1, 0, 0));
+    assert_eq!(zero_sel.share, None);
+    assert_eq!(zero.runs[1].selection, None);
+
+    // JSON leaves out empty/absent keys.
+    let value = serde_json::to_value(&result).unwrap();
+    let old_json = value["cycles"][0].as_object().unwrap();
+    assert!(old_json.get("test_selection").is_none(), "{old_json:?}");
+    assert!(
+        value["cycles"][0]["runs"][0]
+            .as_object()
+            .unwrap()
+            .get("selection")
+            .is_none()
+    );
+    assert!(
+        value["cycles"][1]["runs"][0]
+            .as_object()
+            .unwrap()
+            .get("selection")
+            .is_none()
+    );
+    assert_eq!(value["cycles"][1]["test_selection"]["all_runs"], 1);
+    assert!(
+        value["cycles"][2]["test_selection"]
+            .as_object()
+            .unwrap()
+            .get("share")
+            .is_none()
+    );
+    assert!(
+        value["cycles"][2]["test_selection"]
+            .as_object()
+            .unwrap()
+            .get("all_runs")
+            .is_none()
     );
 }
