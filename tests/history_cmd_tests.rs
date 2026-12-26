@@ -380,3 +380,28 @@ fn detail_and_totals_show_cores_memory_and_neighbours_for_mixed_entries() {
     assert!(old_run["peak_memory_bytes"].is_null());
     assert!(old_run["shared_with"].is_null());
 }
+
+#[test]
+fn later_runs_are_one_line_in_the_list_and_full_in_the_detail() {
+    let mut entries = cycles(1);
+    for target in ["test", "build"] {
+        entries.push(entry(
+            "2026-01-01T11:00:00Z",
+            "plain_run",
+            json!({"target": target, "outcome": "pass", "duration_ms": 1000,
+                "sha": "3a8ad50ffff"}),
+        ));
+    }
+    let shown = |args: &HistoryArgs| {
+        report(args, &record(&entries), &[], &titles())
+            .unwrap()
+            .human
+    };
+    let list = shown(&HistoryArgs::default());
+    assert!(
+        list.contains("Later runs (2): test passed at 3a8ad50, build passed at 3a8ad50"),
+        "{list}"
+    );
+    let detail = shown(&which("last"));
+    assert!(detail.contains("Later run build: passed"), "{detail}");
+}

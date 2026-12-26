@@ -714,7 +714,32 @@ fn render_short(cycle: &CycleRecord, titles: &Titles) -> String {
             cycle.id.as_deref().unwrap_or("<cycle id>")
         ));
     }
+    lines.extend(later_runs_line(cycle));
     lines.join("\n")
+}
+
+/// One line for the plain runs after a cycle: the newest result of each target.
+fn later_runs_line(cycle: &CycleRecord) -> Option<String> {
+    let parts: Vec<String> = [RunTarget::Test, RunTarget::Build, RunTarget::LiveCheck]
+        .into_iter()
+        .filter_map(|target| {
+            let run = cycle.later_runs.iter().rfind(|run| run.target == target)?;
+            let commit = run.commit.as_deref();
+            Some(format!(
+                "{} {} at {}",
+                target_name(target),
+                result_name(run.result),
+                or_unknown(commit.map(|sha| sha.get(..7).unwrap_or(sha)))
+            ))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| {
+        format!(
+            "  Later runs ({}): {}",
+            cycle.later_runs.len(),
+            parts.join(", ")
+        )
+    })
 }
 
 fn render_detail(cycle: &CycleRecord, titles: &Titles) -> String {
@@ -786,58 +811,10 @@ fn render_detail(cycle: &CycleRecord, titles: &Titles) -> String {
         }
     }
     for run in &cycle.runs {
-        lines.push(format!(
-            "  Run {}: {} at {}, time {}, waited {}, {}, {}, {}, commit {}",
-            target_name(run.target),
-            result_name(run.result),
-            date(&run.ended_at),
-            known_duration(run.seconds),
-            known_duration(run.waited_seconds),
-            known_cores(run.average_cores),
-            known_memory(run.peak_memory_bytes),
-            known_shared_with(run.shared_with.as_deref()),
-            or_unknown(run.commit.as_deref())
-        ));
-        if let Some(command) = &run.command {
-            lines.push(format!("    Command: {command}"));
-        }
-        for stage in run.stages.iter().flatten() {
-            lines.push(format!(
-                "    Stage {}: {}, time {}",
-                or_unknown(stage.name.as_deref()),
-                match stage.passed {
-                    Some(true) => "passed",
-                    Some(false) => "failed",
-                    None => "unknown",
-                },
-                known_duration(stage.seconds)
-            ));
-        }
-        if run.target == RunTarget::Test {
-            lines.push(format!(
-                "    Task checks time {}",
-                known_duration(run.checks_seconds)
-            ));
-        }
-        for check in run.failed_checks.iter().flatten() {
-            lines.push(format!(
-                "    Failed task check {}: {}",
-                or_unknown(check.task.as_deref()),
-                or_unknown(check.last_line.as_deref())
-            ));
-        }
-        if let Some(given) = run.checks_given_back.as_ref().filter(|g| !g.is_empty()) {
-            lines.push(format!("    Given back: {}", given.join(", ")));
-        }
-        if let Some(warnings) = run.warnings.as_ref().filter(|w| !w.is_empty()) {
-            lines.push(format!("    Warnings: {}", warnings.join("; ")));
-        }
-        if run.result == Some(StampOutcome::Fail) {
-            lines.push(format!("    Why: {}", failure_reason(run)));
-            for line in tail_lines(run, 30, 300) {
-                lines.push(format!("    output: {line}"));
-            }
-        }
+        lines.extend(run_detail("Run", run));
+    }
+    for run in &cycle.later_runs {
+        lines.extend(run_detail("Later run", run));
     }
     for back in &cycle.returns_to_code {
         let cause = match back.cause {
@@ -863,4 +840,62 @@ fn render_detail(cycle: &CycleRecord, titles: &Titles) -> String {
         ));
     }
     lines.join("\n")
+}
+
+/// Everything about one run, headed by `label`.
+fn run_detail(label: &str, run: &Run) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "  {label} {}: {} at {}, time {}, waited {}, {}, {}, {}, commit {}",
+        target_name(run.target),
+        result_name(run.result),
+        date(&run.ended_at),
+        known_duration(run.seconds),
+        known_duration(run.waited_seconds),
+        known_cores(run.average_cores),
+        known_memory(run.peak_memory_bytes),
+        known_shared_with(run.shared_with.as_deref()),
+        or_unknown(run.commit.as_deref())
+    ));
+    if let Some(command) = &run.command {
+        lines.push(format!("    Command: {command}"));
+    }
+    for stage in run.stages.iter().flatten() {
+        lines.push(format!(
+            "    Stage {}: {}, time {}",
+            or_unknown(stage.name.as_deref()),
+            match stage.passed {
+                Some(true) => "passed",
+                Some(false) => "failed",
+                None => "unknown",
+            },
+            known_duration(stage.seconds)
+        ));
+    }
+    if run.target == RunTarget::Test {
+        lines.push(format!(
+            "    Task checks time {}",
+            known_duration(run.checks_seconds)
+        ));
+    }
+    for check in run.failed_checks.iter().flatten() {
+        lines.push(format!(
+            "    Failed task check {}: {}",
+            or_unknown(check.task.as_deref()),
+            or_unknown(check.last_line.as_deref())
+        ));
+    }
+    if let Some(given) = run.checks_given_back.as_ref().filter(|g| !g.is_empty()) {
+        lines.push(format!("    Given back: {}", given.join(", ")));
+    }
+    if let Some(warnings) = run.warnings.as_ref().filter(|w| !w.is_empty()) {
+        lines.push(format!("    Warnings: {}", warnings.join("; ")));
+    }
+    if run.result == Some(StampOutcome::Fail) {
+        lines.push(format!("    Why: {}", failure_reason(run)));
+        for line in tail_lines(run, 30, 300) {
+            lines.push(format!("    output: {line}"));
+        }
+    }
+    lines
 }

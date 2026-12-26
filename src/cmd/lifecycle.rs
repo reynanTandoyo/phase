@@ -165,9 +165,22 @@ pub struct StartData {
     pub deferred_checks_pending: Vec<String>,
     /// What happened to phase.toml at start.
     pub config: ConfigAcceptData,
+    /// The plain test run that passed on the start commit while no cycle ran.
+    /// Information only: it gives no stamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plain_test: Option<PlainTest>,
     /// Warnings about the accepted config, such as a `test_cmd` that runs the
     /// whole suite under `test_scope = "changed"` (T-171). Printed as `warning: <text>`.
     pub warnings: Vec<String>,
+}
+
+/// A passed plain test run, as `phase start` names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlainTest {
+    /// The commit that was tested.
+    pub sha: String,
+    /// RFC 3339 UTC time the run finished.
+    pub at: String,
 }
 
 /// The `--only` and `--exclude` lists frozen for the cycle.
@@ -217,17 +230,16 @@ where
     }
 
     let store = StateStore::from_repo(repo);
-    refuse_active_cycle(&store.read_unlocked()?)?;
+    let previous = store.read_unlocked()?;
+    refuse_active_cycle(&previous)?;
     integrity::verify(&store)?;
     for id in &only {
         check_task_exists(todo, id)?;
     }
 
     let accept = accepted::accept_for_start(repo)?;
-    let warnings = match accepted::load_accepted(repo)? {
-        Some(config) => config_warnings(&config),
-        None => Vec::new(),
-    };
+    let config = accepted::load_accepted(repo)?;
+    let warnings = config.as_ref().map_or_else(Vec::new, config_warnings);
 
     let scope_probe = CycleState {
         scope_only: only.clone(),
@@ -254,6 +266,19 @@ where
 
     // The cycle's changed files are measured from this commit (T-165).
     let start_sha = repo.head_sha()?;
+    let plain_test = previous
+        .after_cycle
+        .test
+        .filter(|run| run.outcome == StampOutcome::Pass && run.sha == start_sha)
+        .filter(|run| {
+            let clean_ignore = config.as_ref().map_or(&[][..], |c| c.clean_ignore());
+            repo.stale_paths(&run.sha, clean_ignore)
+                .is_ok_and(|paths| paths.is_empty())
+        })
+        .map(|run| PlainTest {
+            sha: run.sha,
+            at: run.at,
+        });
     let now = Utc::now();
     let data = StartData {
         phase: PhaseKind::Code,
@@ -266,6 +291,7 @@ where
         open_at_start: open_at_start.clone(),
         deferred_checks_pending,
         config: ConfigAcceptData::from(&accept),
+        plain_test,
         warnings,
     };
 
@@ -424,6 +450,13 @@ fn render_start(data: &StartData) -> String {
                 change.summary
             ));
         }
+    }
+    if let Some(run) = &data.plain_test {
+        lines.push(format!(
+            "Information: a plain test run passed on this commit ({}) at {}. It gives no stamp.",
+            run.sha.get(..7).unwrap_or(&run.sha),
+            run.at
+        ));
     }
     for warning in &data.warnings {
         lines.push(format!("warning: {warning}"));

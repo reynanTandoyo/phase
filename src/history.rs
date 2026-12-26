@@ -79,6 +79,9 @@ pub struct CycleRecord {
     pub returns_to_code: Vec<ReturnToCode>,
     /// Every phase change the owner forced with `phase set`, oldest first.
     pub forced_changes: Vec<ForcedChange>,
+    /// Plain runs made after the cycle closed, while no cycle ran, oldest
+    /// first. They count in no time and no total of the cycle.
+    pub later_runs: Vec<Run>,
 }
 
 /// Seconds per phase, as [`CycleTimes`] reports them.
@@ -459,6 +462,7 @@ struct Parts {
     runs: Vec<Run>,
     returns_to_code: Vec<ReturnToCode>,
     forced_changes: Vec<ForcedChange>,
+    later_runs: Vec<Run>,
 }
 
 struct TaskParts {
@@ -483,6 +487,7 @@ impl Parts {
             runs: self.runs,
             returns_to_code: self.returns_to_code,
             forced_changes: self.forced_changes,
+            later_runs: self.later_runs,
         }
     }
 
@@ -634,6 +639,19 @@ impl Builder {
                     parts.add_run(action, at, details);
                 }
             }
+            "plain_run" => {
+                let target = match details.get("target")?.as_str()? {
+                    "test" => RunTarget::Test,
+                    "build" => RunTarget::Build,
+                    "live-check" => RunTarget::LiveCheck,
+                    _ => return None,
+                };
+                // It belongs to the cycle that closed last; before the first
+                // cycle there is none, and the entry is left out.
+                if let Some(parts) = self.done.last_mut() {
+                    parts.later_runs.push(read_run(target, false, at, details));
+                }
+            }
             "baseline_record" => {
                 if let Some(parts) = self.open.as_mut() {
                     parts.waited.record(Lane::Compute, details);
@@ -697,43 +715,48 @@ impl Parts {
                 reason: None,
             });
         }
-        let checks = details.get("deferred_checks");
-        // A failed stage stops the run before the checks, so none is given back.
-        let checks_not_run = checks.and_then(Value::as_str) == Some("not run");
-        self.runs.push(Run {
-            target,
-            returned_to_code: bounced,
-            started_at: run_start(target, at, details).map(|start| start.to_rfc3339()),
-            ended_at: at.to_rfc3339(),
-            seconds: millis(details, "duration_ms"),
-            waited_seconds: millis(details, "waited_ms"),
-            // A bounce is always a failure and carries no outcome of its own.
-            result: read(details, "outcome").or(bounced.then_some(StampOutcome::Fail)),
-            exit_code: read(details, "exit_code"),
-            command: read(details, "command"),
-            commit: read(details, "sha"),
-            checks_seconds: millis(details, "checks_ms"),
-            checks_given_back: if checks_not_run {
-                Some(Vec::new())
-            } else {
-                checks.and_then(|checks| read(checks, "given_back"))
-            },
-            failed_checks: checks
-                .and_then(|checks| checks.get("failed"))
-                .and_then(Value::as_array)
-                .map(|failed| failed.iter().map(read_failed_check).collect()),
-            stages: details
-                .get("stages")
-                .and_then(Value::as_array)
-                .map(|stages| stages.iter().map(read_stage).collect()),
-            failed_stage: read(details, "failed_stage"),
-            failed_steps: read_failed_steps(details),
-            warnings: read(details, "warnings"),
-            output_tail: read(details, "output_tail"),
-            average_cores: average_cores(target, details),
-            peak_memory_bytes: read::<u64>(details, "peak_memory_bytes").filter(|&b| b > 0),
-            shared_with: read_shared_with(details),
-        });
+        self.runs.push(read_run(target, bounced, at, details));
+    }
+}
+
+/// The run that a run entry describes.
+fn read_run(target: RunTarget, bounced: bool, at: DateTime<Utc>, details: &Value) -> Run {
+    let checks = details.get("deferred_checks");
+    // A failed stage stops the run before the checks, so none is given back.
+    let checks_not_run = checks.and_then(Value::as_str) == Some("not run");
+    Run {
+        target,
+        returned_to_code: bounced,
+        started_at: run_start(target, at, details).map(|start| start.to_rfc3339()),
+        ended_at: at.to_rfc3339(),
+        seconds: millis(details, "duration_ms"),
+        waited_seconds: millis(details, "waited_ms"),
+        // A bounce is always a failure and carries no outcome of its own.
+        result: read(details, "outcome").or(bounced.then_some(StampOutcome::Fail)),
+        exit_code: read(details, "exit_code"),
+        command: read(details, "command"),
+        commit: read(details, "sha"),
+        checks_seconds: millis(details, "checks_ms"),
+        checks_given_back: if checks_not_run {
+            Some(Vec::new())
+        } else {
+            checks.and_then(|checks| read(checks, "given_back"))
+        },
+        failed_checks: checks
+            .and_then(|checks| checks.get("failed"))
+            .and_then(Value::as_array)
+            .map(|failed| failed.iter().map(read_failed_check).collect()),
+        stages: details
+            .get("stages")
+            .and_then(Value::as_array)
+            .map(|stages| stages.iter().map(read_stage).collect()),
+        failed_stage: read(details, "failed_stage"),
+        failed_steps: read_failed_steps(details),
+        warnings: read(details, "warnings"),
+        output_tail: read(details, "output_tail"),
+        average_cores: average_cores(target, details),
+        peak_memory_bytes: read::<u64>(details, "peak_memory_bytes").filter(|&b| b > 0),
+        shared_with: read_shared_with(details),
     }
 }
 

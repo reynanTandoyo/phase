@@ -69,6 +69,9 @@ pub struct StatusData {
     pub open_at_start: Vec<String>,
     /// The test, build and live-check stamps with their freshness.
     pub stamps: StampsStatus,
+    /// The plain runs made after the cycle, in DONE and OFF. `None` when there
+    /// are none.
+    pub after_cycle: Option<AfterCycleStatus>,
     /// The last run of each target with its duration and steps (T-169). Empty
     /// when nothing ran this cycle.
     pub runs: RunRecords,
@@ -271,6 +274,31 @@ pub struct StampStatus {
     /// True when no path outside clean_ignore changed since `sha` or is dirty.
     pub fresh: bool,
     /// The paths that make the stamp stale.
+    pub stale_paths: Vec<String>,
+    /// Why freshness could not be checked, if it could not (counts as stale).
+    pub error: Option<String>,
+}
+
+/// The last plain run of each target since the cycle ended.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AfterCycleStatus {
+    /// The last plain test run.
+    pub test: Option<AfterRunStatus>,
+    /// The last plain build run.
+    pub build: Option<AfterRunStatus>,
+    /// The last plain live check.
+    pub live_check: Option<AfterRunStatus>,
+}
+
+/// One plain run and whether its result still holds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AfterRunStatus {
+    /// The run as recorded in the cycle state.
+    #[serde(flatten)]
+    pub run: RunRecord,
+    /// True when no path outside clean_ignore changed since the run or is dirty.
+    pub fresh: bool,
+    /// The paths that changed since the run.
     pub stale_paths: Vec<String>,
     /// Why freshness could not be checked, if it could not (counts as stale).
     pub error: Option<String>,
@@ -568,6 +596,18 @@ where
             .map(|stamp| stamp_status(repo, stamp, &clean_ignore)),
     };
 
+    let after_cycle = (!is_active(state.phase) && !state.after_cycle.is_empty()).then(|| {
+        let of = |run: &Option<RunRecord>| {
+            run.as_ref()
+                .map(|run| after_run_status(repo, run, &clean_ignore))
+        };
+        AfterCycleStatus {
+            test: of(&state.after_cycle.test),
+            build: of(&state.after_cycle.build),
+            live_check: of(&state.after_cycle.live_check),
+        }
+    });
+
     let gates = gate_status(&state, config.as_ref(), repo, todo, dossier, custom);
     let (tasks, tasks_error, ready) = if state.phase == PhaseKind::Off {
         (Vec::new(), None, Vec::new())
@@ -644,6 +684,7 @@ where
         },
         open_at_start: state.open_at_start.clone(),
         stamps,
+        after_cycle,
         runs: state.runs.clone(),
         baseline: state.baseline.clone(),
         live_start_max_task_id: state.live_start_max_task_id,
@@ -822,6 +863,55 @@ fn stamp_status(repo: &Repo, stamp: &Stamp, clean_ignore: &[String]) -> StampSta
         stale_paths,
         error,
     }
+}
+
+/// A plain run and its freshness. Fails closed like [`stamp_status`].
+fn after_run_status(repo: &Repo, run: &RunRecord, clean_ignore: &[String]) -> AfterRunStatus {
+    let (fresh, stale_paths, error) = match repo.stale_paths(&run.sha, clean_ignore) {
+        Ok(paths) => (paths.is_empty(), paths, None),
+        Err(err) => (false, Vec::new(), Some(err.to_string())),
+    };
+    AfterRunStatus {
+        run: run.clone(),
+        fresh,
+        stale_paths,
+        error,
+    }
+}
+
+/// `Since the cycle: test pass, build pass at 3a8ad50.` The commit is named
+/// once when all runs checked the same one.
+fn after_cycle_line(after: &AfterCycleStatus) -> Option<String> {
+    let runs: Vec<(&str, &AfterRunStatus)> = [
+        ("test", after.test.as_ref()),
+        ("build", after.build.as_ref()),
+        ("live-check", after.live_check.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(label, run)| run.map(|run| (label, run)))
+    .collect();
+    let first = runs.first()?.1.run.sha.as_str();
+    let same = runs.iter().all(|(_, status)| status.run.sha == first);
+    let short = |sha: &str| sha.get(..7).unwrap_or(sha).to_owned();
+    let parts: Vec<String> = runs
+        .iter()
+        .map(|(label, status)| {
+            let mut text = format!("{label} {}", status.run.outcome);
+            if !status.fresh {
+                text.push_str(" (stale)");
+            }
+            if !same {
+                text.push_str(&format!(" at {}", short(&status.run.sha)));
+            }
+            text
+        })
+        .collect();
+    let commit = if same {
+        format!(" at {}", short(first))
+    } else {
+        String::new()
+    };
+    Some(format!("Since the cycle: {}{commit}.", parts.join(", ")))
 }
 
 /// Evaluates the gates for the next transition while a cycle is active. With
@@ -1157,6 +1247,7 @@ fn header_lines(data: &StatusData) -> Vec<String> {
     if let Some(outcome) = data.outcome {
         lines.push(format!("Outcome: {outcome}"));
     }
+    lines.extend(data.after_cycle.as_ref().and_then(after_cycle_line));
     if data.phase != PhaseKind::Off {
         lines.push(format!(
             "Scope: {}",

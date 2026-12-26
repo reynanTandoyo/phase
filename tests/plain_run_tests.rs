@@ -374,3 +374,46 @@ fn phase_start_clears_the_plain_runs() {
     assert!(!raw.contains("after_cycle"), "{raw}");
     integrity::verify(&env.store).unwrap();
 }
+
+#[test]
+fn status_names_the_runs_since_the_cycle_and_marks_changed_files_stale() {
+    let env = Env::new(PhaseKind::Done, &config("exit 0"));
+    for (target, _) in TARGETS {
+        env.run(target).unwrap();
+    }
+    let short = env.head()[..7].to_owned();
+    let line = format!("Since the cycle: test pass, build pass, live-check pass at {short}.");
+
+    let report = phase::cmd::status::run_in(&env.repo, &NoChecks).unwrap();
+    assert!(report.human.contains(&line), "{}", report.human);
+    assert_eq!(report.data["after_cycle"]["build"]["fresh"], true);
+
+    fs::write(env.repo.root().join("fix.txt"), "changed").unwrap();
+    let report = phase::cmd::status::run_in(&env.repo, &NoChecks).unwrap();
+    assert!(
+        report.human.contains("test pass (stale)"),
+        "{}",
+        report.human
+    );
+    assert_eq!(report.data["after_cycle"]["test"]["fresh"], false);
+}
+
+#[test]
+fn phase_start_names_a_passed_plain_test_run_and_gives_no_stamp() {
+    let env = Env::new(PhaseKind::Done, &config("exit 0"));
+    env.run(TEST).unwrap();
+    let head = env.head();
+
+    let args = StartArgs {
+        only: Vec::new(),
+        exclude: Vec::new(),
+    };
+    let report = run_in(&Lifecycle::Start(&args), &env.repo, &NoChecks).unwrap();
+    assert_eq!(report.data["plain_test"]["sha"], head.as_str());
+    assert!(
+        report.human.contains("a plain test run passed"),
+        "{}",
+        report.human
+    );
+    assert!(env.state().test_stamp.is_none());
+}

@@ -657,3 +657,39 @@ fn cores_memory_and_shared_runs_for_new_old_and_mixed_entries() {
         })
     );
 }
+
+#[test]
+fn plain_runs_belong_to_the_cycle_that_closed_last_and_change_no_totals() {
+    let plain = |time: &str, target: &str| {
+        entry(
+            time,
+            "plain_run",
+            json!({"target": target, "outcome": "pass", "duration_ms": 5000,
+                "waited_ms": 1000, "sha": "abc"}),
+        )
+    };
+    let mut entries = vec![plain("08:00:00", "test")];
+    entries.extend(full_cycle());
+    let without = history(&entries, at("23:00:00"));
+    entries.extend([
+        plain("22:00:00", "test"),
+        plain("22:01:00", "build"),
+        plain("22:02:00", "live-check"),
+    ]);
+    let result = history(&entries, at("23:00:00"));
+
+    assert_eq!(result.skipped_entries, 0);
+    let later: Vec<RunTarget> = result
+        .cycles
+        .last()
+        .unwrap()
+        .later_runs
+        .iter()
+        .map(|run| run.target)
+        .collect();
+    assert_eq!(
+        later,
+        [RunTarget::Test, RunTarget::Build, RunTarget::LiveCheck]
+    );
+    assert_eq!(result.totals, without.totals);
+}
