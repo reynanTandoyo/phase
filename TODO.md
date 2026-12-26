@@ -7913,24 +7913,24 @@
 - verify: cargo test --test test_changed_tests
 - note (2026-12-27, claude-opus-5.5): added
 
-### T-349 · The tracer follows the programs it loses today, or says exactly which one it lost
+### T-349 · The tracer follows Git Bash and what it starts, and names a program it lost
 - status: open
 - owner: —
 - priority: P1 · difficulty: 4 · type: perf
 - milestone: T-345
-- why: git_tests, land_tests, runner_tests, queue_run_tests and hooks_tests always run: 'child <pid> could not get tracer DLL (error 0)', 'child <pid> was not traced' and 'process <pid> was started outside the traced path'. No program on this PC that they start is 32-bit. The reason names only a process number, so nobody can see which program it was. Every project whose tests start such programs has the same cost.
-- summary: phase can watch more of the programs that tests start, so those tests no longer run every time.
+- why: FND-056: the hook cannot enter Git for Windows' usr\bin\bash.exe and sh.exe ('child <pid> could not get tracer DLL (error 0)'); they and everything they start, git hooks and a local git push are lost ('was started outside the traced path'). So git_tests, land_tests, runner_tests, queue_run_tests and hooks_tests always run, and so does each test in another project that starts bash. git, cmd, start /b, 32-bit cmd, ping, taskkill, powershell, pwsh, node and rustc are followed. The reason names only a process number, so nobody can see which program it was.
+- summary: phase can watch tests that start Git Bash or git hooks, so those tests no longer run every time.
 - final: Cause is open and a wrong fix could miss a test
 - depends: T-347
 - files: tracer/windows/hook.cpp, tracer/windows/launch.cpp, src/select/trace_windows.rs, tests/select_trace_windows_tests.rs
 - read: src/runner.rs, src/cmd/land.rs, tests/runner_tests.rs, tests/git_tests.rs, tracer/windows/detours/creatwth.cpp
 - steps:
-  1. The reasons name the program: the C line and the U lines of a child carry its image name (QueryFullProcessImageNameW), and trace_windows.rs puts it into all three reasons.
-  2. Find the cause of each with small traced commands: Git Bash with and without a subshell (its fork starts a suspended copy of itself), a git hook, cmd start /b, a program that is stopped right after its start, a program with DETACHED_PROCESS or CREATE_BREAKAWAY_FROM_JOB.
-  3. 'error 0' hides the real error: keep the error of DetourUpdateProcessWithDll from before the helper is tried.
-  4. Fix what can be fixed safely. A process that ended before it ran any code of its own read nothing; only when that is proven may it be left out. Whenever it is not certain, the unit keeps running every time (DEC-044).
-  5. A test for each case that is fixed, and one for each that stays untraceable with its reason.
-- accept: Each untraceable reason about a process names its program, every cause is known and written in the module comment, and the safely fixable ones are fixed; a process phase cannot follow still makes the unit always run.
+  1. Find why DetourUpdateProcessWithDll fails for usr\bin\bash.exe and usr\bin\sh.exe (MSYS2 programs with a high fixed image base): 'error 0' hides the real error, so keep the error from before the helper is tried. Reproduce it with one traced bash -c "echo hi".
+  2. Fix the injection for them. Then check the fork of MSYS2 (a subshell starts a suspended copy of itself and copies its memory): the copy must be traced too, or the unit stays untraceable.
+  3. If it cannot be done safely, say so in the module comment with the reason; do not guess what bash read. Whenever it is not certain, the unit keeps running every time (DEC-044).
+  4. The three reasons about a process name its program: the hook writes the image name (QueryFullProcessImageNameW) with the C line and the U lines of a child, the J line has it already, and trace_windows.rs puts it into the text.
+  5. Tests, each skipped when Git Bash is missing: bash -c that reads a file, a subshell that reads a file, a git commit with a hook that reads a file. Each trace holds the file that was read. One test that a program phase cannot follow is named in the reason.
+- accept: A traced bash -c, a subshell and a git hook report the files they read and are traceable, or the module comment says why this is impossible; every reason about a lost process names its program.
 - verify: cargo test --test select_trace_windows_tests
 - note (2026-12-27, claude-opus-5.5): added
 
