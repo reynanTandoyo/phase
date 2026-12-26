@@ -2,16 +2,19 @@
 # DEC-024 · phase finish cleans up after DONE: merged worktrees and branches, then clean_cmd; status warns on build cache size
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-15T08:59:58+01:00
 - author: reyna
 - via: reyna - claude opus 5.5
 - topic: cli
 - approved: 2026-12-15T09:01:08+01:00 by reyna
 - valid-from: 2026-12-15T09:01:08+01:00
+- valid-until: 2026-12-26T19:29:44+01:00
+- superseded-by: DEC-077
 - history: 2026-12-15T08:59:58+01:00 reyna via reyna - claude opus 5.5: created
 - history: 2026-12-15T08:59:58+01:00 reyna via reyna - claude opus 5.5: proposed
 - history: 2026-12-15T09:01:08+01:00 reyna via reyna - claude opus 5.5: accepted
+- history: 2026-12-26T19:29:44+01:00 reyna via reyna - claude opus 5.6: superseded — by DEC-077
 
 ## Decision
 

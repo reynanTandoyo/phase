@@ -235,3 +235,5 @@
 {"time":"2026-12-26T10:13:04+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-023","event":"approved","detail":""}
 {"time":"2026-12-26T11:18:50+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"digest","id":"DIG-024","event":"created","detail":"draft"}
 {"time":"2026-12-26T11:18:50+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-024","event":"approved","detail":""}
+{"time":"2026-12-26T19:29:44+01:00","name":"reyna - claude opus 5.6","person":"reyna","llm":true,"command":"decide","id":"DEC-077","event":"created","detail":"approved"}
+{"time":"2026-12-26T19:29:44+01:00","name":"reyna - claude opus 5.6","person":"reyna","llm":true,"command":"decide","id":"DEC-024","event":"superseded","detail":"by DEC-077"}
