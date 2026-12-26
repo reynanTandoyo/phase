@@ -10,12 +10,22 @@ presets = ["rust"]
 target_branch = "main"
 
 # Commands for `phase run test` and `phase run build`. Set both before TEST and BUILD.
-test_cmd = 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --no-fail-fast'
+# phase test-changed picks the tests a change needs (DEC-079).
+test_cmd = "phase test-changed"
 build_cmd = 'cargo build --release'
 
 # Command for `phase run live-check` in LIVE_TEST. It must run the project for real (DEC-018).
 # Required: phase start refuses until live_check_cmd is set to a non-empty command.
 live_check_cmd = 'target\release\phase.exe version && target\release\phase.exe status --json && target\release\phase.exe hooks status && target\release\phase.exe model --help'
+
+# Quick checks at the start of `phase run test`; the first failing one stops the run (DEC-064).
+[[test_stages]]
+name = "format"
+cmd = "cargo fmt --check"
+
+[[test_stages]]
+name = "lint"
+cmd = "cargo clippy --all-targets -- -D warnings"
 
 # The worker models per level are built into phase (DEC-067); `phase status` lists them.
 [agents]
