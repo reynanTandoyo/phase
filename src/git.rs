@@ -366,6 +366,9 @@ impl Repo {
     /// (`git reset --keep`). git refuses when that would overwrite a local change.
     pub fn move_branch_to(&self, commit: &str) -> Result<(), PhaseError> {
         check_sha(commit)?;
+        // `reset --keep` also refuses a file that was only rewritten with the same
+        // content. The refresh exits 1 for a real change, which the reset reports.
+        run_raw(&self.root, &["update-index", "-q", "--refresh"])?;
         run_bytes(&self.root, &["reset", "-q", "--keep", commit])?;
         Ok(())
     }

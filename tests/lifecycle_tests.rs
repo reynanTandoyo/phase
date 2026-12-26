@@ -2024,7 +2024,9 @@ fn status_counts_stale_files_and_names_a_single_stale_file() {
         "{}",
         two.human
     );
-    assert!(!two.human.contains("src/other.rs"), "{}", two.human);
+    // The gate blocker below still names the files that hold up the cycle.
+    let stamps = two.human.split("Gates (").next().unwrap();
+    assert!(!stamps.contains("src/other.rs"), "{}", two.human);
     assert!(two.human.contains("Models:"), "{}", two.human);
     assert!(two.human.contains("Build cache:"), "{}", two.human);
     assert!(

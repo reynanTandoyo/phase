@@ -785,7 +785,12 @@ fn dispatch_again_records_a_recreated_worktree_with_the_same_folder_name() {
     // Remove the first worktree and branch before dispatching again.
     git(
         &fx.root,
-        &["worktree", "remove", same_folder.to_str().unwrap()],
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            same_folder.to_str().unwrap(),
+        ],
     );
     git(&fx.root, &["branch", "-D", "user/t-001"]);
 

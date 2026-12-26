@@ -6847,6 +6847,7 @@
   6. Tests: a workspace with a crate that has include_str!("../../ui/src/a.json"): a change to ui/src/b.svelte skips the check and a change to ui/src/a.json runs it; #[path] and CARGO_MANIFEST_DIR forms; a folder literal; a build script that joins the parts; a literal that resolves to the repository root references nothing. Keep the README.md test of tests/presets_tests.rs.
 - accept: A change to files that no Rust file names skips the built-in check; a change to a file that a Rust file or a build script names still runs it, and the output says which Rust file caused it.
 - verify: cargo test --test presets_tests --test land_tests
+- verified: 2026-12-26
 - commit: 3dfc8fd8d3230956fbfb815749ccb3eb3869b42a
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
@@ -6872,14 +6873,15 @@
   6. Tests with a fake check command: two worktrees without a target folder run one after the other and see the same CARGO_TARGET_DIR; a worktree with its own target folder does not wait and gets no variable; an owner's land_check_cmd gets none; a folder that git does not ignore is not used; phase finish removes the folder.
 - accept: Two workers with fresh worktrees never compile the dependencies at the same time, the second one reuses them, and phase finish leaves no shared check folder behind.
 - verify: cargo test --test land_tests --test queue_tests --test finish_tests
+- verified: 2026-12-26
 - commit: ccaaac80d5bf682408e58a819e48d6854211ff23
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-304-antigravity): done — Built-in Rust land checks in fresh worktrees share target/phase-land-check (when gitignored and CARGO_TARGET_DIR is unset) and serialize via land-check line before the land lock; under-lock checks skip the line; phase finish deletes target/phase-land-check without following links and lists it in --dry-run. Static checks green; tests not run yet (CODE).
 
 ### T-305 · phase dispatch --again records the new worktree also when it has the old name
-- status: done
-- owner: phase-T-305-antigravity
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-302
 - why: GitHub #33, point 1. locate_worktree skips every folder that an earlier dispatch of the task used. When the first worktree was removed, Orca gives the new one the same name, so the record has neither folder nor branch and phase land refuses. This happened to Zephium's T-1196 on 2026-12-25.
@@ -6894,14 +6896,15 @@
   4. Tests: dispatch, remove the worktree, dispatch --again with a launcher that makes the same folder again: folder and branch are recorded; dispatch --again while the old worktree still exists and the launcher makes <id>-2: the new one is recorded, not the old one.
 - accept: After phase dispatch --again the record names the folder and the branch of the new worktree, whether or not it has the name of the old one.
 - verify: cargo test --test dispatch_tests
+- attempts: 1
 - commit: 3449bec044837f1047661fe8ca5b7ceaadccbad4
-- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-305-antigravity): done — Recorded worktrees appearing during launch (including reused folder names on --again), preferred newly appeared worktrees over preexisting ones, and warned when the default launcher finds no worktree.
+- note (2026-12-26, phase): stuck — verify failed after done: dispatch_again_records_a_recreated_worktree_with_the_same_folder_name | test result: FAILED. 50 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.75s | error: test failed, to rerun pass `--test dispatch_tests`
 
 ### T-306 · phase land --already-landed finishes a landing that the orchestrator took over
-- status: done
-- owner: phase-T-306-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-302
 - why: GitHub #33, point 2. When the orchestrator put a worker's commit on the target branch by hand, phase leave, phase advance and phase adopt all refused, and only a new dispatch was offered.
@@ -6920,10 +6923,11 @@
   7. Tests: a cherry-picked commit is accepted, then phase leave and the CODE gate pass; a commit that misses one change is refused with the path; a commit outside the target is refused; a record without a branch lands.
 - accept: After a cherry-pick by the orchestrator, one command records the landing, phase leave removes the worktree and phase advance passes; a commit without all of the worker's changes is refused.
 - verify: cargo test --test land_tests --test git_tests --test gates_tests --test cli_parse_tests
+- attempts: 1
 - commit: 66cd6a6f7557bfdd8e15288c7bd67c656328cd47
-- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-306-claude): done — phase land --already-landed <commit> checks that the commit on the target holds every change of the task branch, moves the task branch to it, records the land with taken_over and runs todo done when needed; records without a branch find their worktree by name; the gate blocker names the new command. Clippy green; tests not run yet (CODE).
+- note (2026-12-26, phase): stuck — verify failed after done: move_branch_to_moves_the_branch_and_keeps_a_local_change_safe | test result: FAILED. 59 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.03s | error: test failed, to rerun pass `--test git_tests`
 
 ### T-307 · phase land waits for a clean main checkout instead of throwing away its check
 - status: done
@@ -6945,6 +6949,7 @@
   6. Tests: a dirty file is committed during the wait and the land finishes; the time runs out and the refusal names the file; the second phase land does not run the check command again; a changed head runs it again.
 - accept: Uncommitted changes in the main checkout delay a land but do not end it at once, phase status names them, and a passed check of the same commit is not run again.
 - verify: cargo test --test land_tests --test queue_tests
+- verified: 2026-12-26
 - commit: 4a7fa1b579e63e20392aa87bc098b1978b3632d3
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
@@ -6969,6 +6974,7 @@
   6. Correct the existing tests that expect a refusal in every phase. New tests: the text of GitHub #39 in DONE and in CODE; a task closed before the cycle; see T-123 and review T-123 for an open task; implement T-123 and todo claim T-123 are refused; a landed task is allowed; T-1 against T-001.
 - accept: With no cycle running nothing is refused; in a cycle only an instruction to work on an unfinished task of that cycle is refused.
 - verify: cargo test --test guard_protect_tests --test guard_cmd_tests
+- verified: 2026-12-26
 - commit: 38d4e22dbd857b3f59eb20a068881e416052de08
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
@@ -6993,14 +6999,15 @@
   5. Tests: a command with a 40-line here-document stays under 700 characters and names the pattern; the sentence is there for a shell command and missing for an edit; git commit && phase advance && cargo test gives the hint; text with characters of several bytes is cut without an error.
 - accept: A refusal names the matching part and the pattern, is never longer because of the rest of the command, and says that nothing ran.
 - verify: cargo test --test guard_rules_tests --test guard_cmd_tests
+- verified: 2026-12-26
 - commit: 72fec7a5a07312ff9fba9fcb5e46a0e5303e2654
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-309-antigravity): done — Guard refusals show only the matched command start (1 line, 200 chars), add Nothing in this command was run. for shell commands, and prepend the phase advance hint when chained after phase advance
 
 ### T-310 · phase status counts stale files, and is short when no cycle runs
-- status: done
-- owner: phase-T-310-antigravity
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-302
 - why: GitHub #37. phase status prints the files changed since each of the three stamps, so one list appears three times. It was 13.6 of 16.2 KB in one repository, and the session start hook then cuts off the warnings and the next steps.
@@ -7017,15 +7024,16 @@
   6. Tests: 84 changed files give a report under 2,000 characters in DONE; --full has the list once; a warning and the next steps are in the short report; the JSON still has stale_paths for every stamp.
 - accept: In DONE and OFF phase status stays under about 2 KB however many files changed, and every list is still available with --full and --json.
 - verify: cargo test --test lifecycle_tests --test cli_parse_tests --test run_tests
+- attempts: 1
 - commit: bcab25185eff8496afb5b483a637da4e47dcf070
-- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-310-antigravity): files added: tests/cache_size_tests.rs — the short report leaves out the build cache line
 - note (2026-12-26, phase-T-310-antigravity): done — Added stale-file counts, phase status --full with deduplicated stale lists, short DONE/OFF status reports, and tests.
+- note (2026-12-26, phase): stuck — verify failed after done: status_counts_stale_files_and_names_a_single_stale_file | test result: FAILED. 76 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.13s | error: test failed, to rerun pass `--test lifecycle_tests`
 
 ### T-311 · phase help <command> prints the help of that command, and phase help lists all commands
-- status: done
-- owner: phase-T-311-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-302
 - why: GitHub #38. phase help lists status but phase help status is refused. The list is also written by hand and misses land, leave, finish, adopt, history, queue, baseline and test-changed.
@@ -7041,15 +7049,16 @@
   5. Tests: phase help status equals phase status --help; phase help run test; every visible command of the clap definition is in the list; an unknown topic is refused.
 - accept: phase help <command> gives the same text as phase <command> --help for every command that phase help lists, and the list is complete.
 - verify: cargo test --test next_help_tests --test cli_parse_tests
+- attempts: 1
 - commit: 9ee6737ad001251b5b880a0b3e3e62447f370119
-- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-311-claude): claimed beside T-310 (shared files)
 - note (2026-12-26, phase-T-311-claude): done — phase help takes words and prints a command's --help text; the command list comes from clap; clippy clean, tests deferred to TEST
+- note (2026-12-26, phase): stuck — verify failed after done: help_of_a_command_equals_its_help_flag | test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s | error: test failed, to rerun pass `--test next_help_tests`
 
 ### T-312 · Docs, playbook and skill for M44; version 1.6.0
-- status: done
-- owner: phase-T-312-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-302
 - why: Agents in the other projects must know the new commands and the shorter output
@@ -7064,10 +7073,11 @@
   3. Changelog and version 1.6.0, with the issue numbers. Take option names and messages from the source, and show real output or none.
 - accept: Every new option is described in the README and the playbook, and the version is 1.6.0.
 - verify: cargo test --test next_help_tests --test skill_tests
+- attempts: 1
 - commit: 85ae16e6a2e4efdb3f8beeb63cd3ac64063a2f2c
-- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-312-claude): done — Documented the M44 land check, --already-landed, main-checkout wait, guard launch rule, status --full and help <command>; skill files regenerated; changelog and version 1.6.0. fmt and clippy clean, tests deferred to TEST.
+- note (2026-12-26, phase): stuck — verify failed after done: help_of_a_command_equals_its_help_flag | test result: FAILED. 8 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s | error: test failed, to rerun pass `--test next_help_tests`
 
 ### T-313 · [M45] GitHub #34, #35 and #40: runs after DONE are recorded, tests that fail only under load are told apart, and short measurements are possible
 - status: open
@@ -7246,6 +7256,7 @@
   6. Tests: shared/sub.rs behind #[path = "../shared/mod.rs"] runs the check; an include_str! inside that shared file; two shared files that name each other; a macro crate that joins the parts of a path; build/main.rs with a second file; .parent().join() in a normal test file still skips.
 - accept: Every file that cargo check can read at compile time through these ways runs the check, and a change to files that no Rust code names still skips it.
 - verify: cargo test --test presets_tests
+- verified: 2026-12-26
 - commit: 86500b6b1584fcecd159e13eb78b11060c9648d9
 - by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added

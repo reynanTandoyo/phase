@@ -14,6 +14,7 @@ use clap_complete::aot::Shell;
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
 #[command(
     name = "phase",
+    bin_name = "phase",
     version,
     disable_help_subcommand = true,
     propagate_version = true
