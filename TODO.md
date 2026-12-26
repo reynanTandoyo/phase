@@ -7102,8 +7102,8 @@
 - note (2026-12-26, claude-opus-5.5): added
 
 ### T-314 · phase run test, build and live-check work in DONE and OFF as plain runs
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-313
 - why: GitHub #40. After small fixes outside a cycle the checks are run by hand: outside the queue, and phase keeps saying live-check: fail.
@@ -7123,14 +7123,16 @@
 - accept: In DONE and OFF the three commands run through the queue and are recorded with commit, time and duration, while the finished cycle stays exactly as it was.
 - verify: cargo test --test plain_run_tests --test run_tests --test state_tests --test queue_run_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 2c1e614d193e54c67f31cd2c1a813fa8e75f65c1
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-314-claude): done — Plain runs in DONE and OFF: new src/cmd/plain_run.rs, state field after_cycle, journal action plain_run; tests written, not run yet (CODE)
 - note (2026-12-26, phase): stuck — verify failed after done: a_plain_test_gets_the_variables_of_a_normal_run | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.80s | error: test failed, to rerun pass `--test plain_run_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-315 · phase status, phase history and phase start show the runs made after a cycle
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-313
 - why: GitHub #40. The next agent must see that everything passed after the fixes, so that it does not repeat 20 minutes of checks.
@@ -7147,10 +7149,12 @@
 - accept: After fixes outside a cycle, phase status and phase history show that the checks passed, and at which commit.
 - verify: cargo test --test history_tests --test history_cmd_tests --test lifecycle_tests --test plain_run_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: 4da86f6943695672779c6668e6dbf8dfb8b3de89
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-315-claude): done — phase status shows 'Since the cycle' line and after_cycle in JSON, history has later_runs, phase start names a passed plain test run; tests written, not run yet (CODE)
 - note (2026-12-26, phase): stuck — verify failed after done: a_plain_test_gets_the_variables_of_a_normal_run | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.12s | error: test failed, to rerun pass `--test plain_run_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-316 · Failed test steps can run once more, alone, in the same phase run test
 - status: done
@@ -7228,8 +7232,8 @@
 - note (2026-12-26, phase-T-318-antigravity): done — Added RunOptions::time_limit and RunOutcome::timed_out with process-tree termination and usage accounting
 
 ### T-319 · phase run probe runs one short measurement in CODE or TEST
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-313
 - why: GitHub #34, decided in DEC-076. A fix needed one measured number first, but a small release program can be built neither in CODE nor in TEST, so the value was chosen before it was measured.
@@ -7250,12 +7254,14 @@
 - accept: In CODE and TEST an agent can run a few short measurements for each cycle; tests, the app build and anything over the time limit are refused or stopped, and every probe is in the record.
 - verify: cargo test --test probe_tests --test cli_parse_tests --test config_tests --test accepted_tests --test history_tests --test guard_rules_tests --test queue_tests
 - attempts: 1
+- verified: 2026-12-26
 - commit: f65e059579d531461bbf40a9776135021d7b4a67
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-26, phase-T-319-antigravity): files added: tests/state_tests.rs — the new state field must be filled there
 - note (2026-12-26, phase-T-319-claude): files already listed: tests/state_tests.rs — the new state field must be filled there
 - note (2026-12-26, phase-T-319-claude): done — phase run probe added with limits, refusals, compute lane, journal and history; average_cores leaves out retry_alone.waited_ms; check and clippy pass, tests written but not run yet (CODE)
 - note (2026-12-26, phase): stuck — verify failed after done: every_command_answers_json_with_one_consistent_envelope | test result: FAILED. 45 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s | error: test failed, to rerun pass `--test cli_parse_tests`
+- note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-320 · Docs, playbook and skill for M45; version 1.7.0
 - status: done
