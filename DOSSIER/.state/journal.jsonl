@@ -238,3 +238,4 @@
 {"time":"2026-12-26T19:29:44+01:00","name":"reyna - claude opus 5.6","person":"reyna","llm":true,"command":"decide","id":"DEC-077","event":"created","detail":"approved"}
 {"time":"2026-12-26T19:29:44+01:00","name":"reyna - claude opus 5.6","person":"reyna","llm":true,"command":"decide","id":"DEC-024","event":"superseded","detail":"by DEC-077"}
 {"time":"2026-12-26T20:14:54+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"digest","id":"DIG-025","event":"created","detail":"draft"}
+{"time":"2026-12-26T20:22:44+01:00","name":"reyna - claude","person":"reyna","llm":true,"command":"approve","id":"DIG-025","event":"approved","detail":""}

@@ -2,13 +2,16 @@
 # DIG-025 · M46: phase finish keeps the build cache until it is over the limit (phase 1.8.0)
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-26T20:14:54+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-322
 - tasks: T-322, T-323, T-324, T-325
+- approved: 2026-12-26T20:22:44+01:00 by reyna
+- valid-from: 2026-12-26T20:22:44+01:00
 - history: 2026-12-26T20:14:54+01:00 reyna via reyna - claude: created
+- history: 2026-12-26T20:22:44+01:00 reyna via reyna - claude: approved
 
 ## Summary
 
