@@ -40,6 +40,7 @@ use crate::integrity;
 use crate::levels;
 use crate::next;
 use crate::queue::{self, LandLine, LandSnapshot, Lane, Snapshot, Target, spoken_duration};
+use crate::select::rule;
 use crate::state::{
     Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, PhaseKind, RetryRecord,
     RunRecord, RunRecords, Stamp, StampOutcome, StateStore,
@@ -99,7 +100,9 @@ pub struct StatusData {
     /// How the working phase.toml compares with the accepted copy.
     pub config: ConfigStatus,
     /// Warnings about the config, such as a `test_cmd` that runs the whole
-    /// suite under `test_scope = "changed"` (T-171). Printed as `warning: <text>`.
+    /// suite under `test_scope = "changed"` (T-171), or, with no cycle running,
+    /// what the next `phase start` would refuse (DEC-079). Printed as
+    /// `warning: <text>`.
     pub warnings: Vec<String>,
     /// Build-cache disk usage across the repository and its linked worktrees (DEC-024).
     pub build_cache: BuildCacheStatus,
@@ -637,7 +640,7 @@ where
         },
     };
 
-    let warnings = config.as_ref().map_or_else(Vec::new, config_warnings);
+    let warnings = warnings(repo, &state, config.as_ref());
     let now = Utc::now();
     let time = if state.phase == PhaseKind::Off {
         None
@@ -695,6 +698,22 @@ where
         config,
         ready,
     })
+}
+
+/// The config warnings of `phase status`. A cycle that an older phase started
+/// keeps the warnings it had. With no cycle running, `phase start` reads the
+/// working phase.toml next, so that one is judged for the rule of DEC-079.
+fn warnings(repo: &Repo, state: &CycleState, config: Option<&CompiledConfig>) -> Vec<String> {
+    let active = is_active(state.phase);
+    let mut warnings = config.map_or_else(Vec::new, |config| {
+        let rule_applies =
+            config.test_select_enforced() && (!active || state.active_test_rule().is_some());
+        config_warnings(config, rule_applies)
+    });
+    if !active && let Ok(Some(working)) = config::load_discovered(repo.root()) {
+        warnings.extend(rule::waiting_refusals(repo.root(), &working));
+    }
+    warnings
 }
 
 /// The next commands for a gathered status. With a config the next-step rules

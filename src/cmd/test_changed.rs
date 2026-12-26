@@ -68,6 +68,10 @@
 //! [`select::mark`]. An audit also writes [`LastAudit`]. A file that cannot be
 //! written is a warning, never a failure.
 //!
+//! Exceptions (DEC-079): the units of a stack with an accepted
+//! `[[test_select.exception]]` are left out, because the project runs them
+//! itself; one line of the report says so.
+//!
 //! Phase rule: running tests is refused in `CODE`; `--dry-run` and
 //! `--explain` are allowed in every phase. With no cycle running (`OFF` or
 //! `DONE`) everything is allowed.
@@ -90,7 +94,7 @@ use crate::accepted;
 use crate::cli::TestChangedArgs;
 use crate::cmd::run::take_turn;
 use crate::cmd::{Ctx, Report};
-use crate::config::{self, CompiledConfig, PhaseConfig, TracerMode};
+use crate::config::{self, CompiledConfig, PhaseConfig, TestSelectException, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::queue::Target;
@@ -99,6 +103,7 @@ use crate::select::engine::{
     NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
 };
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
+use crate::select::rule;
 use crate::select::rust_run::{RustBuild, UnitInputs, format_step_line};
 use crate::select::store::{
     PassRecord, PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now,
@@ -110,6 +115,7 @@ use crate::select::trace::{
 use crate::select::{
     self, Choice, Deps, FileUniverse, Project, Reason, Selection, SharedCommand, Stack, StackEntry,
     StackRunner, TestUnit, UnitCommand, UnitResult, default_ignore, digest, in_dir, is_ignored,
+    is_left_out,
 };
 use crate::state::{CycleState, PhaseKind, StateStore};
 
@@ -200,7 +206,8 @@ pub fn run_with_runners(
     } else {
         no_history_base(&repo, &state, &config)
     };
-    let plan = Plan::build(&repo, &config, args.all, tracing, no_history)?;
+    let left_out = accepted_exceptions(&repo, &state, &config);
+    let plan = Plan::build(&repo, &config, args.all, tracing, no_history, left_out)?;
 
     if explaining {
         return Ok(explain_report(&plan, &args.explain));
@@ -288,6 +295,25 @@ fn load_config(repo: &Repo, phase: PhaseKind) -> Result<CompiledConfig, PhaseErr
     })
 }
 
+/// The exceptions of `config` that the owner accepted and that hold now
+/// (DEC-079): the project runs the tests of these stacks itself. Outside a cycle
+/// `config` is the working `phase.toml`, where anyone can write one, so the
+/// accepted copy decides.
+fn accepted_exceptions(
+    repo: &Repo,
+    state: &CycleState,
+    config: &CompiledConfig,
+) -> Vec<TestSelectException> {
+    let Ok(Some(accepted)) = accepted::load_accepted(repo) else {
+        return Vec::new();
+    };
+    rule::held_exceptions(&accepted, state.active_test_rule())
+        .into_iter()
+        .filter(|exception| config.test_select_exception(exception.stack).is_some())
+        .cloned()
+        .collect()
+}
+
 /// The base that judges the units without pass history (DEC-054): the start
 /// commit of the running cycle, else the merge-base of HEAD and the accepted
 /// target branch, else none (then every such unit runs as `new`). The change
@@ -357,6 +383,8 @@ struct Plan {
     user_global: Vec<String>,
     /// The `[test_select] rust_args` of every cargo call.
     rust_args: Vec<String>,
+    /// The exceptions whose stacks are not searched and not run.
+    left_out: Vec<TestSelectException>,
     store: PassStore,
     selection: Selection,
     tracing: Tracing,
@@ -373,6 +401,7 @@ impl Plan {
         all: bool,
         tracing: Tracing,
         no_history: Option<NoHistoryBase>,
+        left_out: Vec<TestSelectException>,
     ) -> Result<Self, PhaseError> {
         let root = repo.root();
         let universe = FileUniverse::from_git(root)?;
@@ -381,6 +410,12 @@ impl Plan {
         let mut projects = Vec::new();
         let mut owners = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
+            if left_out
+                .iter()
+                .any(|exception| exception.stack == entry.stack)
+            {
+                continue;
+            }
             for project in entry.graph.discover(&universe, root)? {
                 projects.push(project);
                 owners.push(index);
@@ -445,6 +480,7 @@ impl Plan {
             user_ignore: config.test_select_ignore().to_vec(),
             user_global: config.test_select_global().to_vec(),
             rust_args: config.rust_args().to_vec(),
+            left_out,
             store,
             selection,
             tracing,
@@ -455,6 +491,16 @@ impl Plan {
 
     fn unit_count(&self) -> usize {
         self.selection.selected.len() + self.selection.skipped.len()
+    }
+
+    /// Adds the stacks left out to a report: one line of `human` and the
+    /// `left_out` key of `data`. Does nothing when there are none.
+    fn report_left_out(&self, data: &mut Value, human: &mut String) {
+        if let Some(line) = rule::left_out_line(&self.left_out) {
+            human.push('\n');
+            human.push_str(&line);
+            data["left_out"] = json!(self.left_out);
+        }
     }
 }
 
@@ -498,7 +544,7 @@ fn select_skipped(selection: &mut Selection, pick: impl Fn(&Choice) -> bool, rea
 
 /// Drops every project whose folder matches the owner's `[test_select]
 /// ignore` entries, with its `owners` entry, so no unit of an ignored folder
-/// is discovered (DEC-053). A project in the repository root is never dropped.
+/// is discovered (DEC-053).
 fn drop_ignored_projects(projects: &mut Vec<Project>, owners: &mut Vec<usize>, ignore: &[String]) {
     if ignore.is_empty() {
         return;
@@ -506,7 +552,7 @@ fn drop_ignored_projects(projects: &mut Vec<Project>, owners: &mut Vec<usize>, i
     let mut kept = Vec::with_capacity(projects.len());
     let mut kept_owners = Vec::with_capacity(owners.len());
     for (project, owner) in projects.drain(..).zip(owners.drain(..)) {
-        if !project.dir.is_empty() && is_ignored(&project.dir, ignore) {
+        if is_left_out(&project, ignore) {
             continue;
         }
         kept.push(project);
@@ -587,6 +633,7 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
     }
+    plan.report_left_out(&mut data, &mut human);
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed".to_string()])
 }
 
@@ -879,15 +926,16 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
             human.push(format!("  {id}: {why}"));
         }
     }
-    let data = json!({
+    let mut data = json!({
         "explain": entries,
         "always_run": always
             .iter()
             .map(|(id, why)| json!({ "id": id, "why": why }))
             .collect::<Vec<_>>(),
     });
-    Report::new(COMMAND, data, human.join("\n"))
-        .with_next(vec!["phase test-changed --dry-run".to_string()])
+    let mut human = human.join("\n");
+    plan.report_left_out(&mut data, &mut human);
+    Report::new(COMMAND, data, human).with_next(vec!["phase test-changed --dry-run".to_string()])
 }
 
 /// One unit that has the explained path among its inputs.
@@ -1237,7 +1285,7 @@ fn audit_report(
             chosen.skipped.len()
         ));
     }
-    let data = json!({
+    let mut data = json!({
         "dry_run": false,
         "all": false,
         "audit": true,
@@ -1257,7 +1305,9 @@ fn audit_report(
         "failed_selected": failed_selected,
         "ok": missed.is_empty() && failed_selected.is_empty(),
     });
-    let report = Report::new(COMMAND, data, lines.join("\n"));
+    let mut human = lines.join("\n");
+    plan.report_left_out(&mut data, &mut human);
+    let report = Report::new(COMMAND, data, human);
     if !missed.is_empty() {
         report
             .with_next(vec![
@@ -2598,6 +2648,7 @@ fn run_report(plan: &Plan, all: bool, results: &[UnitResult], warnings: &[String
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
     }
+    plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if failed.is_empty() {
         report.with_next(vec!["phase status".to_string()])

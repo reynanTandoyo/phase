@@ -22,8 +22,10 @@ use phase::git::Repo;
 use phase::integrity;
 use phase::queue::{Entry, Queue, Request, Target, WaitReason, WaitStatus};
 use phase::select::mark::root_key;
+use phase::select::rule::TEST_CMD_LINE;
 use phase::state::{
     Baseline, DispatchRecord, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
+    TestRule,
 };
 use phase::steps::{StepResult, StepStatus};
 use phase::todo_cli::{PendingCheck, TaskInfo, VerifyFailure, VerifyWaveOutcome};
@@ -4675,4 +4677,51 @@ fn a_failed_run_and_a_failed_stage_keep_the_selection() {
         assert_eq!(json!(record.selection.unwrap().stacks), counts);
         env.assert_no_selection_file();
     }
+}
+
+#[test]
+fn a_run_without_a_selection_names_the_failed_task_checks_too() {
+    let env = TestRepo::new();
+    env.commit_file("package.json", "{\"name\":\"demo\"}\n", "a JS project");
+    env.commit_file("a.test.js", "export {};\n", "a test");
+    // The script names `phase test-changed`, but the call never runs.
+    let (script, text, cmd) = if cfg!(windows) {
+        (
+            "check.cmd",
+            "@if defined PHASE_TEST_NEVER phase test-changed\r\n@exit /b 0\r\n",
+            ".\\check.cmd",
+        )
+    } else {
+        (
+            "check.sh",
+            "if [ -n \"$PHASE_TEST_NEVER\" ]; then phase test-changed; fi\nexit 0\n",
+            "sh ./check.sh",
+        )
+    };
+    env.commit_file(script, text, "a check script");
+    env.accept_test_cmd(cmd, "");
+    env.enter_test_with_cycle_task();
+    env.set_state(|s| s.test_rule = Some(TestRule::default()));
+
+    let err =
+        run_with_verifier(&run_test_args(), &env.ctx(), &two_failing_checks_wave()).unwrap_err();
+
+    let message = err.to_string();
+    assert!(
+        message.starts_with("deferred task checks failed: "),
+        "{message}"
+    );
+    assert!(
+        message.contains("the tests passed, but `phase test-changed` did not run for js"),
+        "{message}"
+    );
+    assert!(message.ends_with("TEST remains open"), "{message}");
+    let fixes = err.fixes();
+    assert!(fixes.iter().any(|fix| fix.starts_with("todo show ")));
+    assert!(fixes.iter().any(|fix| fix == TEST_CMD_LINE), "{fixes:?}");
+    let reruns = fixes.iter().filter(|fix| *fix == "phase run test").count();
+    assert_eq!(reruns, 1, "{fixes:?}");
+    let state = env.store.read_unlocked().unwrap();
+    assert!(state.test_stamp.is_none());
+    assert_eq!(state.runs.test.unwrap().outcome, StampOutcome::Fail);
 }

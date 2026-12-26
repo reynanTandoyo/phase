@@ -8,8 +8,10 @@
 //! [`crate::cmd::retry_alone`]), marks the task checks it reports as covered,
 //! retries the tasks a failed check gave back and runs the other deferred task
 //! checks via `todo verify --wave` (DEC-071), stamps `HEAD` on completion, and
-//! bounces failed builds back to `CODE`. In `DONE` and `OFF` the three targets
-//! are plain runs instead, see [`crate::cmd::plain_run`].
+//! bounces failed builds back to `CODE`. A cycle gets no test stamp unless
+//! `phase test-changed` chose its tests (DEC-079, see [`crate::select::rule`]).
+//! In `DONE` and `OFF` the three targets are plain runs instead, see
+//! [`crate::cmd::plain_run`].
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -33,8 +35,9 @@ use crate::git::{Repo, is_clean_ignored};
 use crate::queue::{self, QueueEvent, QueueGuard, Request, Target, WaitStatus};
 use crate::runner::{self, RunOptions, RunOutcome};
 use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
+use crate::select::rule;
 use crate::state::{
-    CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
+    CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore, TestRule,
 };
 use crate::steps::{self, StepList, StepResult, StepStatus};
 use crate::todo_cli::{PendingCheck, TodoCli, VerifyFailure, VerifyWaveOutcome};
@@ -182,6 +185,7 @@ where
     let (target, alone) = match &args.target {
         RunTarget::Test(test_args) => {
             test_command(&config, &state)?;
+            cycle_test_rule(repo, &config, &state)?;
             (Target::Test, test_args.alone)
         }
         RunTarget::Build => {
@@ -559,6 +563,36 @@ fn test_command<'a>(config: &'a CompiledConfig, state: &CycleState) -> Result<&'
         return Err(wrong_phase_error("test", PhaseKind::Test, state.phase));
     }
     configured_command(config.raw.test_cmd.as_deref(), "test_cmd")
+}
+
+/// The rule of DEC-079 that the running cycle is under, or the refusal of
+/// `phase run test` when the configured commands visibly break it. `None` for a
+/// cycle without the rule.
+fn cycle_test_rule<'a>(
+    repo: &Repo,
+    config: &CompiledConfig,
+    state: &'a CycleState,
+) -> Result<Option<&'a TestRule>, PhaseError> {
+    let Some(cycle) = state.active_test_rule() else {
+        return Ok(None);
+    };
+    match rule::check_commands(repo.root(), config, Some(cycle))? {
+        Some(problem) => Err(rule::run_refusal(&problem)),
+        None => Ok(Some(cycle)),
+    }
+}
+
+/// The one warning of a cycle that an older phase started: it keeps its old
+/// rules, but the next one will not start like this (DEC-079). `None` when the
+/// next one will, or when phase cannot tell.
+fn old_cycle_warning(repo: &Repo, config: &CompiledConfig, state: &CycleState) -> Option<String> {
+    if state.active_test_rule().is_some() {
+        return None;
+    }
+    let problem = rule::check_commands(repo.root(), config, None).ok()??;
+    Some(format!(
+        "warning: this cycle started without the rule about `phase test-changed`, so its old rules hold until it ends; the next `phase start` refuses: {problem}"
+    ))
 }
 
 /// The configured `build_cmd`, or the refusal of `phase run build`.
@@ -2042,6 +2076,7 @@ where
     W: WaveVerifier + ?Sized,
 {
     let cmd = test_command(config, state)?;
+    let test_rule = cycle_test_rule(repo, config, state)?;
 
     let (options, changed_files) =
         test_options(repo, config, store, state, ctx, state.runs.test.as_ref())?;
@@ -2196,6 +2231,17 @@ where
     } else {
         TestResult::Excused
     };
+    // DEC-079: what ran decides, not the text of test_cmd.
+    let unselected: Option<String> = test_rule
+        .filter(|_| test_result != TestResult::Failed)
+        .and_then(|cycle| {
+            rule::check_selection(repo.root(), config, Some(cycle), selection.as_ref())
+                .unwrap_or_else(|error| {
+                    Some(format!(
+                        "phase cannot check whether `phase test-changed` chose them: {error}"
+                    ))
+                })
+        });
     let coverage = apply_coverage(
         reported_checks,
         check_report.pending.len(),
@@ -2274,7 +2320,10 @@ where
 
     // GitHub #19: failed task checks fail the run, and one report lists both.
     let test_passed = test_result != TestResult::Failed;
-    let passed = test_passed && deferred_failures.is_empty() && checks_error.is_none();
+    let passed = test_passed
+        && unselected.is_none()
+        && deferred_failures.is_empty()
+        && checks_error.is_none();
     let stamp_outcome = if passed {
         StampOutcome::Pass
     } else {
@@ -2296,6 +2345,7 @@ where
         config.max_test_minutes(),
     );
     warnings.extend(coverage.warnings);
+    warnings.extend(old_cycle_warning(repo, config, state));
     if passed_alone {
         warnings.extend(retry.as_ref().map(Retry::warning));
     }
@@ -2331,6 +2381,9 @@ where
         if let Some(selection) = &selection {
             details["selection"] = json!(selection);
         }
+        if let Some(problem) = &unselected {
+            details["unselected"] = json!(problem);
+        }
         if (!test_passed || passed_alone)
             && let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr)
         {
@@ -2353,6 +2406,30 @@ where
         // A failed run returns an error and no report, so its warnings go to the terminal.
         for warning in &warnings {
             echo_line(ctx, warning);
+        }
+
+        if let Some(problem) = &unselected {
+            let note = format!("the tests passed, but {problem}; no stamp is written");
+            let error = if let Some(error) = checks_error {
+                PhaseError::command_failed(format!(
+                    "{note}; the task checks could not run: {error}; TEST remains open"
+                ))
+                .with_hint("fix what todo reports")
+            } else if deferred_failures.is_empty() {
+                PhaseError::command_failed(format!("{note}; TEST remains open"))
+            } else {
+                attach_shared_failure_hint(
+                    deferred_checks_failure(&deferred_failures, Ok(&note)),
+                    &neighbours,
+                )
+            };
+            let error = rule::with_cycle_fixes(error);
+            let is_rerun_listed = error.fixes().iter().any(|fix| fix == "phase run test");
+            return Err(if is_rerun_listed {
+                error
+            } else {
+                error.with_fix("phase run test")
+            });
         }
 
         let mut test_message = if test_passed {

@@ -30,6 +30,7 @@ use crate::integrity;
 use crate::owner;
 use crate::presets::StackPreset;
 use crate::queue::{Queue, QueueGuard, Request, Target};
+use crate::select::rule;
 use crate::state::{
     CycleOutcome, CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
 };
@@ -237,9 +238,14 @@ where
         check_task_exists(todo, id)?;
     }
 
+    // Before the accepted copy is written, so a refused start changes nothing.
+    let (_, working) = accepted::load_working_bytes(repo)?;
+    let test_rule = rule::check_start(repo.root(), &working)?;
     let accept = accepted::accept_for_start(repo)?;
     let config = accepted::load_accepted(repo)?;
-    let warnings = config.as_ref().map_or_else(Vec::new, config_warnings);
+    let warnings = config.as_ref().map_or_else(Vec::new, |config| {
+        config_warnings(config, test_rule.is_some())
+    });
 
     let scope_probe = CycleState {
         scope_only: only.clone(),
@@ -312,6 +318,7 @@ where
             start_max_task_id,
             start_sha: Some(start_sha),
             agent_levels,
+            test_rule,
             baseline: None,
             ..CycleState::default()
         };
@@ -492,9 +499,15 @@ const CHANGED_FILE_VARIABLES: [&str; 4] = [
 /// never sees a `test_cmd` that runs the whole suite; this warns about it.
 /// Empty when `test_cmd` is targeted, names a changed-file variable or the
 /// scope is `all`. Only a warning: it never refuses.
+///
+/// Empty too when `rule_applies`: under the rule of DEC-079 ([`rule`]) such a
+/// `test_cmd` is refused.
 #[must_use]
-pub fn config_warnings(config: &CompiledConfig) -> Vec<String> {
+pub fn config_warnings(config: &CompiledConfig, rule_applies: bool) -> Vec<String> {
     let mut warnings = Vec::new();
+    if rule_applies {
+        return warnings;
+    }
     if let Some(reason) = whole_suite_test_cmd_reason(config) {
         warnings.push(format!(
             "test_cmd runs the whole suite ({reason}); give it PHASE_CHANGED_FILES to test only the changed code (README)"

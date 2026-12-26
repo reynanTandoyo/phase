@@ -353,6 +353,9 @@ fn main() {
 }
 "#;
 
+/// The test_cmd line that `phase init` writes for a Rust project.
+const INIT_TEST_CMD: &str = "\ntest_cmd = \"phase test-changed\"";
+
 // ---------------------------------------------------------------------------
 // Per-test sandbox
 // ---------------------------------------------------------------------------
@@ -414,7 +417,9 @@ impl E2eEnv {
         write_repo_file(
             &root,
             "Cargo.toml",
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            // Without doc tests the crate has no test unit, so the lifecycle
+            // tests may use a fake test_cmd (DEC-079).
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ndoctest = false\n",
         );
         write_repo_file(&root, "src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
         write_repo_file(&root, "TODO.md", "# Demo tasks\n");
@@ -584,13 +589,17 @@ impl E2eEnv {
     }
 
     fn configure_commands_and_hooks(&self) -> Result<(), Box<dyn Error>> {
+        self.configure_with_test_cmd("test_cmd = \"gate-script test\"")
+    }
+
+    /// Sets the commands in the `phase.toml` that `phase init` wrote, with
+    /// `test_cmd` as the whole test_cmd line, and installs the hooks.
+    fn configure_with_test_cmd(&self, test_cmd: &str) -> Result<(), Box<dyn Error>> {
         let config_path = self.root.join("phase.toml");
         let original = fs::read_to_string(&config_path)?;
+        assert!(original.contains(INIT_TEST_CMD), "{original}");
         let updated = original
-            .replace(
-                "# test_cmd = \"<command that runs the tests>\"",
-                "test_cmd = \"gate-script test\"",
-            )
+            .replace(INIT_TEST_CMD, &format!("\n{test_cmd}"))
             .replace(
                 "# build_cmd = \"<command that builds the project>\"",
                 "build_cmd = \"gate-script build\"",
@@ -1311,6 +1320,82 @@ fn off_and_set_force_refuse_with_owner_required_under_piped_stdin() -> TestResul
     let store = env.store()?;
     integrity::verify(&store)?;
     assert_eq!(store.read_unlocked()?.phase.as_str(), "CODE");
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 5. The test_cmd of `phase init` works from the first cycle; a whole-suite one
+//    is refused (DEC-079)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_first_cycle_after_init_gets_its_stamp_through_test_changed() -> TestResult {
+    let env = E2eEnv::new()?;
+    env.init_prereqs()?;
+    // `phase test-changed` in test_cmd is the binary under test.
+    install_binary(
+        &env.bin_dir,
+        "phase",
+        &fs::read(env!("CARGO_BIN_EXE_phase"))?,
+    )?;
+    write_repo_file(&env.root, ".gitignore", "target/\n");
+    write_repo_file(
+        &env.root,
+        "tests/answer.rs",
+        "#[test]\nfn is_the_answer() {\n    assert_eq!(demo::answer(), 42);\n}\n",
+    );
+    let lockfile = Process::new("cargo")
+        .arg("generate-lockfile")
+        .current_dir(&env.root)
+        .output()?;
+    assert!(lockfile.status.success(), "{lockfile:?}");
+
+    let (code, body) = env.phase_json(&["init"])?;
+    assert_eq!(code, EXIT_OK, "{body}");
+    env.configure_with_test_cmd("test_cmd = \"cargo test\"")?;
+
+    let (code, body) = env.phase_json(&["start"])?;
+    assert_eq!(code, EXIT_REFUSED, "{body}");
+    assert_eq!(body["error"]["code"], "gate_refused", "{body}");
+    let line = INIT_TEST_CMD.trim_start();
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("the tests of rust") && message.contains(line)),
+        "{body}"
+    );
+    assert_eq!(body["error"]["fixes"], json!([line]), "{body}");
+    assert_eq!(env.store()?.read_unlocked()?.phase.as_str(), "OFF");
+
+    // The tracer has its own tests; without it this one is quick.
+    let config_path = env.root.join("phase.toml");
+    let config = fs::read_to_string(&config_path)?;
+    let config = config.replace("\ntest_cmd = \"cargo test\"", INIT_TEST_CMD);
+    fs::write(
+        &config_path,
+        format!("{config}\n[test_select]\ntracer = \"off\"\n"),
+    )?;
+    git(
+        &env.root,
+        &["commit", "-q", "-am", "test_cmd of phase init"],
+    );
+
+    let (code, body) = env.phase_json(&["start"])?;
+    assert_eq!(code, EXIT_OK, "{body}");
+    let (code, body) = env.phase_json(&["advance"])?;
+    assert_eq!(code, EXIT_OK, "{body}");
+    let (code, body) = env.phase_json(&["run", "test"])?;
+    assert_eq!(code, EXIT_OK, "{body}");
+    assert_eq!(body["data"]["outcome"], "pass", "{body}");
+    assert_eq!(
+        body["data"]["selection"]["stacks"],
+        json!({ "rust": { "units": 1, "picked": 1, "skipped": 0 } }),
+        "{body}"
+    );
+    let (code, body) = env.phase_json(&["advance"])?;
+    assert_eq!(code, EXIT_OK, "{body}");
+    assert_eq!(body["data"]["to"], "BUILD", "{body}");
 
     Ok(())
 }

@@ -17,11 +17,13 @@
 //!
 //! [`engine`] turns units into inputs, digests and a [`engine::Selection`];
 //! [`store`] keeps the record of every unit's last pass; [`mark`] tells
-//! `phase run test` what was picked.
+//! `phase run test` what was picked, and [`rule`] judges by it whether a cycle
+//! gets its test stamp.
 
 pub mod engine;
 pub mod files;
 pub mod mark;
+pub mod rule;
 pub mod store;
 pub mod trace;
 #[cfg(windows)]
@@ -359,6 +361,13 @@ pub fn in_dir(path: &str, dir: &str) -> bool {
         || path
             .strip_prefix(dir)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// True when the owner's `[test_select] ignore` entries leave `project` out, so
+/// none of its units is a test of the repository (DEC-053). A project in the
+/// repository root is never left out.
+pub fn is_left_out(project: &Project, ignore: &[String]) -> bool {
+    !project.dir.is_empty() && is_ignored(&project.dir, ignore)
 }
 
 /// One registered stack: how to find its test units and how to run them.

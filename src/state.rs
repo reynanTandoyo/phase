@@ -22,6 +22,7 @@ use crate::config::AgentSpec;
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::lock::FileLock;
+use crate::select::Stack;
 use crate::select::mark::TestSelection;
 use crate::steps;
 
@@ -347,6 +348,16 @@ pub struct Baseline {
     pub accepted_at: Option<String>,
 }
 
+/// The rule that the tests of a cycle run through `phase test-changed`
+/// (DEC-079), as `phase start` found it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestRule {
+    /// The stacks whose `[[test_select.exception]]` held when the cycle started.
+    /// It holds for the whole cycle, also when its end passes meanwhile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<Stack>,
+}
+
 /// Final outcome recorded when a cycle reaches `DONE` (DEC-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -410,6 +421,12 @@ pub struct CycleState {
     /// the state hash of a state written before this field existed does not change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_levels: BTreeMap<u8, Vec<AgentSpec>>,
+    /// Set when the cycle runs under the rule of DEC-079. `None` with
+    /// `enforce = false` and for a cycle that an older phase started, which keeps
+    /// its old rules; skipped then so the state hash of an older state does not
+    /// change. Read it through [`Self::active_test_rule`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_rule: Option<TestRule>,
     /// Tasks deferred out of this cycle while blocked.
     #[serde(default)]
     pub deferred: Vec<Deferral>,
@@ -482,6 +499,7 @@ impl Default for CycleState {
             start_max_task_id: None,
             start_sha: None,
             agent_levels: BTreeMap::new(),
+            test_rule: None,
             deferred: Vec::new(),
             adopted: Vec::new(),
             dispatches: Vec::new(),
@@ -501,6 +519,15 @@ impl Default for CycleState {
 }
 
 impl CycleState {
+    /// The rule of DEC-079 that the running cycle is under. `None` when it is
+    /// under none, and in `DONE` and `OFF`, where the state still holds the rule
+    /// of the last cycle.
+    pub fn active_test_rule(&self) -> Option<&TestRule> {
+        self.test_rule
+            .as_ref()
+            .filter(|_| !matches!(self.phase, PhaseKind::Off | PhaseKind::Done))
+    }
+
     /// Returns the last [`LandRecord`] for `task_id` (DEC-037), comparing IDs
     /// ignoring case, or `None` when the task has not landed in this cycle.
     pub fn land_for(&self, task_id: &str) -> Option<&LandRecord> {

@@ -137,6 +137,10 @@ pub struct TestSelection {
     pub traced: bool,
     /// Stack name -> its counts, for every stack found.
     pub stacks: BTreeMap<String, StackCounts>,
+    /// The stacks that only calls with `--all` or `--audit` ran: every test ran
+    /// and none was chosen. Left out when empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub whole: BTreeSet<String>,
 }
 
 impl TestSelection {
@@ -156,6 +160,17 @@ impl TestSelection {
             known.counts.picked = known.counts.picked.max(stack.counts.picked);
             known.picked_ids.extend(stack.picked_ids.iter().cloned());
         }
+        let chosen: BTreeSet<&String> = marks
+            .iter()
+            .filter(|mark| !mark.all && !mark.audit)
+            .flat_map(|mark| mark.stacks.keys())
+            .collect();
+        let whole = marks
+            .iter()
+            .flat_map(|mark| mark.stacks.keys())
+            .filter(|name| !chosen.contains(name))
+            .cloned()
+            .collect();
         let stacks = joined
             .into_iter()
             .map(|(name, stack)| {
@@ -175,6 +190,7 @@ impl TestSelection {
             audit: marks.iter().any(|mark| mark.audit),
             traced: marks.iter().all(|mark| mark.traced),
             stacks,
+            whole,
         })
     }
 

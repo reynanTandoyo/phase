@@ -8,10 +8,11 @@ use std::process::Command;
 use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::integrity;
+use phase::select::Stack;
 use phase::select::mark::{StackCounts, TestSelection};
 use phase::state::{
     CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord, PhaseKind,
-    RunRecord, RunRecords, STATE_VERSION, Stamp, StampOutcome, StateStore,
+    RunRecord, RunRecords, STATE_VERSION, Stamp, StampOutcome, StateStore, TestRule,
 };
 use phase::steps::{StepResult, StepStatus};
 use serde_json::{Value, json};
@@ -78,6 +79,9 @@ fn round_trip_full_cycle_state() {
         open_at_start: vec!["T-010".to_string()],
         start_max_task_id: Some(12),
         agent_levels: std::collections::BTreeMap::from([(4, phase::levels::builtin(4))]),
+        test_rule: Some(TestRule {
+            exceptions: vec![Stack::Js],
+        }),
         deferred: vec![Deferral {
             task_id: "T-014".to_string(),
             reason: "blocked on external API".to_string(),
@@ -655,4 +659,39 @@ fn a_run_record_keeps_its_selection_and_leaves_an_empty_one_out() {
         loaded.selection.expect("selection").line(),
         "tests: 21 of 161 picked, 140 skipped"
     );
+}
+
+#[test]
+fn the_test_rule_is_left_out_without_one_and_holds_only_in_a_running_cycle() {
+    let mut state = CycleState {
+        phase: PhaseKind::Code,
+        ..CycleState::default()
+    };
+    let older = serde_json::to_value(&state).expect("serialize");
+    assert!(older.get("test_rule").is_none(), "{older}");
+    assert_eq!(state.active_test_rule(), None);
+
+    let rule = TestRule {
+        exceptions: vec![Stack::Dart],
+    };
+    state.test_rule = Some(rule.clone());
+    let value = serde_json::to_value(&state).expect("serialize");
+    assert_eq!(value["test_rule"], json!({ "exceptions": ["dart"] }));
+    let loaded: CycleState = serde_json::from_value(value).expect("a state with a rule");
+    assert_eq!(loaded, state);
+    for (phase, active) in [
+        (PhaseKind::Code, true),
+        (PhaseKind::Test, true),
+        (PhaseKind::Build, true),
+        (PhaseKind::LiveTest, true),
+        (PhaseKind::Done, false),
+        (PhaseKind::Off, false),
+    ] {
+        state.phase = phase;
+        assert_eq!(state.active_test_rule(), active.then_some(&rule), "{phase}");
+    }
+
+    state.test_rule = Some(TestRule::default());
+    let value = serde_json::to_value(&state).expect("serialize");
+    assert_eq!(value["test_rule"], json!({}));
 }

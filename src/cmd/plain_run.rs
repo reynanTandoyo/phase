@@ -2,7 +2,8 @@
 //! a plain run. It uses the accepted commands and takes its turn in the
 //! machine-wide queue like any other run, but it gives no stamp, opens no gate,
 //! runs no task checks and never changes the phase. The result goes to
-//! `after_cycle` in the state and to the journal as [`ACTION`].
+//! `after_cycle` in the state and to the journal as [`ACTION`]. A test run that
+//! breaks the rule about `phase test-changed` (DEC-079) only gets a warning.
 
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use crate::git::Repo;
 use crate::queue::Target;
 use crate::runner::{self, RunOutcome};
 use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
+use crate::select::rule;
 use crate::state::{CycleState, JournalEntry, PhaseKind, RunRecord, StampOutcome, StateStore};
 use crate::steps::{self, StepList, StepResult};
 
@@ -146,6 +148,9 @@ pub(super) fn run(
     } else {
         Vec::new()
     };
+    if target == Target::Test {
+        warnings.extend(rule_warning(repo, &config, &ran));
+    }
     if !changed.is_empty() {
         warnings.push(format!(
             "The command changed or created files: {}.",
@@ -282,6 +287,24 @@ fn config_warning(repo: &Repo) -> Option<String> {
     Some(format!(
         "warning: {problem}; this run uses the accepted commands. `phase start` accepts the new ones."
     ))
+}
+
+/// The warning about a test run that `phase run test` would refuse or fail in a
+/// cycle, because `phase test-changed` did not choose the tests (DEC-079).
+fn rule_warning(repo: &Repo, config: &CompiledConfig, ran: &Ran) -> Option<String> {
+    let root = repo.root();
+    let checked = match rule::check_commands(root, config, None) {
+        Ok(None) if ran.exit_code == 0 => {
+            rule::check_selection(root, config, None, ran.selection.as_ref())
+        }
+        checked => checked,
+    };
+    match checked {
+        Ok(problem) => problem.map(|problem| format!("warning: {problem}")),
+        Err(error) => Some(format!(
+            "warning: cannot check whether `phase test-changed` chose the tests: {error}"
+        )),
+    }
 }
 
 /// Runs the test stages and then `cmd` with the variables of a normal

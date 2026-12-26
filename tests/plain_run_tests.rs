@@ -15,6 +15,7 @@ use phase::gates::TodoInspector;
 use phase::git::Repo;
 use phase::integrity;
 use phase::select::mark::root_key;
+use phase::select::rule::TEST_CMD_LINE;
 use phase::state::{
     CycleOutcome, CycleState, JournalEntry, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
@@ -449,6 +450,7 @@ fn a_plain_test_records_what_test_changed_picked() {
             "audit": false,
             "traced": false,
             "stacks": { "rust": { "units": 2, "picked": 2, "skipped": 0 } },
+            "whole": ["rust"],
         });
         assert_eq!(report.data["selection"], expected);
         assert_eq!(env.last_entry().details["selection"], expected);
@@ -460,4 +462,55 @@ fn a_plain_test_records_what_test_changed_picked() {
         );
         integrity::verify(&env.store).unwrap();
     }
+}
+
+/// Adds a JS project with one test file.
+fn add_js_test(env: &Env) {
+    let root = env.repo.root();
+    fs::write(root.join("package.json"), "{\"name\":\"demo\"}\n").unwrap();
+    fs::write(root.join("a.test.js"), "export {};\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "a test"]);
+}
+
+#[test]
+fn a_plain_test_run_that_a_cycle_would_refuse_passes_with_a_warning() {
+    for phase in [PhaseKind::Done, PhaseKind::Off] {
+        let env = Env::new(phase, &config("exit 0"));
+        add_js_test(&env);
+
+        let report = env.run(TEST).unwrap();
+
+        assert_eq!(report.data["outcome"], "pass");
+        let warnings = report.data["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{}", report.data);
+        let warning = warnings[0].as_str().unwrap();
+        assert!(
+            warning.starts_with(
+                "warning: neither test_cmd nor a test stage starts `phase test-changed`"
+            ),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("the tests of js") && warning.contains(TEST_CMD_LINE),
+            "{warning}"
+        );
+        assert!(report.human.contains(warning), "{}", report.human);
+        assert_eq!(env.after("test").unwrap().outcome, StampOutcome::Pass);
+
+        // A build is no test run.
+        let build = env.run(RunTarget::Build).unwrap();
+        assert_eq!(build.data["warnings"], json!([]));
+    }
+}
+
+#[test]
+fn a_plain_test_run_has_no_warning_with_enforce_false() {
+    let toml = format!("{}[test_select]\nenforce = false\n", config("exit 0"));
+    let env = Env::new(PhaseKind::Done, &toml);
+    add_js_test(&env);
+
+    let report = env.run(TEST).unwrap();
+
+    assert_eq!(report.data["warnings"], json!([]));
 }
