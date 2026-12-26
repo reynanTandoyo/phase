@@ -957,6 +957,8 @@ fn session_variables_of_every_group_are_left_out_case_insensitively() {
         ("SESSIONNAME", "Console"),
         ("FPS_BROWSER_APP_PROFILE_STRING", "Internet Explorer"),
         ("fps_browser_user_profile_string", "Default"),
+        ("PHASE_TEST_ALL", "1"),
+        ("phase_test_selection_path", "C:/marks"),
     ];
 
     for (name, _) in session_vars {

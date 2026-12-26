@@ -220,7 +220,7 @@ impl EnvRule {
 /// terminal or an agent (T-340). Every unit run and test build of
 /// `phase test-changed` starts without them ([`strip_session_env`],
 /// [`strip_session_env_options`]), so [`env_digest`] can leave them out while
-/// keeping selection complete (DEC-044). `PHASE_*` variables stay untouched.
+/// keeping selection complete (DEC-044). Every other `PHASE_*` variable stays untouched.
 pub const SESSION_ENV_RULES: &[EnvRule] = &[
     // AI coding agents and their session/messaging handles.
     EnvRule::Prefix("CLAUDE_"),
@@ -249,6 +249,9 @@ pub const SESSION_ENV_RULES: &[EnvRule] = &[
     EnvRule::Prefix("VSCODE_"),
     EnvRule::Exact("SESSIONNAME"),
     EnvRule::Prefix("FPS_BROWSER_"),
+    // Meant only for `phase test-changed` itself, not for the tests it starts.
+    EnvRule::Exact("PHASE_TEST_ALL"),
+    EnvRule::Exact("PHASE_TEST_SELECTION_PATH"),
 ];
 
 /// Python's compiled-module folder (PEP 3147).
@@ -1501,7 +1504,7 @@ pub fn current_session_env_names() -> Vec<OsString> {
 
 /// Removes every session, terminal or agent variable from `cmd` so a test run
 /// or test build cannot observe variables left out of the environment digest
-/// (DEC-044). `PHASE_*` variables stay untouched.
+/// (DEC-044). Every other `PHASE_*` variable stays untouched.
 pub fn strip_session_env(cmd: &mut Command) {
     for name in current_session_env_names() {
         cmd.env_remove(name);
@@ -1509,8 +1512,8 @@ pub fn strip_session_env(cmd: &mut Command) {
 }
 
 /// Returns `options` with every session, terminal or agent variable scheduled
-/// for removal before the command starts (DEC-044). `PHASE_*` variables stay
-/// untouched.
+/// for removal before the command starts (DEC-044). Every other `PHASE_*`
+/// variable stays untouched.
 pub fn strip_session_env_options(options: RunOptions) -> RunOptions {
     current_session_env_names()
         .into_iter()
