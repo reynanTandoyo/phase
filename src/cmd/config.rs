@@ -23,7 +23,7 @@ fn run_accept(ctx: &Ctx) -> Result<Report, PhaseError> {
     let previous = accepted::load_accepted(&repo)?;
 
     let (first_accept, changes) = match previous {
-        None => (true, Vec::new()),
+        None => (true, accepted::weakened_test_rule(&working.raw)),
         Some(acc) => (false, accepted::classify(&acc.raw, &working.raw)),
     };
 
@@ -33,6 +33,10 @@ fn run_accept(ctx: &Ctx) -> Result<Report, PhaseError> {
     let mut human = String::new();
     if first_accept {
         human.push_str("Accepted initial phase.toml.");
+        if !changes.is_empty() {
+            human.push_str(" It weakens the test rule:\n");
+            append_changes(&mut human, &changes);
+        }
     } else if changes.is_empty() {
         human.push_str("Accepted phase.toml (no changes from previous accepted copy).");
     } else {
@@ -55,7 +59,12 @@ fn run_diff(ctx: &Ctx) -> Result<Report, PhaseError> {
 
     let mut human = String::new();
     if !report.has_accepted {
-        if report.has_working {
+        if report.has_loosening {
+            human.push_str(
+                "No accepted phase.toml yet; the owner must accept the working phase.toml with `phase config accept`, because it weakens the test rule:\n",
+            );
+            append_changes(&mut human, &report.changes);
+        } else if report.has_working {
             human.push_str(
                 "No accepted phase.toml yet; the working phase.toml will be accepted at the next `phase start`.",
             );

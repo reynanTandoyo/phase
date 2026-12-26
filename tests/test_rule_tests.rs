@@ -172,6 +172,8 @@ impl Fixture {
     /// The same, with a started cycle in TEST.
     fn in_test(files: &[Files], toml: &str) -> Self {
         let fx = Self::new(files, toml);
+        // Only the owner accepts a first file with a weakened rule (DEC-079).
+        fx.accept(toml);
         fx.start().unwrap();
         fx.set_state(|state| state.phase = PhaseKind::Test);
         fx
@@ -422,6 +424,7 @@ fn a_repository_without_tests_starts_and_gets_its_stamp() {
 #[test]
 fn a_valid_exception_takes_its_stack_out_of_the_rule() {
     let fx = Fixture::new(&[JS], &toml("npm test", &exception("js", "999.0.0")));
+    fx.accept(&toml("npm test", &exception("js", "999.0.0")));
     fx.start().unwrap();
 
     let toml = toml(CHECK, &exception("python", "9999-12-31"));
@@ -459,6 +462,7 @@ fn an_expired_exception_of_a_stack_with_tests_stops_the_start() {
             &[JS],
             &toml("phase test-changed", &exception("dart", until)),
         );
+        fx.accept(&toml("phase test-changed", &exception("dart", until)));
         fx.start().unwrap();
     }
 }

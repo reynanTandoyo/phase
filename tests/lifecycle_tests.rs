@@ -2476,6 +2476,8 @@ fn start_has_no_deferred_checks_line_when_none_are_pending() {
 fn configure(fx: &Fixture, body: &str) {
     fx.write("phase.toml", body);
     fx.commit("configure test_cmd");
+    // Only the owner accepts a first file with `enforce = false` (DEC-079).
+    accepted::write_accepted_bytes(&fx.repo(), body.as_bytes()).unwrap();
 }
 
 #[test]

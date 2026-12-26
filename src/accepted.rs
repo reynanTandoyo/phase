@@ -9,7 +9,8 @@
 //! working `phase.toml` and classifies every difference as `Stricter`,
 //! `Neutral`, or `Loosening`. Stricter and neutral changes are accepted
 //! automatically; any loosening change refuses with `GateRefused` until the
-//! owner runs `phase config accept` in an interactive terminal.
+//! owner runs `phase config accept` in an interactive terminal. Without an
+//! accepted copy, only a weakened test rule needs the owner (DEC-079).
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -90,7 +91,8 @@ pub struct DiffReport {
     pub has_working: bool,
     /// True when any classified change is `Loosening`.
     pub has_loosening: bool,
-    /// Classified changes from accepted to working (empty when either side is absent).
+    /// Classified changes from accepted to working. Without an accepted copy,
+    /// what the owner must accept in the working file ([`weakened_test_rule`]).
     pub changes: Vec<Change>,
 }
 
@@ -651,14 +653,50 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
     changes
 }
 
+/// What a first `phase.toml`, with no accepted copy to compare against, holds
+/// that only the owner accepts (DEC-079): `[test_select] enforce = false` and
+/// every `[[test_select.exception]]`. All of them are `Loosening`.
+pub fn weakened_test_rule(config: &PhaseConfig) -> Vec<Change> {
+    let mut changes = Vec::new();
+    if !config.test_select.enforce {
+        changes.push(Change {
+            key: "test_select.enforce".to_string(),
+            kind: ChangeKind::Loosening,
+            summary: "turned off".to_string(),
+        });
+    }
+    classify_exceptions(&mut changes, &[], &config.test_select.exception);
+    changes
+}
+
+/// The refusal of `phase start` for the `Loosening` changes among `changes`.
+fn refuse_loosening(changes: &[Change]) -> Result<(), PhaseError> {
+    let loosening_keys: Vec<&str> = changes
+        .iter()
+        .filter(|c| c.kind == ChangeKind::Loosening)
+        .map(|c| c.key.as_str())
+        .collect();
+    if loosening_keys.is_empty() {
+        return Ok(());
+    }
+    Err(PhaseError::gate_refused(format!(
+        "phase.toml has loosening changes that require owner acceptance: {}",
+        loosening_keys.join(", ")
+    ))
+    .with_hint(OWNER_ACCEPT_COMMAND)
+    .with_fix(OWNER_ACCEPT_COMMAND))
+}
+
 /// Accepts `phase.toml` at `phase start` time:
-/// - No accepted copy yet: writes it and reports `first_accept = true`.
+/// - No accepted copy yet: writes it and reports `first_accept = true`, unless
+///   it weakens the test rule ([`weakened_test_rule`]), which refuses.
 /// - Only `Stricter` or `Neutral` changes: writes it and reports them.
 /// - Any `Loosening` change: refuses with `GateRefused` listing each loosening
 ///   key and pointing to `phase config accept`.
 pub fn accept_for_start(repo: &Repo) -> Result<AcceptOutcome, PhaseError> {
     let (bytes, working) = load_working_bytes(repo)?;
     let Some(accepted) = load_accepted(repo)? else {
+        refuse_loosening(&weakened_test_rule(&working.raw))?;
         write_accepted_bytes(repo, &bytes)?;
         return Ok(AcceptOutcome {
             first_accept: true,
@@ -678,19 +716,7 @@ pub fn accept_for_start(repo: &Repo) -> Result<AcceptOutcome, PhaseError> {
         });
     }
 
-    let loosening_keys: Vec<&str> = changes
-        .iter()
-        .filter(|c| c.kind == ChangeKind::Loosening)
-        .map(|c| c.key.as_str())
-        .collect();
-    if !loosening_keys.is_empty() {
-        return Err(PhaseError::gate_refused(format!(
-            "phase.toml has loosening changes that require owner acceptance: {}",
-            loosening_keys.join(", ")
-        ))
-        .with_hint(OWNER_ACCEPT_COMMAND)
-        .with_fix(OWNER_ACCEPT_COMMAND));
-    }
+    refuse_loosening(&changes)?;
 
     write_accepted_bytes(repo, &bytes)?;
     Ok(AcceptOutcome {
@@ -710,6 +736,7 @@ pub fn diff_working(repo: &Repo) -> Result<DiffReport, PhaseError> {
     let has_working = working.is_some();
     let changes = match (accepted, working) {
         (Some(acc), Some(work)) => classify(&acc.raw, &work.raw),
+        (None, Some(work)) => weakened_test_rule(&work.raw),
         _ => Vec::new(),
     };
     let has_loosening = changes.iter().any(|c| c.kind == ChangeKind::Loosening);

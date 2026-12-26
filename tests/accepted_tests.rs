@@ -1191,3 +1191,50 @@ fn classify_test_select_exception_end_and_reason() {
     let kinds: Vec<ChangeKind> = changes.iter().map(|change| change.kind).collect();
     assert_eq!(kinds, [ChangeKind::Loosening, ChangeKind::Neutral]);
 }
+
+/// A first `phase.toml` that weakens the test rule waits for the owner, and
+/// nothing is written until then (DEC-079).
+fn assert_first_file_needs_owner(toml: &str, key: &str) {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), toml);
+
+    let err = accept_for_start(&repo).expect_err("a weakened first file must refuse");
+    assert!(matches!(err, PhaseError::GateRefused { .. }));
+    assert!(err.to_string().contains(key), "missing {key}: {err}");
+    assert_eq!(err.fixes(), [OWNER_ACCEPT_COMMAND]);
+    assert!(!accepted_path(&repo).exists());
+
+    let diff = diff_working(&repo).expect("diff");
+    assert!(!diff.has_accepted);
+    assert!(diff.has_loosening);
+    assert_eq!(diff.changes.len(), 1);
+    assert_eq!(diff.changes[0].key, key);
+
+    // What the owner's `phase config accept` writes.
+    write_accepted_bytes(&repo, toml.as_bytes()).unwrap();
+    accept_for_start(&repo).expect("start after the owner accepted");
+}
+
+#[test]
+fn first_file_with_enforce_false_needs_owner() {
+    let toml = format!("{BASE_TOML}\n[test_select]\nenforce = false\n");
+    assert_first_file_needs_owner(&toml, "test_select.enforce");
+}
+
+#[test]
+fn first_file_with_exception_needs_owner() {
+    let toml = format!(
+        "{BASE_TOML}\n[[test_select.exception]]\nstack = \"rust\"\nreason = \"slow\"\nuntil = \"9999-12-31\"\n"
+    );
+    assert_first_file_needs_owner(&toml, "test_select.exception.rust");
+}
+
+#[test]
+fn first_file_without_a_weakened_test_rule_is_accepted() {
+    let (_dir, repo) = init_temp_repo();
+    write_phase_toml(repo.root(), BASE_TOML);
+    assert!(!diff_working(&repo).expect("diff").has_loosening);
+    let outcome = accept_for_start(&repo).expect("first accept");
+    assert!(outcome.first_accept);
+    assert!(accepted_path(&repo).exists());
+}
