@@ -7561,8 +7561,8 @@
 - note (2026-12-26, claude-opus-5.5): added
 
 ### T-333 · Config: [test_select] enforce and [[test_select.exception]], and phase init sets test_cmd
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-333-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-332
 - why: GitHub #46, DEC-079: the rule is on by default, and only the owner may switch it off or make an exception.
@@ -7579,18 +7579,21 @@
   5. Tests for every rule above.
 - accept: phase.toml knows enforce and exceptions with a checked reason and end, only the owner can loosen them, and phase init writes test_cmd = "phase test-changed" for a supported stack.
 - verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- commit: 97411a555d5dbe6bbc157e7cd10e68297c833edb
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-333-claude): done — Added [test_select] enforce (default true) and [[test_select.exception]] (stack, reason, until) with validation, is_expired(version, today), accessors test_select_enforced() and test_select_exception(stack), and change classification. phase init writes test_cmd = "phase test-changed" and commented lint stages when a preset is found. Static checks are green, tests not run yet (CODE). For T-335: configure_commands_and_hooks in tests/e2e_lifecycle.rs replaces the old commented test_cmd line, which phase init no longer writes for the rust preset; it must replace test_cmd = "phase test-changed" instead.
 
 ### T-334 · phase test-changed leaves a mark that phase run test records
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-334-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-332
 - why: GitHub #46: phase knows for sure whether phase test-changed ran; the text of a command does not say it.
 - summary: A test run remembers how many tests were picked and how many were skipped.
 - final: Writer, reader and record of one small file
 - depends: T-340
-- files: src/select/mark.rs, src/select/mod.rs, src/cmd/test_changed.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/state.rs, tests/test_changed_tests.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/state_tests.rs
+- files: src/select/mark.rs, src/select/mod.rs, src/cmd/test_changed.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/state.rs, tests/test_changed_tests.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/state_tests.rs, tests/lifecycle_tests.rs, tests/retry_alone_tests.rs
 - read: src/cmd/retry_alone.rs, src/select/store.rs, src/integrity.rs
 - steps:
   1. phase run test gives the stages and test_cmd the path of a fresh empty file in PHASE_TEST_SELECTION_PATH (add it to PHASE_RUN_VARS, which phase takes out of the environment of its own children where needed).
@@ -7602,18 +7605,22 @@
   7. Tests: a direct call, a call inside a script, two calls for two stacks, no call, a line of another repository, a broken line, --all, a plain run, the audit file.
 - accept: After phase run test the record says which stacks phase test-changed handled and how many tests it picked and skipped, also when a script called it.
 - verify: cargo test --test test_changed_tests --test run_tests --test plain_run_tests --test state_tests
+- commit: 4ec95b0654363b7cba359c2c9bc90c91e70339a8
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-334-claude): files added: tests/lifecycle_tests.rs, tests/retry_alone_tests.rs — The new RunRecord field needs selection: None in their literals; approved by the coordinator
+- note (2026-12-26, phase-T-334-claude): done — phase run test (cycle, second run and plain run) gives its commands a fresh file in PHASE_TEST_SELECTION_PATH; phase test-changed appends one JSON line per run (src/select/mark.rs: Mark). The joined TestSelection (all, audit, traced, counts per stack name) is in RunRecord.selection, the journal and the JSON, and the report prints 'tests: X of Y picked, Z skipped'. selection is None when phase test-changed did not run. --audit writes test-select/last-audit.json (LastAudit). fmt and clippy pass; the new tests have not run yet, they wait for TEST.
 
 ### T-335 · A cycle gets no test stamp and no start without phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-335-claude
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-332
 - why: GitHub #46, DEC-079: agents ignored the advice and the warning.
 - summary: phase refuses a cycle that would run all tests every time, and says exactly which line to change.
 - final: One rule seen from start, run and stamp
 - depends: T-333,T-334
-- files: src/select/rule.rs, src/select/mod.rs, src/cmd/lifecycle.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/test_changed.rs, src/state.rs, src/cmd/status.rs, tests/test_rule_tests.rs, tests/lifecycle_tests.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/e2e_lifecycle.rs, tests/state_tests.rs
+- files: src/select/rule.rs, src/select/mod.rs, src/cmd/lifecycle.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/test_changed.rs, src/state.rs, src/cmd/status.rs, tests/test_rule_tests.rs, tests/lifecycle_tests.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/e2e_lifecycle.rs, tests/state_tests.rs, src/select/mark.rs
 - read: src/config.rs, src/accepted.rs, src/select/mark.rs, src/guard/shell.rs, src/guard/whole_suite.rs, src/cmd/baseline.rs
 - steps:
   1. New src/select/rule.rs. A stack counts as found when the registry of src/select/mod.rs finds a project of it with at least one test unit that [test_select] ignore does not leave out; a stack whose search fails counts as found when files of it exist, with the reason in the message.
@@ -7625,20 +7632,25 @@
   7. The old warning of config_warnings goes away where the rule applies and stays for enforce = false. test_scope keeps its meaning for the guard only and does not switch the rule off.
   8. phase status shows a refusal that waits (test_cmd or an expired exception) as a warning in DONE and OFF, from the cheap text check only, without searching the stacks when no preset of a supported stack is set.
   9. Tests: whole suite written directly, hidden in a script, a script that calls phase test-changed, two stacks with one missing, exception valid, expired by version and by date, --all, a repository without tests, an old running cycle, enforce = false, a plain run.
+  10. From T-333: phase init now writes a real test_cmd = "phase test-changed" line for a Rust project, so configure_commands_and_hooks in tests/e2e_lifecycle.rs, which replaces the old commented test_cmd line, must replace the new line. Look for other tests that do the same.
 - accept: A whole-suite test_cmd, direct or hidden in a script, gets no test stamp and names the line to write; an expired exception stops phase start; a running cycle of an older version is not touched.
 - verify: cargo test --test test_rule_tests --test lifecycle_tests --test run_tests --test plain_run_tests --test e2e_lifecycle --test state_tests
+- commit: 2dc20832c15cadcf321f664198c159dff430a689
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-335-claude): files added: src/select/mark.rs — The joined TestSelection must tell per stack whether a normal phase test-changed ran, not only --all or --audit (orchestrator's addition)
+- note (2026-12-26, phase-T-335-claude): done — phase start and phase run test refuse commands that visibly do not use phase test-changed (or only with --all/--audit) when a stack with tests has no valid exception; after the tests passed the marks decide per stack, and --all or --audit alone gives no stamp. New: src/select/rule.rs (check_start, check_commands, check_selection, waiting_refusals), CycleState.test_rule (TestRule with the exceptions valid at start), TestSelection.whole in mark.rs (stacks that only --all/--audit ran), journal key unselected. phase test-changed leaves out stacks with an accepted exception. phase status warns in DONE and OFF from the presets and the command text only. fmt and clippy pass; the tests have not run yet (CODE). For T-336: check_selection fails a run whose stacks are only in TestSelection.whole, so the owner's phase run test --all must be exempt. For the owner: phase.toml of this repository runs cargo test, so phase start of 1.10.0 will refuse here until lint moves to [[test_stages]] and test_cmd is phase test-changed. The first accepted phase.toml of a repository may still hold enforce = false or an exception without the owner (accepted.rs, as for every other setting).
 
 ### T-336 · phase run test --all runs every test on request
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-336-antigravity
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-332
 - why: GitHub #46: a whole run must stay possible, for example before a release.
 - summary: The owner can still ask for a run of all tests, and anyone can between two cycles.
 - final: One option with its owner check
 - depends: T-335
-- files: src/cli.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/test_changed.rs, src/select/rule.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/cli_parse_tests.rs, tests/owner_tests.rs, tests/test_changed_tests.rs
+- files: src/cli.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/test_changed.rs, src/select/rule.rs, tests/run_tests.rs, tests/plain_run_tests.rs, tests/cli_parse_tests.rs, tests/owner_tests.rs, tests/test_changed_tests.rs, src/guard/protect.rs, tests/guard_protect_tests.rs
 - read: src/cmd/baseline.rs, src/owner.rs, src/guard/protect.rs, src/guard/rules.rs
 - steps:
   1. phase run test --all: phase test-changed inside this run selects every unit (through an environment variable of phase, also in a script). It is recorded as a run with all tests and gives a stamp in a cycle.
@@ -7646,12 +7658,16 @@
   3. It may be used together with --alone. The report and the journal say that all tests ran.
   4. Tests: refused without a terminal in TEST, allowed in DONE, every unit runs, a script passes it on, the guard blocks it only in a cycle.
 - accept: phase run test --all runs every test: in a cycle only for the owner, in DONE and OFF for anyone.
-- verify: cargo test --test run_tests --test plain_run_tests --test cli_parse_tests --test owner_tests --test test_changed_tests
+- verify: cargo test --test run_tests --test plain_run_tests --test cli_parse_tests --test owner_tests --test test_changed_tests --test guard_protect_tests
+- commit: 7656af4c83e455b889c7b0862f043e294df6d862
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-336-antigravity): files added: src/guard/protect.rs, tests/guard_protect_tests.rs — the guard must block --all in a cycle
+- note (2026-12-26, phase-T-336-antigravity): done — Added phase run test --all (usable with --alone): sets PHASE_TEST_ALL=1 (unset otherwise) so phase test-changed selects every unit directly and through scripts, requires interactive owner confirmation in a cycle (allowed for anyone in DONE and OFF), blocks agents via guard owner_command only while a cycle runs, exempts owner --all runs from TestSelection.whole in check_selection while still refusing direct --all/--audit test_cmd, --audit marks, and missing stacks, and records all: true in reports and journal. Added tests across cli_parse_tests, guard_protect_tests, owner_tests, plain_run_tests, run_tests, and test_changed_tests. fmt, clippy, and land check pass; tests deferred to TEST (CODE).
 
 ### T-337 · phase status and phase history show how many tests were picked
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-337-antigravity
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-332
 - why: GitHub #46: the owner should see at once when a project runs everything.
@@ -7667,17 +7683,20 @@
   4. Tests for each line, for old journals and for several stacks.
 - accept: phase status and phase history say how many tests each run picked and skipped, and phase status lists open exceptions and the last audit.
 - verify: cargo test --test history_tests --test history_cmd_tests --test cycle_time_tests --test test_rule_tests
+- commit: 26790ac4dfc4359fa3c5751e76578ba466aa933d
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-337-antigravity): done — phase status (short and full) now shows picked/skipped test counts (per stack when several), open test_select exceptions with expiry, the last audit line with cycles since, and an audit hint in DONE/OFF after 10+ finished cycles without an audit or since the last one; phase history shows test selection shares per cycle in list view and per run in detail view with all-tests runs marked and old cycles omitted; JSON omits absent/empty keys. fmt, check and clippy pass (tests wait for TEST).
 
 ### T-338 · One clear rule in README, playbooks, skill and AGENTS.md block; version 1.10.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-338-antigravity
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-332
 - why: GitHub #46: the playbook offered several ways, and agents picked the wrong one.
 - summary: Every guide now gives one clear instruction for tests instead of several options.
 - final: Small text changes that must say the same thing
-- depends: T-336,T-337
+- depends: T-336,T-337,T-341
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, AGENTS.md, src/assets/orchestrator.md, src/assets/worker.md, src/cmd/agents.rs, .claude/skills/phase/SKILL.md, .agents/skills/phase/SKILL.md, tests/agents_completions_tests.rs, tests/skill_tests.rs, tests/next_help_tests.rs
 - read: src/select/rule.rs, src/select/mark.rs, src/config.rs, src/cli.rs, src/cmd/status.rs
 - steps:
@@ -7685,9 +7704,13 @@
   2. README: a section about the rule: when phase start and phase run test refuse, how a script is judged, exceptions (owner, reason, until), enforce, phase run test --all, the marks in status and history, the audit hint, and that a running cycle keeps its old rules. The [test_select] table and the command table. A short list for moving an existing project: lint and format to [[test_stages]], test_cmd = "phase test-changed", phase test-changed --all once in DONE, phase test-changed --audit once, phase config accept by the owner.
   3. Update AGENTS.md of this repository through phase agents install or the same text.
   4. Version 1.10.0 in Cargo.toml and Cargo.lock; CHANGELOG in the style of 1.9.0 with #46, with a clear note that phase start now refuses projects that run whole suites.
+  5. README: add PHASE_TEST_SELECTION_PATH to the table of run variables (T-334), and say in the part about the environment that session, terminal and agent variables are taken out of the test runs and do not count, and that the reason names the variables that changed (T-340). CHANGELOG names T-340 too.
 - accept: Every guide gives the same single rule, and the README explains exceptions, the whole run and how to move a project.
 - verify: cargo test --test agents_completions_tests --test skill_tests --test next_help_tests
+- commit: caf94e0c87dacd64984ce0cef19ece4156b3da71
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-338-antigravity): done — Updated playbooks, skill, AGENTS.md block and README with the single phase test-changed rule, enforcement/exceptions/migration docs, PHASE_TEST_SELECTION_PATH/PHASE_TEST_ALL (T-342), T-340 env filtering, T-341 first-config acceptance, and bumped version to 1.10.0 with CHANGELOG. fmt, check, clippy and land check pass; tests deferred to TEST (CODE).
 
 ### T-339 · A Dart source that only tests outside the shared call import does not count for the files of the call
 - status: done
@@ -7715,15 +7738,15 @@
 - note (2026-12-26, phase): done — verify passed again after give-back
 
 ### T-340 · A new agent session or shell must not make every test run again
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-340-antigravity
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-332
 - why: Found in the live test of 1.9.0: the environment digest counts every variable, also ones that only name the session (CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_MESSAGING_TOKEN, CLAUDE_PID, ORCA_AGENT_SESSION_ID, SHLVL, PWD, _). All 165 units of the todo repository ran again from another shell. With phase test-changed enforced, every new session would run everything.
 - summary: Tests that did not change stay skipped when another agent or another terminal starts the run, and phase names the setting that changed when it does matter.
 - final: The list, the clean start and the digest are only right together
 - depends: T-331
-- files: src/select/trace.rs, src/select/store.rs, src/select/engine.rs, src/cmd/test_changed.rs, tests/select_trace_tests.rs, tests/select_engine_tests.rs, tests/test_changed_tests.rs
+- files: src/select/trace.rs, src/select/store.rs, src/select/engine.rs, src/cmd/test_changed.rs, tests/select_trace_tests.rs, tests/select_engine_tests.rs, tests/test_changed_tests.rs, src/select/rust_run.rs, src/select/dart_run.rs, src/select/python_run.rs, src/select/js_run.rs
 - read: src/select/rust_run.rs, src/select/dart_run.rs, src/runner.rs, src/select/trace_windows.rs
 - steps:
   1. A built-in list of variables that only name a session, a terminal or an agent, exact names and prefixes, compared without case: CLAUDE_*, CLAUDECODE, AI_AGENT, ORCA_*, ANTIGRAVITY_*, GEMINI_CLI*, CODEX_*, TODO_AGENT, TODO_SESSION, DOSSIER_AGENT, SHLVL, PWD, OLDPWD, _, EFC_*, CHROME_CRASHPAD_PIPE_NAME, WT_SESSION, WT_PROFILE_ID, TERM_SESSION_ID, VSCODE_*, SESSIONNAME, FPS_BROWSER_*. Keep the list in one place with a comment for each group.
@@ -7734,4 +7757,53 @@
   6. Tests: another value of each group selects nothing; the unit run does not see the variables; a changed PATH selects and is named; Path and PATH are the same on Windows; an old store loads; values are not in the store.
 - accept: Another session, terminal or agent selects no unchanged unit, the tests do not see the left-out variables, and a real change of the environment is named in the reason.
 - verify: cargo test --test select_trace_tests --test select_engine_tests --test test_changed_tests
+- commit: 54187ddfba696e69446413c7d612132c26aeb26b
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-340-antigravity): files added: src/select/rust_run.rs, src/select/dart_run.rs, src/select/python_run.rs, src/select/js_run.rs — Coordinator approved editing the four stack runners to unset session env vars on child commands
+- note (2026-12-26, phase-T-340-antigravity): done — Added grouped case-insensitive SESSION_ENV_RULES and shared env-stripping helpers in src/select/trace.rs, stripped session vars from all traced/untraced unit runs and Rust build/list calls while keeping PHASE_* intact, made env_digest case-insensitive on Windows, stored per-digest variable value hashes (pruned when unused) in PassStore to name up to 5 changed env vars in Reason::EnvChanged, added one-line report note for pre-update env digests, and added tests across select_trace_tests, select_engine_tests and test_changed_tests. Static checks (fmt, check, clippy --all-targets -D warnings, land check) passed; tests await TEST.
+
+### T-341 · The first phase start does not accept a weakened test rule without the owner
+- status: done
+- owner: phase-T-341-claude
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-332
+- why: DEC-079: only the owner accepts enforce = false or a [[test_select.exception]]. Today the first phase.toml of a repository is accepted unread at phase start, so an agent can write either without the owner.
+- summary: In a new repository the first cycle no longer accepts a switched-off test rule or an exception by itself; the owner has to accept it.
+- final: One rule in one function with its tests
+- depends: T-335
+- files: src/accepted.rs, src/cmd/config.rs, tests/accepted_tests.rs, tests/lifecycle_tests.rs, tests/test_rule_tests.rs
+- read: src/select/rule.rs, src/cmd/lifecycle.rs, src/owner.rs
+- steps:
+  1. src/accepted.rs, accept_for_start: when no accepted copy exists and the working phase.toml has [test_select] enforce = false or any [[test_select.exception]], refuse with the same kind of gate refusal as for loosening changes (keys test_select.enforce and test_select.exception.<stack>, OWNER_ACCEPT_COMMAND as hint and fix) and write nothing. Everything else in a first phase.toml is accepted as before.
+  2. src/cmd/config.rs: phase config accept already works without an accepted copy; keep that. Its report and the text of phase config diff without an accepted copy name these keys, and diff says the owner must accept instead of saying the next phase start accepts it.
+  3. Tests in tests/accepted_tests.rs: a first file with enforce = false, one with an exception, and one without either; nothing is written on a refusal; after an owner accept the start works.
+  4. tests/lifecycle_tests.rs starts cycles with enforce = false as the first file: write the accepted copy there first with accepted::write_accepted_bytes. Look for other tests that do the same with git grep.
+- accept: The first phase start refuses enforce = false and exceptions until the owner ran phase config accept, and every other first phase.toml starts as before.
+- verify: cargo test --test accepted_tests --test lifecycle_tests
+- commit: a92778e82a83430df7a8646ba2357e3a8332c83e
+- by: Reynan Henry Tandoyo
+- note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-341-claude): files added: tests/test_rule_tests.rs — first starts with a weakened rule now need the accepted copy (forced: files held by T-337)
+- note (2026-12-26, phase-T-341-claude): done — A first phase.toml with enforce = false or a test_select.exception refuses until phase config accept; config diff and accept name the keys. Also adjusted tests/test_rule_tests.rs. Tests not run yet (CODE).
+
+### T-342 · Tests started by phase test-changed do not inherit its own two variables
+- status: done
+- owner: phase-T-342-claude
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-332
+- why: phase test-changed passes PHASE_TEST_ALL and PHASE_TEST_SELECTION_PATH on to every test it starts. A test that itself runs phase test-changed, as in this repository, then picks every unit and writes into the mark file of the outer run.
+- summary: A run of all tests no longer passes its switch on to the tests themselves, so tests that start phase behave as usual.
+- depends: T-336
+- files: src/select/trace.rs, tests/select_trace_tests.rs
+- read: src/cmd/run.rs, src/select/mark.rs
+- steps:
+  1. In src/select/trace.rs, SESSION_ENV_RULES: add at the end of the list the comment line "// Meant only for `phase test-changed` itself, not for the tests it starts." and two entries: EnvRule::Exact("PHASE_TEST_ALL"), EnvRule::Exact("PHASE_TEST_SELECTION_PATH").
+  2. In the doc comments of SESSION_ENV_RULES, strip_session_env and strip_session_env_options, change "`PHASE_*` variables stay untouched." to "Every other `PHASE_*` variable stays untouched." Change the same words in the module comment at the top of the file if they are there.
+  3. In tests/select_trace_tests.rs, test session_variables_of_every_group_are_left_out_case_insensitively: add ("PHASE_TEST_ALL", "1") and ("phase_test_selection_path", "C:/marks") to session_vars. Leave non_session as it is.
+- accept: Tests started by phase test-changed do not see PHASE_TEST_ALL or PHASE_TEST_SELECTION_PATH, and still see PHASE_CHANGED_FILES and the other run variables.
+- verify: cargo test --test select_trace_tests
+- commit: 1426a7d1fd093a9c3209eebc698306eec3b241c0
+- by: Reynan Henry Tandoyo
+- note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-342-claude): done — Added PHASE_TEST_ALL and PHASE_TEST_SELECTION_PATH to SESSION_ENV_RULES with a comment, reworded the three PHASE_* doc comments to 'Every other PHASE_* variable stays untouched', and added both names to session_vars in session_variables_of_every_group_are_left_out_case_insensitively; rustfmt --check and cargo check --all-targets pass, cargo test deferred to TEST.
