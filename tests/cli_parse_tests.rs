@@ -491,9 +491,12 @@ fn log_limit_defaults_to_twenty() -> TestResult {
 
 #[test]
 fn help_topic_is_optional() -> TestResult {
-    assert!(matches!(command(&["help"])?, Command::Help(a) if a.topic.is_none()));
+    assert!(matches!(command(&["help"])?, Command::Help(a) if a.topic.is_empty()));
     assert!(
-        matches!(command(&["help", "orchestrator"])?, Command::Help(a) if a.topic.as_deref() == Some("orchestrator"))
+        matches!(command(&["help", "orchestrator"])?, Command::Help(a) if a.topic == ["orchestrator"])
+    );
+    assert!(
+        matches!(command(&["help", "run", "test"])?, Command::Help(a) if a.topic == ["run", "test"])
     );
     Ok(())
 }
@@ -566,7 +569,7 @@ fn clap_help_subcommand_form_is_not_built_in() {
     // topic, so it parses instead of printing clap's help for `run`.
     assert!(matches!(
         command(&["help", "run"]),
-        Ok(Command::Help(args)) if args.topic.as_deref() == Some("run")
+        Ok(Command::Help(args)) if args.topic == ["run"]
     ));
 }
 

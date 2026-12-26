@@ -1,9 +1,11 @@
-//! `phase help [topic]`: prints the embedded orchestrator and worker playbooks
-//! or lists available topics and commands (DEC-015).
+//! `phase help [topic]...`: prints the embedded orchestrator and worker
+//! playbooks or the help of a command, or lists topics and commands (DEC-015).
 
+use clap::CommandFactory;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use serde_json::json;
 
-use crate::cli::HelpArgs;
+use crate::cli::{Cli, HelpArgs};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 
@@ -24,80 +26,112 @@ const TOPICS: &[(&str, &str)] = &[
     ),
 ];
 
-const COMMANDS: &[(&str, &str)] = &[
-    ("init", "Create a phase.toml for this repository"),
-    (
-        "status",
-        "Show the phase, stamps, gate blockers, and in-scope tasks",
-    ),
-    ("start", "Start a delivery cycle and freeze its scope"),
-    (
-        "run",
-        "Run the configured test, build, or live-check command",
-    ),
-    ("advance", "Move to the next phase when its gates pass"),
-    ("back", "Return to CODE and clear the stamps"),
-    (
-        "defer",
-        "Move a blocked in-scope task out of the active cycle",
-    ),
-    (
-        "dispatch",
-        "Start a task worker with the model and effort its level requires",
-    ),
-    ("model", "Print the model and effort for a task"),
-    ("set", "Force the phase (owner only)"),
-    ("off", "Pause enforcement (owner only)"),
-    ("repair", "Repair the state and journal (owner only)"),
-    ("config", "Accept or compare phase.toml changes"),
-    ("guard", "Hook entry point: allow or deny a tool call"),
-    ("hooks", "Install, remove, or check the agent hooks"),
-    ("skill", "Install or remove the phase skill"),
-    ("agents", "Install or check the phase block in AGENTS.md"),
-    ("log", "Show the audit journal"),
-    ("help", "Print a playbook (`orchestrator` or `worker`)"),
-    ("completions", "Print a shell completion script"),
-    ("version", "Print the phase version"),
-];
-
-/// Runs `phase help [topic]`.
+/// Runs `phase help [topic]...`.
 pub fn run(args: &HelpArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    match args.topic.as_deref() {
-        None => Ok(overview_report()),
-        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
-            "orchestrator" => Ok(Report::new(
-                "help",
-                json!({
-                    "topic": "orchestrator",
-                    "content": ORCHESTRATOR_PLAYBOOK,
-                }),
-                ORCHESTRATOR_PLAYBOOK,
-            )
+    let words: Vec<String> = args
+        .topic
+        .iter()
+        .map(|word| word.trim().to_ascii_lowercase())
+        .collect();
+    // The playbooks win over a command of the same name.
+    match words.as_slice() {
+        [] => Ok(overview_report()),
+        [word] if word == "orchestrator" => Ok(topic_report(word, ORCHESTRATOR_PLAYBOOK)
             .with_next(vec!["phase status --json".to_owned()])),
-            "worker" => Ok(Report::new(
-                "help",
-                json!({
-                    "topic": "worker",
-                    "content": WORKER_PLAYBOOK,
-                }),
-                WORKER_PLAYBOOK,
-            )),
-            other => Err(PhaseError::invalid_args(format!(
-                "unknown help topic '{other}'; expected 'orchestrator' or 'worker'"
-            ))
-            .with_hint("run `phase help` to list available topics and commands")
-            .with_fix("phase help")),
-        },
+        [word] if word == "worker" => Ok(topic_report(word, WORKER_PLAYBOOK)),
+        _ => command_report(&words),
     }
 }
 
+fn topic_report(topic: &str, content: &str) -> Report {
+    Report::new(
+        "help",
+        json!({ "topic": topic, "content": content }),
+        content,
+    )
+}
+
+/// The text `phase <words> --help` prints, for a command or a subcommand.
+fn command_report(words: &[String]) -> Result<Report, PhaseError> {
+    let root = Cli::command();
+    let mut command = &root;
+    for word in words {
+        command = command
+            .find_subcommand(word)
+            .filter(|sub| !sub.is_hide_set())
+            .ok_or_else(|| unknown_topic(words))?;
+    }
+    let args = std::iter::once("phase")
+        .chain(words.iter().map(String::as_str))
+        .chain(std::iter::once("--help"));
+    match Cli::command().try_get_matches_from(args) {
+        Err(help) if help.kind() == ErrorKind::DisplayHelp => {
+            Ok(topic_report(&words.join(" "), &help.to_string()))
+        }
+        _ => Err(unknown_topic(words)),
+    }
+}
+
+fn unknown_topic(words: &[String]) -> PhaseError {
+    let mut hint = "run `phase help` to list available topics and commands".to_owned();
+    if let Some(similar) = similar_command(words) {
+        hint.push_str(&format!("; did you mean `phase help {similar}`?"));
+    }
+    PhaseError::invalid_args(format!(
+        "unknown help topic '{}'; expected 'orchestrator', 'worker' or a command",
+        words.join(" ")
+    ))
+    .with_hint(hint)
+    .with_fix("phase help")
+}
+
+/// The command closest to the first unknown word, as clap suggests it.
+fn similar_command(words: &[String]) -> Option<String> {
+    let root = Cli::command();
+    let mut command = &root;
+    let mut path: Vec<&str> = Vec::new();
+    for word in words {
+        match command.find_subcommand(word) {
+            Some(sub) => {
+                command = sub;
+                path.push(sub.get_name());
+            }
+            None => break,
+        }
+    }
+    let unknown = words.get(path.len())?;
+    let args = std::iter::once("phase")
+        .chain(path.iter().copied())
+        .chain(std::iter::once(unknown.as_str()));
+    let error = Cli::command().try_get_matches_from(args).err()?;
+    let name = match error.get(ContextKind::SuggestedSubcommand)? {
+        ContextValue::String(name) => name,
+        ContextValue::Strings(names) => names.last()?,
+        _ => return None,
+    };
+    path.push(name);
+    Some(path.join(" "))
+}
+
 fn overview_report() -> Report {
+    let commands: Vec<(String, String)> = Cli::command()
+        .get_subcommands()
+        .filter(|command| !command.is_hide_set())
+        .map(|command| {
+            let about = command
+                .get_about()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            (command.get_name().to_owned(), about)
+        })
+        .collect();
+
     let mut human = String::from("Playbook topics:\n");
     for (name, desc) in TOPICS {
         human.push_str(&format!("  {name:<14} {desc}\n"));
     }
-    human.push_str("\nCommands:\n");
-    for (name, desc) in COMMANDS {
+    human.push_str("\nCommands (`phase help <command>` prints the details):\n");
+    for (name, desc) in &commands {
         human.push_str(&format!("  {name:<14} {desc}\n"));
     }
 
@@ -105,7 +139,7 @@ fn overview_report() -> Report {
         .iter()
         .map(|(name, desc)| json!({ "name": name, "description": desc }))
         .collect();
-    let commands_json: Vec<_> = COMMANDS
+    let commands_json: Vec<_> = commands
         .iter()
         .map(|(name, desc)| json!({ "name": name, "description": desc }))
         .collect();

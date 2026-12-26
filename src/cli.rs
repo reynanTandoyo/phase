@@ -2,8 +2,8 @@
 //!
 //! This module only describes the surface: names, flags and their types.
 //! Behaviour lives in `src/cmd/`. Clap's built-in `help` subcommand is
-//! disabled because `phase help [topic]` prints the orchestrator and worker
-//! playbooks; `--help` on any command still works.
+//! disabled because `phase help [topic]...` prints the orchestrator and worker
+//! playbooks or the help of a command; `--help` on any command still works.
 
 use std::path::PathBuf;
 
@@ -87,7 +87,7 @@ pub enum Command {
     History(HistoryArgs),
     /// Show what runs and what waits in the machine-wide queue.
     Queue(QueueArgs),
-    /// Print a playbook, such as `orchestrator` or `worker`.
+    /// Print a playbook (`orchestrator` or `worker`) or the help of a command.
     Help(HelpArgs),
     /// Print a shell completion script.
     Completions(CompletionsArgs),
@@ -600,8 +600,10 @@ pub struct FreeScreenArgs {}
 /// Arguments of `phase help`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct HelpArgs {
-    /// The playbook to print, such as `orchestrator` or `worker`.
-    pub topic: Option<String>,
+    /// The playbook (`orchestrator` or `worker`) or the command to explain,
+    /// such as `status` or `run test`; omit to list both.
+    #[arg(value_name = "TOPIC")]
+    pub topic: Vec<String>,
 }
 
 /// Arguments of `phase completions`.

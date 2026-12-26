@@ -261,7 +261,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     };
 
     // `phase help` (no topic) lists topics and commands
-    let overview = help::run(&HelpArgs { topic: None }, &ctx).unwrap();
+    let overview = help::run(&HelpArgs { topic: Vec::new() }, &ctx).unwrap();
     assert_eq!(overview.command, "help");
     assert!(overview.human.contains("orchestrator"));
     assert!(overview.human.contains("worker"));
@@ -275,7 +275,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     // `phase help orchestrator` prints embedded orchestrator playbook
     let orch = help::run(
         &HelpArgs {
-            topic: Some("orchestrator".to_owned()),
+            topic: vec!["orchestrator".to_owned()],
         },
         &ctx,
     )
@@ -295,7 +295,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     // `phase help worker` prints embedded worker playbook (case-insensitive)
     let worker = help::run(
         &HelpArgs {
-            topic: Some("WORKER".to_owned()),
+            topic: vec!["WORKER".to_owned()],
         },
         &ctx,
     )
@@ -313,7 +313,7 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     // Unknown topic returns InvalidArgs with fix
     let err = help::run(
         &HelpArgs {
-            topic: Some("unknown".to_owned()),
+            topic: vec!["unknown".to_owned()],
         },
         &ctx,
     )
@@ -344,4 +344,78 @@ fn orchestrator_playbook_mentions_phase_history() {
     assert!(ORCHESTRATOR_PLAYBOOK.contains("phase history"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("how long things take"));
     assert!(ORCHESTRATOR_PLAYBOOK.contains("failed before"));
+}
+
+fn help_of(words: &[&str]) -> Result<phase::cmd::Report, PhaseError> {
+    let ctx = Ctx {
+        json: false,
+        dir: PathBuf::from("."),
+        quiet: true,
+    };
+    let topic = words.iter().map(|word| (*word).to_owned()).collect();
+    help::run(&HelpArgs { topic }, &ctx)
+}
+
+fn flag_help(words: &[&str]) -> String {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_phase"))
+        .args(words)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn help_of_a_command_equals_its_help_flag() {
+    for words in [&["status"][..], &["run", "test"], &["help"]] {
+        let report = help_of(words).unwrap();
+        assert_eq!(report.human, flag_help(words), "{words:?}");
+        assert_eq!(report.data["topic"], words.join(" "));
+        assert_eq!(report.data["content"], report.human);
+    }
+}
+
+#[test]
+fn help_lists_every_visible_command() {
+    let overview = help_of(&[]).unwrap();
+    let listed: Vec<&str> = overview.data["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| command["name"].as_str().unwrap())
+        .collect();
+    for command in <phase::cli::Cli as clap::CommandFactory>::command().get_subcommands() {
+        if !command.is_hide_set() {
+            let name = command.get_name();
+            assert!(listed.contains(&name), "{name} is not listed");
+        }
+    }
+    for name in ["set", "off", "repair"] {
+        assert!(
+            overview
+                .human
+                .lines()
+                .any(|line| line.trim_start().starts_with(name) && line.contains("(owner only)")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn help_refuses_an_unknown_topic_and_names_a_similar_command() {
+    for (words, similar) in [
+        (&["statu"][..], Some("phase help status")),
+        (&["run", "tes"], Some("phase help run test")),
+        (&["zzzzzz"], None),
+        (&["orchestrator", "extra"], None),
+    ] {
+        let err = help_of(words).unwrap_err();
+        assert_eq!(err.exit_code(), 2, "{words:?}");
+        let hint = err.hint().unwrap();
+        assert!(hint.contains("`phase help`"), "{hint}");
+        if let Some(similar) = similar {
+            assert!(hint.contains(similar), "{words:?}: {hint}");
+        }
+    }
 }
