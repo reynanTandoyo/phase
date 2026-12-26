@@ -7495,9 +7495,8 @@
 - note (2026-12-26, phase-T-329-claude): done — Selected Flutter files of a package share one traced flutter test call, each with its own result, PHASE-STEP line and pass record; dart_batch = false keeps one call per file. Lint is green; no test has run yet (CODE), and nothing ran against a real flutter test. Also run the unit test in src/cmd/test_changed.rs (cargo test --lib), which the verify line does not cover. For the planner: (1) store.rs was added to the files: 1.8.0 marked any two Flutter files of a batch serial, because every flutter test call writes build/test_cache, and a serial file never joins a call; clash detection now takes only the test process of a Flutter file, and the old serial marks of all stacks are dropped once (key serial_units). (2) A file that passed without a tester process (a library-level @Skip) does not count as unmatched; the call falls back only when the tracer cannot split it or a tester ran a file that is not in the call. (3) When a call fails as a whole, files that then pass alone are not marked serial. (4) Integration tests never join a call: flutter test refuses to mix them. (5) Known limit: with a warm build cache the Dart compiler probably reads the sources of tests outside the call too (invalidateIfInitializingFromDill is in its snapshot); as the brief asks, a source no file of the call imports stays with every file, so later runs may select more files than needed, never fewer.
 
 ### T-330 · phase test-changed names the import path that makes a Dart test depend on a file
-- status: claimed
+- status: done
 - owner: phase-T-330-antigravity
-- claimed: 2026-12-26T21:45+01:00
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-326
 - why: GitHub #44: one settings file selected all 161 test files through flutter_test_config.dart, and the output only said a dependency of the unit.
@@ -7513,11 +7512,14 @@
   4. Tests: a direct import, a path over three files, a path over flutter_test_config.dart, the hint, no hint for an ordinary shared file, other stacks unchanged.
 - accept: --explain names the chain of imports for Dart files, and --dry-run points to flutter_test_config.dart when it makes one file select all tests.
 - verify: cargo test --test select_dart_tests --test test_changed_tests
+- commit: 550ad64de836befac87fa69144f5a7831c76b763
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-330-antigravity): done — Added StackGraph::import_path (default None) with DartGraph BFS walk including flutter_test_config.dart, on-demand import path output (via ... and JSON import_path) in --explain, and the --dry-run hint (human and JSON hints) when a changed file selects every unit of a Dart project only through flutter_test_config.dart. Static checks (fmt, check, clippy --all-targets -D warnings, land check) are green; tests in select_dart_tests.rs and test_changed_tests.rs await TEST.
 
 ### T-331 · Docs for shared Flutter calls and rust_args; version 1.9.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-331-antigravity
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-326
 - why: GitHub #44 and #45: projects need to know the new keys and what changed.
@@ -7532,7 +7534,10 @@
   3. Version 1.9.0 in Cargo.toml and Cargo.lock; CHANGELOG in the style of 1.8.0 with #44 and #45.
 - accept: The README describes rust_args, dart_batch and the shared Flutter calls as they work, and nothing says the old rule any more.
 - verify: cargo test --test next_help_tests --test skill_tests
+- commit: 945dab7f042b116988577e3c8508a410fee75b8c
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-331-antigravity): done — Documented [test_select] rust_args, dart_batch, shared Flutter calls (DEC-078), --explain Dart import paths and --dry-run hint in README, orchestrator playbook and both SKILL.md copies; bumped version to 1.9.0 in Cargo.toml, Cargo.lock and CHANGELOG.md. Static checks (fmt, check, clippy) are green; next_help_tests and skill_tests await TEST.
 
 ### T-332 · [M48] GitHub #46: phase test-changed is enforced, exceptions only from the owner
 - status: open
@@ -7673,8 +7678,8 @@
 - note (2026-12-26, claude-opus-5.5): added
 
 ### T-339 · A Dart source that only tests outside the shared call import does not count for the files of the call
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-339-antigravity
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-326
 - why: Found by the worker of T-329: with a warm build cache the Flutter compiler probably also reads sources that only other tests of the package import. They would then select every file of the call later: safe, but more tests than needed.
@@ -7689,4 +7694,7 @@
   3. Test: the shared log holds a source that only an unselected test of the package imports; after the run a change of that source selects only that test. Keep the test that a source in nobody's graph counts for every file.
 - accept: After a shared call, a change of a Dart source selects only the tests whose import graph or own process used it, also when the compiler read it from the cache.
 - verify: cargo test --test test_changed_tests
+- commit: da249bf18e59b301dc40fc7b0c195a5cec72246c
+- by: Reynan Henry Tandoyo
 - note (2026-12-26, claude-opus-5.5): added
+- note (2026-12-26, phase-T-339-antigravity): done — Built trace_files imported set from all Project.units (Deps::Files) instead of only the call jobs, updated module and trace_files comments, and added test_changed_tests coverage for warm-cache Dart sources imported only by unselected tests. Static checks (fmt, check, clippy --all-targets -D warnings, land check) passed; tests await TEST.
