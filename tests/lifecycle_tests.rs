@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use phase::accepted;
-use phase::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
+use phase::cli::{
+    AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs, StatusArgs,
+};
 use phase::cmd::lifecycle::{
     Lifecycle, claim_screen_for_forced_live_test, forced_set_notes, run_in_with_ctx,
     run_in_with_dossier,
@@ -28,8 +30,8 @@ use phase::integrity;
 use phase::output;
 use phase::queue::{Queue, Request, Target};
 use phase::state::{
-    Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry, LandRecord,
-    PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
+    Adoption, Baseline, CycleOutcome, CycleState, Deferral, DispatchRecord, JournalEntry,
+    LandRecord, PhaseKind, RunRecord, Stamp, StampOutcome, StateStore,
 };
 use phase::steps::{StepResult, StepStatus};
 use phase::todo_cli::TaskInfo;
@@ -1984,6 +1986,298 @@ fn status_shows_stale_stamps_and_config_differences() {
         report.human.contains("phase config accept"),
         "{}",
         report.human
+    );
+}
+
+#[test]
+fn status_counts_stale_files_and_names_a_single_stale_file() {
+    let fx = Fixture::new();
+    let todo = FakeTodo::default();
+    start(&fx, &todo, &[], &[]).unwrap();
+    let stamped_head = fx.head();
+    let short = &stamped_head[..8];
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Test;
+        state.test_stamp = Some(stamp(&stamped_head, StampOutcome::Pass));
+    });
+
+    // One changed file is named on the stamp line.
+    fx.write("src/lib.rs", "pub fn a() {}\npub fn b() {}\n");
+    fx.commit("one file");
+    let one = status_run_in(&fx.repo(), &todo).unwrap();
+    assert!(
+        one.human
+            .contains(&format!("  test: pass at {short} (stale: src/lib.rs)")),
+        "{}",
+        one.human
+    );
+
+    // Two or more changed files are counted; the active-cycle report stays full
+    // otherwise (Models and Build cache remain).
+    fx.write("src/other.rs", "pub fn c() {}\n");
+    fx.commit("second file");
+    let two = status_run_in(&fx.repo(), &todo).unwrap();
+    assert!(
+        two.human.contains(&format!(
+            "  test: pass at {short} (stale: 2 files changed since)"
+        )),
+        "{}",
+        two.human
+    );
+    assert!(!two.human.contains("src/other.rs"), "{}", two.human);
+    assert!(two.human.contains("Models:"), "{}", two.human);
+    assert!(two.human.contains("Build cache:"), "{}", two.human);
+    assert!(
+        !two.human.contains("phase status --full"),
+        "active cycles keep the normal report: {}",
+        two.human
+    );
+
+    // With --full, stale files are listed; stamps with different lists get their
+    // own lines while stamps with the same list share one.
+    let second_head = fx.head();
+    fx.edit_state(|state| {
+        state.build_stamp = Some(stamp(&stamped_head, StampOutcome::Pass));
+        state.live_stamp = Some(stamp(&second_head, StampOutcome::Pass));
+    });
+    fx.write("src/third.rs", "pub fn d() {}\n");
+    fx.write("src/fourth.rs", "pub fn e() {}\n");
+    fx.commit("more files");
+
+    let full = status::run_in_args(
+        &fx.repo(),
+        &todo,
+        &FakeDossier::default(),
+        &StatusArgs {
+            full: true,
+            ..StatusArgs::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        full.human.contains(
+            "  stale files (test, build): src/fourth.rs, src/lib.rs, src/other.rs, src/third.rs"
+        ),
+        "{}",
+        full.human
+    );
+    assert!(
+        full.human
+            .contains("  stale files (live-check): src/fourth.rs, src/third.rs"),
+        "{}",
+        full.human
+    );
+}
+
+#[test]
+fn status_in_done_with_84_stale_files_is_short_and_full_lists_them_once() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        &format!("{PHASE_TOML}test_cmd = \"cargo test\"\npresets = [\"rust\"]\n"),
+    );
+    let todo = FakeTodo::with(&[
+        task("T-001", "done", 2),
+        task("T-002", "done", 2),
+        task("T-003", "blocked", 2),
+        task("T-004", "done", 2),
+    ]);
+    start(&fx, &todo, &[], &[]).unwrap();
+    let stamped_head = fx.head();
+    let short = &stamped_head[..8];
+    fx.edit_state(|state| {
+        state.phase = PhaseKind::Done;
+        state.outcome = Some(CycleOutcome::Clean);
+        state.open_at_start = ids(&["T-001", "T-002", "T-003", "T-004"]);
+        state.test_stamp = Some(stamp(&stamped_head, StampOutcome::Pass));
+        state.build_stamp = Some(stamp(&stamped_head, StampOutcome::Pass));
+        state.live_stamp = Some(stamp(&stamped_head, StampOutcome::Pass));
+        state
+            .runs
+            .record_test(run(&stamped_head, 12_000, StampOutcome::Pass, Vec::new()));
+        state.deferred.push(Deferral {
+            task_id: "T-003".to_string(),
+            reason: "needs hand check".to_string(),
+            at: "2026-12-16T00:00:00Z".to_string(),
+            by: None,
+        });
+        state.deferred.push(Deferral {
+            task_id: "T-002".to_string(),
+            reason: "already closed".to_string(),
+            at: "2026-12-16T00:00:00Z".to_string(),
+            by: None,
+        });
+        state.adopted.push(Adoption {
+            task_id: "T-004".to_string(),
+            title: "Task T-004".to_string(),
+            phase: PhaseKind::Code,
+            reason: "closed by owner".to_string(),
+            at: "2026-12-16T00:00:00Z".to_string(),
+        });
+    });
+
+    for n in 1..=84 {
+        fx.write(
+            &format!("src/changed_{n:02}.rs"),
+            &format!("pub fn f{n}() {{}}\n"),
+        );
+    }
+    fx.commit("84 changed files");
+
+    let short_report = status_run_in(&fx.repo(), &todo).unwrap();
+    let short_text = human_output(&short_report);
+    assert!(
+        short_text.len() < 2_000,
+        "short DONE report was {} chars:\n{short_text}",
+        short_text.len()
+    );
+    assert!(short_text.starts_with("Phase: DONE"), "{short_text}");
+    assert!(short_text.contains("Outcome: clean"), "{short_text}");
+    assert!(short_text.contains("Scope: all tasks"), "{short_text}");
+    assert!(
+        short_text.contains(&format!(
+            "Stamps: test pass at {short} (stale: 84 files changed since) · build pass at {short} (stale: 84 files changed since) · live-check pass at {short} (stale: 84 files changed since)"
+        )),
+        "{short_text}"
+    );
+    assert!(
+        short_text.contains("Tasks: 3 finished, 1 unfinished"),
+        "{short_text}"
+    );
+    assert!(
+        short_text.contains("  T-003: needs hand check"),
+        "{short_text}"
+    );
+    assert!(
+        !short_text.contains("T-002: already closed"),
+        "finished deferred task should be omitted in short DONE:\n{short_text}"
+    );
+    assert!(
+        !short_text.contains("T-004: closed by owner"),
+        "finished adopted task should be omitted in short DONE:\n{short_text}"
+    );
+    assert!(
+        short_text.contains("warning: test_cmd runs the whole suite"),
+        "{short_text}"
+    );
+    assert!(short_text.contains("Integrity: ok"), "{short_text}");
+    assert!(
+        short_report
+            .human
+            .lines()
+            .last()
+            .is_some_and(|line| line.contains("phase status --full")),
+        "{}",
+        short_report.human
+    );
+    assert!(
+        short_text.contains("Next:\n  - phase start"),
+        "{short_text}"
+    );
+    assert!(!short_text.contains("Runs:"), "{short_text}");
+    assert!(!short_text.contains("Models:"), "{short_text}");
+    assert!(!short_text.contains("Build cache:"), "{short_text}");
+    assert!(!short_text.contains("src/changed_42.rs"), "{short_text}");
+
+    // JSON still carries stale_paths for every stamp.
+    let envelope = json_envelope(&short_report);
+    for key in ["test", "build", "live"] {
+        let paths = envelope["data"]["stamps"][key]["stale_paths"]
+            .as_array()
+            .unwrap();
+        assert_eq!(paths.len(), 84, "{key}");
+    }
+
+    // --full prints the full report and lists the 84 files once across all three stamps.
+    let full_report = status::run_in_args(
+        &fx.repo(),
+        &todo,
+        &FakeDossier::default(),
+        &StatusArgs {
+            full: true,
+            ..StatusArgs::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        full_report
+            .human
+            .contains("  stale files (test, build, live-check): src/changed_01.rs"),
+        "{}",
+        full_report.human
+    );
+    assert_eq!(
+        full_report.human.matches("src/changed_42.rs").count(),
+        1,
+        "each stale file must appear only once in --full"
+    );
+    assert!(full_report.human.contains("Runs:"), "{}", full_report.human);
+    assert!(
+        full_report.human.contains("Models:"),
+        "{}",
+        full_report.human
+    );
+    assert!(
+        full_report.human.contains("Build cache:"),
+        "{}",
+        full_report.human
+    );
+    assert!(
+        !full_report.human.contains("phase status --full"),
+        "{}",
+        full_report.human
+    );
+}
+
+#[test]
+fn status_in_off_is_short_by_default_and_full_with_flag() {
+    let fx = Fixture::new();
+    configure(
+        &fx,
+        &format!("{PHASE_TOML}test_cmd = \"cargo test\"\npresets = [\"rust\"]\n"),
+    );
+
+    let short = status_run_in(&fx.repo(), &FakeTodo::default()).unwrap();
+    let short_text = human_output(&short);
+    assert!(short_text.starts_with("Phase: OFF"), "{short_text}");
+    assert!(short_text.contains("Stamps: none"), "{short_text}");
+    assert!(
+        short_text.contains("warning: test_cmd runs the whole suite"),
+        "{short_text}"
+    );
+    assert!(short_text.contains("Integrity: ok"), "{short_text}");
+    assert!(
+        short
+            .human
+            .lines()
+            .last()
+            .is_some_and(|line| line.contains("phase status --full")),
+        "{}",
+        short.human
+    );
+    assert!(
+        short_text.contains("Next:\n  - phase start"),
+        "{short_text}"
+    );
+    assert!(!short_text.contains("Models:"), "{short_text}");
+    assert!(!short_text.contains("Build cache:"), "{short_text}");
+
+    let full = status::run_in_args(
+        &fx.repo(),
+        &FakeTodo::default(),
+        &FakeDossier::default(),
+        &StatusArgs {
+            full: true,
+            ..StatusArgs::default()
+        },
+    )
+    .unwrap();
+    assert!(full.human.contains("Models:"), "{}", full.human);
+    assert!(full.human.contains("Build cache:"), "{}", full.human);
+    assert!(
+        !full.human.contains("phase status --full"),
+        "{}",
+        full.human
     );
 }
 

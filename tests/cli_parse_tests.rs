@@ -193,7 +193,17 @@ fn status_deferred_flag() -> TestResult {
     assert!(matches!(command(&["status"])?, Command::Status(a) if !a.deferred));
     assert!(matches!(
         command(&["status", "--deferred"])?,
-        Command::Status(a) if a.deferred && !a.gates && !a.refresh_cache
+        Command::Status(a) if a.deferred && !a.gates && !a.refresh_cache && !a.full
+    ));
+    Ok(())
+}
+
+#[test]
+fn status_full_flag() -> TestResult {
+    assert!(matches!(command(&["status"])?, Command::Status(a) if !a.full));
+    assert!(matches!(
+        command(&["status", "--full"])?,
+        Command::Status(a) if a.full && !a.deferred && !a.gates && !a.refresh_cache
     ));
     Ok(())
 }

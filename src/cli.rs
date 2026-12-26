@@ -180,6 +180,10 @@ pub struct StatusArgs {
     /// clear the ones from earlier tasks; without it phase status shows counts.
     #[arg(long)]
     pub deferred: bool,
+    /// Show the full report in DONE and OFF, and list the files that made
+    /// stale stamps stale.
+    #[arg(long)]
+    pub full: bool,
 }
 
 /// Arguments of `phase start`.

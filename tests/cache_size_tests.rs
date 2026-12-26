@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use phase::cmd::status::run_in;
+use phase::cli::StatusArgs;
+use phase::cmd::status::{run_in, run_in_with_args};
 use phase::config::{CompiledConfig, DEFAULT_MAX_BUILD_CACHE_GB};
 use phase::error::PhaseError;
 use phase::gates::TodoInspector;
@@ -151,8 +152,24 @@ fn sums_cache_sizes_across_main_and_linked_worktree() {
     assert_eq!(cache["bytes"], 4_000);
     assert_eq!(cache["limit_gb"], 20.0);
     assert_eq!(cache["over"], false);
-    assert!(report.human.contains("Build cache: 4.00 KB (limit 20 GB)"));
+    assert!(
+        !report.human.contains("Build cache:"),
+        "the short OFF report omits Build cache under its limit:\n{}",
+        report.human
+    );
     assert!(!report.human.contains("Warning: build cache"));
+
+    let full = run_in_with_args(
+        &fixture.repo,
+        &EmptyTodo,
+        &StatusArgs {
+            full: true,
+            ..StatusArgs::default()
+        },
+    )
+    .unwrap();
+    assert!(full.human.contains("Build cache: 4.00 KB (limit 20 GB)"));
+    assert!(!full.human.contains("Warning: build cache"));
 }
 
 #[test]
@@ -199,7 +216,15 @@ fn zero_limit_turns_check_off() {
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("a.bin"), vec![0u8; 5_000]).unwrap();
 
-    let report = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    let report = run_in_with_args(
+        &fixture.repo,
+        &EmptyTodo,
+        &StatusArgs {
+            full: true,
+            ..StatusArgs::default()
+        },
+    )
+    .unwrap();
     let cache = &report.data["build_cache"];
     assert_eq!(cache["bytes"], 0);
     assert_eq!(cache["limit_gb"], 0.0);
@@ -262,7 +287,15 @@ fn second_status_within_window_reuses_stored_size() {
 
     // The folder grows, but the stored size is still young: status reports the old number.
     write_cache_file(&root, "a.bin", 5_000);
-    let second = run_in(&fixture.repo, &EmptyTodo).unwrap();
+    let second = run_in_with_args(
+        &fixture.repo,
+        &EmptyTodo,
+        &StatusArgs {
+            full: true,
+            ..StatusArgs::default()
+        },
+    )
+    .unwrap();
     assert_eq!(second.data["build_cache"]["bytes"], 1_000);
     assert_eq!(second.data["build_cache"]["measured_at"], measured_at);
     assert!(second.human.contains("Build cache: 1.00 KB (limit 20 GB)"));

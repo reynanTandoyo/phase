@@ -380,14 +380,10 @@ pub fn run(args: &StatusArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let todo = TodoCli::default().with_cwd(repo.root());
     let dossier = DossierCli::default().with_cwd(repo.root());
-    let refresh = args.refresh_cache
+    let mut effective = args.clone();
+    effective.refresh_cache = args.refresh_cache
         || std::env::var_os(REFRESH_CACHE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
-    let custom = if args.gates {
-        CustomCommands::Run
-    } else {
-        CustomCommands::Skip
-    };
-    run_in_listing(&repo, &todo, &dossier, refresh, custom, args.deferred)
+    run_in_args(&repo, &todo, &dossier, &effective)
 }
 
 /// The status data plus what the next-step hints need: the frozen cycle state,
@@ -451,6 +447,16 @@ where
     run_in_listing(repo, todo, dossier, refresh_cache, custom, false)
 }
 
+/// Like [`run_in`], applying every flag in `args` and reading findings from the
+/// `dossier` CLI in the repository root.
+pub fn run_in_with_args<T>(repo: &Repo, todo: &T, args: &StatusArgs) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+{
+    let dossier = DossierCli::default().with_cwd(repo.root());
+    run_in_args(repo, todo, &dossier, args)
+}
+
 /// Like [`run_in_with_options`]. With `list_deferred` (`phase status
 /// --deferred`) the human report lists the pending deferred checks by task ID
 /// and prints the commands that clear the ones from earlier tasks.
@@ -466,9 +472,34 @@ where
     T: TodoInspector + ?Sized,
     D: DossierInspector + ?Sized,
 {
-    let gathered = gather(repo, todo, dossier, refresh_cache, custom)?;
+    let args = StatusArgs {
+        refresh_cache,
+        gates: custom == CustomCommands::Run,
+        deferred: list_deferred,
+        full: false,
+    };
+    run_in_args(repo, todo, dossier, &args)
+}
+
+/// Runs `phase status` in `repo` with the given `args`, `todo` and `dossier`.
+pub fn run_in_args<T, D>(
+    repo: &Repo,
+    todo: &T,
+    dossier: &D,
+    args: &StatusArgs,
+) -> Result<Report, PhaseError>
+where
+    T: TodoInspector + ?Sized,
+    D: DossierInspector + ?Sized,
+{
+    let custom = if args.gates {
+        CustomCommands::Run
+    } else {
+        CustomCommands::Skip
+    };
+    let gathered = gather(repo, todo, dossier, args.refresh_cache, custom)?;
     let next = next_for(&gathered);
-    let human = render_human_with(&gathered.data, list_deferred);
+    let human = render_human_full(&gathered.data, args.deferred, args.full);
     let value = serde_json::to_value(&gathered.data)
         .map_err(|err| PhaseError::command_failed(format!("cannot encode the report: {err}")))?;
     Ok(Report::new("status", value, human).with_next(next))
@@ -1021,8 +1052,99 @@ fn deferred_check_lines(checks: &DeferredChecksStatus, list_ids: bool) -> Vec<St
 /// Like [`render_human`]. With `list_deferred` (`phase status --deferred`) the
 /// pending deferred checks are listed by task ID instead of only counted.
 pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
-    let mut lines: Vec<String> = Vec::new();
+    render_human_full(data, list_deferred, false)
+}
 
+/// Like [`render_human_with`]. With `full` (`phase status --full`) DONE and OFF
+/// print the full report and stale stamps list their changed files once per
+/// distinct file list.
+pub fn render_human_full(data: &StatusData, list_deferred: bool, full: bool) -> String {
+    if !full && !is_active(data.phase) {
+        return render_short_human(data, list_deferred);
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.extend(header_lines(data));
+
+    lines.push("Stamps:".to_owned());
+    for (label, stamp) in [
+        ("test", &data.stamps.test),
+        ("build", &data.stamps.build),
+        ("live-check", &data.stamps.live),
+    ] {
+        lines.push(format!("  {label}: {}", stamp_text(stamp.as_ref())));
+    }
+    if full {
+        lines.extend(full_stale_file_lines(&data.stamps));
+    }
+    lines.extend(run_lines(&data.runs));
+    lines.extend(baseline_lines(data.baseline.as_ref()));
+    if let Some(max) = data.live_start_max_task_id {
+        lines.push(format!("LIVE_TEST began at task T-{max:03}"));
+    }
+
+    lines.extend(gate_lines(data));
+    lines.extend(task_lines(data));
+
+    lines.extend(deferred_lines(&data.deferred));
+    lines.extend(adopted_lines(&data.adopted));
+
+    if let Some(checks) = &data.deferred_checks {
+        lines.extend(deferred_check_lines(checks, list_deferred));
+    }
+
+    lines.extend(config_lines(&data.config));
+    for warning in &data.warnings {
+        lines.push(format!("warning: {warning}"));
+    }
+    lines.extend(build_cache_lines(&data.build_cache));
+    lines.extend(integrity_lines(&data.integrity));
+
+    lines.join("\n")
+}
+
+/// The short human report for DONE and OFF (GitHub #37).
+fn render_short_human(data: &StatusData, list_deferred: bool) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.extend(header_lines(data));
+    lines.push(short_stamps_line(&data.stamps));
+    lines.extend(short_task_lines(data));
+
+    let pending_deferred: Vec<DeferralStatus> = data
+        .deferred
+        .iter()
+        .filter(|d| d.close_command.is_some() || !task_is_done(&data.tasks, &d.deferral.task_id))
+        .cloned()
+        .collect();
+    lines.extend(deferred_lines(&pending_deferred));
+
+    let pending_adopted: Vec<Adoption> = data
+        .adopted
+        .iter()
+        .filter(|a| !task_is_done(&data.tasks, &a.task_id))
+        .cloned()
+        .collect();
+    lines.extend(adopted_lines(&pending_adopted));
+
+    if let Some(checks) = &data.deferred_checks {
+        lines.extend(deferred_check_lines(checks, list_deferred));
+    }
+
+    lines.extend(short_config_lines(&data.config));
+    for warning in &data.warnings {
+        lines.push(format!("warning: {warning}"));
+    }
+    if data.build_cache.over {
+        lines.extend(build_cache_lines(&data.build_cache));
+    }
+    lines.extend(integrity_lines(&data.integrity));
+    lines.push("Run `phase status --full` for the full report.".to_owned());
+
+    lines.join("\n")
+}
+
+fn header_lines(data: &StatusData) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
     let mut head = format!("Phase: {}", data.phase);
     if let Some(cycle_id) = &data.cycle_id {
         head.push_str(&format!(" (cycle {cycle_id}"));
@@ -1048,67 +1170,130 @@ pub fn render_human_with(data: &StatusData, list_deferred: bool) -> String {
         lines.push(format!("Queue: {summary}"));
     }
     lines.extend(land_line(&data.land, Utc::now()));
+    lines
+}
 
-    lines.push("Stamps:".to_owned());
-    for (label, stamp) in [
-        ("test", &data.stamps.test),
-        ("build", &data.stamps.build),
-        ("live-check", &data.stamps.live),
-    ] {
-        lines.push(format!("  {label}: {}", stamp_text(stamp.as_ref())));
+fn task_is_done(tasks: &[TaskStatus], task_id: &str) -> bool {
+    tasks
+        .iter()
+        .find(|task| task.id.eq_ignore_ascii_case(task_id))
+        .is_some_and(|task| task.status.eq_ignore_ascii_case("done"))
+}
+
+fn short_stamps_line(stamps: &StampsStatus) -> String {
+    if stamps.test.is_none() && stamps.build.is_none() && stamps.live.is_none() {
+        return "Stamps: none".to_owned();
     }
-    lines.extend(run_lines(&data.runs));
-    lines.extend(baseline_lines(data.baseline.as_ref()));
-    if let Some(max) = data.live_start_max_task_id {
-        lines.push(format!("LIVE_TEST began at task T-{max:03}"));
+    let parts: Vec<String> = [
+        ("test", &stamps.test),
+        ("build", &stamps.build),
+        ("live-check", &stamps.live),
+    ]
+    .into_iter()
+    .map(|(label, stamp)| format!("{label} {}", stamp_text(stamp.as_ref())))
+    .collect();
+    format!("Stamps: {}", parts.join(" · "))
+}
+
+fn short_task_lines(data: &StatusData) -> Vec<String> {
+    if data.phase == PhaseKind::Off {
+        return Vec::new();
     }
-
-    lines.extend(gate_lines(data));
-    lines.extend(task_lines(data));
-
-    if !data.deferred.is_empty() {
-        lines.push(format!("Deferred ({}):", data.deferred.len()));
-        for deferral in &data.deferred {
-            lines.push(format!(
-                "  {}: {}",
-                deferral.deferral.task_id, deferral.deferral.reason
-            ));
-            if let Some(command) = &deferral.close_command {
-                lines.push(format!("  close after the hand check: {command}"));
-            }
-        }
+    if let Some(error) = &data.tasks_error {
+        return vec![format!("Tasks: could not read todo: {error}")];
     }
-
-    if !data.adopted.is_empty() {
-        lines.push(format!("Adopted ({}):", data.adopted.len()));
-        for adoption in &data.adopted {
-            lines.push(format!("  {}: {}", adoption.task_id, adoption.reason));
-        }
+    if data.tasks.is_empty() {
+        return Vec::new();
     }
-
-    if let Some(checks) = &data.deferred_checks {
-        lines.extend(deferred_check_lines(checks, list_deferred));
-    }
-
-    lines.extend(config_lines(&data.config));
-    for warning in &data.warnings {
-        lines.push(format!("warning: {warning}"));
-    }
-    lines.extend(build_cache_lines(&data.build_cache));
-
-    if data.integrity.ok {
-        lines.push("Integrity: ok".to_owned());
+    let finished = data
+        .tasks
+        .iter()
+        .filter(|task| task.status.eq_ignore_ascii_case("done"))
+        .count();
+    let unfinished = data.tasks.len() - finished;
+    if unfinished == 0 {
+        vec![format!("Tasks: {finished} finished")]
     } else {
+        vec![format!(
+            "Tasks: {finished} finished, {unfinished} unfinished"
+        )]
+    }
+}
+
+fn deferred_lines(deferred: &[DeferralStatus]) -> Vec<String> {
+    if deferred.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!("Deferred ({}):", deferred.len())];
+    for deferral in deferred {
         lines.push(format!(
-            "Integrity: {} mismatch(es); the owner runs `phase repair`",
-            data.integrity.mismatches.len()
+            "  {}: {}",
+            deferral.deferral.task_id, deferral.deferral.reason
         ));
-        for mismatch in &data.integrity.mismatches {
-            lines.push(format!("  - {mismatch}"));
+        if let Some(command) = &deferral.close_command {
+            lines.push(format!("  close after the hand check: {command}"));
         }
     }
+    lines
+}
 
-    lines.join("\n")
+fn adopted_lines(adopted: &[Adoption]) -> Vec<String> {
+    if adopted.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!("Adopted ({}):", adopted.len())];
+    for adoption in adopted {
+        lines.push(format!("  {}: {}", adoption.task_id, adoption.reason));
+    }
+    lines
+}
+
+fn integrity_lines(integrity: &IntegrityStatus) -> Vec<String> {
+    if integrity.ok {
+        return vec!["Integrity: ok".to_owned()];
+    }
+    let mut lines = vec![format!(
+        "Integrity: {} mismatch(es); the owner runs `phase repair`",
+        integrity.mismatches.len()
+    )];
+    for mismatch in &integrity.mismatches {
+        lines.push(format!("  - {mismatch}"));
+    }
+    lines
+}
+
+/// Lists the stale files of stamps with more than one stale file (`phase status
+/// --full`). Stamps with the exact same list share one line naming them all.
+fn full_stale_file_lines(stamps: &StampsStatus) -> Vec<String> {
+    let mut groups: Vec<(Vec<&'static str>, &[String])> = Vec::new();
+    for (label, stamp) in [
+        ("test", stamps.test.as_ref()),
+        ("build", stamps.build.as_ref()),
+        ("live-check", stamps.live.as_ref()),
+    ] {
+        let Some(stamp) = stamp else {
+            continue;
+        };
+        if stamp.fresh || stamp.error.is_some() || stamp.stale_paths.len() <= 1 {
+            continue;
+        }
+        let paths = stamp.stale_paths.as_slice();
+        if let Some((labels, _)) = groups.iter_mut().find(|(_, existing)| *existing == paths) {
+            labels.push(label);
+        } else {
+            groups.push((vec![label], paths));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(labels, paths)| {
+            format!(
+                "  stale files ({}): {}",
+                labels.join(", "),
+                paths.join(", ")
+            )
+        })
+        .collect()
 }
 
 /// The `Land:` line, only while somebody lands or waits.
@@ -1142,7 +1327,11 @@ fn stamp_text(stamp: Option<&StampStatus>) -> String {
     } else if let Some(error) = &stamp.error {
         format!("stale: {error}")
     } else {
-        format!("stale: {}", stamp.stale_paths.join(", "))
+        match stamp.stale_paths.as_slice() {
+            [] => "stale".to_owned(),
+            [only] => format!("stale: {only}"),
+            paths => format!("stale: {} files changed since", paths.len()),
+        }
     };
     format!("{} at {sha} ({freshness})", stamp.outcome)
 }
@@ -1343,6 +1532,47 @@ fn task_lines(data: &StatusData) -> Vec<String> {
             line.push_str(" · left");
         }
         lines.push(line);
+    }
+    lines
+}
+
+/// Only configuration problems for the short DONE/OFF report, without `Models:`.
+fn short_config_lines(config: &ConfigStatus) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    match (config.has_accepted, config.has_working) {
+        (false, false) => lines.push("Config: no phase.toml; run `phase init`".to_owned()),
+        (true, false) => {
+            lines
+                .push("Config: phase.toml is missing; the accepted copy stays in force".to_owned());
+        }
+        (true, true) if !config.changes.is_empty() => {
+            let mut head = format!(
+                "Config: phase.toml differs from the accepted copy ({} change(s))",
+                config.changes.len()
+            );
+            if config.has_loosening {
+                head.push_str(&format!(
+                    "; loosening changes need the owner to run `{OWNER_ACCEPT_COMMAND}`"
+                ));
+            }
+            lines.push(head);
+            for change in &config.changes {
+                lines.push(format!(
+                    "  [{}] {}: {}",
+                    change.kind.as_str(),
+                    change.key,
+                    change.summary
+                ));
+            }
+        }
+        _ => {}
+    }
+    if let Some(error) = &config.error {
+        if lines.is_empty() {
+            lines.push(format!("Config error: {error}"));
+        } else {
+            lines.push(format!("  config error: {error}"));
+        }
     }
     lines
 }
