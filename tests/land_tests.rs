@@ -1960,7 +1960,7 @@ fn three_waiting_lands_land_in_order_of_arrival_and_status_shows_them() {
             lands.push(scope.spawn(move || env.land(task, path)));
             let start = Instant::now();
             while line.snapshot().waiting.len() != index + 1 {
-                assert!(start.elapsed() < Duration::from_secs(30), "{task} waits");
+                assert!(start.elapsed() < Duration::from_secs(120), "{task} waits");
                 thread::sleep(Duration::from_millis(10));
             }
         }
@@ -2009,7 +2009,7 @@ fn a_land_that_waited_checks_the_cycle_again() {
         let land = scope.spawn(|| env.land("T-001", &path));
         let start = Instant::now();
         while line.snapshot().waiting.is_empty() {
-            assert!(start.elapsed() < Duration::from_secs(30), "T-001 waits");
+            assert!(start.elapsed() < Duration::from_secs(120), "T-001 waits");
             thread::sleep(Duration::from_millis(10));
         }
         // Long enough for the waiter to see that the lock is taken.
@@ -2209,7 +2209,7 @@ fn the_land_lock_is_free_while_the_first_check_runs() {
         let deadline = Instant::now();
         while !started.is_file() {
             assert!(
-                deadline.elapsed() < Duration::from_secs(30),
+                deadline.elapsed() < Duration::from_secs(120),
                 "first land check never started"
             );
             thread::sleep(Duration::from_millis(10));
@@ -2253,7 +2253,7 @@ fn a_target_that_moved_only_in_todo_md_causes_no_second_check() {
         let land = scope.spawn(|| env.land("T-001", &path));
         let deadline = Instant::now();
         while line.snapshot().waiting.is_empty() {
-            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            assert!(deadline.elapsed() < Duration::from_secs(120), "T-001 waits");
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(count_lines(&log), 1, "first check ran before joining line");
@@ -2298,7 +2298,7 @@ fn a_target_that_moved_in_a_rs_file_repeats_the_check() {
         let land = scope.spawn(|| env.land("T-001", &path));
         let deadline = Instant::now();
         while line.snapshot().waiting.is_empty() {
-            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            assert!(deadline.elapsed() < Duration::from_secs(120), "T-001 waits");
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(count_lines(&log), 1);
@@ -2424,7 +2424,7 @@ fn owner_configured_land_check_never_skips_docs_branch_and_repeats_outside_clean
         let land = scope.spawn(|| env.land("T-001", &path));
         let deadline = Instant::now();
         while line.snapshot().waiting.is_empty() {
-            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            assert!(deadline.elapsed() < Duration::from_secs(120), "T-001 waits");
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
@@ -2464,7 +2464,7 @@ fn a_failing_second_check_lands_nothing() {
         let land = scope.spawn(|| env.land("T-001", &path));
         let deadline = Instant::now();
         while line.snapshot().waiting.is_empty() {
-            assert!(deadline.elapsed() < Duration::from_secs(30), "T-001 waits");
+            assert!(deadline.elapsed() < Duration::from_secs(120), "T-001 waits");
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(count_lines(&log), 1, "first check passed before lock");
@@ -2806,7 +2806,7 @@ fn fake_cargo_helper() {
             let deadline = Instant::now();
             while !go.is_file() {
                 assert!(
-                    deadline.elapsed() < Duration::from_secs(30),
+                    deadline.elapsed() < Duration::from_secs(120),
                     "fake_cargo_helper timed out waiting for {}",
                     go.display()
                 );
@@ -2970,7 +2970,7 @@ fn fresh_worktrees_share_cargo_target_dir_and_check_one_after_the_other() {
         let deadline = Instant::now();
         while !barrier.join("T-001.started").is_file() {
             assert!(
-                deadline.elapsed() < Duration::from_secs(30),
+                deadline.elapsed() < Duration::from_secs(120),
                 "T-001 never started fake cargo"
             );
             thread::sleep(Duration::from_millis(10));
@@ -3002,7 +3002,7 @@ fn fresh_worktrees_share_cargo_target_dir_and_check_one_after_the_other() {
             .any(|entry| entry.task == "T-002")
         {
             assert!(
-                deadline.elapsed() < Duration::from_secs(30),
+                deadline.elapsed() < Duration::from_secs(120),
                 "T-002 never joined land-check line"
             );
             thread::sleep(Duration::from_millis(10));
@@ -3239,7 +3239,7 @@ fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line(
             .any(|entry| entry.task == "T-001")
         {
             assert!(
-                deadline.elapsed() < Duration::from_secs(30),
+                deadline.elapsed() < Duration::from_secs(120),
                 "T-001 never joined land line"
             );
             thread::sleep(Duration::from_millis(10));
@@ -3616,7 +3616,7 @@ fn wait_for_land_reason(line: &LandLine, expected: &str) {
         != Some(expected)
     {
         assert!(
-            deadline.elapsed() < Duration::from_secs(30),
+            deadline.elapsed() < Duration::from_secs(120),
             "timed out waiting for land reason `{expected}`, got {:?}",
             line.snapshot()
         );

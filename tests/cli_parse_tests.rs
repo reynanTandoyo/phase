@@ -947,7 +947,12 @@ fn every_command_answers_json_with_one_consistent_envelope() -> TestResult {
         let root = tempfile::tempdir()?;
         let dir = root.path().to_string_lossy().into_owned();
         let mut full: Vec<&str> = args.to_vec();
-        full.extend(["--json", "--dir", &dir]);
+        // What follows `--` belongs to the command that phase runs.
+        let end = full
+            .iter()
+            .position(|arg| *arg == "--")
+            .unwrap_or(full.len());
+        full.splice(end..end, ["--json", "--dir", &dir]);
         let output = phase_without_stdin(&full)?;
         let text = stdout(&output);
         assert_eq!(text.lines().count(), 1, "{name}: {text}");

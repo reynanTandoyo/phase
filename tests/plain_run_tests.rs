@@ -289,7 +289,11 @@ fn a_plain_test_gets_the_variables_of_a_normal_run() {
     // Without a plain run before it, the last test of the cycle counts.
     env.run(TEST).unwrap();
     let read = |name: &str| fs::read_to_string(env.repo.root().join(name)).unwrap();
-    assert_eq!(read("vars.txt").trim(), format!("[] [{start}] [fix.txt]"));
+    // cmd prints the name of a variable that is set to an empty value.
+    assert_eq!(
+        read("vars.txt").trim(),
+        format!("[%PHASE_RERUN_STEPS%] [{start}] [fix.txt]")
+    );
     assert_eq!(read("checks.txt"), "");
 
     // Afterwards the last plain run counts.
