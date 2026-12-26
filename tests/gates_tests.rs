@@ -1319,6 +1319,20 @@ fn an_open_task_whose_dispatched_worker_landed_it_still_points_at_dispatch() {
     assert!(!fixes.contains(&"todo show T-051".to_string()), "{fixes:?}");
 }
 
+/// The refusal of T-016, finished by somebody else and not landed since its
+/// dispatch, offers both ways out (T-306).
+fn assert_names_already_landed(err: &PhaseError) {
+    let fixes = err.fixes();
+    assert!(
+        fixes.contains(&"phase land T-016 --already-landed <commit>".to_string()),
+        "{fixes:?}"
+    );
+    assert!(
+        err.to_string().contains("phase dispatch T-016 --again"),
+        "{err}"
+    );
+}
+
 #[test]
 fn code_to_test_refuses_undispatched_and_wrongly_finished_tasks() {
     let git = FakeGit::new();
@@ -1347,7 +1361,7 @@ fn code_to_test_refuses_undispatched_and_wrongly_finished_tasks() {
         msg.contains("T-017") && msg.contains("without a phase dispatch record"),
         "{msg}"
     );
-    assert!(err.fixes().contains(&"phase dispatch T-016".to_string()));
+    assert_names_already_landed(&err);
     assert!(
         err.fixes()
             .contains(&"phase adopt T-017 --reason \"<why no worker was needed>\"".to_string())
@@ -1407,6 +1421,7 @@ fn code_to_test_refuses_dispatched_task_with_missing_done_by() {
         err.to_string().contains("without a recorded agent"),
         "{err}"
     );
+    assert_names_already_landed(&err);
 }
 
 /// Persists a CODE state with the given dispatch records and, when `land_at` is
@@ -1496,7 +1511,7 @@ fn a_task_finished_by_phase_without_a_land_is_still_refused() {
         msg.contains("T-016") && msg.contains("was finished by `phase`"),
         "{msg}"
     );
-    assert!(err.fixes().contains(&"phase dispatch T-016".to_string()));
+    assert_names_already_landed(&err);
 }
 
 #[test]
@@ -1519,7 +1534,7 @@ fn a_land_older_than_a_later_dispatch_again_is_still_refused() {
         msg.contains("T-016") && msg.contains("was finished by `phase`"),
         "{msg}"
     );
-    assert!(err.fixes().contains(&"phase dispatch T-016".to_string()));
+    assert_names_already_landed(&err);
 }
 
 #[test]

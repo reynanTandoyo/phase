@@ -325,6 +325,51 @@ impl Repo {
         Ok(sha)
     }
 
+    /// The full SHA of the commit that `rev` names
+    /// (`git rev-parse --verify <rev>^{commit}`).
+    pub fn commit_sha(&self, rev: &str) -> Result<String, PhaseError> {
+        reject_option_like(rev, "commit")?;
+        let spec = format!("{rev}^{{commit}}");
+        let sha = run_text(&self.root, &["rev-parse", "--verify", &spec])?;
+        check_sha(&sha)?;
+        Ok(sha)
+    }
+
+    /// True when `descendant` contains `ancestor`; a commit contains itself
+    /// (`git merge-base --is-ancestor <ancestor> <descendant>`).
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, PhaseError> {
+        reject_option_like(ancestor, "revision")?;
+        reject_option_like(descendant, "revision")?;
+        let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+        let out = run_raw(&self.root, &args)?;
+        match out.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(command_error(&["merge-base", "--is-ancestor"], &out)),
+        }
+    }
+
+    /// Every path that differs between the commits `from` and `to`, sorted and
+    /// unique. A rename counts as a deleted and an added path, so both sides
+    /// are listed.
+    pub fn paths_between(&self, from: &str, to: &str) -> Result<Vec<String>, PhaseError> {
+        reject_option_like(from, "revision")?;
+        reject_option_like(to, "revision")?;
+        let raw = run_bytes(
+            &self.root,
+            &["diff", "--name-only", "--no-renames", "-z", from, to, "--"],
+        )?;
+        Ok(split_nul_paths(&raw))
+    }
+
+    /// Moves the checked-out branch, the index and the work tree to `commit`
+    /// (`git reset --keep`). git refuses when that would overwrite a local change.
+    pub fn move_branch_to(&self, commit: &str) -> Result<(), PhaseError> {
+        check_sha(commit)?;
+        run_bytes(&self.root, &["reset", "-q", "--keep", commit])?;
+        Ok(())
+    }
+
     /// The subjects of the commits reachable from HEAD that `target` does not
     /// have, without merge commits, oldest first
     /// (`git log --no-merges --reverse --format=%s <target>..HEAD`).

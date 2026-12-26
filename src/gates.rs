@@ -711,23 +711,29 @@ where
                 // `phase` (GitHub #20). The dispatched worker's landed work still
                 // counts, so such a task passes (DEC-057).
                 Some(_) if landed_since_dispatch(&task.id, record, state) => {}
-                Some(finisher) => {
-                    blockers.push(GateBlocker::new(
-                        format!(
-                            "in-scope task {} ({}) was finished by `{finisher}`, expected dispatched agent `{}`",
-                            task.id, task.title, record.agent_name
-                        ),
-                        format!("phase dispatch {}", task.id),
-                    ));
-                }
-                None => {
-                    blockers.push(GateBlocker::new(
-                        format!(
-                            "in-scope task {} ({}) was finished without a recorded agent, expected dispatched agent `{}`",
-                            task.id, task.title, record.agent_name
-                        ),
-                        format!("phase dispatch {}", task.id),
-                    ));
+                finisher => {
+                    let finished = finisher.map_or_else(
+                        || "without a recorded agent".to_owned(),
+                        |finisher| format!("by `{finisher}`"),
+                    );
+                    let problem = format!(
+                        "in-scope task {} ({}) was finished {finished}, expected dispatched agent `{}`",
+                        task.id, task.title, record.agent_name
+                    );
+                    // Without a land since the dispatch, the work may have been
+                    // put on the target by hand (T-306, GitHub #33).
+                    let blocker = if landed_since_dispatch(&task.id, record, state) {
+                        GateBlocker::new(problem, format!("phase dispatch {}", task.id))
+                    } else {
+                        GateBlocker::new(
+                            format!(
+                                "{problem}; if its work is already on the target branch, record that commit with phase land, else start the task again with phase dispatch {} --again",
+                                task.id
+                            ),
+                            format!("phase land {} --already-landed <commit>", task.id),
+                        )
+                    };
+                    blockers.push(blocker);
                 }
             },
         }

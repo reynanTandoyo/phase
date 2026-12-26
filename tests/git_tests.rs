@@ -1089,3 +1089,61 @@ fn linked_worktree_common_dir_is_the_same_in_every_shell() -> Result<(), phase::
     assert_eq!(canonical(Repo::discover(&fx.main)?.common_dir()), expected);
     Ok(())
 }
+
+#[test]
+fn paths_between_lists_both_sides_of_a_rename_and_deleted_files() {
+    let fx = Fixture::new();
+    let from = git(&fx.main, &["rev-parse", "HEAD"]);
+    git(&fx.main, &["mv", "src/lib.rs", "src/moved.rs"]);
+    fs::remove_file(fx.main.join("README.md")).unwrap();
+    let to = commit_all(&fx.main, "move and delete");
+
+    let paths = fx.repo().paths_between(&from, &to).unwrap();
+
+    assert_eq!(paths, ["README.md", "src/lib.rs", "src/moved.rs"]);
+    assert!(fx.repo().paths_between(&to, &to).unwrap().is_empty());
+}
+
+#[test]
+fn is_ancestor_and_commit_sha_answer_for_contained_and_unknown_commits() {
+    let fx = Fixture::new();
+    let first = git(&fx.main, &["rev-parse", "HEAD"]);
+    write(&fx.main, "README.md", "changed\n");
+    let second = commit_all(&fx.main, "second");
+    let repo = fx.repo();
+
+    assert!(repo.is_ancestor(&first, "refs/heads/main").unwrap());
+    assert!(repo.is_ancestor(&second, &second).unwrap());
+    assert!(!repo.is_ancestor(&second, &first).unwrap());
+    assert!(repo.is_ancestor("no-such-branch", &first).is_err());
+
+    assert_eq!(repo.commit_sha(&second[..10]).unwrap(), second);
+    assert_eq!(repo.commit_sha("main~1").unwrap(), first);
+    assert!(repo.commit_sha("no-such-commit").is_err());
+    assert!(repo.commit_sha("--all").is_err());
+}
+
+#[test]
+fn move_branch_to_moves_the_branch_and_keeps_a_local_change_safe() {
+    let fx = Fixture::new();
+    let first = git(&fx.main, &["rev-parse", "HEAD"]);
+    write(&fx.main, "README.md", "changed\n");
+    let second = commit_all(&fx.main, "second");
+    let repo = fx.repo();
+
+    write(&fx.main, "README.md", "not committed\n");
+    assert!(repo.move_branch_to(&first).is_err());
+    assert_eq!(git(&fx.main, &["rev-parse", "main"]), second);
+    assert_eq!(
+        fs::read_to_string(fx.main.join("README.md")).unwrap(),
+        "not committed\n"
+    );
+
+    write(&fx.main, "README.md", "changed\n");
+    repo.move_branch_to(&first).unwrap();
+    assert_eq!(git(&fx.main, &["rev-parse", "main"]), first);
+    assert_eq!(
+        fs::read_to_string(fx.main.join("README.md")).unwrap(),
+        "readme\n"
+    );
+}

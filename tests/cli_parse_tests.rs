@@ -330,6 +330,21 @@ fn test_changed_takes_all_dry_run_and_explain_paths() -> TestResult {
 }
 
 #[test]
+fn land_takes_the_commit_that_was_already_landed() -> TestResult {
+    let Command::Land(plain) = command(&["land", "T-001"])? else {
+        return Err("not land".into());
+    };
+    assert_eq!(plain.already_landed, None);
+    let Command::Land(taken_over) = command(&["land", "T-001", "--already-landed", "abc1234"])?
+    else {
+        return Err("not land".into());
+    };
+    assert_eq!(taken_over.already_landed.as_deref(), Some("abc1234"));
+    assert!(!taken_over.check);
+    Ok(())
+}
+
+#[test]
 fn test_changed_audit_conflicts_with_dry_run_explain_and_all() -> TestResult {
     let Command::TestChanged(plain) = command(&["test-changed"])? else {
         return Err("not test-changed".into());
@@ -545,6 +560,8 @@ fn invalid_arguments_are_rejected_by_the_parser() {
         &["defer"],
         &["defer", "T-001"],
         &["defer", "--reason", "x"],
+        &["land", "T-001", "--already-landed"],
+        &["land", "T-001", "--already-landed", "abc1234", "--check"],
         &["dispatch"],
         &["dispatch", "T-001", "--runner", "gemini"],
         &["dispatch", "T-001", "--runner"],

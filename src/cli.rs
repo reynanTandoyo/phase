@@ -323,6 +323,14 @@ pub struct LandArgs {
     /// Run only the land check in the task worktree on its current state, without rebasing or landing.
     #[arg(long)]
     pub check: bool,
+
+    /// Finish a landing that the orchestrator took over: COMMIT is already on the target branch.
+    ///
+    /// Checks that COMMIT holds every change of the task branch, moves the task branch to
+    /// COMMIT, records the land and runs todo done when the task is not done yet.
+    /// Merges and pushes nothing and runs no land check.
+    #[arg(long, value_name = "COMMIT", conflicts_with = "check")]
+    pub already_landed: Option<String>,
 }
 
 /// Arguments of `phase leave` (DEC-037).

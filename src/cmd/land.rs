@@ -13,6 +13,10 @@
 //! the cycle state and the journal, then runs `todo done` for the task from the
 //! worktree under the worker's agent name.
 //!
+//! `phase land <id> --already-landed <commit>` (T-306) records a landing that
+//! the orchestrator made by hand, after checking that the commit holds every
+//! change of the task branch.
+//!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
 //! reported to its orchestrator. When Orca manages the worktree it does the
 //! removal and ends the worker's session (T-120). Otherwise git removes it
@@ -43,7 +47,9 @@ use crate::cmd::run::changed_list_env;
 use crate::cmd::{Ctx, Report};
 use crate::config::{CompiledConfig, EffectiveLandCheck, LandCheckSource};
 use crate::error::PhaseError;
-use crate::git::{FfOutcome, RebaseOutcome, Repo, SquashOutcome, is_clean_ignored, normalize_path};
+use crate::git::{
+    FfOutcome, RebaseOutcome, Repo, SquashOutcome, Worktree, is_clean_ignored, normalize_path,
+};
 use crate::presets::{LandCheckDependency, ReferencedPath, SkipReason, StackPreset};
 use crate::queue::{self, LandCheckLine, LandLine, LandWait};
 use crate::runner::{self, Echo, RunOptions};
@@ -154,6 +160,9 @@ pub fn run_land_with_todo(
     if args.check {
         return run_land_check_only(args, ctx);
     }
+    if let Some(commit) = args.already_landed.as_deref() {
+        return run_already_landed(args, commit, ctx, todo_program);
+    }
     let mut land = resolve(&args.task, &ctx.dir)?;
     ensure_target_checked_out(&land)?;
     let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
@@ -211,7 +220,7 @@ pub fn run_land_with_todo(
             land.worktree.commit_empty(&message)?;
             no_repo_change = true;
         }
-        check_todo_done(&land, todo_program, note)?;
+        check_todo_done(&land, todo_program, note, &land.worktree.head_sha()?)?;
         match fast_forward(ctx, &land)? {
             FfOutcome::Merged => break,
             FfOutcome::NotFastForward if attempt < MAX_LAND_ATTEMPTS => attempt += 1,
@@ -272,6 +281,169 @@ pub fn run_land_with_todo(
     Ok(Report::new("land", data, human).with_next(vec![format!("phase leave {task}")]))
 }
 
+/// The most differing paths a refused `phase land --already-landed` lists.
+const MAX_LISTED_PATHS: usize = 10;
+
+/// Runs `phase land <id> --already-landed <commit>` (T-306, GitHub #33): records
+/// a landing that the orchestrator made by hand, for example with a cherry-pick.
+///
+/// The commit must be on the target branch, newer than the start of the cycle,
+/// and hold every change of the task branch (see [`check_taken_over`]). Then the
+/// task branch moves to the commit, because its own commits are not on the target
+/// and git would refuse to delete it in `phase leave`. The land is recorded with
+/// `taken_over`, and `todo done` runs unless the task is done already. Nothing is
+/// merged or pushed and no land check runs.
+fn run_already_landed(
+    args: &LandArgs,
+    rev: &str,
+    ctx: &Ctx,
+    todo_program: &OsStr,
+) -> Result<Report, PhaseError> {
+    let land = resolve(&args.task, &ctx.dir)?;
+    let _land_guard =
+        LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, write_wait_line)?;
+    // The wait has no time limit, so the cycle or the worktree may have changed.
+    let land = resolve(&args.task, &ctx.dir)?;
+    let task = land.record.task_id.as_str();
+
+    let sha = check_taken_over(&land, rev)?;
+    let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
+    let todo = TodoCli::new(todo_program);
+    let status = todo
+        .clone()
+        .with_cwd(land.worktree.root())
+        .task(task)?
+        .status;
+    let already_done = status.eq_ignore_ascii_case("done");
+    if !already_done {
+        check_todo_done(&land, todo_program, note, &sha)?;
+    }
+
+    let branch_tip = land.worktree.head_sha()?;
+    land.worktree.move_branch_to(&sha)?;
+    append_land_record(
+        &land,
+        &sha,
+        json!({
+            "task": task,
+            "branch": land.branch,
+            "target": land.target,
+            "sha": sha,
+            "pushed": false,
+            "taken_over": true,
+            "branch_tip": branch_tip,
+        }),
+    )?;
+    if !already_done {
+        finish_task(&land, &sha, note, &todo)?;
+    }
+
+    let short = sha.get(..8).unwrap_or(&sha);
+    let todo_text = if already_done {
+        "The task was already done in todo."
+    } else {
+        "todo done ok."
+    };
+    let human = format!(
+        "Recorded the landing of {task} that was taken over: {short} on {} holds every change of {}. Nothing was pushed. {todo_text}\nRun `phase leave {task}` to remove the worktree and branch.",
+        land.target, land.branch
+    );
+    let data = json!({
+        "task": task,
+        "branch": land.branch,
+        "target": land.target,
+        "sha": sha,
+        "pushed": false,
+        "taken_over": true,
+        "branch_tip": branch_tip,
+        "already_done": already_done,
+    });
+    Ok(Report::new("land", data, human).with_next(vec![format!("phase leave {task}")]))
+}
+
+/// Checks that the commit `rev` is a landing of the task and returns its full
+/// SHA (T-306). It must be on the target branch and newer than the start commit
+/// of the cycle. Every path the task branch changed since its merge base with the
+/// parent of the commit must be the same at the commit and at the branch tip; a
+/// deleted file must be missing in both.
+fn check_taken_over(land: &LandContext, rev: &str) -> Result<String, PhaseError> {
+    let task = land.record.task_id.as_str();
+    let target = land.target.as_str();
+    let refuse = |message: String| {
+        PhaseError::gate_refused(format!("{message}; nothing was recorded"))
+            .with_hint(format!(
+                "name the commit on {target} that holds the work of {task}, or resolve the difference in the worktree {} and run phase land {task} as usual",
+                land.worktree.root().display()
+            ))
+            .with_fix(format!("phase land {task}"))
+    };
+
+    let from = if land.in_worktree {
+        &land.worktree
+    } else {
+        &land.main
+    };
+    let sha = from
+        .commit_sha(rev)
+        .map_err(|_| refuse(format!("`{rev}` is not a commit of this repository")))?;
+    let short = sha.get(..8).unwrap_or(&sha);
+    if !land
+        .main
+        .is_ancestor(&sha, &format!("refs/heads/{target}"))?
+    {
+        return Err(refuse(format!(
+            "commit {short} is not on the target branch {target}"
+        )));
+    }
+    let state = land.store.read_unlocked()?;
+    let start = state.start_sha.as_deref().ok_or_else(|| {
+        refuse("the cycle has no recorded start commit to compare with".to_owned())
+    })?;
+    if sha == start || !land.main.is_ancestor(start, &sha)? {
+        return Err(refuse(format!(
+            "commit {short} is not newer than the start commit {} of the cycle",
+            start.get(..8).unwrap_or(start)
+        )));
+    }
+
+    let tip = land.worktree.head_sha()?;
+    let base = land.worktree.merge_base(&tip, &format!("{sha}^1"))?;
+    let changed = land.worktree.paths_between(&base, &tip)?;
+    // Without a change of its own the branch would match any commit.
+    if changed.is_empty() {
+        return Err(refuse(format!(
+            "the task branch {} has no changes that commit {short} could have landed",
+            land.branch
+        )));
+    }
+    let differing: BTreeSet<String> = land
+        .worktree
+        .paths_between(&sha, &tip)?
+        .into_iter()
+        .collect();
+    let missing: Vec<&str> = changed
+        .iter()
+        .filter(|path| differing.contains(*path))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        return Ok(sha);
+    }
+    let mut listed = missing
+        .iter()
+        .take(MAX_LISTED_PATHS)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if missing.len() > MAX_LISTED_PATHS {
+        listed.push_str(&format!(" (and {} more)", missing.len() - MAX_LISTED_PATHS));
+    }
+    Err(refuse(format!(
+        "commit {short} does not hold the changes of {}; differing paths: {listed}",
+        land.branch
+    )))
+}
+
 /// Appends the landed commit to the cycle state as a [`LandRecord`] and writes a
 /// `land` journal entry under the worker's agent name (DEC-037, DEC-070).
 /// `phase leave` sets `left_at` on the record later.
@@ -281,18 +453,22 @@ fn record_land(
     push: &Push,
     check_report: &LandCheckReport,
 ) -> Result<(), PhaseError> {
-    let entry = JournalEntry::new(
-        land.record.agent_name.clone(),
-        "land",
-        json!({
-            "task": land.record.task_id,
-            "branch": land.branch,
-            "target": land.target,
-            "sha": sha,
-            "pushed": matches!(push, Push::Pushed { .. }),
-            "land_check": check_report,
-        }),
-    );
+    let details = json!({
+        "task": land.record.task_id,
+        "branch": land.branch,
+        "target": land.target,
+        "sha": sha,
+        "pushed": matches!(push, Push::Pushed { .. }),
+        "land_check": check_report,
+    });
+    append_land_record(land, sha, details)
+}
+
+/// Writes the [`LandRecord`] and its `land` journal entry with `details`. A
+/// dispatch record that names no branch gets the branch and the worktree that
+/// were found for it, so `phase leave` and `phase finish` need no search (T-306).
+fn append_land_record(land: &LandContext, sha: &str, details: Value) -> Result<(), PhaseError> {
+    let entry = JournalEntry::new(land.record.agent_name.clone(), "land", details);
     land.store.mutate_locked_with_journal(entry, |state| {
         state.lands.push(LandRecord {
             task_id: land.record.task_id.clone(),
@@ -300,6 +476,16 @@ fn record_land(
             at: Utc::now().to_rfc3339(),
             left_at: None,
         });
+        if let Some(dispatch) = state
+            .dispatches
+            .iter_mut()
+            .rev()
+            .find(|dispatch| dispatch.task_id == land.record.task_id)
+            && dispatch.branch.is_none()
+        {
+            dispatch.branch = Some(land.branch.clone());
+            dispatch.worktree_path = Some(land.worktree.root().display().to_string());
+        }
         Ok(())
     })
 }
@@ -1025,14 +1211,18 @@ fn execute_land_check(
     runner::run_shell(check.command, &options)
 }
 
-/// Runs `todo done --dry-run` for the task in its worktree, with the rebased
-/// commit and the arguments [`finish_task`] uses (T-138, DEC-037). todo checks the
+/// Runs `todo done --dry-run` for the task in its worktree, with the commit
+/// `sha` and the arguments [`finish_task`] uses (T-138, DEC-037). todo checks the
 /// task's files against that commit before it finishes the task, so a refusal
 /// shows here, before the target branch moves or is pushed. The real `todo done`
 /// after the push would refuse the same way, but only after the commit is on the
 /// target.
-fn check_todo_done(land: &LandContext, todo_program: &OsStr, note: &str) -> Result<(), PhaseError> {
-    let sha = land.worktree.head_sha()?;
+fn check_todo_done(
+    land: &LandContext,
+    todo_program: &OsStr,
+    note: &str,
+    sha: &str,
+) -> Result<(), PhaseError> {
     let task = land.record.task_id.as_str();
     let agent = land.record.agent_name.as_str();
     #[cfg(windows)]
@@ -1044,7 +1234,7 @@ fn check_todo_done(land: &LandContext, todo_program: &OsStr, note: &str) -> Resu
             "done",
             task,
             "--commit",
-            sha.as_str(),
+            sha,
             "--agent",
             agent,
             "--note",
@@ -1194,7 +1384,7 @@ pub fn run_leave_in(
     search_path: Option<&OsStr>,
 ) -> Result<Report, PhaseError> {
     let cycle = read_cycle(&ctx.dir)?;
-    let (record, branch) = find_dispatch(&args.task, &cycle)?;
+    let record = find_record(&args.task, &cycle)?;
     let task = record.task_id.clone();
     let land = cycle.state.land_for(&task).ok_or_else(|| {
         PhaseError::gate_refused(format!("{task} has not landed yet"))
@@ -1203,6 +1393,7 @@ pub fn run_leave_in(
     if land.left_at.is_some() {
         return Ok(already_left_report(&task));
     }
+    let (record, branch) = with_branch(record, &cycle)?;
     let path = leave_path(&task, &record, &branch, &cycle)?;
     let site = LeaveSite {
         record,
@@ -1564,7 +1755,7 @@ fn read_cycle(dir: &Path) -> Result<Cycle, PhaseError> {
 /// Finds the last dispatch record of `task` in the cycle and its worktree. It
 /// does not check the phase or the dirty state.
 fn find_task(task: &str, cycle: &Cycle) -> Result<TaskSite, PhaseError> {
-    let (record, branch) = find_dispatch(task, cycle)?;
+    let (record, branch) = with_branch(find_record(task, cycle)?, cycle)?;
     let worktree = find_worktree(task, &record, &branch, &cycle.here, &cycle.main)?;
     Ok(TaskSite {
         record,
@@ -1573,10 +1764,10 @@ fn find_task(task: &str, cycle: &Cycle) -> Result<TaskSite, PhaseError> {
     })
 }
 
-/// Finds the last dispatch record of `task` in the cycle and the branch it names.
-/// It looks at no folder and no git state.
-fn find_dispatch(task: &str, cycle: &Cycle) -> Result<(DispatchRecord, String), PhaseError> {
-    let record = cycle
+/// Finds the last dispatch record of `task` in the cycle. It looks at no folder
+/// and no git state.
+fn find_record(task: &str, cycle: &Cycle) -> Result<DispatchRecord, PhaseError> {
+    cycle
         .state
         .dispatches
         .iter()
@@ -1588,12 +1779,93 @@ fn find_dispatch(task: &str, cycle: &Cycle) -> Result<(DispatchRecord, String), 
                 "{task} was not started by phase dispatch in this cycle"
             ))
             .with_fix("phase status")
-        })?;
-    let branch = record.branch.clone().ok_or_else(|| {
-        PhaseError::gate_refused(format!("the dispatch record of {task} names no branch"))
-            .with_fix("phase status")
-    })?;
+        })
+}
+
+/// Returns `record` with the branch of its task. A record that names no branch
+/// (T-306), such as one written by an older version, gets the branch and the
+/// folder of the linked worktree at the recorded path, else of the one whose
+/// folder or branch name matches the task. Several matches are refused.
+fn with_branch(
+    mut record: DispatchRecord,
+    cycle: &Cycle,
+) -> Result<(DispatchRecord, String), PhaseError> {
+    if let Some(branch) = record.branch.clone() {
+        return Ok((record, branch));
+    }
+    let task = record.task_id.clone();
+    // git lists the main checkout first; it is never a task worktree.
+    let linked: Vec<Worktree> = cycle
+        .main
+        .worktrees()?
+        .into_iter()
+        .skip(1)
+        .filter(|worktree| !worktree.bare && !worktree.prunable)
+        .collect();
+    let recorded = record.worktree_path.as_deref().and_then(|path| {
+        let path = normalize_path(Path::new(path));
+        linked
+            .iter()
+            .find(|worktree| same_path(&worktree.path, &path))
+    });
+    let matches: Vec<&Worktree> = match recorded {
+        Some(worktree) => vec![worktree],
+        None => {
+            let id_lower = task.to_ascii_lowercase();
+            linked
+                .iter()
+                .filter(|worktree| is_worktree_of_task(worktree, &id_lower))
+                .collect()
+        }
+    };
+    if matches.len() > 1 {
+        let names: Vec<String> = matches
+            .iter()
+            .map(|worktree| {
+                let branch = worktree.branch.as_deref().unwrap_or("detached HEAD");
+                format!("{} ({branch})", worktree.path.display())
+            })
+            .collect();
+        return Err(PhaseError::gate_refused(format!(
+            "the dispatch record of {task} names no branch, and more than one worktree matches the task: {}",
+            names.join(", ")
+        ))
+        .with_hint("remove the worktree that does not hold the work, then run the command again")
+        .with_fix("git worktree list"));
+    }
+    let found = matches
+        .first()
+        .and_then(|worktree| Some((worktree.path.clone(), worktree.branch.clone()?)));
+    let Some((path, branch)) = found else {
+        return Err(PhaseError::gate_refused(format!(
+            "the dispatch record of {task} names no branch, and no worktree on a branch matches the task"
+        ))
+        .with_fix("phase status"));
+    };
+    record.worktree_path = Some(path.display().to_string());
+    record.branch = Some(branch.clone());
     Ok((record, branch))
+}
+
+/// True when the folder name, or the last `/` segment of the branch name, is the
+/// task ID or `<id>-<number>`, ignoring case: the rule by which `phase dispatch`
+/// finds the worktree of a worker (`matches_task_worktree_name`).
+fn is_worktree_of_task(worktree: &Worktree, id_lower: &str) -> bool {
+    let matches_task = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        lower.strip_prefix(id_lower).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix('-').is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        })
+    };
+    let folder = worktree.path.file_name().and_then(|name| name.to_str());
+    let branch = worktree
+        .branch
+        .as_deref()
+        .and_then(|branch| branch.rsplit('/').next());
+    folder.is_some_and(matches_task) || branch.is_some_and(matches_task)
 }
 
 /// The folder `phase leave` removes for a landed task (DEC-037, T-130).
