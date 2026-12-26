@@ -42,12 +42,16 @@
 //! untraced as before, with the warning `warning: no tracer (<reason>):
 //! every unit runs`; there is no static-only guess.
 //!
-//! - `--dry-run` prints the selection and runs nothing.
+//! - `--dry-run` prints the selection and runs nothing. When a changed file
+//!   selects every unit of a Dart project and reaches at least one of them
+//!   only through `flutter_test_config.dart`, it prints a hint naming the
+//!   config file and its import.
 //! - `--explain <path>...` prints every unit that has the path among its
 //!   inputs and why: for a unit with a traced pass what it observed (`read
 //!   it`, `listed its folder`, `looked for it while it was missing`,
 //!   `compiled it`, `wrote it`) and `static import` from the graph, else the
-//!   static input. It then lists the units that always run (`untraceable:
+//!   static input, together with the shortest import path when the stack
+//!   computes one. It then lists the units that always run (`untraceable:
 //!   <reason>`, `no traced pass yet`). It runs nothing either.
 //! - `--all` selects every unit.
 //! - `--audit` (T-208) computes the selection, then runs every unit traced and
@@ -328,6 +332,7 @@ fn merge_base(repo: &Repo, head: &str, target: &str) -> Option<String> {
 
 /// Everything the selection needs and produced.
 struct Plan {
+    root: PathBuf,
     universe: FileUniverse,
     entries: Vec<select::StackEntry>,
     /// The discovered projects, in registry order.
@@ -420,6 +425,7 @@ impl Plan {
             }
         };
         Ok(Self {
+            root: root.to_path_buf(),
             universe,
             entries,
             projects,
@@ -518,11 +524,27 @@ fn add_global_files(projects: &mut [Project], universe: &FileUniverse, global: &
 
 // ---------------------------------------------------------------- dry run
 
+/// One `--dry-run` hint pointing at a `flutter_test_config.dart` import that
+/// caused a changed file to select every unit of a Dart project.
+struct DryRunHint {
+    project: String,
+    file: String,
+    config: String,
+    import: String,
+    import_path: Vec<String>,
+    message: String,
+}
+
 fn dry_run_report(plan: &Plan, all: bool) -> Report {
+    let hints = dry_run_hints(plan);
     let mut human = selection_text(&plan.selection, plan.unit_count());
     if let Some(line) = no_history_line(plan) {
         human.push('\n');
         human.push_str(&line);
+    }
+    for hint in &hints {
+        human.push('\n');
+        human.push_str(&hint.message);
     }
     if let Some(warning) = plan.tracing.warning() {
         human = format!("{warning}\n{human}");
@@ -536,9 +558,157 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
         "units": plan.unit_count(),
         "selected": choices_json(&plan.selection.selected),
         "skipped": choices_json(&plan.selection.skipped),
+        "hints": hints.iter().map(|hint| json!({
+            "project": hint.project,
+            "file": hint.file,
+            "config": hint.config,
+            "import": hint.import,
+            "import_path": hint.import_path,
+            "message": hint.message,
+        })).collect::<Vec<_>>(),
         "results": [],
     });
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed".to_string()])
+}
+
+/// Hints for Dart projects where a changed file selects every unit and reaches
+/// at least one of them only through `flutter_test_config.dart`.
+fn dry_run_hints(plan: &Plan) -> Vec<DryRunHint> {
+    let mut hints = Vec::new();
+    for project in &plan.projects {
+        if project.stack != Stack::Dart || project.units.is_empty() {
+            continue;
+        }
+        let Some(common_changed) = project_common_changed_deps(plan, project) else {
+            continue;
+        };
+        for file in common_changed {
+            let Some(path) = select::dart::flutter_config_only_path(
+                &plan.universe,
+                &plan.root,
+                &project.dir,
+                &project.units,
+                &file,
+            ) else {
+                continue;
+            };
+            let (Some(config), Some(import)) = (path.first(), path.get(1)) else {
+                continue;
+            };
+            let message = format_config_hint(project, &file, &path);
+            hints.push(DryRunHint {
+                project: project.dir.clone(),
+                file,
+                config: config.clone(),
+                import: import.clone(),
+                import_path: path,
+                message,
+            });
+            break;
+        }
+    }
+    hints
+}
+
+/// Changed files in `Deps::Files` that selected every unit of `project`, or
+/// `None` when any unit was skipped or not selected by a changed file.
+fn project_common_changed_deps(plan: &Plan, project: &Project) -> Option<BTreeSet<String>> {
+    let mut common: Option<BTreeSet<String>> = None;
+    for unit in &project.units {
+        let choice = plan.selection.get(&unit.id)?;
+        if !choice.reason.selects() {
+            return None;
+        }
+        let changed = unit_changed_deps(plan, unit, choice)?;
+        if changed.is_empty() {
+            return None;
+        }
+        common = Some(match common {
+            None => changed,
+            Some(prev) => prev.intersection(&changed).cloned().collect(),
+        });
+        if common.as_ref().is_some_and(BTreeSet::is_empty) {
+            return None;
+        }
+    }
+    common
+}
+
+/// Files in `unit`'s static import graph (`Deps::Files`) that changed and
+/// selected `unit`, or `None` when `unit` was not selected by a changed file.
+fn unit_changed_deps(plan: &Plan, unit: &TestUnit, choice: &Choice) -> Option<BTreeSet<String>> {
+    let Deps::Files(deps) = &unit.deps else {
+        return None;
+    };
+    match &choice.reason {
+        Reason::Changed { paths, .. } => {
+            let mut changed = BTreeSet::new();
+            for path in paths {
+                if deps.contains(path) {
+                    changed.insert(path.clone());
+                }
+            }
+            if let Some(record) = plan.store.get(&unit.id) {
+                if record.digest != choice.digest {
+                    for path in select::engine::changed_paths(&record.inputs, &choice.inputs) {
+                        if deps.contains(&path) {
+                            changed.insert(path);
+                        }
+                    }
+                }
+                if let Some(traced) = traced_pass_of(plan, &unit.id) {
+                    let digest_ctx = DigestContext::new(&plan.root, &plan.universe);
+                    for (obs, recorded) in &traced.observations {
+                        let Observation::Read(path) = obs else {
+                            continue;
+                        };
+                        if deps.contains(path)
+                            && !is_ignored(path, &plan.user_ignore)
+                            && !trace::digest_matches(recorded, path, &digest_ctx)
+                        {
+                            changed.insert(path.clone());
+                        }
+                    }
+                }
+            }
+            Some(changed)
+        }
+        Reason::New { since: Some(_) } => {
+            let base = plan.no_history.as_ref()?;
+            let changed = deps
+                .iter()
+                .filter(|path| base.paths.contains(path.as_str()))
+                .cloned()
+                .collect();
+            Some(changed)
+        }
+        Reason::All
+        | Reason::New { since: None }
+        | Reason::NoHistoryUnchanged { .. }
+        | Reason::Failed
+        | Reason::Untraceable(_)
+        | Reason::ToolchainChanged
+        | Reason::EnvChanged
+        | Reason::Unchanged { .. } => None,
+    }
+}
+
+fn format_config_hint(project: &Project, file: &str, path: &[String]) -> String {
+    let count = project.units.len();
+    let units = if count == 1 {
+        "the test unit".to_string()
+    } else {
+        format!("all {count} test units")
+    };
+    let scope = if project.dir.is_empty() {
+        String::new()
+    } else {
+        format!(" of {}", project.dir)
+    };
+    format!(
+        "hint: {file} selects {units}{scope} via {}",
+        path.join(" -> ")
+    )
 }
 
 /// How many units without pass history were selected because an input changed
@@ -635,13 +805,19 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
             "path": path,
             "in_repository": plan.universe.contains(&path),
             "ignored": is_ignored(&path, &plan.ignore),
-            "units": hits.iter().map(|hit| json!({
-                "id": hit.id,
-                "why": hit.why,
-                "how": hit.how,
-                "selected": hit.selected,
-                "reason": hit.reason,
-            })).collect::<Vec<_>>(),
+            "units": hits.iter().map(|hit| {
+                let mut unit = json!({
+                    "id": hit.id,
+                    "why": hit.why,
+                    "how": hit.how,
+                    "selected": hit.selected,
+                    "reason": hit.reason,
+                });
+                if let Some(import_path) = &hit.import_path {
+                    unit["import_path"] = json!(import_path);
+                }
+                unit
+            }).collect::<Vec<_>>(),
         }));
     }
     let always = always_running_units(plan);
@@ -670,6 +846,9 @@ struct Hit {
     /// The same as one word per fact: `read`, `compiled`, `listed`,
     /// `listed-folder`, `absent`, `written`, `static-import`, `input`.
     how: Vec<&'static str>,
+    /// The shortest import path from the unit to the explained path, when the
+    /// stack computes one and the unit's import graph holds the path.
+    import_path: Option<Vec<String>>,
     selected: bool,
     reason: String,
     decision: String,
@@ -677,7 +856,8 @@ struct Hit {
 
 fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
-    for project in &plan.projects {
+    for (index, project) in plan.projects.iter().enumerate() {
+        let graph = owner(plan, index).map(|entry| entry.graph.as_ref());
         for unit in &project.units {
             let Some(choice) = plan.selection.get(&unit.id) else {
                 continue;
@@ -692,6 +872,22 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
             if facts.is_empty() {
                 continue;
             }
+            let in_import_graph = matches!(&unit.deps, Deps::Files(files) if files.contains(path));
+            let import_path = if in_import_graph {
+                graph
+                    .and_then(|g| g.import_path(&plan.universe, &plan.root, unit, path))
+                    .filter(|chain| !chain.is_empty())
+            } else {
+                None
+            };
+            let mut why = facts
+                .iter()
+                .map(|(words, _)| *words)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Some(chain) = &import_path {
+                why.push_str(&format!(", via {}", chain.join(" -> ")));
+            }
             let selected = choice.reason.selects();
             let reason = choice.reason.to_string();
             let decision = if selected {
@@ -701,12 +897,9 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
             };
             hits.push(Hit {
                 id: unit.id.clone(),
-                why: facts
-                    .iter()
-                    .map(|(words, _)| *words)
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                why,
                 how: facts.iter().map(|(_, how)| *how).collect(),
+                import_path,
                 selected,
                 reason,
                 decision,

@@ -7,10 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use crate::error::PhaseError;
+use crate::select::engine::unit_test_file;
 use crate::select::{
     Deps, FileUniverse, Project, RunSpec, Stack, StackGraph, TestUnit, id_path, in_dir,
     normalize_dir,
@@ -20,13 +22,85 @@ use crate::select::{
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Cached `pubspec.yaml` and Dart file parses for one work tree root, keyed by
+/// `(path, blob)`, so on-demand `import_path` queries reuse files read during
+/// `discover`.
+#[derive(Debug, Default)]
+struct ParseCache {
+    root: Option<PathBuf>,
+    files: BTreeMap<(String, String), ParsedDartFile>,
+    pubspecs: BTreeMap<(String, String), Pubspec>,
+}
+
+impl ParseCache {
+    fn reset_for(&mut self, root: &Path) {
+        if self.root.as_deref() != Some(root) {
+            self.root = Some(root.to_path_buf());
+            self.files.clear();
+            self.pubspecs.clear();
+        }
+    }
+
+    fn parsed_file(&mut self, path: &str, universe: &FileUniverse, root: &Path) -> ParsedDartFile {
+        self.reset_for(root);
+        let Some(blob) = universe.blob(path) else {
+            return ParsedDartFile::default();
+        };
+        let key = (path.to_string(), blob.to_string());
+        if let Some(cached) = self.files.get(&key) {
+            return cached.clone();
+        }
+        let parsed = fs::read_to_string(root.join(path))
+            .map(|src| parse_dart_file(&src))
+            .unwrap_or_default();
+        self.files.insert(key, parsed.clone());
+        parsed
+    }
+
+    fn packages(&mut self, universe: &FileUniverse, root: &Path) -> Vec<Pubspec> {
+        self.reset_for(root);
+        let mut packages = Vec::new();
+        for (path, blob) in universe.iter() {
+            let is_pubspec = path == "pubspec.yaml" || path.ends_with("/pubspec.yaml");
+            if !is_pubspec {
+                continue;
+            }
+            let key = (path.to_string(), blob.to_string());
+            if let Some(cached) = self.pubspecs.get(&key) {
+                packages.push(cached.clone());
+                continue;
+            }
+            let dir = parent_dir(path);
+            let Ok(content) = fs::read_to_string(root.join(path)) else {
+                continue;
+            };
+            let pkg = parse_pubspec(&content, &dir);
+            self.pubspecs.insert(key, pkg.clone());
+            packages.push(pkg);
+        }
+        packages
+    }
+}
+
 /// Discovers Dart and Flutter packages and their test units.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct DartGraph {
     /// When true, `integration_test/**/*_test.dart` files are included as test units.
     pub integration_tests: bool,
     /// Optional toolchain overrides for testing (`(dart_version, flutter_version)`).
     toolchain_override: Option<(String, String)>,
+    /// Cached parses shared between `discover` and on-demand `import_path` calls.
+    cache: Mutex<ParseCache>,
+}
+
+impl Clone for DartGraph {
+    fn clone(&self) -> Self {
+        Self {
+            integration_tests: self.integration_tests,
+            toolchain_override: self.toolchain_override.clone(),
+            cache: Mutex::new(ParseCache::default()),
+        }
+    }
 }
 
 impl DartGraph {
@@ -35,6 +109,7 @@ impl DartGraph {
         Self {
             integration_tests,
             toolchain_override: None,
+            cache: Mutex::new(ParseCache::default()),
         }
     }
 
@@ -48,6 +123,7 @@ impl DartGraph {
         Self {
             integration_tests,
             toolchain_override: Some((dart_toolchain.into(), flutter_toolchain.into())),
+            cache: Mutex::new(ParseCache::default()),
         }
     }
 }
@@ -67,7 +143,8 @@ pub struct Pubspec {
 
 impl StackGraph for DartGraph {
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> {
-        let packages = discover_packages(universe, root)?;
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let packages = cache.packages(universe, root);
         if packages.is_empty() {
             return Ok(Vec::new());
         }
@@ -77,7 +154,6 @@ impl StackGraph for DartGraph {
 
         let mut dart_tc: Option<String> = None;
         let mut flutter_tc: Option<String> = None;
-        let mut parsed_cache: BTreeMap<String, ParsedDartFile> = BTreeMap::new();
         let mut projects = Vec::with_capacity(packages.len());
 
         for pkg in &packages {
@@ -87,8 +163,7 @@ impl StackGraph for DartGraph {
 
             let mut units = Vec::with_capacity(test_files.len());
             for test_path in test_files {
-                let deps =
-                    collect_unit_deps(&test_path, pkg, &pkg_map, universe, root, &mut parsed_cache);
+                let deps = collect_unit_deps(&test_path, pkg, &pkg_map, universe, root, &mut cache);
                 let target = strip_pkg_prefix(&test_path, &pkg.dir).to_string();
                 units.push(TestUnit {
                     id: format!("dart:{}", id_path(&test_path)),
@@ -131,6 +206,106 @@ impl StackGraph for DartGraph {
 
         Ok(projects)
     }
+
+    fn import_path(
+        &self,
+        universe: &FileUniverse,
+        root: &Path,
+        unit: &TestUnit,
+        target: &str,
+    ) -> Option<Vec<String>> {
+        if unit.stack != Stack::Dart {
+            return None;
+        }
+        if let Deps::Files(files) = &unit.deps
+            && !files.contains(target)
+        {
+            return None;
+        }
+        let test_path = unit_test_file(unit)?;
+        if target == test_path {
+            return None;
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let packages = cache.packages(universe, root);
+        let by_dir: BTreeMap<String, &Pubspec> =
+            packages.iter().map(|p| (p.dir.clone(), p)).collect();
+        let pkg_dir = normalize_dir(&unit.project_dir);
+        let pkg = by_dir.get(&pkg_dir)?;
+        let pkg_map = build_package_map(pkg, &by_dir);
+
+        let mut roots = Vec::new();
+        roots.push(test_path.clone());
+        roots.extend(flutter_test_config_chain(&test_path, &pkg.dir));
+        shortest_path_from_roots(&roots, target, false, &pkg_map, universe, root, &mut cache)
+    }
+}
+
+/// True when `path` is a `flutter_test_config.dart` file at any depth.
+pub fn is_flutter_test_config(path: &str) -> bool {
+    path == "flutter_test_config.dart" || path.ends_with("/flutter_test_config.dart")
+}
+
+/// If at least one unit in `units` (all from one Dart package at `project_dir`)
+/// reaches `target` only through `flutter_test_config.dart` and not through its
+/// own imports, returns the shortest import path from that config file to
+/// `target` (`[config, direct_import, ..., target]`).
+pub fn flutter_config_only_path(
+    universe: &FileUniverse,
+    root: &Path,
+    project_dir: &str,
+    units: &[TestUnit],
+    target: &str,
+) -> Option<Vec<String>> {
+    if is_flutter_test_config(target) || units.is_empty() {
+        return None;
+    }
+    let mut cache = ParseCache::default();
+    let packages = cache.packages(universe, root);
+    let by_dir: BTreeMap<String, &Pubspec> = packages.iter().map(|p| (p.dir.clone(), p)).collect();
+    let pkg_dir = normalize_dir(project_dir);
+    let pkg = by_dir.get(&pkg_dir)?;
+    let pkg_map = build_package_map(pkg, &by_dir);
+
+    for unit in units {
+        if unit.stack != Stack::Dart {
+            continue;
+        }
+        if let Deps::Files(files) = &unit.deps
+            && !files.contains(target)
+        {
+            continue;
+        }
+        let Some(test_path) = unit_test_file(unit) else {
+            continue;
+        };
+        if test_path == target {
+            continue;
+        }
+        // Reachable without `flutter_test_config.dart`: not a config-only link.
+        if shortest_path_from_roots(
+            std::slice::from_ref(&test_path),
+            target,
+            true,
+            &pkg_map,
+            universe,
+            root,
+            &mut cache,
+        )
+        .is_some()
+        {
+            continue;
+        }
+        let configs = flutter_test_config_chain(&test_path, &pkg.dir);
+        if let Some(path) = shortest_path_from_roots(
+            &configs, target, false, &pkg_map, universe, root, &mut cache,
+        ) && path.len() >= 2
+        {
+            return Some(path);
+        }
+    }
+
+    None
 }
 
 /// Discovers every `pubspec.yaml` in `universe` and parses its metadata.
@@ -381,6 +556,39 @@ fn parse_l10n_arb_dir(content: &str) -> Option<String> {
     None
 }
 
+/// Outgoing file edges of `file_path`: `(resolved_path, traverse_further)`.
+/// Directives (`import`, `export`, `part`, `part of`) are traversed further;
+/// `matchesGoldenFile` literals are leaf files.
+fn file_edges(
+    file_path: &str,
+    pkg_map: &BTreeMap<String, String>,
+    universe: &FileUniverse,
+    root: &Path,
+    cache: &mut ParseCache,
+) -> Vec<(String, bool)> {
+    let parsed = cache.parsed_file(file_path, universe, root);
+    let file_dir = parent_dir(file_path);
+    let mut edges = Vec::with_capacity(parsed.uris.len() + parsed.goldens.len());
+
+    for uri in &parsed.uris {
+        if let Some(resolved) = resolve_dart_uri(uri, &file_dir, pkg_map)
+            && universe.contains(&resolved)
+        {
+            edges.push((resolved, true));
+        }
+    }
+
+    for golden in &parsed.goldens {
+        if let Some(resolved) = resolve_rel_path(&file_dir, golden)
+            && universe.contains(&resolved)
+        {
+            edges.push((resolved, false));
+        }
+    }
+
+    edges
+}
+
 /// Collects all file dependencies for a single test file.
 fn collect_unit_deps(
     test_path: &str,
@@ -388,7 +596,7 @@ fn collect_unit_deps(
     pkg_map: &BTreeMap<String, String>,
     universe: &FileUniverse,
     root: &Path,
-    cache: &mut BTreeMap<String, ParsedDartFile>,
+    cache: &mut ParseCache,
 ) -> BTreeSet<String> {
     let mut deps = BTreeSet::new();
     let mut queue = VecDeque::new();
@@ -406,37 +614,74 @@ fn collect_unit_deps(
     }
 
     while let Some(file_path) = queue.pop_front() {
-        let parsed = if let Some(cached) = cache.get(&file_path) {
-            cached.clone()
-        } else {
-            let p = fs::read_to_string(root.join(&file_path))
-                .map(|src| parse_dart_file(&src))
-                .unwrap_or_default();
-            cache.insert(file_path.clone(), p.clone());
-            p
-        };
-
-        let file_dir = parent_dir(&file_path);
-
-        for uri in &parsed.uris {
-            if let Some(resolved) = resolve_dart_uri(uri, &file_dir, pkg_map)
-                && universe.contains(&resolved)
-                && deps.insert(resolved.clone())
-            {
+        for (resolved, traverse) in file_edges(&file_path, pkg_map, universe, root, cache) {
+            if deps.insert(resolved.clone()) && traverse {
                 queue.push_back(resolved);
-            }
-        }
-
-        for golden in &parsed.goldens {
-            if let Some(resolved) = resolve_rel_path(&file_dir, golden)
-                && universe.contains(&resolved)
-            {
-                deps.insert(resolved);
             }
         }
     }
 
     deps
+}
+
+/// Shortest path from any root in `roots` to `target` using the walk of
+/// [`collect_unit_deps`]. When `skip_config` is true, any
+/// `flutter_test_config.dart` file is ignored.
+fn shortest_path_from_roots(
+    roots: &[String],
+    target: &str,
+    skip_config: bool,
+    pkg_map: &BTreeMap<String, String>,
+    universe: &FileUniverse,
+    root: &Path,
+    cache: &mut ParseCache,
+) -> Option<Vec<String>> {
+    let mut parents: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut queue = VecDeque::new();
+
+    for start in roots {
+        if skip_config && is_flutter_test_config(start) {
+            continue;
+        }
+        if universe.contains(start) && !parents.contains_key(start) {
+            parents.insert(start.clone(), None);
+            if start == target {
+                return Some(vec![start.clone()]);
+            }
+            queue.push_back(start.clone());
+        }
+    }
+
+    while let Some(file_path) = queue.pop_front() {
+        for (resolved, traverse) in file_edges(&file_path, pkg_map, universe, root, cache) {
+            if skip_config && is_flutter_test_config(&resolved) {
+                continue;
+            }
+            if parents.contains_key(&resolved) {
+                continue;
+            }
+            parents.insert(resolved.clone(), Some(file_path.clone()));
+            if resolved == target {
+                return Some(reconstruct_path(&parents, target));
+            }
+            if traverse {
+                queue.push_back(resolved);
+            }
+        }
+    }
+
+    None
+}
+
+fn reconstruct_path(parents: &BTreeMap<String, Option<String>>, target: &str) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut current = Some(target);
+    while let Some(node) = current {
+        path.push(node.to_string());
+        current = parents.get(node).and_then(|parent| parent.as_deref());
+    }
+    path.reverse();
+    path
 }
 
 /// Returns candidate `flutter_test_config.dart` paths from `test_path`'s

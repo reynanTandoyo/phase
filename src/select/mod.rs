@@ -188,6 +188,19 @@ pub trait StackGraph {
     /// Every project of this stack in `universe`, with its units and their
     /// dependencies. `root` is the work tree root that `universe` is relative to.
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError>;
+
+    /// The shortest import path from `unit` to `target` (repository-relative
+    /// paths with `/`), or `None` when this stack does not compute import paths
+    /// or `target` is not reached through `unit`'s import graph.
+    fn import_path(
+        &self,
+        _universe: &FileUniverse,
+        _root: &Path,
+        _unit: &TestUnit,
+        _target: &str,
+    ) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// How to run one unit alone, in its own process tree (M25, T-204).
