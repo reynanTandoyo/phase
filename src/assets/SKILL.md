@@ -47,6 +47,7 @@ screen and both lanes; the owner can free the screen with `phase queue free-scre
 ## Worker commands
 
 - `phase land <id>`: rebases the task branch onto the target, runs `land_check_cmd`, fast-forwards the target and runs `todo done` (DEC-037).
+- `phase land <id> --already-landed <commit>`: records a landing the orchestrator made by hand. When `phase status` says a land waits for a clean main checkout, commit the main checkout.
 - `phase leave <id>`: removes the task worktree and branch after the land, through Orca or git (DEC-037).
 
 The playbooks below are the complete reference: the orchestrator loop first,

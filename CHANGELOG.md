@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0 (2026-12-26)
+
+M44: landing without needless checks, a guard that judges only real work orders, and short output (GitHub #32, #33, #36 to #39).
+
+- The built-in Rust land check runs only when a changed file can affect it: a file outside every Cargo package and workspace file set counts only when Rust code of a package names it, also through shared Rust files, macro crates and split build scripts (T-303, T-321).
+- Fresh worktrees share the compiled dependencies of the land check in `<main checkout>/target/phase-land-check` and check one after the other; `phase finish` deletes the folder (T-304).
+- `phase land` waits up to 10 minutes for a clean main checkout instead of throwing away its passed check, and `phase status` says so on the `Land:` line (T-307).
+- New `phase land <id> --already-landed <commit>` finishes a landing that the orchestrator took over (T-306).
+- `phase dispatch --again` records the new worktree also when it has the old name (T-305).
+- The guard refuses a direct worker start only while a cycle runs and only for a real work order of it; a refusal shows only the part that matched and says that nothing in a shell command was run (T-308, T-309).
+- `phase status` is short in DONE and OFF and counts stale files; `phase status --full` prints everything (T-310).
+- `phase help <command>` prints the help of that command, and `phase help` lists all commands (T-311).
+- Updated README, playbooks and phase skill (T-312).
+
 ## 1.5.0 (2026-12-25)
 
 M43: two projects share the CPU when the PC has room (DEC-074).
