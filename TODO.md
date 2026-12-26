@@ -8166,6 +8166,94 @@
 - verify: cargo test --test skill_tests --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
 
+### T-362 · [M51] GitHub #47: the selected Vitest files share one traced call
+- status: open
+- owner: —
+- type: milestone
+- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Released as v1.13.0, after M49.
+- summary: Projects with many Vitest files test them in seconds instead of minutes.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-363 · The tracer tells the processes of a shared Vitest call apart
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-362
+- why: GitHub #47, comment of 2026-12-26: 99 files take 15 s in one call and 3 min 14 s with one call each. Checked on 2026-12-27 with Vitest 5.1.2: with pool forks and isolation each test file has its own process, a child of the vitest process, and Vitest sets VITEST_WORKER_ID in it after the start (process.env in dist/chunks/init), so the number is not in the environment the process is started with. The same number is diagnostic().workerId of the file in a reporter.
+- summary: phase knows which process ran which Vitest file.
+- final: Hook change that decides which test a file belongs to
+- files: tracer/windows/hook.cpp, src/select/trace.rs, src/select/trace_windows.rs, tests/select_trace_windows_tests.rs
+- read: src/select/dart_run.rs, src/cmd/test_changed.rs
+- steps:
+  1. hook.cpp: hook SetEnvironmentVariableW. When the name is VITEST_WORKER_ID, write the line 'V <pid> <value>' once for each new value. No other variable is logged.
+  2. trace_windows.rs: run_split can also be asked to split by worker number. What a process with one V line and its children observed belongs to that number; everything else is shared (the vitest process, its other children).
+  3. A process with two different numbers, two processes with the same number at the same time, or a selected file without a process makes the run 'not split', with a reason, as for Flutter.
+  4. The Flutter split stays as it is; both use the same SplitTrace.
+  5. Tests with small traced node programs that set the variable themselves (skipped without node): two workers that read different files, a child of a worker, a worker that sets two numbers, the parent's reads are shared.
+- accept: A traced program with two marked child processes gives each one's own files and the shared rest, and every unclear case is reported as not split.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-364 · Vitest files that were selected run in one call, each with its own record
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-362
+- why: GitHub #47, comment of 2026-12-26. The vitest process reads and transforms the source files for all test files, so the tracer alone cannot say which file belongs to which test; the module graph of Vitest can. Checked on 2026-12-27: walking importedModules from the test file in viteEnvironment.moduleGraph gives the files each test really used, also one loaded with import(`../src/${n}.js`).
+- summary: The selected Vitest files of a project run together, and phase still knows for each one what it depends on.
+- final: Splitting reads wrongly would skip a needed test
+- depends: T-363,T-365
+- files: src/select/js_run.rs, src/assets/vitest-reporter.mjs, src/cmd/test_changed.rs, tests/select_js_run_tests.rs, tests/test_changed_tests.rs
+- read: src/select/dart_run.rs, src/select/trace.rs, src/select/mod.rs, src/select/js.rs
+- steps:
+  1. src/assets/vitest-reporter.mjs, embedded like the playbooks and written to the report folder of the call: at the end of the run it writes for each test module its file, workerId, the pool, isolate, and the files of its module graph (from viteEnvironment.moduleGraph, all importedModules, with cycles). It adds nothing to the output and never fails the run.
+  2. js_run.rs: shared_commands and shared_results for Vitest, with --reporter=json and this reporter. A long list of files is split into several calls below the limit of cmd.exe. Jest keeps one call per file.
+  3. Who gets what: observations of a worker process belong to its test file. Of the shared process, a file of the repository that is in the module graph of at least one test file belongs to exactly those test files; every other observation (config, setup files, node_modules, listed folders, missing paths) belongs to every file of the call. All files of a test's module graph are inputs of it even when the tracer saw no read, because Vitest may use a cached transform.
+  4. No splitting when the pool is not forks, isolate is off, the browser mode is used, the reporter's file is missing or a file has no module graph: these projects keep one call per file, and the reason is printed once. phase never changes the pool of the project.
+  5. A file that fails in the shared call runs again alone; a file marked serial never joins one (as for Flutter). Vitest calls of one project never run at the same time.
+  6. Tests with a fake vitest and the fake tracer: split, a shared source file, a file only one test uses, a config change, threads, no reporter file, a failing file, a long list. One #[ignore] test with a real Vitest project (npm install): all files in one call, a change of one source selects only its tests, a second --dry-run selects nothing.
+- accept: With a real Vitest project all selected files run in one call, a changed source selects exactly the tests that use it, and whenever the call cannot be split each file runs alone as before.
+- verify: cargo test --test select_js_run_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-365 · [test_select] vitest_batch switches the shared Vitest call off
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-362
+- why: As dart_batch for Flutter (DEC-078): a way out when a project's tests disturb each other in one call.
+- summary: A project can go back to one Vitest start per file.
+- final: Five files with one small key
+- files: src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
+- read: src/select/dart_run.rs
+- steps:
+  1. config.rs: vitest_batch: bool, default true, next to dart_batch, with an accessor of the same kind.
+  2. accepted.rs: a change is classified as the one of dart_batch.
+  3. cmd/init.rs: the commented line next to dart_batch.
+  4. Tests next to those of dart_batch.
+- accept: vitest_batch behaves in the config like dart_batch, with true as the default.
+- verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-366 · README, CHANGELOG and version 1.13.0
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-362
+- why: Release of the milestone.
+- summary: The guides explain the shared Vitest call.
+- final: A release needs four files, all of them small text changes
+- depends: T-364
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
+- read: src/select/js_run.rs, src/assets/vitest-reporter.mjs
+- steps:
+  1. Cargo.toml and Cargo.lock: version 1.13.0.
+  2. CHANGELOG.md: a section ## 1.13.0 in the style of 1.12.0, with GitHub #47.
+  3. README.md, Test selection: the shared Vitest call next to the Flutter part: which input belongs to which file, when files run alone (threads, no isolation, browser mode), vitest_batch in the config table and the example.
+- accept: The version is 1.13.0 and the README says when Vitest files share a call.
+- verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
