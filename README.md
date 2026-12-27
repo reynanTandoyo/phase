@@ -568,7 +568,12 @@ As with `cargo test`, a target whose `required-features` are not all switched on
 | Jest | `jest --listTests --json` |
 | pytest | `<python_runner> -p no:cacheprovider --collect-only --verbosity=-1` |
 
-A run asks always with `--all` and `--audit`, else only when the file names, the configs, the lock files or the toolchain of the project changed since the last answer. When a doctest option is configured, a change in the content of any `.py` file asks pytest again, as does a change in a document that may hold doctests. A Python project that shows no use of pytest is not asked, unless `python_runner` is set. `npx` may not install a runner only to ask it. `--dry-run` and `--explain` start no runner: they use the last answer and say when it is out of date. Every listed file without a unit gets one, unless git does not list it or `[test_select] ignore` matches it; the run names those files.
+A run asks always with `--all` and `--audit`; `--dry-run` and `--explain` never ask. Any other run asks only when something changed since the last answer:
+
+- Vitest and Jest: the file names, the configs, the lock files or the toolchain.
+- pytest: the file names, the configs, `conftest.py`, the lock or requirements files, the toolchain, or a document that may hold doctests (`--doctest-glob`, by default `test*.txt`). With a doctest option configured, also the content of any `.py` file.
+
+pytest is asked only in a project that shows its use of pytest (a test file, `conftest.py`, a `test*.txt` document, a pytest config or a manifest that names pytest), or when `python_runner` is set. A `js_runner` that is a script of your own must pass on `list --filesOnly --json` (Vitest) or `--listTests --json` (Jest), otherwise every run warns that the runner cannot list. `npx` may not install a runner only to ask it. Without asking, `--dry-run` and `--explain` use the last answer and say when it is out of date. Every listed file without a unit gets one, unless git does not list it or `[test_select] ignore` matches it; the run names those files.
 
 Two messages tell what `phase` could not see:
 
