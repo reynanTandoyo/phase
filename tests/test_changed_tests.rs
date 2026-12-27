@@ -556,6 +556,8 @@ struct FakeState {
     absent: BTreeMap<String, Vec<String>>,
     /// Test files whose run fails.
     failing: BTreeSet<String>,
+    /// A command that holds this text fails.
+    failing_command: Option<String>,
     /// Test files whose run fails only when another unit runs concurrently.
     fail_when_concurrent: BTreeSet<String>,
     /// Test files that fail only in a call with other test files.
@@ -698,7 +700,12 @@ impl Tracer for FakeTracer {
                 || (shared && state.fail_when_shared.contains(file))
         };
         let died = shared && state.dies_when_shared;
-        let failed = died || files.iter().any(|file| file_failed(file));
+        let failed = died
+            || files.iter().any(|file| file_failed(file))
+            || state
+                .failing_command
+                .as_ref()
+                .is_some_and(|text| command.contains(text));
         write_fake_report(command, &files, &file_failed);
 
         let absolute = |rel: &str| under(&state.root, rel).to_string_lossy().into_owned();
@@ -1696,6 +1703,7 @@ fn traced_pass(observations: &[Observation], untraceable: Option<&str>) -> Trace
             .collect(),
         env: current_env_digest(),
         untraceable: untraceable.map(ToString::to_string),
+        phase_version: None,
     }
 }
 
@@ -2450,6 +2458,227 @@ fn retry_ladder_tracer_only_failure_records_untraceable_with_warning_and_passes(
         reason_of(&dry, "selected", PY_B),
         format!("always runs: {TRACER_ONLY_FAILURE_REASON}")
     );
+}
+
+/// A project whose `tests/test_b.py` fails under the returned tracer and has
+/// already passed once without it.
+fn tracer_only_project(extra: &[&str]) -> (PyProject, FakeTracer) {
+    let project = PyProject::new(
+        extra,
+        Some("live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n"),
+    );
+    let failing: Vec<String> = ["b"]
+        .iter()
+        .chain(extra)
+        .map(|name| format!("tests/test_{name}.py"))
+        .collect();
+    let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+    let tracer = project.tracer(&failing, Duration::ZERO);
+    let first = project
+        .run_with(&args(), &tracer.factory(), &FakeUntraced::new(&[]).runner())
+        .expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    assert!(first.data["warning"].is_string(), "{}", first.data);
+    (project, tracer)
+}
+
+/// How often `tracer` ran the test file `file`.
+fn traced_runs_of(tracer: &FakeTracer, file: &str) -> usize {
+    tracer
+        .calls()
+        .iter()
+        .filter(|call| FakeTracer::test_files(&call.command) == [file])
+        .count()
+}
+
+/// Runs `project` with `args` and says whether `tests/test_b.py` was tried
+/// under the tracer. It passes either way, and warns only when it was tried.
+fn tries_the_tracer(project: &PyProject, tracer: &FakeTracer, args: &TestChangedArgs) -> bool {
+    let before = traced_runs_of(tracer, "tests/test_b.py");
+    let untraced = FakeUntraced::new(&[]);
+    let report = project
+        .run_with(args, &tracer.factory(), &untraced.runner())
+        .expect("run");
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert!(results_passed(&report, PY_B));
+    assert_eq!(untraced.calls().len(), 1, "{:?}", untraced.calls());
+    let tried = traced_runs_of(tracer, "tests/test_b.py") > before;
+    // The report of an audit has no warnings of the retry ladder.
+    let warns = tried && !args.audit;
+    assert_eq!(report.data["warning"].is_string(), warns, "{}", report.data);
+    tried
+}
+
+fn tracer_only_trace(project: &PyProject) -> TracedPass {
+    let trace = project
+        .store()
+        .get(PY_B)
+        .and_then(|record| record.trace.clone())
+        .expect("a traced pass");
+    assert_eq!(
+        trace.untraceable.as_deref(),
+        Some(TRACER_ONLY_FAILURE_REASON)
+    );
+    trace
+}
+
+#[test]
+fn a_unit_that_fails_only_under_the_tracer_runs_once_and_untraced() {
+    let (project, tracer) = tracer_only_project(&[]);
+    let recorded = tracer_only_trace(&project);
+    assert_eq!(
+        recorded.phase_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    for _ in 0..2 {
+        assert!(!tries_the_tracer(&project, &tracer, &args()));
+        assert_eq!(tracer_only_trace(&project), recorded);
+    }
+    // It still runs every time, for the same reason.
+    let dry = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&dry, "selected"), [PY_B]);
+    assert_eq!(
+        reason_of(&dry, "selected", PY_B),
+        format!("always runs: {TRACER_ONLY_FAILURE_REASON}")
+    );
+}
+
+#[test]
+fn a_unit_that_fails_only_under_the_tracer_is_tried_again_with_all_and_audit() {
+    let (project, tracer) = tracer_only_project(&[]);
+    assert!(tries_the_tracer(&project, &tracer, &all_args()));
+    assert!(!tries_the_tracer(&project, &tracer, &args()));
+    assert!(tries_the_tracer(&project, &tracer, &audit()));
+    assert!(!tries_the_tracer(&project, &tracer, &args()));
+}
+
+#[test]
+fn a_unit_that_fails_only_under_the_tracer_is_tried_again_after_an_update() {
+    let (project, tracer) = tracer_only_project(&[]);
+    // `None` is a record from before the version was written.
+    for version in [Some("0.0.1".to_string()), None] {
+        let mut store = project.store();
+        let mut record = store.get(PY_B).cloned().expect("record");
+        record.trace.as_mut().expect("trace").phase_version = version;
+        store.record_pass(PY_B, record);
+        store.save().expect("save store");
+        assert!(tries_the_tracer(&project, &tracer, &args()));
+        assert!(!tries_the_tracer(&project, &tracer, &args()));
+    }
+}
+
+#[test]
+fn a_unit_that_fails_only_under_the_tracer_is_tried_again_when_its_test_file_changed() {
+    let (project, tracer) = tracer_only_project(&[]);
+    write(project.root(), "src/b.py", "def value():\n    return 2\n");
+    assert!(!tries_the_tracer(&project, &tracer, &args()));
+    write(
+        project.root(),
+        "tests/test_b.py",
+        "def test_it():\n    assert 1\n",
+    );
+    assert!(tries_the_tracer(&project, &tracer, &args()));
+    assert!(!tries_the_tracer(&project, &tracer, &args()));
+
+    // Once it passes under the tracer it is an ordinary unit again.
+    let fixed = project.tracer(&[], Duration::ZERO);
+    let untraced = FakeUntraced::new(&[]);
+    project
+        .run_with(&all_args(), &fixed.factory(), &untraced.runner())
+        .expect("run");
+    assert!(untraced.calls().is_empty());
+    let dry = project.run(&dry_run(), &fixed.factory()).expect("dry run");
+    assert!(ids(&dry, "selected").is_empty(), "{}", dry.data);
+}
+
+#[test]
+fn an_untraced_failure_of_a_tracer_only_unit_is_a_real_failure() {
+    let (project, tracer) = tracer_only_project(&[]);
+    let before = tracer.calls().len();
+    let untraced = FakeUntraced::new(&["tests/test_b.py"]);
+    let report = project
+        .run_with(&args(), &tracer.factory(), &untraced.runner())
+        .expect("run");
+    let failure = report.failed.as_deref().expect("real failure");
+    assert!(failure.contains(PY_B), "{failure}");
+    assert_eq!(untraced.calls().len(), 1, "{:?}", untraced.calls());
+    assert_eq!(tracer.calls().len(), before);
+    assert!(report.data["warning"].is_null(), "{}", report.data);
+    let store = project.store();
+    assert!(store.is_failed(PY_B));
+    assert!(store.get(PY_B).is_none());
+}
+
+#[test]
+fn tracer_only_units_run_side_by_side_and_one_that_clashes_becomes_serial() {
+    const PY_C: &str = "python:tests/test_c.py";
+    let (project, tracer) = tracer_only_project(&["c"]);
+    let before = tracer.calls().len();
+
+    // The first two runs wait for each other, so they have to overlap; test_b
+    // fails in that one and passes alone.
+    let passing = FakeUntraced::new(&[]);
+    let failing = FakeUntraced::new(&["tests/test_b.py"]);
+    let (pass, fail) = (passing.runner(), failing.runner());
+    let started = AtomicUsize::new(0);
+    let untraced = move |command: &str, options: &RunOptions| {
+        if started.fetch_add(1, Ordering::SeqCst) >= 2 {
+            return pass(command, options);
+        }
+        let start = Instant::now();
+        while started.load(Ordering::SeqCst) < 2 {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the units did not run side by side"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        fail(command, options)
+    };
+    let report = project
+        .run_with(&args(), &tracer.factory(), &untraced)
+        .expect("run");
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert!(results_passed(&report, PY_B));
+    assert!(results_passed(&report, PY_C));
+    assert_eq!(failing.calls().len(), 2, "{:?}", failing.calls());
+    assert_eq!(passing.calls().len(), 1, "{:?}", passing.calls());
+    assert!(passing.calls()[0].contains("test_b.py"));
+    assert_eq!(tracer.calls().len(), before);
+    let store = project.store();
+    assert!(store.is_serial(PY_B));
+    assert!(!store.is_serial(PY_C));
+    tracer_only_trace(&project);
+}
+
+#[test]
+fn a_rust_unit_that_fails_only_under_the_tracer_is_tried_again_with_a_new_executable() {
+    let project = Project::new();
+    let root = project.root();
+    let tracer = FakeTracer::new(FakeState {
+        root: root.to_path_buf(),
+        failing_command: Some("a_test".to_string()),
+        ..FakeState::default()
+    });
+    let traced = || {
+        tracer
+            .calls()
+            .iter()
+            .filter(|call| call.command.contains("a_test"))
+            .count()
+    };
+    let run = || {
+        let before = traced();
+        let report = project.run_traced(&args(), &tracer).expect("run");
+        assert!(report.failed.is_none(), "{}", report.human);
+        assert!(results_passed(&report, A_TEST));
+        traced() > before
+    };
+    assert!(run());
+    assert!(!run());
+    write(root, "src/a.rs", &module(7));
+    assert!(run());
+    assert!(!run());
 }
 
 #[test]

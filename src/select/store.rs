@@ -40,6 +40,10 @@ pub const STORE_FILE: &str = "passes.json";
 /// file digests, M28).
 pub const STORE_VERSION: u32 = 3;
 
+/// Untraceable reason recorded when a unit fails alone under the tracer but
+/// passes when run without the tracer (M25, T-216, DEC-045).
+pub const TRACER_ONLY_FAILURE_REASON: &str = "fails only under the tracer";
+
 /// The traced observations and environment of one passing run (M25, T-199).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TracedPass {
@@ -52,6 +56,10 @@ pub struct TracedPass {
     /// Why this trace cannot be trusted to skip future runs, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untraceable: Option<String>,
+    /// The version of phase whose tracer the unit failed under, written only
+    /// with [`TRACER_ONLY_FAILURE_REASON`] (T-348). `None` in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_version: Option<String>,
 }
 
 /// Inputs for recording a traced pass of a unit (M25, T-199).
@@ -126,6 +134,8 @@ impl PassRecord {
         {
             untraceable = Some(MISSING_SELF_REASON.to_string());
         }
+        let phase_version = (untraceable.as_deref() == Some(TRACER_ONLY_FAILURE_REASON))
+            .then(|| env!("CARGO_PKG_VERSION").to_string());
         Self {
             digest: static_digest,
             toolchain,
@@ -134,6 +144,7 @@ impl PassRecord {
                 observations: input.observations,
                 env: input.env,
                 untraceable,
+                phase_version,
             }),
             at: at.to_string(),
             sha: sha.to_string(),

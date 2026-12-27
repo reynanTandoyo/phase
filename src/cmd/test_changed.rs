@@ -26,6 +26,12 @@
 //! split, every file gets everything the call observed. A file that fails runs
 //! again alone; a file marked serial never joins a call.
 //!
+//! Fails only under the tracer (T-348): a unit that failed under the tracer and
+//! passed without it always runs. Later runs start it once, untraced, beside
+//! the other units. It is tried under the tracer again with `--all` and
+//! `--audit`, by another version of phase, and when its own test file or test
+//! executable changed ([`skips_tracer`]).
+//!
 //! Rust (T-205): the selected targets of each project are built once,
 //! untraced ([`RustBuild::build`]); each unit then runs its test executable
 //! directly under the tracer. A compiled test binary reads no source files,
@@ -108,6 +114,7 @@ use serde_json::{Value, json};
 use crate::accepted;
 use crate::cli::TestChangedArgs;
 use crate::cmd::run::{TEST_ALL_VAR, take_turn};
+use crate::cmd::version::VERSION;
 use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig, TestSelectException, TracerMode};
 use crate::error::PhaseError;
@@ -120,6 +127,7 @@ use crate::select::engine::{
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::rule;
 use crate::select::rust_run::{LibFindings, RustBuild, RustRunner, UnitInputs, format_step_line};
+pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
     PassRecord, PassStore, STORE_DIR, TestList, TracedPass, TracedPassInput, timestamp_now,
 };
@@ -149,10 +157,6 @@ pub const TRACE_DIR: &str = "trace";
 /// Why a unit runs although the tracer works: its last pass was not traced,
 /// so nothing it observed is known (DEC-044).
 pub const NOT_TRACED_REASON: &str = "its last pass was not traced";
-
-/// Untraceable reason recorded when a unit fails alone under the tracer but
-/// passes when run without the tracer (M25, T-216, DEC-045).
-pub const TRACER_ONLY_FAILURE_REASON: &str = "fails only under the tracer";
 
 /// Note printed when every unit is selected because older pass records lack a
 /// stored environment variable map and carry a different digest (T-340).
@@ -663,6 +667,8 @@ struct Plan {
     env: EnvSnapshot,
     /// The base that judged the units without pass history, if any (DEC-054).
     no_history: Option<NoHistoryBase>,
+    /// `--all` or `--audit`: every unit is tried under the tracer.
+    whole: bool,
 }
 
 impl Plan {
@@ -768,6 +774,7 @@ impl Plan {
             tracing,
             env,
             no_history,
+            whole: asking == Asking::Always,
         })
     }
 
@@ -1778,7 +1785,7 @@ fn run_project(
         .collect())
 }
 
-/// One unit that runs alone under the tracer.
+/// One unit that runs alone, under the tracer unless `untraced` is set.
 struct TracedJob<'a> {
     /// The index of the unit's project in the plan.
     project: usize,
@@ -1789,6 +1796,9 @@ struct TracedJob<'a> {
     /// What the unit observed before it ran (a Rust unit's compile-time
     /// inputs); added to its trace.
     inputs: UnitInputs,
+    /// The unit is known to fail only under the tracer, so it runs without it,
+    /// see [`skips_tracer`].
+    untraced: bool,
 }
 
 /// Several units of one project that run in one traced call (DEC-078).
@@ -1851,7 +1861,9 @@ type BatchOutcome = Result<(RunOutcome, SplitTrace), PhaseError>;
 /// and records each traced pass or failure. A unit runs alone unless its
 /// stack's runner lets it share a call ([`StackRunner::shared_commands`]).
 /// Units marked serial in the pass store run after the parallel batch, alone
-/// and one at a time. The units of a stack that cannot run one unit alone run
+/// and one at a time. A unit that is known to fail only under the tracer
+/// ([`skips_tracer`]) runs like the others, but alone and without the tracer.
+/// The units of a stack that cannot run one unit alone run
 /// untraced afterwards and always run.
 fn run_traced(
     repo: &Repo,
@@ -1874,6 +1886,7 @@ fn run_traced(
     };
 
     let echo = ctx.echo();
+    let normalizer = Normalizer::new(&TraceRoots::for_repo(repo), &plan.universe);
     let mut shared: Vec<SharedCall<'_>> = Vec::new();
     let mut alone: Vec<TracedJob<'_>> = Vec::new();
     let mut serial: Vec<TracedJob<'_>> = Vec::new();
@@ -1916,13 +1929,15 @@ fn run_traced(
                 plain.push(unit);
                 continue;
             };
-            let job = TracedJob {
+            let mut job = TracedJob {
                 project: index,
                 unit,
                 command,
                 dir,
                 inputs,
+                untraced: false,
             };
+            job.untraced = skips_tracer(plan, &normalizer, &job);
             if recorder.store.is_serial(&unit.id) {
                 serial.push(job);
             } else {
@@ -1932,7 +1947,11 @@ fn run_traced(
         if !plain.is_empty() {
             untraced.push((index, plain));
         }
-        let units: Vec<&TestUnit> = parallel.iter().map(|job| job.unit).collect();
+        let units: Vec<&TestUnit> = parallel
+            .iter()
+            .filter(|job| !job.untraced)
+            .map(|job| job.unit)
+            .collect();
         for SharedCommand { units, command } in
             entry.runner.shared_commands(root, project, &units)?
         {
@@ -1959,7 +1978,7 @@ fn run_traced(
         repo,
         ctx,
         plan,
-        normalizer: Normalizer::new(&TraceRoots::for_repo(repo), &plan.universe),
+        normalizer,
         untraced: untraced_runner,
     };
     let workers = jobs.clamp(1, (shared.len() + alone.len()).max(1));
@@ -2014,6 +2033,43 @@ fn run_traced(
         recorder.store.save()?;
     }
     Ok(())
+}
+
+/// True when `job` runs without the tracer (T-348): its last pass failed only
+/// under the tracer of this version of phase, and its own test file or test
+/// executable is still the same. Never with `--all` and `--audit`.
+fn skips_tracer(plan: &Plan, normalizer: &Normalizer, job: &TracedJob<'_>) -> bool {
+    if plan.whole {
+        return false;
+    }
+    let Some(traced) = plan
+        .store
+        .get(&job.unit.id)
+        .and_then(|record| record.trace.as_ref())
+    else {
+        return false;
+    };
+    if traced.untraceable.as_deref() != Some(TRACER_ONLY_FAILURE_REASON)
+        || traced.phase_version.as_deref() != Some(VERSION)
+    {
+        return false;
+    }
+    own_file(normalizer, job).is_some_and(|own| {
+        traced.observations.get(&own).is_some_and(|recorded| {
+            let context = DigestContext::new(&plan.root, &plan.universe);
+            trace::digest_matches(recorded, own.path(), &context)
+        })
+    })
+}
+
+/// The file that is the unit of `job` itself, as a read: its test executable
+/// (Rust) or its test file. `None` when the normalizer drops it.
+fn own_file(normalizer: &Normalizer, job: &TracedJob<'_>) -> Option<Observation> {
+    match &job.inputs.executable {
+        Some(executable) => normalized_read(normalizer, executable),
+        None => select::engine::unit_test_file(job.unit),
+    }
+    .map(Observation::Read)
 }
 
 /// Shared scheduling state for [`run_pool`].
@@ -2071,6 +2127,7 @@ fn run_pool(
     jobs: &[BatchJob<'_>],
     workers: usize,
     tracers: &TracerFactory,
+    untraced: &UntracedRunner,
     mut done: impl FnMut(usize, BatchOutcome) -> bool,
 ) {
     if jobs.is_empty() {
@@ -2105,7 +2162,7 @@ fn run_pool(
                     let Some(job) = jobs.get(index) else {
                         break;
                     };
-                    let outcome = run_batch_job(tracer.as_ref(), job);
+                    let outcome = run_batch_job(tracer.as_ref(), untraced, job);
                     {
                         let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
                         state.finish(job);
@@ -2129,8 +2186,18 @@ fn run_pool(
 }
 
 /// Runs one job of the batch, silently: the output of commands that run at the
-/// same time would mix.
-fn run_batch_job(tracer: &dyn Tracer, job: &BatchJob<'_>) -> BatchOutcome {
+/// same time would mix. A job that runs without the tracer has an empty trace.
+fn run_batch_job(
+    tracer: &dyn Tracer,
+    untraced: &UntracedRunner,
+    job: &BatchJob<'_>,
+) -> BatchOutcome {
+    if let BatchJob::Alone(job) = job
+        && job.untraced
+    {
+        let outcome = run_job_untraced(untraced, job, Echo::Silent)?;
+        return Ok((outcome, SplitTrace::default()));
+    }
     let log_dir = fresh_log_dir(job.dir())?;
     let command = job.command();
     let options = run_options(command, Echo::Silent);
@@ -2191,7 +2258,8 @@ struct TracedRuns<'a> {
     ctx: &'a Ctx,
     plan: &'a Plan,
     normalizer: Normalizer,
-    /// Runs a unit that failed under the tracer once more without it.
+    /// Runs a unit without the tracer: one that just failed under it, or one
+    /// that is known to ([`TracedJob::untraced`]).
     untraced: &'a UntracedRunner,
 }
 
@@ -2205,6 +2273,10 @@ impl TracedRuns<'_> {
     /// - (b) else it runs alone, untraced: a pass is recorded as untraceable
     ///   with a warning and counted as passed;
     /// - (c) else it is a real failure.
+    ///
+    /// A unit that ran without the tracer skips (a): when it fails beside other
+    /// units it runs alone once more, untraced, and is marked serial when it
+    /// passes, since it clashed.
     fn run_batch(
         &self,
         batch: &[BatchJob<'_>],
@@ -2215,7 +2287,7 @@ impl TracedRuns<'_> {
         let mut failure: Option<PhaseError> = None;
         let mut traces: Vec<(&str, trace::Observed)> = Vec::new();
         let mut retries: Vec<(usize, Vec<Retry<'_>>)> = Vec::new();
-        run_pool(batch, workers, tracers, |index, outcome| {
+        run_pool(batch, workers, tracers, self.untraced, |index, outcome| {
             let Some(job) = batch.get(index) else {
                 return true;
             };
@@ -2279,6 +2351,23 @@ impl TracedRuns<'_> {
         ) else {
             return Vec::new();
         };
+        let echo = self.ctx.echo();
+        if job.untraced {
+            let result = entry
+                .runner
+                .unit_result(job.unit, &job.command, outcome, echo);
+            if !result.passed {
+                return vec![Retry {
+                    job,
+                    failed_itself: true,
+                }];
+            }
+            echo_output(echo, outcome);
+            echo_line(self.ctx, &format_step_line(&result));
+            self.record_tracer_only(job, project, recorder);
+            recorder.results.push(result);
+            return Vec::new();
+        }
         let files = trace_files(
             &self.normalizer,
             &project.units,
@@ -2292,7 +2381,6 @@ impl TracedRuns<'_> {
         } else {
             traces.extend(files.own);
         }
-        let echo = self.ctx.echo();
         let result = entry
             .runner
             .unit_result(job.unit, &job.command, outcome, echo);
@@ -2373,7 +2461,8 @@ impl TracedRuns<'_> {
     /// failed in a parallel batch and passed alone). If it fails alone under
     /// the tracer, retries it alone without the tracer: a pass is recorded as
     /// untraceable (`fails only under the tracer`) with a warning and counted
-    /// as passed; a failure is a real failure.
+    /// as passed; a failure is a real failure. A unit that is known to fail
+    /// only under the tracer goes straight to the run without it.
     fn run_alone(
         &self,
         tracer: &dyn Tracer,
@@ -2384,6 +2473,14 @@ impl TracedRuns<'_> {
         let Some(entry) = owner(self.plan, job.project) else {
             return Ok(());
         };
+        if job.untraced {
+            let passed = self.run_without_tracer(job, recorder)?;
+            if passed && mark_serial_on_pass {
+                recorder.store.mark_serial(&job.unit.id);
+            }
+            let _ = fs::remove_dir_all(&job.dir);
+            return recorder.save_now_and_then();
+        }
         let echo = self.ctx.echo();
         let (outcome, log) = run_job(tracer, job, echo)?;
         let result = entry
@@ -2398,7 +2495,7 @@ impl TracedRuns<'_> {
             }
             recorder.results.push(result);
         } else {
-            self.retry_untraced(job, recorder)?;
+            self.run_without_tracer(job, recorder)?;
         }
         let _ = fs::remove_dir_all(&job.dir);
         recorder.save_now_and_then()
@@ -2406,18 +2503,19 @@ impl TracedRuns<'_> {
 
     /// Step (b) and (c) of the retry ladder: runs `job` alone without the
     /// tracer. If it passes, records `untraceable: fails only under the tracer`
-    /// with a warning and counts the run as passed; if it fails, records a real
-    /// failure.
-    fn retry_untraced(
+    /// and counts the run as passed, with a warning when this run tried it under
+    /// the tracer; if it fails, records a real failure. Returns whether it
+    /// passed.
+    fn run_without_tracer(
         &self,
         job: &TracedJob<'_>,
         recorder: &mut Recorder,
-    ) -> Result<(), PhaseError> {
+    ) -> Result<bool, PhaseError> {
         let plan = self.plan;
         let (Some(project), Some(entry)) =
             (plan.projects.get(job.project), owner(plan, job.project))
         else {
-            return Ok(());
+            return Ok(false);
         };
         let echo = self.ctx.echo();
         let outcome = run_job_untraced(self.untraced, job, echo)?;
@@ -2425,35 +2523,49 @@ impl TracedRuns<'_> {
             .runner
             .unit_result(job.unit, &job.command, &outcome, echo);
         echo_line(self.ctx, &format_step_line(&result));
-        if result.passed {
-            let warning = format!(
-                "warning: {} failed under the tracer but passed untraced (untraceable: {TRACER_ONLY_FAILURE_REASON})",
-                job.unit.id
-            );
-            warn_line(self.ctx, &warning);
-            recorder.warnings.push(warning);
-            let input = TracedPassInput {
-                unit: job.unit,
-                toolchain: &project.toolchain,
-                universe: &plan.universe,
-                observations: BTreeMap::new(),
-                env: plan.env.digest.clone(),
-                untraceable: Some(TRACER_ONLY_FAILURE_REASON.to_string()),
-                executable: None,
-            };
-            record_traced_result(
-                &mut recorder.store,
-                plan,
-                input,
-                true,
-                &recorder.sha,
-                &recorder.at,
-            );
+        let passed = result.passed;
+        if passed {
+            if !job.untraced {
+                let warning = format!(
+                    "warning: {} failed under the tracer but passed untraced (untraceable: {TRACER_ONLY_FAILURE_REASON})",
+                    job.unit.id
+                );
+                warn_line(self.ctx, &warning);
+                recorder.warnings.push(warning);
+            }
+            self.record_tracer_only(job, project, recorder);
         } else {
             recorder.store.record_fail(&job.unit.id);
         }
         recorder.results.push(result);
-        Ok(())
+        Ok(passed)
+    }
+
+    /// Records a pass without the tracer of a unit that fails only under it.
+    /// The record holds the unit's own file, so [`skips_tracer`] sees when it
+    /// changed; without a digest the next run tries the tracer again.
+    fn record_tracer_only(&self, job: &TracedJob<'_>, project: &Project, recorder: &mut Recorder) {
+        let plan = self.plan;
+        let observations = own_file(&self.normalizer, job)
+            .and_then(|own| observation_digests(self.repo, plan, [&own]).ok())
+            .unwrap_or_default();
+        let input = TracedPassInput {
+            unit: job.unit,
+            toolchain: &project.toolchain,
+            universe: &plan.universe,
+            observations,
+            env: plan.env.digest.clone(),
+            untraceable: Some(TRACER_ONLY_FAILURE_REASON.to_string()),
+            executable: None,
+        };
+        record_traced_result(
+            &mut recorder.store,
+            plan,
+            input,
+            true,
+            &recorder.sha,
+            &recorder.at,
+        );
     }
 
     /// Records passing traced units with their normalized, digested
@@ -3139,6 +3251,7 @@ mod tests {
                     },
                     dir: root.to_path_buf(),
                     inputs: UnitInputs::default(),
+                    untraced: false,
                 })
                 .collect();
             let files = trace_files(&normalizer, &units, &jobs, &[&jobs[1]], &trace);
