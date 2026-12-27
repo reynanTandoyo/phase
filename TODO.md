@@ -10084,6 +10084,35 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): done — The script passes with 2.3.1, and 2.3.0 fails it with the files named in the report.
 
+### T-445 · [M59] GitHub #73: a task waits when a milestone above it waits, and the release build uses more cores
+- status: open
+- owner: —
+- priority: P0 · type: milestone
+- goal: phase offers and dispatches a task only when neither the task nor a milestone above it waits for something unfinished. The release build uses several cores. Released as 2.3.2.
+- why: An orchestrator that follows phase started a worker for code that builds on files which did not exist yet, and each release costs 5 minutes on one core.
+- summary: Workers no longer start too early, and a new version of phase is built faster.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-446 · A task waits for what the milestones above it wait for
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-445
+- why: todo shows such a task as not ready, but phase looks only at the depends of the task itself.
+- summary: phase no longer offers a task whose milestone still has to wait.
+- final: Two ways to read tasks must give the same answer
+- files: src/todo_cli.rs, tests/todo_cli_task_open_tests.rs
+- read: tests/support/todo_cli.rs, src/cmd/dispatch.rs, src/gates.rs
+- steps:
+  1. TaskInfo::waiting_on in src/todo_cli.rs also holds the unfinished dependencies of every milestone above the task, after those of the task itself and nearest milestone first, each ID once (compare without regard to case). Its doc comment says so (GitHub #73). phase status, next, the gates and phase dispatch read this field already and need no change.
+  2. TodoCli::open_tasks: the answer of list --status all --json that parent_map reads also has the depends of each milestone. Keep them beside the parents, without another call of todo, and add for each ancestor the depends that are in listed, as listed_dependencies does for the task.
+  3. TodoCli::task: todo show of the task names its milestones with their status, but not what they depend on. For each ancestor that is not done or dropped call todo show <id> --json and add its unsatisfied_dependencies. A milestone that todo does not find adds nothing; any other error is returned.
+  4. Leave out the task itself and its own ancestors, so that a milestone that depends on one of them never blocks the task for ever.
+  5. Extend tests/todo_cli_task_open_tests.rs with its fake todo: a task two levels below a milestone with depends waits for it, in open_tasks and in task; a finished dependency does not count; the own dependencies come first and none is named twice; a milestone that depends on an ancestor of the task does not block it; a done ancestor is not asked. The existing tests there still pass.
+- accept: The cases hold, and phase dispatch refuses such a task with the name of what it waits for.
+- verify: cargo test --test todo_cli_task_open_tests --test dispatch_refused_task_tests --test gates_open_cmd_tests
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
