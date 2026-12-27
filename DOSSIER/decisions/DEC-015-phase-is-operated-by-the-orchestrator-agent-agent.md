@@ -2,7 +2,7 @@
 # DEC-015 · phase is operated by the orchestrator agent: agent-first CLI contract and a narrow owner-only boundary
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-15T00:37:12+01:00
 - author: reyna
 - via: reyna - claude opus 5.5
@@ -10,9 +10,12 @@
 - topic: cli
 - approved: 2026-12-15T00:39:12+01:00 by reyna
 - valid-from: 2026-12-15T00:39:12+01:00
+- valid-until: 2026-12-27T16:21:38+01:00
+- superseded-by: DEC-094
 - history: 2026-12-15T00:37:12+01:00 reyna via reyna - claude opus 5.5: created
 - history: 2026-12-15T00:37:12+01:00 reyna via reyna - claude opus 5.5: proposed
 - history: 2026-12-15T00:39:12+01:00 reyna via reyna - claude opus 5.5: accepted
+- history: 2026-12-27T16:21:38+01:00 reyna via reyna - claude: superseded — by DEC-094
 
 ## Decision
 
