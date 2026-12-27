@@ -110,6 +110,10 @@
 //! [`select::mark`]. An audit also writes [`LastAudit`]. A file that cannot be
 //! written is a warning, never a failure.
 //!
+//! Task checks (T-386, DEC-087): a run that passed also adds the ID of every
+//! pending task check that it covered to the file `phase run test` named, see
+//! [`select::covered`], so these tests do not run a second time.
+//!
 //! Exceptions (DEC-079): the units of a stack with an accepted
 //! `[[test_select.exception]]` are left out, because the project runs them
 //! itself; one line of the report says so.
@@ -143,6 +147,7 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::queue::Target;
 use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
+use crate::select::covered::{CheckFiles, Proof, passed_units};
 use crate::select::engine::{
     NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
 };
@@ -711,6 +716,10 @@ struct Plan {
     user_global: Vec<String>,
     /// The `[test_select] rust_args` of every cargo call.
     rust_args: Vec<String>,
+    /// The `[test_select] python_runner`.
+    python_runner: Option<String>,
+    /// The `[test_select] js_runner`.
+    js_runner: Option<String>,
     /// The exceptions whose stacks are not searched and not run.
     left_out: Vec<TestSelectException>,
     /// What the projects' own runners say about their test files.
@@ -824,6 +833,8 @@ impl Plan {
             shared_files: config.test_select_shared_files().to_vec(),
             user_global: config.test_select_global().to_vec(),
             rust_args: config.rust_args().to_vec(),
+            python_runner: config.raw.test_select.python_runner.clone(),
+            js_runner: config.raw.test_select.js_runner.clone(),
             left_out,
             listed,
             store,
@@ -1658,7 +1669,9 @@ fn run_selected(
         return Ok(early_end_report(plan, all, false, &outcome, error));
     }
     leave_mark(ctx, plan, all, false);
-    Ok(run_report(plan, all, &outcome))
+    let mut report = run_report(plan, all, &outcome);
+    report_covered_checks(repo, ctx, plan, &outcome, &mut report);
+    Ok(report)
 }
 
 /// Runs the selected units of `plan` (traced when the tracer works), records
@@ -1755,7 +1768,57 @@ fn run_audit(
             &format!("warning: the result of the audit could not be saved: {error}"),
         );
     }
-    Ok(audit_report(&plan, &chosen, &outcome, &missed))
+    let mut report = audit_report(&plan, &chosen, &outcome, &missed);
+    report_covered_checks(repo, ctx, &plan, &outcome, &mut report);
+    Ok(report)
+}
+
+/// Tells the `phase run test` around this run, if any, which of its task checks
+/// this run covered (DEC-087), and adds them to `report`. A failed run covers
+/// none.
+fn report_covered_checks(
+    repo: &Repo,
+    ctx: &Ctx,
+    plan: &Plan,
+    outcome: &Executed,
+    report: &mut Report,
+) {
+    if report.failed.is_some() {
+        return;
+    }
+    let Some(files) = CheckFiles::from_env(&repo.phase_dir()) else {
+        return;
+    };
+    let answers = plan.listed.iter().filter_map(|tests| tests.answer.as_ref());
+    let proof = Proof {
+        root: &plan.root,
+        projects: &plan.projects,
+        passed: passed_units(&plan.selection, &outcome.results),
+        without_unit: answers
+            .flat_map(|answer| answer.not_in_git.iter().chain(&answer.ignored))
+            .map(String::as_str)
+            .collect(),
+        rust_args: &plan.rust_args,
+        python_runner: plan.python_runner.as_deref(),
+        js_runner: plan.js_runner.as_deref(),
+    };
+    match files.report(&proof) {
+        Ok(covered) => {
+            if !covered.is_empty() {
+                report.human.push_str(&format!(
+                    "\nTask checks covered by this run: {}",
+                    covered.join(", ")
+                ));
+            }
+            report.data["covered_checks"] = json!(covered);
+        }
+        Err(error) => warn_line(
+            ctx,
+            &format!(
+                "warning: `phase run test` will not know which task checks this run covered: {error}"
+            ),
+        ),
+    }
 }
 
 /// Tells the `phase run test` around this run, if any, what ran (DEC-079).
