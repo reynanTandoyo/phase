@@ -23,9 +23,11 @@
 //! pass record. A file observed what its own processes observed and what the
 //! shared ones (the Flutter tool and the compiler) did, except the Dart sources
 //! that only other test files of the package import. When the trace cannot be
-//! split, every file gets everything the call observed, with the Dart sources
-//! still divided by imports. A file that fails runs
-//! again alone; a file marked serial never joins a call.
+//! split, every file gets everything the call observed. The Dart sources are
+//! still divided by imports then, except those that a test program read while it
+//! ran (T-397); when the tracer does not know the test programs, none is left
+//! out. A file that fails runs again alone; a file marked serial never joins a
+//! call.
 //!
 //! One at a time (T-378): two units of the parallel batch that used one path,
 //! which at least one of them wrote, are marked serial with that path, and a
@@ -2665,8 +2667,13 @@ impl TracedRuns<'_> {
         if let Some(reason) = files.not_split
             && !passed.is_empty()
         {
+            let divided = if files.divided {
+                ", with the Dart sources still divided by imports"
+            } else {
+                ""
+            };
             let warning = format!(
-                "warning: the trace of {} test files that ran in one call could not be split ({reason}): each file gets everything the call observed, with the Dart sources still divided by imports",
+                "warning: the trace of {} test files that ran in one call could not be split ({reason}): each file gets everything the call observed{divided}",
                 call.jobs.len()
             );
             warn_line(self.ctx, &warning);
@@ -2892,6 +2899,8 @@ struct FileTraces<'a> {
     own: BTreeMap<&'a str, trace::Observed>,
     /// Why the trace could not be split.
     not_split: Option<String>,
+    /// Whether Dart sources that only other units import were left out.
+    divided: bool,
 }
 
 /// Splits the `trace` of a call of `jobs` (from a project with
@@ -2905,8 +2914,10 @@ struct FileTraces<'a> {
 /// A unit without a process of its own ran no test: its file did not compile,
 /// or it is skipped as a whole. When the tracer could not split the run, or a
 /// process ran a file that is no unit of the call, some observations could be
-/// missing from their unit, so every unit gets everything the call observed,
-/// with the Dart sources still left out as above.
+/// missing from their unit, so every unit gets everything the call observed.
+/// Dart sources are still left out as above, but none that any test program of
+/// the call touched, because nothing tells which unit read it while it ran
+/// (T-397). When the test programs are not known either, none is left out.
 fn trace_files<'a>(
     normalizer: &Normalizer,
     project_units: &[TestUnit],
@@ -2922,7 +2933,7 @@ fn trace_files<'a>(
         })
         .collect();
     let mut logs: BTreeMap<&str, &TraceLog> = BTreeMap::new();
-    let mut not_split = trace.unusable.clone();
+    let mut not_split = trace.unusable.as_ref().map(|why| why.reason.clone());
     for (path, log) in &trace.files {
         match normalized_read(normalizer, Path::new(path)).and_then(|file| units.get(&file)) {
             Some(id) => {
@@ -2952,14 +2963,26 @@ fn trace_files<'a>(
         .map(String::as_str)
         .filter(|path| is_dart_source(path))
         .collect();
+    // What the test programs of a call that was not split observed together.
+    let testers: Option<TraceLog> = match &trace.unusable {
+        Some(why) => why.testers.clone(),
+        None => not_split
+            .is_some()
+            .then(|| TraceLog::merged(trace.files.values().cloned())),
+    };
+    let divides = not_split.is_none() || testers.is_some();
     // What `job` observed of `log`, without the Dart sources that only other
     // units import.
     let divided = |job: &TracedJob<'_>, log: &TraceLog| {
         let mut observed = observe(normalizer, log, job);
-        if let Deps::Files(files) = &job.unit.deps {
+        if let Deps::Files(files) = &job.unit.deps
+            && divides
+        {
+            let by_testers = testers.as_ref().map(|log| observe(normalizer, log, job));
             let touched: BTreeSet<&str> = own
                 .get(job.unit.id.as_str())
                 .into_iter()
+                .chain(&by_testers)
                 .flat_map(|own| &own.observations)
                 .map(Observation::path)
                 .collect();
@@ -2995,6 +3018,7 @@ fn trace_files<'a>(
             own
         },
         not_split,
+        divided: divides,
     }
 }
 

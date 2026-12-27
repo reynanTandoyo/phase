@@ -545,6 +545,9 @@ struct FakeState {
     check_error: Option<String>,
     /// Test file (repository-relative) -> other repository files it reads.
     reads: BTreeMap<String, Vec<String>>,
+    /// Test file -> repository files its own process reads while it runs, also
+    /// Dart sources.
+    runtime_reads: BTreeMap<String, Vec<String>>,
     /// Test file -> repository paths it writes.
     written: BTreeMap<String, Vec<String>>,
     /// Test file -> raw absolute paths it reads (e.g. under temp dir).
@@ -574,6 +577,8 @@ struct FakeState {
     dies_when_shared: bool,
     /// Why no call can be split by test file.
     split_error: Option<String>,
+    /// With `split_error`: the tracer does not know the test programs either.
+    testers_unknown: bool,
     /// A test file that a process of every call ran, although no call names it.
     stray_file: Option<String>,
     /// How long each run takes.
@@ -730,6 +735,9 @@ impl Tracer for FakeTracer {
                     log.opened.insert(absolute(read));
                 }
             }
+            for read in state.runtime_reads.get(file).into_iter().flatten() {
+                log.opened.insert(absolute(read));
+            }
             for write_path in state.written.get(file).into_iter().flatten() {
                 log.written.insert(absolute(write_path));
             }
@@ -753,7 +761,9 @@ impl Tracer for FakeTracer {
             split.files.insert(absolute(stray), TraceLog::default());
         }
         if let Some(reason) = &state.split_error {
-            split = SplitTrace::not_split(split.whole(), reason);
+            let testers =
+                (!state.testers_unknown).then(|| TraceLog::merged(split.files.values().cloned()));
+            split = SplitTrace::not_split(split.whole(), testers, reason);
         }
         if !command.starts_with("flutter ") {
             split = SplitTrace {
@@ -3450,6 +3460,75 @@ fn only_dart_sources_are_divided_when_the_trace_cannot_be_split() {
         let dry = project.run(&dry_run(), &tracer, &untraced);
         assert_eq!(ids(&dry, "selected"), dart_ids(&names));
     }
+}
+
+#[test]
+fn a_dart_source_read_while_a_test_runs_counts_for_every_file_of_an_unsplit_call() {
+    let names = ["a", "b", "c"];
+    let unusable = |state: FakeState| FakeState {
+        split_error: Some("a tester hides its file".to_string()),
+        ..state
+    };
+    let stray = |state: FakeState| FakeState {
+        stray_file: Some("elsewhere/x_test.dart".to_string()),
+        ..state
+    };
+    let cases: [&dyn Fn(FakeState) -> FakeState; 2] = [&unusable, &stray];
+    for change in cases {
+        let project = FlutterProject::new(&names, "jobs = 4");
+        // The test in a reads lib/b.dart as text and does not import it.
+        let tracer = FakeTracer::new(change(FakeState {
+            runtime_reads: BTreeMap::from([(test_file("a"), strings(&["lib/b.dart"]))]),
+            ..project.state(&names)
+        }));
+        let untraced = FakeUntraced::new(&[]);
+
+        let report = project.run(&args(), &tracer, &untraced);
+        assert!(report.failed.is_none(), "{}", report.human);
+        assert_eq!(calls_of(&tracer), ["a b c"]);
+        let warning = report.data["warning"].as_str().expect("a warning");
+        assert!(warning.contains("divided by imports"), "{warning}");
+
+        write(project.root(), "lib/b.dart", "int value() => 2;\n");
+        let dry = project.run(&dry_run(), &tracer, &untraced);
+        assert_eq!(ids(&dry, "selected"), dart_ids(&names), "{}", dry.human);
+        write(project.root(), "lib/b.dart", "int value() => 1;\n");
+
+        // lib/c.dart was only compiled.
+        write(project.root(), "lib/c.dart", "int value() => 2;\n");
+        let dry = project.run(&dry_run(), &tracer, &untraced);
+        assert_eq!(ids(&dry, "selected"), [dart_id("c")], "{}", dry.human);
+    }
+}
+
+#[test]
+fn no_dart_source_is_left_out_when_the_test_programs_are_not_known() {
+    let names = ["a", "b", "c"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(FakeState {
+        split_error: Some("this tracer cannot split".to_string()),
+        testers_unknown: true,
+        ..project.state(&names)
+    });
+    let untraced = FakeUntraced::new(&[]);
+
+    let report = project.run(&args(), &tracer, &untraced);
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert_eq!(calls_of(&tracer), ["a b c"]);
+    let warning = report.data["warning"].as_str().expect("a warning");
+    assert!(warning.contains("this tracer cannot split"), "{warning}");
+    assert!(
+        warning.ends_with("each file gets everything the call observed"),
+        "{warning}"
+    );
+    let everything: BTreeSet<String> = names.iter().flat_map(|name| own_reads(name)).collect();
+    for name in names {
+        assert_eq!(project.reads(name), everything, "{name}");
+    }
+
+    write(project.root(), "lib/b.dart", "int value() => 2;\n");
+    let dry = project.run(&dry_run(), &tracer, &untraced);
+    assert_eq!(ids(&dry, "selected"), dart_ids(&names), "{}", dry.human);
 }
 
 #[test]

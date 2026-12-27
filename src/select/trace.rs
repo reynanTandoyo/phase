@@ -104,7 +104,10 @@ pub trait Tracer {
         log_dir: &Path,
     ) -> Result<(RunOutcome, SplitTrace), PhaseError> {
         let (outcome, log) = self.run(command, options, log_dir)?;
-        Ok((outcome, SplitTrace::not_split(log, CANNOT_SPLIT_REASON)))
+        Ok((
+            outcome,
+            SplitTrace::not_split(log, None, CANNOT_SPLIT_REASON),
+        ))
     }
 }
 
@@ -378,6 +381,26 @@ impl TraceLog {
     }
 }
 
+/// Why a run could not be split by test file, and what is known of its test
+/// programs all the same. It reads as the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotSplit {
+    /// Why the run could not be split.
+    pub reason: String,
+    /// What all test programs of the run and the processes below them observed
+    /// together, as opposed to the tool and the compiler. `None` when the
+    /// tracer cannot tell which processes those are.
+    pub testers: Option<TraceLog>,
+}
+
+impl std::ops::Deref for NotSplit {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.reason
+    }
+}
+
 /// What one traced run of several test files observed, split by test file
 /// (DEC-078).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -390,17 +413,21 @@ pub struct SplitTrace {
     pub shared: TraceLog,
     /// Why the run could not be split; `None` when it could. With a reason,
     /// `files` is empty and `shared` holds everything the run observed.
-    pub unusable: Option<String>,
+    pub unusable: Option<NotSplit>,
 }
 
 impl SplitTrace {
     /// A run that could not be split because of `reason`: all of `log` is
-    /// shared.
-    pub fn not_split(log: TraceLog, reason: impl Into<String>) -> Self {
+    /// shared. `testers` is the part of it that the test programs observed
+    /// ([`NotSplit::testers`]).
+    pub fn not_split(log: TraceLog, testers: Option<TraceLog>, reason: impl Into<String>) -> Self {
         Self {
             files: BTreeMap::new(),
             shared: log,
-            unusable: Some(reason.into()),
+            unusable: Some(NotSplit {
+                reason: reason.into(),
+                testers,
+            }),
         }
     }
 

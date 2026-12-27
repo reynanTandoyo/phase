@@ -257,7 +257,9 @@ impl ParsedTrace {
     pub fn split(&self) -> SplitTrace {
         let testers = match self.testers() {
             Ok(testers) => testers,
-            Err(reason) => return SplitTrace::not_split(self.log.clone(), reason),
+            Err(reason) => {
+                return SplitTrace::not_split(self.log.clone(), Some(self.testers_log()), reason);
+            }
         };
         let mut split = SplitTrace {
             shared: self.unplaced.clone(),
@@ -274,6 +276,58 @@ impl ParsedTrace {
             }
         }
         split
+    }
+
+    /// What all testers and the processes below them observed, for a run that is
+    /// not split. Whatever may belong to a tester counts: a process with several
+    /// possible parents when one of them does, a process whose parent is not
+    /// known, and what belongs to no process.
+    fn testers_log(&self) -> TraceLog {
+        let mut log = self.unplaced.clone();
+        for (index, process) in self.processes.iter().enumerate() {
+            if self.may_be_below_a_tester(index) {
+                log.add(&process.log);
+            }
+        }
+        log
+    }
+
+    /// True unless every way up from the process with this index leads to the
+    /// command of the launcher without passing a tester.
+    fn may_be_below_a_tester(&self, index: usize) -> bool {
+        let mut open = vec![index];
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        while let Some(index) = open.pop() {
+            let Some(process) = self.processes.get(index) else {
+                continue;
+            };
+            if !seen.insert(index) {
+                continue;
+            }
+            if is_flutter_tester(&process.exe) || !process.test_uris.is_empty() {
+                return true;
+            }
+            if process.parents.contains(&None) && !self.is_command(process.id) {
+                return true;
+            }
+            open.extend(process.parents.iter().flatten());
+        }
+        false
+    }
+
+    /// True when `id` is surely the process the launcher started: the only one
+    /// that its `C` line can mean.
+    fn is_command(&self, id: ProcessId) -> bool {
+        let mut started = self.children.iter().filter(|line| line.writer.is_none());
+        started.any(|line| {
+            line.id.may_be(id)
+                && self
+                    .processes
+                    .iter()
+                    .filter(|process| process.id.may_be(line.id))
+                    .count()
+                    == 1
+        })
     }
 
     /// The test files the process with this index can belong to, and whether it

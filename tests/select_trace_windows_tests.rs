@@ -1309,6 +1309,72 @@ fn split_refuses_two_testers_for_one_file() {
     );
 }
 
+/// Checks that nothing was split, and which files of `C:\repo` the testers and
+/// the processes below them observed together.
+fn assert_testers_read(parsed: &ParsedTrace, expected: &[&str]) {
+    let split = parsed.split();
+    let not_split = split.unusable.expect("not split");
+    let testers = not_split.testers.expect("the testers are known");
+    let in_repo: BTreeSet<String> = testers
+        .opened
+        .iter()
+        .filter_map(|path| path.strip_prefix(r"C:\repo\"))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(in_repo, paths(expected));
+}
+
+#[test]
+fn a_run_with_two_testers_for_one_file_keeps_what_its_testers_observed() {
+    let parsed = parse_three_testers(|logs| {
+        for (_, content) in logs.iter_mut() {
+            *content = content.replace("b_test.dart", "a_test.dart");
+        }
+        append(logs, "211.log", "O C:\\repo\\lib\\b.dart\n");
+    });
+    // Not lib/a.dart of the compiler and pubspec.yaml of the tool.
+    assert_testers_read(
+        &parsed,
+        &[
+            r"lib\b.dart",
+            r"test\fixtures\a.json",
+            r"test\fixtures\b.json",
+            r"test\fixtures\c.json",
+        ],
+    );
+    let testers = parsed.split().unusable.unwrap().testers.unwrap();
+    assert_eq!(testers.written, paths(&[r"C:\repo\test\b.db"]));
+    assert_eq!(testers.listed, paths(&[r"C:\repo\test\golden"]));
+    assert_eq!(testers.absent, paths(&[r"C:\repo\missing.txt"]));
+}
+
+#[test]
+fn a_run_that_is_not_split_counts_an_unclear_process_as_one_of_a_tester() {
+    let parsed = parse_reused(&[
+        ("200.log", tester("200@10", "a", "")),
+        ("300.log", tester("300@12", "a", "")),
+        // Two processes had the ID 310, one below a tester and one not.
+        (
+            "310.log",
+            tool("310", "200@10", "below.txt") + &tool("310", "110@2", "tool.txt"),
+        ),
+        ("320.log", tool("320", "310", "unclear.txt")),
+        // The creation times tell these two with the ID 330 apart.
+        (
+            "330.log",
+            tool("330@20", "300@12", "own.txt") + &tool("330@40", "110@2", "compiler.txt"),
+        ),
+        ("340.log", tool("340@41", "330@40", "below_compiler.txt")),
+        // Nothing is known about the parent.
+        ("350.log", tool("350@42", "999", "lost.txt")),
+    ]);
+    assert_eq!(parsed.reused_pids, BTreeSet::from([310]));
+    assert_testers_read(
+        &parsed,
+        &["a.json", "below.txt", "lost.txt", "own.txt", "unclear.txt"],
+    );
+}
+
 /// The log of a tester that dart 110 started: it runs `<name>_test.dart` and
 /// reads `C:\repo\<name>.json`.
 fn tester(id: &str, name: &str, rest: &str) -> String {
