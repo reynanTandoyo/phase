@@ -8606,6 +8606,7 @@
   2. CHANGELOG.md: a section ## 1.14.0 in the style of 1.13.0, one line per task, with GitHub #52, #59, #60, #61, #63, #65, #66. First a note that every traced unit whose record has the old form runs once.
   3. README.md, Test selection: the pytest plugin, programs ended at once, reused process ids, shared_files with an example, the new message about units that run one at a time, a search through PATH counts only the names it asked for, a unit that cannot be started.
   4. CHANGELOG.md also names T-397: a Dart file that a test reads while it runs stays an input after a Flutter call that could not be split, and in every run of dart test (this second part was wrong since 1.9.0, so a test could be skipped although such a file had changed).
+  5. CHANGELOG.md and README.md also name T-399: a file or folder that a local build script names with rerun-if-changed (every file of the package when it names none) is an input of the Rust tests built with it. Before, such a change selected no test. Rust units with a build script run once after the update.
 - accept: The version is 1.14.0 and the README explains each new rule.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
@@ -8765,7 +8766,7 @@
 - verify: cargo test --test select_js_tests --test select_js_run_tests
 - note (2026-12-27, claude-opus-5.5): added
 
-### T-388 · A runner from the cargo config is used under the tracer
+### T-388 · Runner and variables from the cargo config are used under the tracer
 - status: open
 - owner: —
 - priority: P1 · difficulty: 3 · type: bug
@@ -8773,13 +8774,16 @@
 - why: GitHub #54: cargo test starts test programs through target.<triple>.runner. The traced run starts them directly, so the same test runs differently with and without the tracer.
 - summary: Rust tests that need a special starter get it in phase as well.
 - final: Has to match cargo's own rules exactly
+- depends: T-399
 - files: src/select/rust_run.rs, tests/select_rust_run_tests.rs
 - steps:
-  1. Find the runner as cargo does: CARGO_TARGET_<TRIPLE>_RUNNER, --config in rust_args (KEY=VALUE or a file), then .cargo/config.toml and .cargo/config from the workspace folder upwards and in CARGO_HOME. String and list form; relative paths in the program as cargo resolves them. The triple is that of --target, else the host of rustc -vV.
-  2. unit_command: the runner with its arguments before the test program. The config files that were read are inputs of the unit.
-  3. A runner under a cfg(...) key cannot be judged: warn once and run these units through cargo test without the tracer.
-  4. Tests: each source, order, both forms, a real run with a small runner program, a cfg key.
-- accept: A test that only passes with the runner passes traced and untraced, and a runner phase cannot judge gives a warning.
+  1. Read cargo's settings as cargo does, in one place: --config in rust_args (KEY=VALUE or a file), then .cargo/config.toml and .cargo/config from the workspace folder upwards and in CARGO_HOME, the nearer file wins. T-399 already makes these files inputs of every Rust unit: use its list of files.
+  2. The runner: CARGO_TARGET_<TRIPLE>_RUNNER, then target.<triple>.runner. String and list form; relative paths in the program as cargo resolves them. The triple is that of --target, else the host of rustc -vV. unit_command: the runner with its arguments before the test program.
+  3. The [env] table: cargo test gives these variables to the test programs, phase does not when it starts them itself. NAME = 'x' and NAME = { value, force, relative }: a variable that is set already wins unless force = true; relative = true is relative to the folder that holds the .cargo folder. They also go to the call that lists the tests of a lib.
+  4. cargo test also puts folders in front of PATH: <profile>/deps, <profile>, the library folder of the toolchain and the native folders of build scripts in the target folder (linked_paths of build-script-executed). Do the same, so a test program that loads a DLL built with it starts.
+  5. A runner under a cfg(...) key cannot be judged: warn once and run these units through cargo test without the tracer.
+  6. Tests: each source, order, both forms, a real run with a small runner program, a cfg key; [env] plain, forced, relative and one that is set already; a test that loads a DLL of a workspace cdylib.
+- accept: A test that only passes with the runner, a variable of [env] or a DLL that cargo test finds passes traced and untraced, and a runner phase cannot judge gives a warning.
 - verify: cargo test --test select_rust_run_tests
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8837,7 +8841,7 @@
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.16.0.
   2. CHANGELOG.md: a section ## 1.16.0 in the style of 1.15.0, one line per task, with GitHub #50, #53, #55, #59, #54 and #57.
-  3. README.md: what a new Python test file selects, build outputs of cargo are judged by their sources, covered checks without a script, node:test files, the cargo runner. orchestrator.md: the sentence about test_cmd and covered checks.
+  3. README.md: what a new Python test file selects, build outputs of cargo are judged by their sources, covered checks without a script, node:test files, the runner and the [env] table of the cargo config. orchestrator.md: the sentence about test_cmd and covered checks.
 - accept: The version is 1.16.0 and the README explains each point.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
@@ -8999,8 +9003,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-399 · A file that a build script reads selects the Rust tests built with it
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-399-claude
+- claimed: 2026-12-27T07:16+01:00
+- session: ce6edc4d-9e6e-4924-94bc-9fd7b85a2c6f
 - priority: P0 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: Found on 2026-12-27 with phase 1.13.0: a package whose build.rs reads gen.txt (cargo:rerun-if-changed=gen.txt) and whose lib includes the generated file. After a change of gen.txt phase test-changed says 'Nothing to run: all 2 test units are unchanged', --audit reports both as MISSED. The dep-info names only build.rs itself and the generated file, and that one is still the old one when the tests are chosen. This breaks DEC-081. phase itself (tracer/windows/*.cpp), Zephium and MusicDownloader have such build scripts.
@@ -9020,6 +9026,7 @@
 - accept: After a full run, a change of a file that a local build script names selects every Rust unit built with that package, phase test-changed --audit misses none, and a second run without a change selects nothing.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-399-claude): forced claim (files held by T-394)
 
 ## Ideas
 
