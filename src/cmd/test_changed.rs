@@ -42,8 +42,8 @@
 //! One at a time (T-378): two units of the parallel batch that used one path,
 //! which at least one of them wrote, are marked serial with that path, and a
 //! warning names it. What `[test_select] ignore` or `shared_files` matches, the
-//! lock file of a Python environment, the cache of uv and [`HARMLESS_FILES`] are
-//! no clash. A mark
+//! lock file of a Python environment, the cache of uv, the cache and
+//! results of Vitest and [`HARMLESS_FILES`] are no clash. A mark
 //! whose path is no clash any more is lifted when its unit runs next, and so is
 //! a mark of an older phase, which has no path ([`Plan::serial_cause`]).
 //!
@@ -917,6 +917,7 @@ impl Plan {
             || is_python_env_lock(&self.root, file)
             || is_uv_cache(file)
             || trace::is_run_state(file)
+            || trace::is_vitest_own(file)
     }
 
     /// Why unit `id` runs one at a time according to `store`. `None` when it

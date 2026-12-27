@@ -1935,6 +1935,18 @@ fn is_vitest_results_dir(dir: &Path) -> bool {
     (is(0, VITEST_DIR) && is(1, VITE_DIR)) || (is(1, VITEST_DIR) && is(2, VITE_DIR))
 }
 
+/// True when `path` is a folder that Vitest makes for its own cache or results, or
+/// an entry of one of them. Every Vitest process makes what is missing there, and a
+/// module copy in the cache is named by its content, so two processes at the same
+/// time do not disturb each other (T-364).
+pub fn is_vitest_own(path: &str) -> bool {
+    let path = Path::new(path);
+    folded_name_at(path, 0).as_deref() == Some(VITE_DIR)
+        || is_vitest_cache_dir(path)
+        || path.parent().is_some_and(is_vitest_cache_dir)
+        || is_vitest_results_dir(path)
+}
+
 /// True when `path` is a file that Vitest keeps and no test reads (T-398): the
 /// manifest directly in a `.vitest-cache` folder, or the results file in a
 /// results folder. Any kind of path counts, a folder too.

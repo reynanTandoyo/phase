@@ -182,11 +182,30 @@ fn files_that_disturb_no_test_are_no_clash() {
     assert!(project.store().serial().is_empty(), "{}", report.human);
     assert!(report.data["warning"].is_null(), "{}", report.data);
 
+    // What every Vitest process makes for itself.
+    let vitest = [
+        "web/node_modules/.vite",
+        "web/node_modules/.vite/vitest",
+        "web/node_modules/.vite/vitest/da39a3ee",
+        "web/node_modules/.vitest-cache",
+        "web/node_modules/.vitest-cache/1e23f49f",
+    ];
+    for folder in vitest {
+        let (report, _) = run_both_writing(&project, &[folder], &[]);
+        assert!(project.store().serial().is_empty(), "{}", report.human);
+    }
+
     run_both_writing(&project, &["other/.lock"], &[]);
     assert_eq!(
         project.store().serial_cause(PY_A),
         Some(&wrote("other/.lock"))
     );
+
+    // What Vite itself keeps beside them is no such folder.
+    let project = clash_project("");
+    let bundled = "web/node_modules/.vite/deps/a.js";
+    run_both_writing(&project, &[bundled], &[]);
+    assert_eq!(project.store().serial_cause(PY_A), Some(&wrote(bundled)));
 }
 
 #[cfg(windows)]
