@@ -7904,8 +7904,8 @@
 - note (2026-12-27, phase-T-347-claude): done — is_known_device_name in hook.cpp; net use, PhysicalDrive0 and ignored Vitest tests added, run in TEST
 
 ### T-348 · A test that only fails under the tracer runs once, not twice
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: perf
 - milestone: T-345
 - why: select_completeness_tests, select_trace_windows_tests and test_changed_tests fail under the tracer each time and then run again alone without it. The second run also waits until everything else is done.
@@ -7922,10 +7922,12 @@
 - accept: Such a unit runs once in a normal run, is still run every time, and is tried under the tracer again after a change, with --all, with --audit and after a phase update.
 - verify: cargo test --test test_changed_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: 5f52fb1145d30e97076594bbebef3c4a2e4de7dc
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-348-claude): done — A unit known to fail only under the tracer runs once, untraced, in the parallel part; tried under the tracer again with --all, --audit, another phase version or a changed test file/executable. If it fails beside other units it runs alone once more, untraced.
 - note (2026-12-27, phase): stuck — verify failed after done: a_run_with_nothing_to_run_does_not_queue_and_leaves_its_mark | test result: FAILED. 85 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.00s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-349 · The tracer follows Git Bash and what it starts, and names a program it lost
 - status: done
@@ -8122,8 +8124,8 @@
 - note (2026-12-27, phase-T-356-claude): done — README, CHANGELOG and version 1.11.0 documented; verify deferred to TEST
 
 ### T-357 · Rust doc tests: a crate without doc tests does not run them every time
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: perf
 - milestone: T-345
 - why: GitHub #47, smaller point: the doc unit always runs, because rustdoc cannot be traced as one unit, also for a crate without any doc test.
@@ -8140,10 +8142,12 @@
 - accept: A crate whose doc unit ran 0 tests is skipped until a file of its workspace changes, and a new doc test is always found.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: 4340588d7c0d19202beeaa3872b0295a0fac9f1c
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-357-claude): done — A Rust doc unit that ran 0 doc tests is recorded with the files and folder listings of its workspace and of the local packages it uses, and is skipped until one changes. It always runs when a doc test ran, the count is unknown, deps are Global, or a local package it uses has a build script (registry crates' build scripts do not count, they cannot change local docs). phase itself has a build.rs, so its own doc unit still always runs. Tests written, not run (CODE).
 - note (2026-12-27, phase): stuck — verify failed after done: a_run_with_nothing_to_run_does_not_queue_and_leaves_its_mark | test result: FAILED. 85 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 42.40s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-358 · Queue: up to four projects run together when CPU and memory allow it
 - status: done
@@ -8354,8 +8358,8 @@
 - note (2026-12-27, phase-T-367-claude): done — Unreached .rs files of member packages are global_files; dep/feature required-features count as on. Static checks clean; tests written, not run (CODE).
 
 ### T-368 · phase test-changed with nothing to run does not wait in the queue
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-345
 - why: GitHub #56: with nothing changed the queue took 12 minutes and the run 10 seconds. run_with_runners takes its turn before it selects.
@@ -8371,11 +8375,13 @@
 - accept: With a busy queue a run without changes ends at once, and every run that starts a test or a runner still takes its turn.
 - verify: cargo test --test test_changed_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: 16240d51cbdcfab4f30b599512f6ff7642bab07f
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-368-claude): files added: tests/queue_run_tests.rs — a run with nothing to run no longer queues, so the --no-wait test needs --all; the orchestrator agreed
 - note (2026-12-27, phase-T-368-claude): done — test-changed selects before its turn; nothing selected and all test lists current: no wait, mark still written. --all and --audit always queue. After a real wait it always selects again (files git does not list may have changed); the first plan is reused only without a wait. queue_run_tests uses --all for the --no-wait case. Tests written, not run (CODE).
 - note (2026-12-27, phase): stuck — verify failed after done: a_run_with_nothing_to_run_does_not_queue_and_leaves_its_mark | test result: FAILED. 85 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.00s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-369 · [M52] GitHub #52, #55, #59, #60, #61, #63, #65, #66: a change reruns only the tests it can affect
 - status: open
@@ -8747,8 +8753,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-390 · The run names Rust targets left out because of required features
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-345
 - why: GitHub #58 and #64: since 1.11.0 a target whose required features are off gets no unit, as in cargo test, and phase does not say so. In #64 tests were lost and nobody noticed.
@@ -8763,11 +8769,13 @@
 - accept: A target without its feature is named with the feature, and its package still runs.
 - verify: cargo test --test select_rust_tests --test test_changed_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: 4817b5a0b2db71afb18342fd27ee87bfad12c24a
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-390-claude): files added: src/select/dart.rs, src/select/js.rs, src/select/python.rs, tests/select_dart_run_tests.rs, tests/select_engine_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs, tests/select_rust_run_tests.rs — Coordinator approved: Project struct literals need the new field
 - note (2026-12-27, phase-T-390-claude): done — Project.left_out_targets filled by Rust for test=true targets; line with --all/--audit/--dry-run, left_out_targets key always in --json. Tests written, not run (CODE); clippy clean.
 - note (2026-12-27, phase): stuck — verify failed after done: a_run_with_nothing_to_run_does_not_queue_and_leaves_its_mark | test result: FAILED. 85 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.80s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-391 · README, CHANGELOG and version 1.16.0: runners and task checks
 - status: open
