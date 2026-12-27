@@ -8805,10 +8805,8 @@
 - note (2026-12-27, phase-T-387-claude): done — node:test files run alone with node --test; a missing Vitest or Jest is one error that names the runner, the project and js_runner
 
 ### T-388 · Runner and variables from the cargo config are used under the tracer
-- status: claimed
+- status: done
 - owner: phase-T-388-claude
-- claimed: 2026-12-27T10:54+01:00
-- session: d15a94f6-74db-4e4e-90d7-53e22437481f
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-362
 - why: GitHub #54: cargo test starts test programs through target.<triple>.runner. The traced run starts them directly, so the same test runs differently with and without the tracer.
@@ -8825,7 +8823,10 @@
   6. Tests: each source, order, both forms, a real run with a small runner program, a cfg key; [env] plain, forced, relative and one that is set already; a test that loads a DLL of a workspace cdylib.
 - accept: A test that only passes with the runner, a variable of [env] or a DLL that cargo test finds passes traced and untraced, and a runner phase cannot judge gives a warning.
 - verify: cargo test --test 'select_rust_run_*'
+- commit: 43191588c11f3a8ac2053ba12b5febb56d188a04
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-388-claude): done — Traced Rust units start as under cargo test: with cargo's runner, the [env] variables and the library folders of the build in front of PATH. As in cargo, --config wins over the runner variable, build.target counts, and [env] never replaces a variable cargo sets. A runner under a cfg key, unreadable settings or several targets: one warning per project, and the units run through cargo test. Checked with cargo check and clippy only; the new tests run in TEST. Not covered: rustc-env variables of the package's own build script, which cargo test also gives to test programs.
 
 ### T-389 · The skill file is written with one kind of line ending
 - status: done
@@ -9177,8 +9178,8 @@
 - note (2026-12-27, claude-opus-5.5): done — tests/test_size_tests.rs refuses files over 500 lines. The same commit holds the split of T-401; later commits to tests/ belong to T-402.
 
 ### T-406 · A node:test file with brackets in its name really runs
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-406-claude
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-362
 - why: node --test reads its argument as a pattern: for [id].test.mjs Node 24 runs 0 tests and exits 0, so phase counted the file as passed. Found while T-387 was checked.
@@ -9190,6 +9191,28 @@
   3. In the same file: a test that runs phase's JsRunner on a real [bad].test.mjs with one failing test and expects a failed result.
 - accept: A failing test in [bad].test.mjs fails its unit, and plain names still run with node --test.
 - verify: cargo test --test select_js_node_runner_tests
+- commit: 7537d0801d1e94c141150853f15bf5ac2036cacb
+- by: Reynan Henry Tandoyo
+- note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-406-claude): forced claim (files held by T-364)
+- note (2026-12-27, phase-T-406-claude): done — Node runs a file whose path has pattern characters without --test; the three tests are in select_js_node_runner_tests.rs (verify runs in TEST)
+
+### T-407 · Traced Rust tests get the variables of their build script
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-362
+- why: cargo test gives a test program the cargo::rustc-env variables of its package's build script at run time; phase does not when it starts the program itself, so a test that reads one with std::env::var fails only in phase. Found while T-388 was done.
+- summary: Rust tests that read a variable set by their build script also pass in phase.
+- files: src/select/rust_run.rs, tests/select_rust_run_script_env_tests.rs
+- read: tests/select_rust_run_cargo_config_tests.rs
+- steps:
+  1. ScriptRun and read_script_runs in src/select/rust_run.rs: also read the field env of the build-script-executed message, a list of [name, value] pairs, into a new field env: Vec<(String, String)>. A missing field or a pair that is not two strings is skipped.
+  2. Where the build output is read (next to build.library_dirs), keep these variables per package id in the PackageBuild. A test program gets only those of its own package: match ScriptRun.package_id with the package id of the test artifact, never those of a dependency.
+  3. run_env: the order of cargo is library search path, then the variables of the build script, then CARGO, CARGO_MANIFEST_DIR, CARGO_MANIFEST_PATH and CARGO_PKG_*, so cargo's own variables win over a script variable with the same name. The [env] table stays last and does not replace any of them. OUT_DIR is not given to the test program: cargo leaves it out at run time.
+  4. Tests in the new file tests/select_rust_run_script_env_tests.rs (at most 500 lines): read_script_runs with env, without env and with a broken pair; a real small package whose build.rs prints cargo::rustc-env=DEMO_SCRIPT=a b, with a lib test and an integration test that read it with std::env::var, passing under cargo test and through RustBuild (copy the small helpers from the config test file); a package that depends on another one with a build script does not get that one's variable.
+- accept: A test that reads a rustc-env variable of its own build script at run time passes traced and untraced, and the variable of a dependency's script is not set.
+- verify: cargo test --test select_rust_run_script_env_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
