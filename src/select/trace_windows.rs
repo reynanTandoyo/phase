@@ -3,9 +3,10 @@
 //! Embeds `phase_trace_launch.exe`, `phase_trace64.dll` and (when the x86 MSVC
 //! toolchain is present at build time) `phase_trace32.dll`, extracts them once
 //! to `<phase_dir>/tracer/<sha256-prefix>/` via atomic writes, runs commands
-//! through `runner::run_shell` wrapped in the launcher, and parses the per-PID
-//! `.log` files into a [`TraceLog`]. A run of several Flutter test files can
-//! also be split into one log per file ([`ParsedTrace::split`], DEC-078).
+//! through `runner::run_shell` wrapped in the launcher, and parses the `.log`
+//! files (one per process ID) into a [`TraceLog`]. A run of several Flutter
+//! test files can also be split into one log per file ([`ParsedTrace::split`],
+//! DEC-078).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -49,25 +50,78 @@ pub struct ExtractedBinaries {
     pub dll32: Option<PathBuf>,
 }
 
-/// One process header (`P <pid> <ppid> <exe>`) recorded by the tracer DLL.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TracedProcess {
+/// Names one process: its ID and its creation time, `<pid>@<time>` in the logs.
+/// Windows gives an ID away again soon after its process ended, so the ID alone
+/// can mean several processes of one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProcessId {
     /// Windows process ID.
     pub pid: u32,
-    /// Parent process ID.
-    pub parent_pid: u32,
-    /// Full path to the process executable.
-    pub exe: String,
+    /// Creation time (`FILETIME`); `None` when the tracer could not read it.
+    pub created: Option<u64>,
 }
 
-/// The test file a `flutter_tester.exe` runs (`T <pid> <uri>`), recorded by
-/// the tracer DLL.
+impl ProcessId {
+    fn parse(text: &str) -> Option<Self> {
+        let (pid, created) = match text.split_once('@') {
+            Some((pid, created)) => (pid, created.parse().ok()),
+            None => (text, None),
+        };
+        Some(Self {
+            pid: pid.parse().ok()?,
+            created,
+        })
+    }
+
+    /// True when both can mean the same process.
+    fn may_be(self, other: Self) -> bool {
+        self.pid == other.pid
+            && (self.created == other.created || self.created.is_none() || other.created.is_none())
+    }
+}
+
+/// One traced process: its header (`P <process> <parent> <exe>`) and the lines
+/// behind it. Processes with the same ID write to one log file, one after the
+/// other, each behind a header of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TesterFile {
-    /// Process ID of the tester.
-    pub pid: u32,
-    /// Percent-encoded `file:` URI of the test file.
-    pub uri: String,
+pub struct TracedProcess {
+    /// The process.
+    pub id: ProcessId,
+    /// The process that had the ID of its parent when this one started. When it
+    /// was created later than this one, it is not the parent, which had ended.
+    pub parent: ProcessId,
+    /// Full path to the process executable.
+    pub exe: String,
+    /// The part of [`ParsedTrace::log`] that this process observed. A child
+    /// that was not traced makes the log of the process that started it (`C`)
+    /// untraceable.
+    pub log: TraceLog,
+    /// Percent-encoded `file:` URI of the test file a `flutter_tester.exe`
+    /// runs (`T <pid> <uri>`).
+    pub test_uris: BTreeSet<String>,
+    /// Whether it wrote an end marker (`E`) at DLL detach. A process that was
+    /// killed, for example by `taskkill /f`, did not. Kept for debugging only:
+    /// the hook writes every line before it returns to its caller, so the log
+    /// is complete and the trace stays valid.
+    pub ended: bool,
+    /// Indices in [`ParsedTrace::processes`] of the processes that can be its
+    /// parent; `None` stands for a process without a log. There is more than
+    /// one only when a missing creation time leaves it open.
+    pub parents: BTreeSet<Option<usize>>,
+}
+
+/// A line that names a process and its program: `C <process> [<image path>]`
+/// for a child that was started, `J <process> [<image path>]` for a process
+/// that entered the launcher's Job object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessLine {
+    /// The process the line names.
+    pub id: ProcessId,
+    /// Image path of its program, when it could be read.
+    pub image: Option<String>,
+    /// Index in [`ParsedTrace::processes`] of the process that wrote the line;
+    /// `None` for the launcher.
+    pub writer: Option<usize>,
 }
 
 /// Parsed contents of a tracer log directory.
@@ -75,138 +129,305 @@ pub struct TesterFile {
 pub struct ParsedTrace {
     /// Aggregated file observations and untraceable markers.
     pub log: TraceLog,
-    /// Process header lines (`P`) from all log files.
+    /// The traced processes (`P`) from all log files. Those with the same ID
+    /// are in the order they ran.
     pub processes: Vec<TracedProcess>,
-    /// Process IDs that wrote an end marker (`E`) at DLL detach.
-    pub ended: BTreeSet<u32>,
-    /// Traced process IDs (`P`) without an end marker (`E`): processes that
-    /// were killed, for example by `taskkill /f`. Kept for debugging only; the
-    /// hook writes every line before it returns to its caller, so their logs
-    /// are complete and the trace stays valid.
-    pub ended_without_report: BTreeSet<u32>,
-    /// Child process IDs (`C`) launched under the tracer.
-    pub children: BTreeSet<u32>,
-    /// Image path of a `C` process, when the process that started it could
-    /// read it.
-    pub child_images: BTreeMap<u32, String>,
-    /// Process IDs (`J`) observed entering the launcher's Job object.
-    pub job_pids: BTreeSet<u32>,
-    /// Image path of a `J` process, when the launcher could read it.
-    pub job_images: BTreeMap<u32, String>,
-    /// Detours helper process IDs (`H`).
-    pub helper_pids: BTreeSet<u32>,
-    /// The part of `log` that each traced process (`P`) observed. A child that
-    /// was not traced makes the log of the process that started it (`C`)
-    /// untraceable. Processes that had the same ID share one log.
-    pub process_logs: BTreeMap<u32, TraceLog>,
+    /// Child processes (`C`) launched under the tracer.
+    pub children: Vec<ProcessLine>,
+    /// Processes (`J`) observed entering the launcher's Job object.
+    pub job: Vec<ProcessLine>,
+    /// Detours helper processes (`H`).
+    pub helpers: Vec<ProcessId>,
     /// The part of `log` that belongs to no traced process, such as the
     /// launcher's own reasons.
     pub unplaced: TraceLog,
-    /// Test files (`T`) by the tester process that ran them.
-    pub tester_files: Vec<TesterFile>,
-    /// Process IDs that several processes of the run had, one after another.
+    /// Process IDs that several processes had while a missing creation time
+    /// leaves open which of them a line means. Only what depends on that line
+    /// is given to every test file it can belong to.
     pub reused_pids: BTreeSet<u32>,
 }
 
 impl ParsedTrace {
-    /// Applies `add` to the merged log and to the log of process `owner`
-    /// (`None`: to the unplaced log).
-    fn record(&mut self, owner: Option<u32>, add: impl Fn(&mut TraceLog)) {
+    /// Applies `add` to the merged log and to the log of the process with index
+    /// `owner` (`None`: to the unplaced log).
+    fn record(&mut self, owner: Option<usize>, add: impl Fn(&mut TraceLog)) {
         add(&mut self.log);
-        add(match owner {
-            Some(pid) => self.process_logs.entry(pid).or_default(),
-            None => &mut self.unplaced,
-        });
+        add(
+            match owner.and_then(|index| self.processes.get_mut(index)) {
+                Some(process) => &mut process.log,
+                None => &mut self.unplaced,
+            },
+        );
     }
 
     /// `<pid> (<image path>)` for a reason, or the ID alone when no line names
-    /// the program or several programs had the ID.
-    fn name_process(&self, pid: u32) -> String {
-        let image = self
-            .child_images
-            .get(&pid)
-            .or_else(|| self.job_images.get(&pid));
-        match image {
-            Some(image) if !self.reused_pids.contains(&pid) => format!("{pid} ({image})"),
-            _ => pid.to_string(),
+    /// the program or the lines that can mean this process name several.
+    fn name_process(&self, id: ProcessId) -> String {
+        let mut images = self
+            .children
+            .iter()
+            .chain(&self.job)
+            .filter(|line| line.id.may_be(id))
+            .filter_map(|line| line.image.as_deref());
+        match images.next() {
+            Some(image) if images.all(|other| same_path(other, image)) => {
+                format!("{} ({image})", id.pid)
+            }
+            _ => id.pid.to_string(),
+        }
+    }
+
+    /// Marks the trace incomplete for each process without a log of its own,
+    /// in the log of the process that started it. Returns all such processes.
+    fn mark_untraced(&mut self) -> Vec<ProcessId> {
+        let mut known: Vec<ProcessId> = self.processes.iter().map(|process| process.id).collect();
+        // A helper process has no `C` line.
+        let children = without_match(&self.children, &known, &mut self.reused_pids);
+        known.extend(&self.helpers);
+        let in_job = without_match(&self.job, &known, &mut self.reused_pids);
+
+        let mut untraced = self.helpers.clone();
+        untraced.extend(children.iter().chain(&in_job).map(|line| line.id));
+
+        let mut reasons: Vec<(Option<usize>, String)> = Vec::new();
+        for child in &children {
+            let name = self.name_process(child.id);
+            reasons.push((child.writer, format!("child {name} was not traced")));
+        }
+
+        // The conhost.exe Windows starts for a console child created with
+        // CREATE_NO_WINDOW joins the job but never loads the tracer DLL.
+        let conhost = system_conhost_path();
+        let is_conhost = |line: &ProcessLine| match (line.image.as_deref(), conhost.as_deref()) {
+            (Some(image), Some(conhost)) => same_path(image, conhost),
+            _ => false,
+        };
+        let outside: Vec<ProcessLine> = in_job
+            .into_iter()
+            .filter(|line| !is_conhost(line))
+            .collect();
+        let child_ids: Vec<ProcessId> = children.iter().map(|child| child.id).collect();
+        let without_starter = without_match(&outside, &child_ids, &mut self.reused_pids);
+        for process in &outside {
+            let name = self.name_process(process.id);
+            let reason = format!("process {name} was started outside the traced path");
+            for child in children.iter().filter(|child| child.id.may_be(process.id)) {
+                reasons.push((child.writer, reason.clone()));
+            }
+            if without_starter.contains(process) {
+                reasons.push((None, reason));
+            }
+        }
+
+        for (starter, reason) in reasons {
+            self.record(starter, |log| log.mark_untraceable(reason.as_str()));
+        }
+        untraced
+    }
+
+    /// Finds the parent of each traced process; `untraced` are the processes
+    /// without a log.
+    fn find_parents(&mut self, untraced: &[ProcessId]) {
+        let mut by_pid: BTreeMap<u32, Vec<(ProcessId, Option<usize>)>> = BTreeMap::new();
+        let traced = self.processes.iter().enumerate();
+        for (id, index) in traced
+            .map(|(index, process)| (process.id, Some(index)))
+            .chain(untraced.iter().map(|id| (*id, None)))
+        {
+            by_pid.entry(id.pid).or_default().push((id, index));
+        }
+        for process in &mut self.processes {
+            let known = by_pid
+                .get(&process.parent.pid)
+                .map_or(&[][..], Vec::as_slice);
+            process.parents = possible_parents(process.id, process.parent, known);
+            if process.parents.len() > 1 {
+                self.reused_pids.insert(process.parent.pid);
+            }
         }
     }
 
     /// Splits the run by Flutter test file (DEC-078): a file gets the logs of
-    /// its tester process and of all processes below it, by the parent IDs of
-    /// the `P` lines. Everything else is shared.
+    /// its tester process and of all processes below it. Everything else is
+    /// shared. A process whose parent is not clear counts for each test file it
+    /// can belong to, and is shared when it can also belong to none.
     ///
-    /// The run is not split when a tester does not name its file, two testers
-    /// ran the same file, or a process ID was reused, because a log could then
-    /// go to the wrong file.
+    /// The run is not split when a tester does not name its file or two testers
+    /// ran the same file, because a log could then go to the wrong file.
     pub fn split(&self) -> SplitTrace {
         let testers = match self.testers() {
             Ok(testers) => testers,
             Err(reason) => return SplitTrace::not_split(self.log.clone(), reason),
         };
-        let parents: BTreeMap<u32, u32> = self
-            .processes
-            .iter()
-            .map(|process| (process.pid, process.parent_pid))
-            .collect();
-
         let mut split = SplitTrace {
             shared: self.unplaced.clone(),
             ..SplitTrace::default()
         };
-        for (pid, log) in &self.process_logs {
-            // A tester below another tester (a test that runs `flutter test`)
-            // belongs to both files.
-            let mut placed = false;
-            let mut seen: BTreeSet<u32> = BTreeSet::new();
-            let mut current = Some(*pid);
-            while let Some(ancestor) = current
-                && seen.insert(ancestor)
-            {
-                if let Some(path) = testers.get(&ancestor) {
-                    split.files.entry(path.clone()).or_default().add(log);
-                    placed = true;
-                }
-                current = parents.get(&ancestor).copied();
+        for (index, process) in self.processes.iter().enumerate() {
+            let (files, shared) = self.files_of(index, &testers);
+            for file in files {
+                let log = split.files.entry(file.to_string()).or_default();
+                log.add(&process.log);
             }
-            if !placed {
-                split.shared.add(log);
+            if shared {
+                split.shared.add(&process.log);
             }
         }
         split
     }
 
-    /// The test file of each tester process, or why the run cannot be split.
-    fn testers(&self) -> Result<BTreeMap<u32, String>, String> {
-        if let Some(pid) = self.reused_pids.first() {
-            return Err(format!("process id {pid} was used by several processes"));
-        }
-        let mut testers: BTreeMap<u32, String> = BTreeMap::new();
-        for TesterFile { pid, uri } in &self.tester_files {
-            let path = file_uri_to_path(uri).ok_or_else(|| {
-                format!("tester process {pid} names a test file that is not a file URI: {uri}")
-            })?;
-            if let Some((other, _)) = testers.iter().find(|(_, known)| same_path(known, &path)) {
-                return Err(format!(
-                    "tester processes {other} and {pid} ran the same test file {path}"
-                ));
+    /// The test files the process with this index can belong to, and whether it
+    /// can also belong to none. A tester below another tester (a test that runs
+    /// `flutter test`) belongs to both files.
+    fn files_of<'a>(
+        &self,
+        index: usize,
+        testers: &'a BTreeMap<usize, String>,
+    ) -> (BTreeSet<&'a str>, bool) {
+        let mut files: BTreeSet<&str> = BTreeSet::new();
+        let mut shared = false;
+        // The processes on the way up, each with whether a tester was found
+        // below it.
+        let mut open: Vec<(Option<usize>, bool)> = vec![(Some(index), false)];
+        let mut seen: BTreeSet<(Option<usize>, bool)> = BTreeSet::new();
+        while let Some((index, placed)) = open.pop() {
+            let Some(process) = index.and_then(|index| self.processes.get(index)) else {
+                shared |= !placed;
+                continue;
+            };
+            if seen.insert((index, placed)) {
+                let file = index.and_then(|index| testers.get(&index));
+                files.extend(file.map(String::as_str));
+                let placed = placed || file.is_some();
+                open.extend(process.parents.iter().map(|parent| (*parent, placed)));
             }
-            if testers.insert(*pid, path).is_some() {
+        }
+        let shared = shared || files.is_empty();
+        (files, shared)
+    }
+
+    /// The test file of each tester process, by its index, or why the run
+    /// cannot be split.
+    fn testers(&self) -> Result<BTreeMap<usize, String>, String> {
+        let mut testers: BTreeMap<usize, String> = BTreeMap::new();
+        for (index, process) in self.processes.iter().enumerate() {
+            let pid = process.id.pid;
+            let Some(uri) = process.test_uris.first() else {
+                if is_flutter_tester(&process.exe) {
+                    return Err(format!("tester process {pid} does not name its test file"));
+                }
+                continue;
+            };
+            if process.test_uris.len() > 1 {
                 return Err(format!(
                     "tester process {pid} names more than one test file"
                 ));
             }
-        }
-        for process in &self.processes {
-            if is_flutter_tester(&process.exe) && !testers.contains_key(&process.pid) {
+            let path = file_uri_to_path(uri).ok_or_else(|| {
+                format!("tester process {pid} names a test file that is not a file URI: {uri}")
+            })?;
+            if let Some((other, _)) = testers.iter().find(|(_, known)| same_path(known, &path)) {
+                let other = self.processes.get(*other).map_or(pid, |other| other.id.pid);
                 return Err(format!(
-                    "tester process {} does not name its test file",
-                    process.pid
+                    "tester processes {other} and {pid} ran the same test file {path}"
                 ));
             }
+            testers.insert(index, path);
         }
         Ok(testers)
     }
+}
+
+/// The lines of `lines` that can mean a process that is none of `known`.
+///
+/// A line with the creation time of a known process means that one. The others
+/// with the same ID are compared by number, because each process has one line:
+/// when more of them can mean a known process than there are such processes, one
+/// of them means another process, and nothing tells which one. All of them are
+/// returned then, and their ID goes to `unclear`.
+fn without_match(
+    lines: &[ProcessLine],
+    known: &[ProcessId],
+    unclear: &mut BTreeSet<u32>,
+) -> Vec<ProcessLine> {
+    let has_time = |id: &ProcessId| id.created.is_some();
+    let timed_lines: BTreeSet<ProcessId> =
+        lines.iter().map(|line| line.id).filter(has_time).collect();
+    let timed_known: BTreeSet<ProcessId> = known.iter().copied().filter(has_time).collect();
+
+    let mut open_known: BTreeMap<u32, Vec<ProcessId>> = BTreeMap::new();
+    for id in known.iter().filter(|id| !timed_lines.contains(id)) {
+        open_known.entry(id.pid).or_default().push(*id);
+    }
+    let mut open_lines: BTreeMap<u32, Vec<&ProcessLine>> = BTreeMap::new();
+    for line in lines.iter().filter(|line| !timed_known.contains(&line.id)) {
+        open_lines.entry(line.id.pid).or_default().push(line);
+    }
+
+    let mut found = Vec::new();
+    for (pid, group) in &open_lines {
+        let open_known = open_known.get(pid).map_or(&[][..], Vec::as_slice);
+        for line in group {
+            let fits: Vec<&ProcessId> = open_known.iter().filter(|id| id.may_be(line.id)).collect();
+            let rivals = group
+                .iter()
+                .filter(|other| fits.iter().any(|id| id.may_be(other.id)))
+                .count();
+            if fits.is_empty() || rivals > fits.len() {
+                found.push((*line).clone());
+                if !fits.is_empty() {
+                    unclear.insert(*pid);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Which of `known`, all processes with the ID of `parent`, can be the parent
+/// of `child`: the one with the creation time of `parent`, or without that time
+/// the one that was created last before `child`. One whose own creation time is
+/// missing always can. `None` stands for a process without a log.
+fn possible_parents(
+    child: ProcessId,
+    parent: ProcessId,
+    known: &[(ProcessId, Option<usize>)],
+) -> BTreeSet<Option<usize>> {
+    let before_child = |time: u64| child.created.is_none_or(|child| time <= child);
+    let created_at = |time: u64| {
+        known
+            .iter()
+            .filter(move |(id, _)| id.created == Some(time))
+            .map(|(_, index)| *index)
+    };
+    // A later time is that of a process that got the ID when the parent had
+    // ended, before the child looked.
+    let told = parent.created.filter(|time| before_child(*time));
+
+    let mut parents: BTreeSet<Option<usize>> = told.into_iter().flat_map(created_at).collect();
+    if parents.is_empty() {
+        parents.extend(
+            known
+                .iter()
+                .filter(|(id, _)| id.created.is_none())
+                .map(|(_, index)| *index),
+        );
+        if told.is_none() {
+            let earlier = known
+                .iter()
+                .filter_map(|(id, _)| id.created)
+                .filter(|time| before_child(*time));
+            if child.created.is_some() {
+                parents.extend(earlier.max().into_iter().flat_map(created_at));
+            } else {
+                parents.extend(earlier.flat_map(created_at));
+            }
+        }
+    }
+    if parents.is_empty() {
+        parents.insert(None);
+    }
+    parents
 }
 
 /// The Windows Detours tracer.
@@ -400,75 +621,52 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
     files.sort();
 
     let mut parsed = ParsedTrace::default();
-    let mut traced_pids: BTreeSet<u32> = BTreeSet::new();
-    // `C` lines minus `P` lines of each process ID. Above zero, a child was
-    // lost, also when a traced process got its ID later: a shell script starts
-    // hundreds of short processes, and Windows uses their IDs again.
-    let mut untraced_starts: BTreeMap<u32, i64> = BTreeMap::new();
-    // Child process -> the process whose log has its `C` line.
-    let mut starters: BTreeMap<u32, Option<u32>> = BTreeMap::new();
-
     for file in files {
         let bytes = fs::read(&file)?;
         let content = String::from_utf8_lossy(&bytes);
-        // The process whose lines follow; none in the launcher's log.
-        let mut owner: Option<u32> = None;
+        // Index of the process whose lines follow; none in the launcher's log.
+        let mut owner: Option<usize> = None;
         for raw_line in content.lines() {
             let line = raw_line.trim_end_matches('\r');
             if line.is_empty() {
                 continue;
             }
             if let Some(rest) = line.strip_prefix("P ") {
-                if let Some(proc_info) = parse_process_line(rest) {
-                    if !traced_pids.insert(proc_info.pid) {
-                        parsed.reused_pids.insert(proc_info.pid);
+                if let Some(process) = parse_process_line(rest) {
+                    // Two tracer DLLs in one process (a traced test that uses
+                    // the tracer itself) write a header each.
+                    let again = owner
+                        .and_then(|index| parsed.processes.get(index))
+                        .is_some_and(|last| last.id == process.id && last.id.created.is_some());
+                    if !again {
+                        owner = Some(parsed.processes.len());
+                        let exe = process.exe.clone();
+                        parsed.processes.push(process);
+                        parsed.record(owner, |log| {
+                            if !exe.is_empty() {
+                                log.opened.insert(exe.clone());
+                            }
+                        });
                     }
-                    *untraced_starts.entry(proc_info.pid).or_default() -= 1;
-                    owner = Some(proc_info.pid);
-                    parsed.record(owner, |log| {
-                        if !proc_info.exe.is_empty() {
-                            log.opened.insert(proc_info.exe.clone());
-                        }
-                    });
-                    parsed.processes.push(proc_info);
                 }
             } else if let Some(rest) = line.strip_prefix("T ") {
-                if let Some((pid, uri)) = rest.split_once(' ')
-                    && let Ok(pid) = pid.parse::<u32>()
+                if let Some((_, uri)) = rest.split_once(' ')
+                    && let Some(process) = owner.and_then(|index| parsed.processes.get_mut(index))
                 {
-                    parsed.tester_files.push(TesterFile {
-                        pid,
-                        uri: uri.to_string(),
-                    });
+                    process.test_uris.insert(uri.to_string());
                 }
-            } else if let Some(rest) = line.strip_prefix("E ") {
-                if let Ok(pid) = rest.trim().parse::<u32>() {
-                    parsed.ended.insert(pid);
+            } else if line.starts_with("E ") {
+                if let Some(process) = owner.and_then(|index| parsed.processes.get_mut(index)) {
+                    process.ended = true;
                 }
             } else if let Some(rest) = line.strip_prefix("J ") {
-                if let Some((pid, image)) = parse_pid_and_image(rest) {
-                    parsed.job_pids.insert(pid);
-                    if let Some(image) = image {
-                        parsed.job_images.insert(pid, image);
-                    }
-                }
+                parsed.job.extend(parse_process_and_image(rest, owner));
             } else if let Some(rest) = line.strip_prefix("H ") {
-                if let Ok(pid) = rest.trim().parse::<u32>() {
-                    parsed.helper_pids.insert(pid);
-                }
+                // What follows is not from the process above it any more.
+                owner = None;
+                parsed.helpers.extend(ProcessId::parse(rest.trim()));
             } else if let Some(rest) = line.strip_prefix("C ") {
-                if let Some((pid, image)) = parse_pid_and_image(rest) {
-                    parsed.children.insert(pid);
-                    *untraced_starts.entry(pid).or_default() += 1;
-                    if let Some(image) = image {
-                        parsed.child_images.insert(pid, image);
-                    }
-                    // Every start writes one `C` line, so a second one is a
-                    // new process, even when the first one was never traced.
-                    if starters.insert(pid, owner).is_some() {
-                        parsed.reused_pids.insert(pid);
-                    }
-                }
+                parsed.children.extend(parse_process_and_image(rest, owner));
             } else if let Some(rest) = line.strip_prefix("O ") {
                 if !rest.is_empty() {
                     parsed.record(owner, |log| {
@@ -502,55 +700,11 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             }
         }
     }
-    parsed
-        .reused_pids
-        .extend(parsed.helper_pids.intersection(&traced_pids));
 
-    // Why each process without a log of its own makes the trace incomplete.
-    let mut untraced: Vec<(u32, String)> = untraced_starts
-        .iter()
-        .filter(|(_, count)| **count > 0)
-        .map(|(pid, _)| {
-            let child = parsed.name_process(*pid);
-            (*pid, format!("child {child} was not traced"))
-        })
-        .collect();
+    let untraced = parsed.mark_untraced();
+    parsed.find_parents(&untraced);
 
-    // A process without an `E` line was killed: its log is still complete,
-    // because the hook writes each line before it returns to its caller. A
-    // failed write deletes the whole log instead, which leaves a `J` line
-    // without a `P` line and is caught below.
-    parsed.ended_without_report = traced_pids
-        .iter()
-        .filter(|pid| !parsed.ended.contains(pid))
-        .copied()
-        .collect();
-
-    let conhost = system_conhost_path();
-    for job_pid in &parsed.job_pids {
-        if !traced_pids.contains(job_pid) && !parsed.helper_pids.contains(job_pid) {
-            // The conhost.exe Windows starts for a console child created with
-            // CREATE_NO_WINDOW joins the job but never loads the tracer DLL.
-            let is_conhost = match (parsed.job_images.get(job_pid), conhost.as_deref()) {
-                (Some(image), Some(conhost)) => same_path(image, conhost),
-                _ => false,
-            };
-            if is_conhost {
-                continue;
-            }
-            let process = parsed.name_process(*job_pid);
-            untraced.push((
-                *job_pid,
-                format!("process {process} was started outside the traced path"),
-            ));
-        }
-    }
-    for (pid, reason) in untraced {
-        let starter = starters.get(&pid).copied().flatten();
-        parsed.record(starter, |log| log.mark_untraceable(reason.as_str()));
-    }
-
-    if traced_pids.is_empty() && parsed.log.untraceable.is_none() {
+    if parsed.processes.is_empty() && parsed.log.untraceable.is_none() {
         parsed.record(None, |log| {
             log.mark_untraceable("no traced process wrote a log");
         });
@@ -559,17 +713,19 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
     Ok(parsed)
 }
 
-/// Parses the rest of a `J <pid> [<image path>]` or `C <pid> [<image path>]`
-/// line.
-fn parse_pid_and_image(rest: &str) -> Option<(u32, Option<String>)> {
+/// Parses the rest of a `J <process> [<image path>]` or
+/// `C <process> [<image path>]` line, written by the process `writer`.
+fn parse_process_and_image(rest: &str, writer: Option<usize>) -> Option<ProcessLine> {
     let rest = rest.trim();
-    let (pid_text, image) = match rest.split_once(char::is_whitespace) {
-        Some((pid_text, image)) => (pid_text, image.trim()),
+    let (id, image) = match rest.split_once(char::is_whitespace) {
+        Some((id, image)) => (id, image.trim()),
         None => (rest, ""),
     };
-    let pid = pid_text.parse::<u32>().ok()?;
-    let image = (!image.is_empty()).then(|| image.to_string());
-    Some((pid, image))
+    Some(ProcessLine {
+        id: ProcessId::parse(id)?,
+        image: (!image.is_empty()).then(|| image.to_string()),
+        writer,
+    })
 }
 
 /// `%SystemRoot%\System32\conhost.exe`, when `SystemRoot` is known.
@@ -632,12 +788,16 @@ fn same_path(left: &str, right: &str) -> bool {
 
 fn parse_process_line(rest: &str) -> Option<TracedProcess> {
     let mut parts = rest.splitn(3, ' ');
-    let pid = parts.next()?.parse::<u32>().ok()?;
-    let parent_pid = parts.next()?.parse::<u32>().ok()?;
+    let id = ProcessId::parse(parts.next()?)?;
+    let parent = ProcessId::parse(parts.next()?)?;
     let exe = parts.next()?.to_string();
     Some(TracedProcess {
-        pid,
-        parent_pid,
+        id,
+        parent,
         exe,
+        log: TraceLog::default(),
+        test_uris: BTreeSet::new(),
+        ended: false,
+        parents: BTreeSet::new(),
     })
 }

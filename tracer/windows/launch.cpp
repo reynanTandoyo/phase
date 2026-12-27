@@ -197,17 +197,51 @@ void append_launch_log(const std::wstring& log_dir, const std::string& line) {
 constexpr DWORD kJobDrainTimeoutMs = 500;
 constexpr DWORD kJobPollIntervalMs = 20;
 
-// Processes seen entering the job, with their image path when it could be read.
+// A process seen entering the job, with what could be read about it.
+struct JobProcess {
+    DWORD pid = 0;
+    // 0 when it could not be read.
+    ULONGLONG created = 0;
+    std::wstring image;
+};
+
 struct JobTracker {
-    std::map<DWORD, std::wstring> images;
+    HANDLE job = nullptr;
+    // In the order they entered the job. Several can have the same ID: Windows
+    // gives it away again soon after its process ended.
+    std::vector<JobProcess> processes;
+    // Process ID -> the index of the last process that had it.
+    std::map<DWORD, size_t> last;
     bool active_zero = false;
 };
 
-std::wstring query_image_path(DWORD pid) {
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (process == nullptr) {
-        return std::wstring();
+// The creation time of a process, 0 when Windows does not tell it.
+ULONGLONG query_creation_time(HANDLE process) {
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+        return 0;
     }
+    ULARGE_INTEGER time = {};
+    time.LowPart = created.dwLowDateTime;
+    time.HighPart = created.dwHighDateTime;
+    return time.QuadPart;
+}
+
+// How the log names a process, as in the hook: `<pid>@<creation time>`, or the
+// ID alone without a time.
+std::string process_key(DWORD pid, ULONGLONG created) {
+    std::string key = std::to_string(pid);
+    if (created != 0) {
+        key += '@';
+        key += std::to_string(created);
+    }
+    return key;
+}
+
+std::wstring query_image_path(HANDLE process) {
     std::vector<wchar_t> buf(32768);
     DWORD size = static_cast<DWORD>(buf.size());
     std::wstring image;
@@ -215,8 +249,25 @@ std::wstring query_image_path(DWORD pid) {
         size < buf.size()) {
         image.assign(buf.data(), size);
     }
-    CloseHandle(process);
     return image;
+}
+
+// Reads what Windows tells about the process of `job` with this ID. A process
+// that is not in the job got the ID after the one that entered it had ended.
+JobProcess query_job_process(DWORD pid, HANDLE job) {
+    JobProcess found;
+    found.pid = pid;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process == nullptr) {
+        return found;
+    }
+    BOOL in_job = FALSE;
+    if (IsProcessInJob(process, job, &in_job) && in_job) {
+        found.created = query_creation_time(process);
+        found.image = query_image_path(process);
+    }
+    CloseHandle(process);
+    return found;
 }
 
 std::string wide_to_utf8(const std::wstring& wide) {
@@ -254,12 +305,20 @@ void handle_job_message(JobTracker& tracker, DWORD msg_id, LPOVERLAPPED overlapp
     if (msg_id == JOB_OBJECT_MSG_NEW_PROCESS) {
         DWORD pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(overlapped));
         if (pid != 0) {
-            auto found = tracker.images.find(pid);
-            if (found == tracker.images.end()) {
-                tracker.images.emplace(pid, query_image_path(pid));
-            } else if (found->second.empty()) {
-                found->second = query_image_path(pid);
+            JobProcess process = query_job_process(pid, tracker.job);
+            auto last = tracker.last.find(pid);
+            if (last != tracker.last.end() && process.created != 0) {
+                // Windows reports each process once. The same time again means
+                // that the earlier process had ended before it was opened, and
+                // that this one was read in its place.
+                JobProcess& earlier = tracker.processes[last->second];
+                if (earlier.created == process.created) {
+                    earlier.created = 0;
+                    earlier.image.clear();
+                }
             }
+            tracker.last[pid] = tracker.processes.size();
+            tracker.processes.push_back(process);
         }
     } else if (msg_id == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) {
         tracker.active_zero = true;
@@ -324,16 +383,11 @@ void drain_job_pids(HANDLE iocp, const std::wstring& log_dir, JobTracker& tracke
         handle_job_message(tracker, msg_id, overlapped);
     }
 
-    if (!tracker.images.empty()) {
+    if (!tracker.processes.empty()) {
         std::string lines;
-        for (const auto& entry : tracker.images) {
-            char buf[64];
-            int len = sprintf_s(buf, "J %lu", static_cast<unsigned long>(entry.first));
-            if (len <= 0) {
-                continue;
-            }
-            lines.append(buf, static_cast<size_t>(len));
-            std::string image = wide_to_utf8(entry.second);
+        for (const JobProcess& process : tracker.processes) {
+            lines.append("J " + process_key(process.pid, process.created));
+            std::string image = wide_to_utf8(process.image);
             if (!image.empty()) {
                 lines.push_back(' ');
                 lines.append(image);
@@ -521,10 +575,12 @@ int wmain() {
             append_launch_log(log_dir, reason);
         }
 
-        // As in the hook: `C <pid> <image path>`, and the name in the reason.
-        std::string pid = std::to_string(pi.dwProcessId);
-        std::string image = wide_to_utf8(query_image_path(pi.dwProcessId));
-        append_launch_log(log_dir, image.empty() ? "C " + pid + '\n' : "C " + pid + ' ' + image + '\n');
+        // As in the hook: `C <process> <image path>`, and the program in the
+        // reason.
+        std::string child = process_key(pi.dwProcessId, query_creation_time(pi.hProcess));
+        std::string image = wide_to_utf8(query_image_path(pi.hProcess));
+        append_launch_log(
+            log_dir, image.empty() ? "C " + child + '\n' : "C " + child + ' ' + image + '\n');
 
         std::wstring payload_dll32 = (dll32 == L"-") ? std::wstring() : dll32;
         std::vector<BYTE> payload = encode_trace_payload(log_dir, dll64, payload_dll32);
@@ -536,13 +592,15 @@ int wmain() {
             DWORD payload_err = GetLastError();
             append_launch_log(
                 log_dir,
-                "U child " + pid + (image.empty() ? "" : " (" + image + ')') +
+                "U child " + std::to_string(pi.dwProcessId) +
+                    (image.empty() ? "" : " (" + image + ')') +
                     " could not get the tracer settings (error " + std::to_string(payload_err) +
                     ")\n");
         }
 
         ResumeThread(pi.hThread);
         JobTracker tracker;
+        tracker.job = job;
         int exit_code = job_active ? wait_and_close(pi, iocp, &tracker) : wait_and_close(pi);
         if (job_active) {
             drain_job_pids(iocp, log_dir, tracker);

@@ -8,9 +8,29 @@ use std::process::Command;
 use phase::runner::RunOptions;
 use phase::select::trace::{TraceLog, Tracer};
 use phase::select::trace_windows::{
-    ParsedTrace, TesterFile, TracedProcess, WindowsTracer, parse_log_dir,
+    ParsedTrace, ProcessId, ProcessLine, TracedProcess, WindowsTracer, parse_log_dir,
 };
 use tempfile::TempDir;
+
+/// The process IDs that `C` or `J` lines name.
+fn line_pids(lines: &[ProcessLine]) -> BTreeSet<u32> {
+    lines.iter().map(|line| line.id.pid).collect()
+}
+
+/// The image path in the `C` or `J` line of the process `pid`.
+fn image_of(lines: &[ProcessLine], pid: u32) -> Option<&str> {
+    let line = lines.iter().find(|line| line.id.pid == pid)?;
+    line.image.as_deref()
+}
+
+/// The IDs of the traced processes that wrote an end marker, or that did not.
+fn ended_pids(parsed: &ParsedTrace, ended: bool) -> BTreeSet<u32> {
+    let processes = parsed.processes.iter();
+    processes
+        .filter(|process| process.ended == ended)
+        .map(|process| process.id.pid)
+        .collect()
+}
 
 fn contains_path_ending_with(paths: &BTreeSet<String>, suffix: &str) -> bool {
     let expected = suffix.to_ascii_lowercase();
@@ -380,9 +400,15 @@ fn parse_log_dir_parses_all_line_kinds_and_checks_children() {
     let parsed = parse_log_dir(log_dir.path()).unwrap();
     assert_eq!(parsed.log.untraceable, None);
     assert_eq!(parsed.processes.len(), 2);
-    assert_eq!(parsed.ended, BTreeSet::from([100, 200]));
-    assert_eq!(parsed.job_pids, BTreeSet::from([100, 200, 300]));
-    assert_eq!(parsed.helper_pids, BTreeSet::from([300]));
+    assert_eq!(ended_pids(&parsed, true), BTreeSet::from([100, 200]));
+    assert_eq!(line_pids(&parsed.job), BTreeSet::from([100, 200, 300]));
+    assert_eq!(
+        parsed.helpers,
+        [ProcessId {
+            pid: 300,
+            created: None
+        }]
+    );
     assert!(parsed.log.opened.contains("C:\\Windows\\System32\\cmd.exe"));
     assert!(parsed.log.opened.contains("C:\\repo\\a.txt"));
     assert!(parsed.log.opened.contains("C:\\repo\\b.txt"));
@@ -422,11 +448,11 @@ fn parse_log_dir_names_a_lost_program_from_its_c_line_or_its_j_line() {
     ]);
 
     let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(image_of(&parsed.children, 301), Some("C:\\my tools\\c.exe"));
     assert_eq!(
-        parsed.child_images.get(&301).map(String::as_str),
-        Some("C:\\my tools\\c.exe")
+        line_pids(&parsed.children),
+        BTreeSet::from([100, 301, 302, 303])
     );
-    assert_eq!(parsed.children, BTreeSet::from([100, 301, 302, 303]));
     let reasons = parsed.log.untraceable.as_deref().unwrap();
     for reason in [
         "child 301 (C:\\my tools\\c.exe) was not traced",
@@ -442,28 +468,109 @@ fn parse_log_dir_names_a_lost_program_from_its_c_line_or_its_j_line() {
 
 #[test]
 fn parse_log_dir_notices_a_lost_child_whose_id_a_traced_process_got() {
-    let launch = "C 100\nJ 100\nJ 200\n";
-    let first = "P 100 1 C:\\Windows\\System32\\cmd.exe\n\
-                 C 200 C:\\tools\\a.exe\nC 200 C:\\tools\\b.exe\nE 100\n";
-    let once = "P 200 100 C:\\tools\\b.exe\nE 200\n";
-    let untraceable = |second: &str| {
+    // cmd starts a.exe and then b.exe, and both get the ID 200.
+    let parse = |a: &str, b: &str, traced: &[&str]| {
+        let first = format!(
+            "P 100@1 1 C:\\Windows\\System32\\cmd.exe\n\
+             C {a} C:\\tools\\a.exe\nC {b} C:\\tools\\b.exe\nE 100\n"
+        );
+        let second: String = traced
+            .iter()
+            .map(|id| format!("P {id} 100@1 C:\\tools\\x.exe\nE 200\n"))
+            .collect();
         let logs = [
-            ("launch.log", launch),
-            ("100.log", first),
-            ("200.log", second),
+            ("launch.log", "C 100@1\nJ 100@1\n"),
+            ("100.log", first.as_str()),
+            ("200.log", second.as_str()),
         ];
-        let parsed = parse_log_dir(write_logs(&logs).path()).unwrap();
-        assert_eq!(parsed.reused_pids, BTreeSet::from([200]));
-        parsed.log.untraceable
+        parse_log_dir(write_logs(&logs).path()).unwrap()
     };
-    // Two starts, one traced process. Which of the two was lost is not known.
+
+    // The creation times tell which of the two was lost.
+    let parsed = parse("200@10", "200@20", &["200@20"]);
     assert_eq!(
-        untraceable(once).as_deref(),
+        parsed.log.untraceable.as_deref(),
+        Some("child 200 (C:\\tools\\a.exe) was not traced")
+    );
+    assert!(parsed.reused_pids.is_empty());
+    // Without them it is only known that one of them was.
+    let parsed = parse("200", "200", &["200"]);
+    assert_eq!(
+        parsed.log.untraceable.as_deref(),
         Some("child 200 was not traced")
     );
+    assert_eq!(parsed.reused_pids, BTreeSet::from([200]));
     // Both were traced, one after the other.
-    let twice = format!("P 200 100 C:\\tools\\a.exe\nE 200\n{once}");
-    assert_eq!(untraceable(&twice), None);
+    for (a, b) in [("200@10", "200@20"), ("200", "200")] {
+        let parsed = parse(a, b, &[a, b]);
+        assert_eq!(parsed.log.untraceable, None, "{a} {b}");
+        assert!(parsed.reused_pids.is_empty(), "{a} {b}");
+    }
+}
+
+#[test]
+fn parse_log_dir_matches_job_lines_by_creation_time() {
+    let untraceable = |job: &str, second: &str| {
+        let launch = format!("C 100@1\nJ 100@1\n{job}");
+        let logs = [
+            ("launch.log", launch.as_str()),
+            (
+                "100.log",
+                "P 100@1 1 C:\\Windows\\System32\\cmd.exe\nE 100\n",
+            ),
+            ("200.log", second),
+        ];
+        parse_log_dir(write_logs(&logs).path())
+            .unwrap()
+            .log
+            .untraceable
+    };
+    let one = "P 200@20 100@1 C:\\tools\\b.exe\nE 200\n";
+    let two = format!("P 200@10 100@1 C:\\tools\\a.exe\nE 200\n{one}");
+    let conhost = system_conhost();
+
+    // The first process with the ID had ended before the launcher opened it.
+    assert_eq!(untraceable("J 200\nJ 200@20\n", &two), None);
+    assert_eq!(
+        untraceable("J 200\nJ 200@20\n", one).as_deref(),
+        Some("process 200 was started outside the traced path")
+    );
+    assert_eq!(
+        untraceable("J 200@10 C:\\tools\\odd.exe\nJ 200@20\n", one).as_deref(),
+        Some("process 200 (C:\\tools\\odd.exe) was started outside the traced path")
+    );
+    // A conhost.exe had the ID before, or a Detours helper.
+    assert_eq!(
+        untraceable(&format!("J 200@10 {conhost}\nJ 200@20\n"), one),
+        None
+    );
+    assert_eq!(
+        untraceable("J 200@10\nJ 200@20\n", &format!("H 200@10\n{one}")),
+        None
+    );
+}
+
+#[test]
+fn parse_log_dir_reads_two_headers_of_one_process_as_one_process() {
+    // Two tracer DLLs are in a process when a traced test uses the tracer.
+    let logs = [(
+        "100.log",
+        "P 100@1 1 C:\\a.exe\nP 100@1 1 C:\\a.exe\nO C:\\repo\\a.txt\nE 100\nE 100\n\
+         P 100@2 1 C:\\b.exe\nO C:\\repo\\b.txt\nE 100\n",
+    )];
+    let parsed = parse_log_dir(write_logs(&logs).path()).unwrap();
+    let opened: Vec<&BTreeSet<String>> = parsed
+        .processes
+        .iter()
+        .map(|process| &process.log.opened)
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            &paths(&[r"C:\a.exe", r"C:\repo\a.txt"]),
+            &paths(&[r"C:\b.exe", r"C:\repo\b.txt"]),
+        ]
+    );
 }
 
 #[test]
@@ -483,8 +590,7 @@ fn parse_log_dir_keeps_process_without_end_marker() {
         parsed.log.untraceable
     );
     assert!(parsed.log.opened.contains("C:\\repo\\a.txt"));
-    assert!(parsed.ended.is_empty());
-    assert_eq!(parsed.ended_without_report, BTreeSet::from([100]));
+    assert_eq!(ended_pids(&parsed, false), BTreeSet::from([100]));
 }
 
 #[test]
@@ -514,7 +620,7 @@ fn parse_log_dir_marks_deleted_log_untraceable() {
         "unexpected untraceable: {:?}",
         parsed.log.untraceable
     );
-    assert!(parsed.ended_without_report.is_empty());
+    assert!(ended_pids(&parsed, false).is_empty());
 }
 
 #[test]
@@ -588,8 +694,8 @@ fn parse_log_dir_ignores_conhost_job_pid_without_p_line() {
 
     let parsed = parse_log_dir(log_dir.path()).unwrap();
     assert_eq!(parsed.log.untraceable, None);
-    assert_eq!(parsed.job_pids, BTreeSet::from([100, 555]));
-    assert_eq!(parsed.job_images.get(&555), Some(&image));
+    assert_eq!(line_pids(&parsed.job), BTreeSet::from([100, 555]));
+    assert_eq!(image_of(&parsed.job, 555), Some(image.as_str()));
 }
 
 #[test]
@@ -626,8 +732,8 @@ fn parse_log_dir_marks_job_line_without_image_untraceable() {
     write_traced_cmd_and_one_job_line(log_dir.path(), "J 555");
 
     let parsed = parse_log_dir(log_dir.path()).unwrap();
-    assert_eq!(parsed.job_pids, BTreeSet::from([100, 555]));
-    assert!(!parsed.job_images.contains_key(&555));
+    assert_eq!(line_pids(&parsed.job), BTreeSet::from([100, 555]));
+    assert_eq!(image_of(&parsed.job, 555), None);
     assert!(
         parsed.log.untraceable.as_deref().is_some_and(
             |reason| reason.contains("process 555 was started outside the traced path")
@@ -644,7 +750,7 @@ fn parse_log_dir_keeps_job_image_with_spaces() {
 
     let parsed = parse_log_dir(log_dir.path()).unwrap();
     assert_eq!(
-        parsed.job_images.get(&555).map(String::as_str),
+        image_of(&parsed.job, 555),
         Some("C:\\Program Files\\x y\\tool.exe")
     );
 }
@@ -680,11 +786,12 @@ fn traced_console_child_without_window_is_not_untraceable_and_has_conhost_j_line
     let conhost = system_conhost();
     assert!(
         parsed
-            .job_images
-            .values()
+            .job
+            .iter()
+            .filter_map(|line| line.image.as_deref())
             .any(|image| image.eq_ignore_ascii_case(&conhost)),
         "expected a J line naming {conhost}, got: {:?}",
-        parsed.job_images
+        parsed.job
     );
 }
 
@@ -729,7 +836,7 @@ fn traced_normal_run_has_e_per_p_j_equals_p_and_cmd_exe_observation() {
     let p_pids: BTreeSet<u32> = parsed
         .processes
         .iter()
-        .map(|proc_info| proc_info.pid)
+        .map(|proc_info| proc_info.id.pid)
         .collect();
     assert!(
         p_pids.len() >= 2,
@@ -737,14 +844,14 @@ fn traced_normal_run_has_e_per_p_j_equals_p_and_cmd_exe_observation() {
         parsed.processes
     );
     assert_eq!(
-        parsed.ended, p_pids,
-        "expected one E line per P line: ended={:?}, p_pids={:?}",
-        parsed.ended, p_pids
+        ended_pids(&parsed, true),
+        p_pids,
+        "expected one E line per P line"
     );
     assert_eq!(
-        parsed.job_pids, p_pids,
-        "expected J lines equal to P pids: job_pids={:?}, p_pids={:?}",
-        parsed.job_pids, p_pids
+        line_pids(&parsed.job),
+        p_pids,
+        "expected J lines equal to P pids"
     );
 }
 
@@ -826,7 +933,7 @@ fn traced_child_killed_after_read_keeps_read_and_trace_is_valid() {
                 .to_ascii_lowercase()
                 .ends_with("powershell.exe")
         })
-        .map(|proc_info| proc_info.pid)
+        .map(|proc_info| proc_info.id.pid)
         .collect();
     assert!(
         !powershell_pids.is_empty(),
@@ -834,10 +941,9 @@ fn traced_child_killed_after_read_keeps_read_and_trace_is_valid() {
         parsed.processes
     );
     assert!(
-        powershell_pids.is_subset(&parsed.ended_without_report),
-        "expected the killed powershell.exe without an E line: powershell={:?}, ended_without_report={:?}",
-        powershell_pids,
-        parsed.ended_without_report
+        powershell_pids.is_subset(&ended_pids(&parsed, false)),
+        "expected the killed powershell.exe without an E line: {:?}",
+        parsed.processes
     );
 }
 
@@ -939,9 +1045,9 @@ fn traced_child_with_custom_environment_is_traced() {
     );
 
     let parsed = parse_log_dir(log_dir.path()).expect("should parse trace logs");
-    let traced_pids: BTreeSet<u32> = parsed.processes.iter().map(|p| p.pid).collect();
+    let traced_pids: BTreeSet<u32> = parsed.processes.iter().map(|p| p.id.pid).collect();
     let has_child_cmd_p = parsed.processes.iter().any(|proc_info| {
-        traced_pids.contains(&proc_info.parent_pid)
+        traced_pids.contains(&proc_info.parent.pid)
             && Path::new(&proc_info.exe)
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -1045,11 +1151,9 @@ fn assert_not_split(parsed: &ParsedTrace, reason: &str) {
 fn split_gives_each_test_file_its_tester_and_all_processes_below_it() {
     let parsed = parse_three_testers(|_| {});
     assert_eq!(parsed.log.untraceable, None);
-    assert_eq!(parsed.process_logs.len(), 9);
-    assert_eq!(
-        parsed.process_logs[&310].written,
-        paths(&[r"C:\repo\test\b.db"])
-    );
+    assert_eq!(parsed.processes.len(), 9);
+    let sqlite = parsed.processes.iter().find(|p| p.id.pid == 310).unwrap();
+    assert_eq!(sqlite.log.written, paths(&[r"C:\repo\test\b.db"]));
 
     let split = parsed.split();
     assert_eq!(split.unusable, None);
@@ -1171,7 +1275,7 @@ fn split_accepts_a_killed_tester() {
             *content = content.replace("E 300\n", "");
         }
     });
-    assert_eq!(parsed.ended_without_report, BTreeSet::from([300]));
+    assert_eq!(ended_pids(&parsed, false), BTreeSet::from([300]));
     let split = parsed.split();
     assert_eq!(split.unusable, None);
     let log = &split.files[r"C:\repo\test\b_test.dart"];
@@ -1186,7 +1290,6 @@ fn split_needs_the_test_file_of_every_tester() {
             *content = content.replace("T 300 file:///C:/repo/test/b_test.dart\n", "");
         }
     });
-    assert_eq!(parsed.tester_files.len(), 2);
     assert_not_split(&parsed, "tester process 300 does not name its test file");
 }
 
@@ -1206,35 +1309,241 @@ fn split_refuses_two_testers_for_one_file() {
     );
 }
 
+/// The log of a tester that dart 110 started: it runs `<name>_test.dart` and
+/// reads `C:\repo\<name>.json`.
+fn tester(id: &str, name: &str, rest: &str) -> String {
+    let (pid, _) = id.split_once('@').unwrap();
+    format!(
+        "P {id} 110@2 {TESTER}\nT {pid} file:///C:/repo/test/{name}_test.dart\n\
+         O C:\\repo\\{name}.json\n{rest}E {pid}\n"
+    )
+}
+
+/// The log of a program that `parent` started and that reads `C:\repo\<file>`.
+fn tool(id: &str, parent: &str, file: &str) -> String {
+    format!("P {id} {parent} C:\\tools\\tool.exe\nO C:\\repo\\{file}\n")
+}
+
+/// Parses a `flutter test` call with creation times, in which Windows gave some
+/// process IDs away again: cmd 100 starts dart 110, which starts what `logs`
+/// holds.
+fn parse_reused(logs: &[(&str, String)]) -> ParsedTrace {
+    let mut all = vec![
+        ("launch.log", "C 100@1\nJ 100@1\nJ 110@2\n"),
+        (
+            "100.log",
+            "P 100@1 1 C:\\Windows\\System32\\cmd.exe\nC 110@2\n",
+        ),
+        (
+            "110.log",
+            "P 110@2 100@1 C:\\flutter\\dartvm.exe\nO C:\\repo\\pubspec.yaml\n",
+        ),
+    ];
+    all.extend(logs.iter().map(|(name, log)| (*name, log.as_str())));
+    parse_log_dir(write_logs(&all).path()).unwrap()
+}
+
+/// Checks which files of `C:\repo` each test file (by its short name) and the
+/// shared part got, and that nothing was lost.
+fn assert_split(parsed: &ParsedTrace, files: &[(&str, &[&str])], shared: &[&str]) {
+    let in_repo = |log: &TraceLog| -> BTreeSet<String> {
+        let opened = log.opened.iter();
+        opened
+            .filter_map(|path| path.strip_prefix(r"C:\repo\"))
+            .map(str::to_string)
+            .collect()
+    };
+    let split = parsed.split();
+    assert_eq!(split.unusable, None);
+    assert_eq!(split.whole(), parsed.log);
+    assert_eq!(split.files.len(), files.len(), "{:?}", split.files.keys());
+    for (name, expected) in files {
+        let log = &split.files[&format!(r"C:\repo\test\{name}_test.dart")];
+        assert_eq!(in_repo(log), paths(expected), "{name}");
+    }
+    assert_eq!(in_repo(&split.shared), paths(shared), "shared");
+}
+
 #[test]
-fn split_refuses_a_reused_process_id() {
-    // A second process with the ID of a finished one appends to its log.
-    let twice_traced = parse_three_testers(|logs| {
-        append(
-            logs,
-            "310.log",
-            "P 310 200 C:\\tools\\git.exe\nO C:\\repo\\late.txt\nE 310\n",
-        );
-    });
-    assert_eq!(twice_traced.reused_pids, BTreeSet::from([310]));
-    assert_not_split(
-        &twice_traced,
-        "process id 310 was used by several processes",
+fn split_tells_two_testers_with_the_same_id_apart() {
+    let parsed = parse_reused(&[
+        (
+            "200.log",
+            tester("200@10", "a", "C 210@11\n") + &tester("200@50", "b", "C 210@51\n"),
+        ),
+        (
+            "210.log",
+            tool("210@11", "200@10", "a.txt") + &tool("210@51", "200@50", "b.txt"),
+        ),
+    ]);
+    assert_eq!(parsed.log.untraceable, None);
+    assert!(parsed.reused_pids.is_empty());
+    assert_split(
+        &parsed,
+        &[("a", &["a.json", "a.txt"]), ("b", &["b.json", "b.txt"])],
+        &["pubspec.yaml"],
     );
+}
 
-    // The first process with the ID was never traced: only its C line is left.
-    let once_traced = parse_three_testers(|logs| append(logs, "400.log", "C 310\n"));
-    assert_not_split(&once_traced, "process id 310 was used by several processes");
+#[test]
+fn split_tells_a_tester_and_a_tool_with_the_same_id_apart() {
+    // Dart started a tool with the ID 200, before tester a and after it.
+    let parsed = parse_reused(&[(
+        "200.log",
+        tool("200@10", "110@2", "before.txt")
+            + &tester("200@20", "a", "")
+            + &tool("200@30", "110@2", "after.txt"),
+    )]);
+    assert!(parsed.reused_pids.is_empty());
+    assert_split(
+        &parsed,
+        &[("a", &["a.json"])],
+        &["after.txt", "before.txt", "pubspec.yaml"],
+    );
+}
 
-    // A Detours helper process had the ID before.
-    let helper = parse_three_testers(|logs| {
-        for (name, content) in logs.iter_mut() {
-            if *name == "211.log" {
-                content.insert_str(0, "H 211\n");
-            }
-        }
-    });
-    assert_not_split(&helper, "process id 211 was used by several processes");
+#[test]
+fn split_tells_the_tools_of_two_testers_with_the_same_id_apart() {
+    let parsed = parse_reused(&[
+        ("200.log", tester("200@10", "a", "C 310@20\n")),
+        ("300.log", tester("300@12", "b", "C 310@40\n")),
+        (
+            "310.log",
+            tool("310@20", "200@10", "a.txt") + &tool("310@40", "300@12", "b.txt"),
+        ),
+    ]);
+    assert_eq!(parsed.log.untraceable, None);
+    assert!(parsed.reused_pids.is_empty());
+    assert_split(
+        &parsed,
+        &[("a", &["a.json", "a.txt"]), ("b", &["b.json", "b.txt"])],
+        &["pubspec.yaml"],
+    );
+}
+
+#[test]
+fn split_finds_the_right_parent_when_its_id_was_used_twice() {
+    // The tool 310@20 of tester a and the tool 310@40 of tester b each start
+    // more programs.
+    let parsed = parse_reused(&[
+        ("200.log", tester("200@10", "a", "")),
+        ("300.log", tester("300@12", "b", "")),
+        (
+            "310.log",
+            tool("310@20", "200@10", "a1.txt") + &tool("310@40", "300@12", "b1.txt"),
+        ),
+        // The parent still ran.
+        ("321.log", tool("321@21", "310@20", "a2.txt")),
+        ("341.log", tool("341@41", "310@40", "b2.txt")),
+        // It had ended: the last one with the ID that was created before.
+        ("322.log", tool("322@22", "310", "a3.txt")),
+        ("342.log", tool("342@42", "310", "b3.txt")),
+        // It had ended, and the next process already had the ID.
+        ("323.log", tool("323@23", "310@40", "a4.txt")),
+        // No process with the ID was created before.
+        ("319.log", tool("319@19", "310", "lost.txt")),
+    ]);
+    assert!(parsed.reused_pids.is_empty());
+    assert_split(
+        &parsed,
+        &[
+            ("a", &["a.json", "a1.txt", "a2.txt", "a3.txt", "a4.txt"]),
+            ("b", &["b.json", "b1.txt", "b2.txt", "b3.txt"]),
+        ],
+        &["lost.txt", "pubspec.yaml"],
+    );
+}
+
+#[test]
+fn split_gives_an_unclear_process_only_to_the_test_files_it_can_belong_to() {
+    // Two processes had the ID 310, and no line has their creation times.
+    let logs = |second_parent: &str| {
+        parse_reused(&[
+            ("200.log", tester("200@10", "a", "")),
+            ("300.log", tester("300@12", "b", "")),
+            ("400.log", tester("400@14", "c", "")),
+            (
+                "310.log",
+                tool("310", "200@10", "a1.txt") + &tool("310", second_parent, "second.txt"),
+            ),
+            ("320.log", tool("320", "310", "unclear.txt")),
+        ])
+    };
+    let two_testers = logs("300@12");
+    assert_eq!(two_testers.reused_pids, BTreeSet::from([310]));
+    assert_split(
+        &two_testers,
+        &[
+            ("a", &["a.json", "a1.txt", "unclear.txt"]),
+            ("b", &["b.json", "second.txt", "unclear.txt"]),
+            ("c", &["c.json"]),
+        ],
+        &["pubspec.yaml"],
+    );
+    // The second one belongs to no test file, so its child may be anybody's.
+    let one_tester = logs("110@2");
+    assert_eq!(one_tester.reused_pids, BTreeSet::from([310]));
+    assert_split(
+        &one_tester,
+        &[
+            ("a", &["a.json", "a1.txt", "unclear.txt"]),
+            ("b", &["b.json"]),
+            ("c", &["c.json"]),
+        ],
+        &["pubspec.yaml", "second.txt", "unclear.txt"],
+    );
+}
+
+#[test]
+fn split_blames_the_tester_that_lost_a_child_whose_id_was_used_twice() {
+    let reasons = |a_child: &str, b_child: &str, traced: &str, job: &str| {
+        let parsed = parse_reused(&[
+            ("200.log", tester("200@10", "a", a_child)),
+            ("300.log", tester("300@12", "b", b_child)),
+            ("400.log", tester("400@14", "c", "")),
+            ("310.log", tool(traced, "300@12", "b.txt")),
+            ("job.log", job.to_string()),
+        ]);
+        let split = parsed.split();
+        assert_eq!(split.unusable, None);
+        let mut reasons: Vec<Option<String>> = split
+            .files
+            .values()
+            .map(|log| log.untraceable.clone())
+            .collect();
+        reasons.push(split.shared.untraceable);
+        reasons
+    };
+    let some = |reason: &str| Some(reason.to_string());
+
+    assert_eq!(
+        reasons(
+            "C 310@20 C:\\tools\\odd.exe\n",
+            "C 310@40 C:\\tools\\tool.exe\n",
+            "310@40",
+            "J 310@20 C:\\tools\\odd.exe\nJ 310@40 C:\\tools\\tool.exe\n",
+        ),
+        [
+            some(
+                "child 310 (C:\\tools\\odd.exe) was not traced; \
+                 process 310 (C:\\tools\\odd.exe) was started outside the traced path"
+            ),
+            None,
+            None,
+            None,
+        ]
+    );
+    // Without creation times it can be the child of a or of b, but not of c.
+    let unclear = some("child 310 was not traced");
+    assert_eq!(
+        reasons(
+            "C 310 C:\\tools\\odd.exe\n",
+            "C 310 C:\\tools\\tool.exe\n",
+            "310",
+            "",
+        ),
+        [unclear.clone(), unclear, None, None]
+    );
 }
 
 #[test]
@@ -1390,6 +1699,110 @@ fn traced_testers_name_their_test_files_and_split_the_run() {
     assert!(!raw.contains("listener.dart"), "{raw}");
 }
 
+/// Starts 40 short programs that read `<name>.txt`. With an `ids.txt` of an
+/// earlier call it goes on until one of them has an ID from there: threads take
+/// their IDs from the same list as processes, so many short threads bring the
+/// old IDs back to its front.
+const MANY_PROCESSES: &str = r#"
+import os, subprocess, sys, threading, time
+
+name = sys.argv[1]
+
+def process_id():
+    child = subprocess.Popen(['cmd', '/d', '/c', 'type', name + '.txt'], stdout=subprocess.DEVNULL)
+    if child.wait() != 0:
+        sys.exit(1)
+    return child.pid
+
+def thread_id():
+    ids = []
+    thread = threading.Thread(target=lambda: ids.append(threading.get_native_id()))
+    thread.start()
+    thread.join()
+    return ids[0]
+
+earlier = set()
+if os.path.exists('ids.txt'):
+    with open('ids.txt') as file:
+        earlier = set(map(int, file.read().split()))
+ids = [process_id() for _ in range(40)]
+end = time.monotonic() + 20
+while earlier and earlier.isdisjoint(ids) and time.monotonic() < end:
+    while thread_id() not in earlier and time.monotonic() < end:
+        pass
+    ids += [process_id() for _ in range(10)]
+with open('ids.txt', 'w') as file:
+    file.write(' '.join(map(str, ids)))
+"#;
+
+#[test]
+fn traced_short_processes_with_a_reused_id_stay_with_their_test_file() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let logs = TempDir::new().unwrap();
+    let log_dir = logs.path().join("log");
+    install_fake_tester(work.path());
+    fs::write(work.path().join("many.py"), MANY_PROCESSES).unwrap();
+    let mut testers = Vec::new();
+    for name in ["a", "b"] {
+        fs::write(work.path().join(format!("{name}.txt")), "x\r\n").unwrap();
+        let script = format!("@{python} many.py {name}\r\n");
+        fs::write(work.path().join(format!("{name}.cmd")), script).unwrap();
+        let listener = write_listener(
+            work.path(),
+            &format!("listener_{name}"),
+            &format!("import 'file:///C:/app/test/{name}_test.dart' as test;\n"),
+        );
+        testers.push(format!(
+            ".\\flutter_tester.exe /d /c .\\{name}.cmd {listener}"
+        ));
+    }
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+    let (outcome, split) = tracer
+        .run_split(
+            &testers.join(" && "),
+            &RunOptions::new().cwd(work.path()),
+            &log_dir,
+        )
+        .expect("traced run should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    assert_eq!(split.unusable, None);
+    assert_eq!(split.whole().untraceable, None);
+    let a = &split.files[r"C:\app\test\a_test.dart"];
+    let b = &split.files[r"C:\app\test\b_test.dart"];
+    for (log, reads_a, reads_b) in [
+        (a, true, false),
+        (b, false, true),
+        (&split.shared, false, false),
+    ] {
+        assert_eq!(contains_path_ending_with(&log.opened, "a.txt"), reads_a);
+        assert_eq!(contains_path_ending_with(&log.opened, "b.txt"), reads_b);
+    }
+
+    // The process itself and the one that started it name it alike.
+    let parsed = parse_log_dir(&log_dir).unwrap();
+    assert!(parsed.reused_pids.is_empty(), "{:?}", parsed.reused_pids);
+    let ids: BTreeSet<ProcessId> = parsed.processes.iter().map(|p| p.id).collect();
+    assert!(ids.iter().all(|id| id.created.is_some()), "{ids:?}");
+    assert_eq!(ids.len(), parsed.processes.len());
+    let children: BTreeSet<ProcessId> = parsed.children.iter().map(|line| line.id).collect();
+    assert_eq!(children, ids);
+
+    let pids: BTreeSet<u32> = ids.iter().map(|id| id.pid).collect();
+    if pids.len() == ids.len() {
+        eprintln!(
+            "not checked: Windows gave none of {} process IDs away again",
+            ids.len()
+        );
+    }
+}
+
 #[test]
 fn traced_tester_without_a_readable_listener_runs_and_names_no_file() {
     let work = TempDir::new().unwrap();
@@ -1438,7 +1851,7 @@ fn traced_tester_without_a_readable_listener_runs_and_names_no_file() {
     assert!(outcome.success(), "stderr={}", outcome.stderr);
     assert_eq!(outcome.stdout.matches("ran").count(), arguments.len());
     let parsed = parse_log_dir(&log_dir).unwrap();
-    assert_eq!(parsed.tester_files, Vec::<TesterFile>::new());
+    assert!(parsed.processes.iter().all(|p| p.test_uris.is_empty()));
     assert_eq!(parsed.log.untraceable, None);
     assert!(split.files.is_empty());
     assert!(
@@ -1645,9 +2058,7 @@ fn readers<'a>(parsed: &'a ParsedTrace, file: &str) -> Vec<&'a TracedProcess> {
     parsed
         .processes
         .iter()
-        .filter(|process| {
-            contains_path_ending_with(&parsed.process_logs[&process.pid].opened, file)
-        })
+        .filter(|process| contains_path_ending_with(&process.log.opened, file))
         .collect()
 }
 
@@ -1709,14 +2120,14 @@ fn traced_git_bash_subshell_reports_the_file_it_reads() {
         .processes
         .iter()
         .filter(|process| is_program(process, "bash.exe"))
-        .map(|process| process.pid)
+        .map(|process| process.id.pid)
         .collect();
     let b_readers = readers(&parsed, "b.txt");
     assert!(
         b_readers
             .iter()
             .any(|process| is_program(process, "bash.exe")
-                && bash_pids.contains(&process.parent_pid)),
+                && bash_pids.contains(&process.parent.pid)),
         "expected a bash started by bash to read b.txt: {b_readers:?}"
     );
     let c_readers = readers(&parsed, "c.txt");

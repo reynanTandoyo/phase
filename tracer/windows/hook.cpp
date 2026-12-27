@@ -1628,6 +1628,28 @@ NTSTATUS NTAPI Hook_NtQueryDirectoryFileEx(
     return status;
 }
 
+// How the log names a process: `<pid>@<creation time>`, or the ID alone when
+// Windows does not tell the time. Windows gives an ID away again soon after its
+// process ended, so only both together name one process. The time is the same
+// number for everyone who asks.
+std::string process_key(DWORD pid, HANDLE process) {
+    std::string key = std::to_string(pid);
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    if (process != nullptr && GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+        ULARGE_INTEGER time = {};
+        time.LowPart = created.dwLowDateTime;
+        time.HighPart = created.dwHighDateTime;
+        if (time.QuadPart != 0) {
+            key += '@';
+            key += std::to_string(time.QuadPart);
+        }
+    }
+    return key;
+}
+
 // The image path of a process as UTF-8, empty when Windows does not tell it.
 std::string process_image_utf8(HANDLE process) {
     std::vector<wchar_t> buf(1024);
@@ -1832,15 +1854,15 @@ BOOL WINAPI Hook_CreateProcessInternalW(
 
     TracerState* state = g_state;
     if (state != nullptr) {
-        // `C <pid> <image path>`, and the same name in both reasons below, so
-        // that a reason says which program was lost.
-        std::string pid = std::to_string(pi->dwProcessId);
+        // `C <process> <image path>`, and the same program in both reasons
+        // below, so that a reason says which one was lost.
+        std::string child = process_key(pi->dwProcessId, pi->hProcess);
         std::string image = process_image_utf8(pi->hProcess);
-        std::string reason = "U child " + pid;
+        std::string reason = "U child " + std::to_string(pi->dwProcessId);
         if (image.empty()) {
-            write_raw_line("C " + pid + '\n');
+            write_raw_line("C " + child + '\n');
         } else {
-            write_raw_line("C " + pid + ' ' + image + '\n');
+            write_raw_line("C " + child + ' ' + image + '\n');
             reason += " (" + image + ')';
         }
 
@@ -1945,28 +1967,24 @@ void write_helper_marker() {
     if (file == INVALID_HANDLE_VALUE) {
         return;
     }
-    char line[64];
-    int len = sprintf_s(line, "H %lu\n", static_cast<unsigned long>(GetCurrentProcessId()));
-    if (len > 0) {
-        write_all_to_handle(file, line, static_cast<size_t>(len));
-    }
+    std::string line = "H " + process_key(GetCurrentProcessId(), GetCurrentProcess()) + '\n';
+    write_all_to_handle(file, line.data(), line.size());
     CloseHandle(file);
 }
 
+// Writes `P <process> <parent> <image path>`. The parent may have ended by now,
+// and its ID may even name a newer process: the parser sees that from the time.
 void write_process_header() {
-    DWORD pid = GetCurrentProcessId();
     DWORD ppid = get_parent_pid();
+    HANDLE parent = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ppid);
     std::wstring exe = get_module_path(nullptr);
-    std::string exe_utf8 = wide_to_utf8(exe.data(), static_cast<int>(exe.size()));
 
-    char prefix[64];
-    sprintf_s(
-        prefix,
-        "P %lu %lu ",
-        static_cast<unsigned long>(pid),
-        static_cast<unsigned long>(ppid));
-    std::string line(prefix);
-    line.append(exe_utf8);
+    std::string line = "P " + process_key(GetCurrentProcessId(), GetCurrentProcess()) + ' ' +
+        process_key(ppid, parent) + ' ';
+    if (parent != nullptr) {
+        CloseHandle(parent);
+    }
+    line.append(wide_to_utf8(exe.data(), static_cast<int>(exe.size())));
     line.push_back('\n');
     write_raw_line(line);
 }
