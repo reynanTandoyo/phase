@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = pathlib.Path(__file__).resolve().parent
 EXE = str(pathlib.Path(sys.argv[1]).resolve())
 TOKEN = 'PHASE_QUEUE_TOKEN'
-SCRIPTS = ['rust_inputs.py', 'missed_tests.py', 'same_tests.py', 'projects.py']
+SCRIPTS = ['rust_inputs.py', 'missed_tests.py', 'same_tests.py', 'projects.py', 'clashes.py']
 COMMANDS = [['version'], ['status', '--json'], ['hooks', 'status'], ['model', '--help'], ['queue', '--json']]
 # phase asks `todo` and `dossier` whether the repository is set up; the samples have neither.
 TOOL = r'''fn main() { println!("{{\"ok\":true,\"data\":{{\"running_version\":\"99.0.0\",\"tasks\":[],\"count\":0}}}}"); }'''
