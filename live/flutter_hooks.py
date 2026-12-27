@@ -84,7 +84,7 @@ def setup():
 
 def direct():
     """flutter test outside phase, with a PATH that differs from the one of the last call."""
-    empty = ROOT/'empty'
+    empty = LAB/'empty' # outside the project: a new folder in it is a real change
     empty.mkdir(exist_ok=True)
     r = sh('flutter test test/nat_test.dart', ROOT, {'PATH': env['PATH'] + os.pathsep + str(empty)})
     if r.returncode: raise Wrong(f'flutter test: exit {r.returncode} {r.stdout[-1500:]}{r.stderr[-800:]}')
