@@ -7944,7 +7944,7 @@
 - why: Release of the milestone.
 - summary: The guides say which files no longer make a test run again and how many projects run at once.
 - final: A release needs four files, all of them small text changes
-- depends: T-346,T-347,T-348,T-349,T-357,T-358,T-359,T-360,T-361,T-368
+- depends: T-346,T-347,T-348,T-349,T-357,T-358,T-359,T-360,T-361,T-368,T-392
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - read: src/select/trace.rs, src/cmd/test_changed.rs, src/select/trace_windows.rs
 - steps:
@@ -8729,6 +8729,22 @@
   3. README.md: covered checks without a script, node:test files, the cargo runner, the line about left-out targets. orchestrator.md: the sentence about test_cmd and covered checks.
 - accept: The version is 1.16.0 and the README explains each point.
 - verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-392 · npm's own log folder is no input of a test
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-345
+- why: Found in the live check of 1.11.0: each start of npx writes a file into npm-cache/_logs and lists that folder, so every Vitest and Jest file that runs through npx is selected again as soon as any npm command ran on the PC (changed: abs:...npm-cache/_logs).
+- summary: JS tests are skipped again when nothing changed, also after other npm commands.
+- depends: T-346
+- files: src/select/trace.rs, tests/select_trace_tests.rs
+- steps:
+  1. trace.rs, where the normalizer drops paths that are no inputs: drop a folder named _logs whose parent folder also holds _cacache (npm's cache, wherever npm_config_cache puts it), and every file in it, for reads, writes, listings and missing paths.
+  2. Tests: the folder and a file in it are dropped, also with another place of the cache; a folder _logs without _cacache next to it stays; the other folders of the cache stay.
+- accept: After a passing run through npx a second --dry-run selects nothing, also when npx ran for another project in between.
+- verify: cargo test --test select_trace_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
