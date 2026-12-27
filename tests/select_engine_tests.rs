@@ -931,7 +931,7 @@ fn an_old_pass_store_without_failed_field_loads() {
     let path = PassStore::path_in(tmp.path());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let legacy = format!(
-        r#"{{"version": {STORE_VERSION}, "units": {{"u": {{"digest": "d", "toolchain": "t", "inputs": {{}}, "at": "{AT}", "sha": "{SHA_A}"}}}}}}"#
+        r#"{{"version": 3, "units": {{"u": {{"digest": "d", "toolchain": "t", "inputs": {{}}, "at": "{AT}", "sha": "{SHA_A}"}}}}}}"#
     );
     fs::write(&path, legacy).unwrap();
 
@@ -1141,7 +1141,7 @@ fn record_traced_py_pass(
 
 #[test]
 fn old_version_stores_load_as_empty_and_select_everything() {
-    assert_eq!(STORE_VERSION, 3);
+    assert_eq!(STORE_VERSION, 4);
     let tmp = tempfile::tempdir().unwrap();
     let path = PassStore::path_in(tmp.path());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1855,7 +1855,7 @@ fn old_v3_pass_store_without_envs_loads_and_keeps_plain_env_changed_text() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let legacy_v3 = format!(
         r#"{{
-  "version": {STORE_VERSION},
+  "version": 3,
   "units": {{
     "python:tests/test_a.py": {{
       "digest": "d",

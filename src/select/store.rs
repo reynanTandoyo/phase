@@ -10,21 +10,48 @@
 //! The same file keeps the last answer of every project's own test runner about
 //! its test files ([`TestList`], DEC-081).
 //!
-//! The file is written through [`crate::atomic`]. A missing or unreadable
-//! (corrupt) file counts as an empty store: every unit is then selected,
-//! which is always safe.
+//! # Two files (T-382, GitHub #51)
+//!
+//! Units observe thousands of files, and mostly the same ones. `passes.json`,
+//! the main file, therefore holds each path and each digest once, and the
+//! units refer to them by number ([`Rows`]).
+//!
+//! While a run goes on, [`PassStore::add`] only appends what changed to
+//! [`ADDED_EXTENSION`], one line per change ([`Line`]). The main file is
+//! written again by [`PassStore::save`] at the end of a run, and by `add` when
+//! the second file would be larger than a quarter of it. Only then are the
+//! rows dropped that no unit uses any more.
+//!
+//! The first line of the second file names the id of the main file it belongs
+//! to, and every main file gets a new id. A second file with another id is
+//! left over from before the main file was written, which has all its lines,
+//! and is ignored.
+//!
+//! Both files are changed only under the lock [`LOCK_EXTENSION`], after reading
+//! what other runs wrote. Reading needs no lock.
+//!
+//! The main file is written through [`crate::atomic`]. A missing or unreadable
+//! (corrupt) one counts as an empty store: every unit is then selected,
+//! which is always safe. A line that an interrupted write cut off is ignored.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File, OpenOptions};
+use std::hash::Hash;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::mem;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::atomic::write_atomic_str;
 use crate::error::PhaseError;
 use crate::git::Repo;
+use crate::lock::FileLock;
 use crate::select::engine::{
     Choice, MISSING_SELF_REASON, digest, static_deps, trace_contains_unit,
 };
@@ -34,31 +61,81 @@ use crate::select::{Stack, TestUnit};
 
 /// Directory of the store inside the phase directory.
 pub const STORE_DIR: &str = "test-select";
-/// File name of the store.
+/// File name of the main file of the store.
 pub const STORE_FILE: &str = "passes.json";
-/// Format version written into the file (v3: content hashes on non-tracked
-/// file digests, M28).
-pub const STORE_VERSION: u32 = 3;
+/// Extension of the second file, next to the main file: the changes since the
+/// main file was written.
+pub const ADDED_EXTENSION: &str = "added.jsonl";
+/// Extension of the lock file of both files.
+pub const LOCK_EXTENSION: &str = "lock";
+/// Format version written into both files (v4: each path and digest once,
+/// T-382).
+pub const STORE_VERSION: u32 = 4;
+/// The version before, one file with every path in full. It is still read, and
+/// the next write replaces it.
+const OLD_VERSION: u32 = 3;
+
+/// The second file may have this fraction of the size of the main file.
+const ADDED_FRACTION: u64 = 4;
+/// How long a run waits while another one writes the files.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(60);
+/// The id of a main file stands within its first bytes, see [`MainFile`].
+const ID_WITHIN: u64 = 128;
 
 /// Untraceable reason recorded when a unit fails alone under the tracer but
 /// passes when run without the tracer (M25, T-216, DEC-045).
 pub const TRACER_ONLY_FAILURE_REASON: &str = "fails only under the tracer";
 
+/// Every normalized observation of a run and its digest. Copies share one map,
+/// and so do the units of a loaded store that observed the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Observations(Arc<BTreeMap<Observation, String>>);
+
+impl Deref for Observations {
+    type Target = BTreeMap<Observation, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<BTreeMap<Observation, String>> for Observations {
+    fn from(observations: BTreeMap<Observation, String>) -> Self {
+        Self(Arc::new(observations))
+    }
+}
+
+impl FromIterator<(Observation, String)> for Observations {
+    fn from_iter<I: IntoIterator<Item = (Observation, String)>>(observations: I) -> Self {
+        BTreeMap::from_iter(observations).into()
+    }
+}
+
+impl<'a> IntoIterator for &'a Observations {
+    type Item = (&'a Observation, &'a String);
+    type IntoIter = std::collections::btree_map::Iter<'a, Observation, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 /// The traced observations and environment of one passing run (M25, T-199).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// [`Deserialize`] reads the form of [`OLD_VERSION`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct TracedPass {
     /// Every normalized observation and its digest at the pass.
-    #[serde(default, with = "observation_map")]
-    pub observations: BTreeMap<Observation, String>,
+    #[serde(default, deserialize_with = "old_observations")]
+    pub observations: Observations,
     /// The environment digest at the pass (from [`crate::select::trace::env_digest`]).
     #[serde(default)]
     pub env: String,
     /// Why this trace cannot be trusted to skip future runs, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub untraceable: Option<String>,
     /// The version of phase whose tracer the unit failed under, written only
     /// with [`TRACER_ONLY_FAILURE_REASON`] (T-348). `None` in older records.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub phase_version: Option<String>,
 }
 
@@ -83,8 +160,9 @@ pub struct TracedPassInput<'a> {
     pub executable: Option<&'a str>,
 }
 
-/// What was recorded when a unit last passed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What was recorded when a unit last passed. [`Deserialize`] reads the form of
+/// [`OLD_VERSION`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PassRecord {
     /// The unit's static dependency digest at the pass.
     pub digest: String,
@@ -96,7 +174,7 @@ pub struct PassRecord {
     pub inputs: BTreeMap<String, String>,
     /// The traced observations and environment of the pass, when the unit ran
     /// under a tracer (`None` for an untraced pass).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub trace: Option<TracedPass>,
     /// When the unit passed (RFC 3339, UTC).
     pub at: String,
@@ -141,7 +219,7 @@ impl PassRecord {
             toolchain,
             inputs: static_inputs,
             trace: Some(TracedPass {
-                observations: input.observations,
+                observations: input.observations.into(),
                 env: input.env,
                 untraceable,
                 phase_version,
@@ -179,19 +257,9 @@ fn list_key(stack: Stack, project_dir: &str) -> String {
 /// from the pass store of the repository at `root`. Empty when there is no
 /// repository or no readable store: the runners were not asked yet.
 pub fn listed_files(root: &Path, stack: Stack) -> BTreeMap<String, BTreeSet<String>> {
-    /// The store without its pass records, which are the bulk of it.
-    #[derive(Deserialize)]
-    struct Lists {
-        version: u32,
-        #[serde(default)]
-        lists: BTreeMap<String, TestList>,
-    }
     let lists = Repo::discover(root)
         .ok()
-        .and_then(|repo| fs::read_to_string(PassStore::path_in(&repo.phase_dir())).ok())
-        .and_then(|text| serde_json::from_str::<Lists>(&text).ok())
-        .filter(|file| file.version == STORE_VERSION)
-        .map(|file| file.lists)
+        .and_then(|repo| read_lists(&PassStore::path_in(&repo.phase_dir())))
         .unwrap_or_default();
     let prefix = list_key(stack, "");
     lists
@@ -200,103 +268,744 @@ pub fn listed_files(root: &Path, stack: Stack) -> BTreeMap<String, BTreeSet<Stri
         .collect()
 }
 
-/// Serializes `BTreeMap<Observation, String>` as a JSON array of
-/// `{ "observation": ..., "digest": ... }` entries, because `serde_json`
-/// requires JSON object keys to be strings.
-mod observation_map {
-    use std::collections::BTreeMap;
-
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    use crate::select::trace::Observation;
-
-    #[derive(Serialize, Deserialize)]
-    struct Entry {
-        observation: Observation,
-        digest: String,
+/// The answers of the runners in the store at `path`, without building its pass
+/// records, which are the bulk of it. `None` when there is no readable store.
+fn read_lists(path: &Path) -> Option<BTreeMap<String, TestList>> {
+    #[derive(Deserialize)]
+    struct Lists {
+        version: u32,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        lists: BTreeMap<String, TestList>,
     }
-
-    pub fn serialize<S>(
-        map: &BTreeMap<Observation, String>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let entries: Vec<Entry> = map
-            .iter()
-            .map(|(observation, digest)| Entry {
-                observation: observation.clone(),
-                digest: digest.clone(),
-            })
-            .collect();
-        entries.serialize(serializer)
+    // The second file first, see `read_files`.
+    let added = fs::read(added_path(path)).unwrap_or_default();
+    let main: Lists = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if ![STORE_VERSION, OLD_VERSION].contains(&main.version) {
+        return None;
     }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<BTreeMap<Observation, String>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let entries = Vec::<Entry>::deserialize(deserializer)?;
-        Ok(entries
-            .into_iter()
-            .map(|entry| (entry.observation, entry.digest))
-            .collect())
+    let mut lists = main.lists;
+    for (line, _) in lines_in(after_header(&added, &main.id).unwrap_or_default()) {
+        if let Change::List { key, list } = line.change {
+            lists.insert(key, list);
+        }
     }
+    Some(lists)
 }
 
-/// The on-disk layout of `passes.json`.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct StoreFile {
+/// Variable name -> short hash of its value (never the raw value).
+type EnvVars = BTreeMap<String, String>;
+
+/// The file of [`OLD_VERSION`].
+#[derive(Deserialize)]
+struct OldFile {
     version: u32,
     #[serde(default)]
     units: BTreeMap<String, PassRecord>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(default)]
     failed: BTreeSet<String>,
     /// Called `serial` up to phase 1.8.0, which marked any two Flutter files of
     /// a batch: every `flutter test` call writes the same build cache. A marked
     /// file never joins a shared call, so those marks are not read (T-329).
+    #[serde(default, rename = "serial_units")]
+    serial: BTreeSet<String>,
+    #[serde(default)]
+    envs: BTreeMap<String, EnvVars>,
+    #[serde(default)]
+    lists: BTreeMap<String, TestList>,
+}
+
+/// Reads the observations of [`OLD_VERSION`]: an array of
+/// `{ "observation": ..., "digest": ... }` entries.
+fn old_observations<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Observations, D::Error> {
+    #[derive(Deserialize)]
+    struct Seen {
+        observation: Observation,
+        digest: String,
+    }
+    let seen = Vec::<Seen>::deserialize(deserializer)?;
+    Ok(seen
+        .into_iter()
+        .map(|seen| (seen.observation, seen.digest))
+        .collect())
+}
+
+/// The main file, `passes.json`.
+#[derive(Serialize, Deserialize)]
+struct MainFile {
+    // `version` and `id` stay the first two fields: `main_on_disk` reads only
+    // the start of the file.
+    version: u32,
+    /// New for every main file; the second file names the one it belongs to.
+    id: String,
+    #[serde(default)]
+    tables: Rows,
+    #[serde(default)]
+    units: BTreeMap<String, Entry>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    failed: BTreeSet<String>,
+    /// See [`OldFile::serial`] for the name.
     #[serde(
         default,
         rename = "serial_units",
         skip_serializing_if = "BTreeSet::is_empty"
     )]
     serial: BTreeSet<String>,
-    /// Environment digest -> variable name -> short hash of its value (never
-    /// the raw value). Only digests referenced by at least one traced record in
-    /// `units` are kept (T-340).
+    /// Environment digest -> variables. Only digests referenced by at least one
+    /// traced record in `units` are kept (T-340).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    envs: BTreeMap<String, BTreeMap<String, String>>,
+    envs: BTreeMap<String, EnvVars>,
     /// [`list_key`] -> the last answer of the project's runner (DEC-081).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     lists: BTreeMap<String, TestList>,
 }
 
-/// The pass records of every unit, loaded from and saved to one file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PassStore {
-    path: PathBuf,
+/// The first line of the second file.
+#[derive(Serialize, Deserialize)]
+struct Header {
+    version: u32,
+    /// The [`MainFile::id`] of the main file the lines belong to.
+    id: String,
+}
+
+/// Every other line of the second file: one change and the rows it needs that
+/// neither the main file nor an earlier line has.
+#[derive(Serialize, Deserialize)]
+struct Line {
+    #[serde(default, skip_serializing_if = "Rows::is_empty")]
+    tables: Rows,
+    change: Change,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Change {
+    Pass { unit: String, record: Entry },
+    Fail { unit: String },
+    Serial { unit: String, on: bool },
+    Env { digest: String, vars: EnvVars },
+    List { key: String, list: TestList },
+}
+
+/// A [`PassRecord`] in a file: its paths and digests are in the tables.
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    digest: String,
+    toolchain: String,
+    /// The number of the set with the static inputs.
+    inputs: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace: Option<TraceEntry>,
+    at: String,
+    sha: String,
+}
+
+/// A [`TracedPass`] in a file.
+#[derive(Serialize, Deserialize)]
+struct TraceEntry {
+    /// The number of the set with the observations.
+    observations: usize,
+    env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    untraceable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phase_version: Option<String>,
+}
+
+impl Entry {
+    /// `record` as an entry; what `tables` does not have yet is added to them.
+    fn new(record: &PassRecord, tables: &mut Tables) -> Self {
+        let inputs = record.inputs.iter();
+        Self {
+            digest: record.digest.clone(),
+            toolchain: record.toolchain.clone(),
+            inputs: tables.set(inputs.map(|(path, digest)| (READ, path.as_str(), digest.as_str()))),
+            trace: record.trace.as_ref().map(|trace| TraceEntry {
+                observations: tables.set(trace.observations.iter().map(|(observation, digest)| {
+                    (kind_of(observation), observation.path(), digest.as_str())
+                })),
+                env: trace.env.clone(),
+                untraceable: trace.untraceable.clone(),
+                phase_version: trace.phase_version.clone(),
+            }),
+            at: record.at.clone(),
+            sha: record.sha.clone(),
+        }
+    }
+
+    /// True when the sets of the entry are among the first `count` sets.
+    fn fits(&self, count: usize) -> bool {
+        let trace = self.trace.as_ref();
+        self.inputs < count && trace.is_none_or(|trace| trace.observations < count)
+    }
+
+    /// The record of an entry that [`Entry::fits`] `tables`. `shared` holds the
+    /// observations built so far, by the number of their set.
+    fn into_record(self, tables: &Tables, shared: &mut HashMap<usize, Observations>) -> PassRecord {
+        let inputs = tables.facts(self.inputs);
+        PassRecord {
+            digest: self.digest,
+            toolchain: self.toolchain,
+            inputs: inputs
+                .map(|(_, path, digest)| (path.to_string(), digest.to_string()))
+                .collect(),
+            trace: self.trace.map(|trace| TracedPass {
+                observations: shared
+                    .entry(trace.observations)
+                    .or_insert_with(|| {
+                        tables
+                            .facts(trace.observations)
+                            .map(|(kind, path, digest)| {
+                                (observation(kind, path), digest.to_string())
+                            })
+                            .collect()
+                    })
+                    .clone(),
+                env: trace.env,
+                untraceable: trace.untraceable,
+                phase_version: trace.phase_version,
+            }),
+            at: self.at,
+            sha: self.sha,
+        }
+    }
+}
+
+/// The kinds of [`Observation`] in [`Rows::seen`]. A static input is a [`READ`]
+/// too.
+const READ: u8 = 0;
+const LISTED: u8 = 1;
+const ABSENT: u8 = 2;
+const WRITTEN: u8 = 3;
+
+fn kind_of(observation: &Observation) -> u8 {
+    match observation {
+        Observation::Read(_) => READ,
+        Observation::Listed(_) => LISTED,
+        Observation::Absent(_) => ABSENT,
+        Observation::Written(_) => WRITTEN,
+    }
+}
+
+fn observation(kind: u8, path: &str) -> Observation {
+    let path = path.to_string();
+    match kind {
+        LISTED => Observation::Listed(path),
+        ABSENT => Observation::Absent(path),
+        WRITTEN => Observation::Written(path),
+        _ => Observation::Read(path),
+    }
+}
+
+/// One row of [`Rows::seen`]: the kind, the number of the path and the number
+/// of its digest.
+type Seen = (u8, usize, usize);
+
+/// A [`Seen`] row with its path and digest.
+type Fact<'a> = (u8, &'a str, &'a str);
+
+/// Rows of the tables as they are in a file. A row is referred to by its
+/// number: its place in the table of the main file, continued by the lines of
+/// the second file.
+#[derive(Default, Serialize, Deserialize)]
+struct Rows {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    digests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seen: Vec<Seen>,
+    /// Sets of numbers of `seen`, see [`pack`]. Units that observed the same
+    /// share one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sets: Vec<Vec<usize>>,
+}
+
+impl Rows {
+    fn is_empty(&self) -> bool {
+        // Every row of the other tables is there for a new set.
+        self.sets.is_empty()
+    }
+}
+
+/// A sorted set of numbers as `[gap, count, gap, count, ...]`: leave out `gap`
+/// numbers, take the next `count`. Units mostly share long runs of numbers.
+fn pack(mut numbers: Vec<usize>) -> Vec<usize> {
+    numbers.sort_unstable();
+    numbers.dedup();
+    let mut packed: Vec<usize> = Vec::new();
+    let mut end = 0;
+    for number in numbers {
+        match packed.last_mut() {
+            Some(count) if number == end => *count += 1,
+            _ => packed.extend([number - end, 1]),
+        }
+        end = number + 1;
+    }
+    packed
+}
+
+/// The numbers in a [`pack`]ed set that has a [`packed_end`].
+fn unpack(packed: &[usize]) -> impl Iterator<Item = usize> {
+    let (pairs, _) = packed.as_chunks();
+    let mut end = 0;
+    pairs.iter().flat_map(move |[gap, count]| {
+        let start = end + gap;
+        end = start + count;
+        start..end
+    })
+}
+
+/// The number after the last one in `packed`, `None` when it is no packed set.
+fn packed_end(packed: &[usize]) -> Option<usize> {
+    let (_, rest) = packed.as_chunks::<2>();
+    let mut numbers = packed.iter();
+    rest.is_empty()
+        .then(|| numbers.try_fold(0_usize, |end, number| end.checked_add(*number)))?
+}
+
+/// Values that are kept once and have a number.
+#[derive(Debug, Clone, Default)]
+struct Table<T> {
+    rows: Vec<T>,
+    numbers: HashMap<T, usize>,
+}
+
+impl<T: Clone + Eq + Hash> Table<T> {
+    fn push(&mut self, row: T) -> usize {
+        let number = self.rows.len();
+        self.numbers.insert(row.clone(), number);
+        self.rows.push(row);
+        number
+    }
+
+    /// The number of `row`, which is added when it is new.
+    fn number<Q>(&mut self, row: &Q) -> usize
+    where
+        T: Borrow<Q>,
+        Q: Eq + Hash + ToOwned<Owned = T> + ?Sized,
+    {
+        match self.numbers.get(row) {
+            Some(number) => *number,
+            None => self.push(row.to_owned()),
+        }
+    }
+
+    /// The rows from number `first` on.
+    fn since(&self, first: usize) -> Vec<T> {
+        self.rows.iter().skip(first).cloned().collect()
+    }
+}
+
+/// The tables of the main file and of the lines after it, see [`Rows`].
+#[derive(Debug, Clone, Default)]
+struct Tables {
+    paths: Table<String>,
+    digests: Table<String>,
+    seen: Table<Seen>,
+    sets: Table<Vec<usize>>,
+}
+
+impl Tables {
+    /// Adds rows read from a file. Returns false and adds nothing when one of
+    /// them refers to a row that does not exist.
+    fn add(&mut self, rows: Rows) -> bool {
+        let paths = self.paths.rows.len() + rows.paths.len();
+        let digests = self.digests.rows.len() + rows.digests.len();
+        let seen = self.seen.rows.len() + rows.seen.len();
+        let mut new_seen = rows.seen.iter();
+        let mut new_sets = rows.sets.iter();
+        let fits = new_seen
+            .all(|(kind, path, digest)| *kind <= WRITTEN && *path < paths && *digest < digests)
+            && new_sets.all(|set| packed_end(set).is_some_and(|end| end <= seen));
+        if fits {
+            rows.paths.into_iter().for_each(|row| {
+                self.paths.push(row);
+            });
+            rows.digests.into_iter().for_each(|row| {
+                self.digests.push(row);
+            });
+            rows.seen.into_iter().for_each(|row| {
+                self.seen.push(row);
+            });
+            rows.sets.into_iter().for_each(|row| {
+                self.sets.push(row);
+            });
+        }
+        fits
+    }
+
+    /// The number of rows in each table, for [`Tables::since`].
+    fn sizes(&self) -> [usize; 4] {
+        [
+            self.paths.rows.len(),
+            self.digests.rows.len(),
+            self.seen.rows.len(),
+            self.sets.rows.len(),
+        ]
+    }
+
+    /// The rows added since the tables had `sizes`.
+    fn since(&self, sizes: [usize; 4]) -> Rows {
+        let [paths, digests, seen, sets] = sizes;
+        Rows {
+            paths: self.paths.since(paths),
+            digests: self.digests.since(digests),
+            seen: self.seen.since(seen),
+            sets: self.sets.since(sets),
+        }
+    }
+
+    /// The row `number` of `seen`.
+    fn fact(&self, number: usize) -> Option<Fact<'_>> {
+        let (kind, path, digest) = *self.seen.rows.get(number)?;
+        let path = self.paths.rows.get(path)?;
+        Some((kind, path, self.digests.rows.get(digest)?))
+    }
+
+    /// The rows of `seen` in the set `number`. [`Tables::add`] made sure that
+    /// all of them exist.
+    fn facts(&self, number: usize) -> impl Iterator<Item = Fact<'_>> {
+        let set = self.sets.rows.get(number);
+        unpack(set.map(Vec::as_slice).unwrap_or_default()).filter_map(|number| self.fact(number))
+    }
+
+    /// The number of the set of `facts`; what is new is added.
+    fn set<'a>(&mut self, facts: impl Iterator<Item = Fact<'a>>) -> usize {
+        let mut numbers = Vec::new();
+        let mut next = 0;
+        for fact in facts {
+            // Units mostly observe the same files in the same order, so the
+            // next number is usually right and saves three look-ups.
+            if self.fact(next) != Some(fact) {
+                let (kind, path, digest) = fact;
+                let seen = (kind, self.paths.number(path), self.digests.number(digest));
+                next = self.seen.number(&seen);
+            }
+            numbers.push(next);
+            next += 1;
+        }
+        self.sets.number(pack(numbers).as_slice())
+    }
+}
+
+/// What the store knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Contents {
     records: BTreeMap<String, PassRecord>,
     /// Units whose last recorded result was a failure.
     failed: BTreeSet<String>,
     /// Units that must run one at a time (after parallel batches) because they
     /// clashed with another unit.
     serial: BTreeSet<String>,
-    /// Environment digest -> variable name -> short hash of its value (never
-    /// the raw value), kept once per digest in use (T-340).
-    envs: BTreeMap<String, BTreeMap<String, String>>,
+    /// Environment digest -> variables, kept once per digest in use (T-340).
+    envs: BTreeMap<String, EnvVars>,
     /// The last answer of every project's runner, by [`list_key`] (DEC-081).
     lists: BTreeMap<String, TestList>,
-    /// Records set (`Some`) or removed (`None`) since the last load or save.
-    changes: BTreeMap<String, Option<PassRecord>>,
-    /// Serial flags set (`true`) or cleared (`false`) since the last load or save.
-    serial_changes: BTreeMap<String, bool>,
-    /// Environment maps added since the last load or save; pruned on save to
-    /// only the digests still referenced by recorded units.
-    env_changes: BTreeMap<String, BTreeMap<String, String>>,
-    /// Answers of runners recorded since the last load or save.
-    list_changes: BTreeMap<String, TestList>,
 }
+
+impl Contents {
+    fn set_unit(&mut self, unit: &str, record: Option<PassRecord>) {
+        match record {
+            Some(record) => {
+                self.records.insert(unit.to_string(), record);
+                self.failed.remove(unit);
+            }
+            None => {
+                self.records.remove(unit);
+                self.failed.insert(unit.to_string());
+            }
+        }
+    }
+
+    fn set_serial(&mut self, unit: &str, on: bool) {
+        if on {
+            self.serial.insert(unit.to_string());
+        } else {
+            self.serial.remove(unit);
+        }
+    }
+
+    fn apply(&mut self, pending: &Pending) {
+        for (unit, record) in &pending.units {
+            self.set_unit(unit, record.clone());
+        }
+        for (unit, on) in &pending.serial {
+            self.set_serial(unit, *on);
+        }
+        self.envs.extend(pending.envs.clone());
+        self.lists.extend(pending.lists.clone());
+        self.prune_envs();
+    }
+
+    /// Drops every environment that no traced record refers to.
+    fn prune_envs(&mut self) {
+        if self.envs.is_empty() {
+            return;
+        }
+        let used: BTreeSet<&str> = self
+            .records
+            .values()
+            .filter_map(|record| record.trace.as_ref())
+            .map(|traced| traced.env.as_str())
+            .filter(|digest| !digest.is_empty())
+            .collect();
+        self.envs.retain(|digest, _| used.contains(digest.as_str()));
+    }
+}
+
+/// What changed since the store was last loaded or written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Pending {
+    /// Records set (`Some`) or removed by a failure (`None`).
+    units: BTreeMap<String, Option<PassRecord>>,
+    /// Serial marks set (`true`) or cleared (`false`).
+    serial: BTreeMap<String, bool>,
+    /// Environments; only those a record refers to are written.
+    envs: BTreeMap<String, EnvVars>,
+    lists: BTreeMap<String, TestList>,
+}
+
+/// The two files as a store last read or wrote them.
+#[derive(Debug, Clone, Default)]
+struct Files {
+    /// Id and length of the main file; `None` when there is none of
+    /// [`STORE_VERSION`].
+    main: Option<(String, u64)>,
+    /// Length of the usable part of the second file, 0 when none belongs to
+    /// the main file.
+    added: u64,
+    tables: Tables,
+    /// The environments in the files, also those no record refers to now.
+    envs: BTreeMap<String, EnvVars>,
+}
+
+impl Files {
+    /// Applies `bytes`, the second file from [`Files::added`] on, to
+    /// `contents`. Stops at the first line that is not complete: it and
+    /// everything after it come from one interrupted write, because every write
+    /// first cuts the file off there ([`Files::append`]).
+    fn read_lines(&mut self, bytes: &[u8], contents: &mut Contents) {
+        let mut lines = bytes;
+        if self.added == 0 {
+            let main = self.main.as_ref();
+            let Some(rest) = main.and_then(|(id, _)| after_header(bytes, id)) else {
+                return;
+            };
+            self.added = length(bytes) - length(rest);
+            lines = rest;
+        }
+        for (line, length) in lines_in(lines) {
+            if !self.apply(line, contents) {
+                break;
+            }
+            self.added += length;
+        }
+        contents.envs.extend(self.envs.clone());
+        contents.prune_envs();
+    }
+
+    /// Applies one line. Returns false and changes nothing when it refers to a
+    /// row that does not exist.
+    fn apply(&mut self, line: Line, contents: &mut Contents) -> bool {
+        let sets = self.tables.sets.rows.len() + line.tables.sets.len();
+        if let Change::Pass { record, .. } = &line.change
+            && !record.fits(sets)
+        {
+            return false;
+        }
+        if !self.tables.add(line.tables) {
+            return false;
+        }
+        match line.change {
+            Change::Pass { unit, record } => {
+                let record = record.into_record(&self.tables, &mut HashMap::new());
+                contents.set_unit(&unit, Some(record));
+            }
+            Change::Fail { unit } => contents.set_unit(&unit, None),
+            Change::Serial { unit, on } => contents.set_serial(&unit, on),
+            Change::Env { digest, vars } => {
+                self.envs.insert(digest, vars);
+            }
+            Change::List { key, list } => {
+                contents.lists.insert(key, list);
+            }
+        }
+        true
+    }
+
+    /// Appends `lines` to the second file `path`, or starts it when there is
+    /// none for the main file `id`.
+    fn append(&mut self, path: &Path, id: &str, lines: &str) -> Result<(), PhaseError> {
+        if self.added == 0 {
+            let mut text = to_line(&Header {
+                version: STORE_VERSION,
+                id: id.to_string(),
+            })?;
+            text.push_str(lines);
+            write_atomic_str(path, &text)?;
+            self.added = length(text.as_bytes());
+            return Ok(());
+        }
+        let mut file = OpenOptions::new().write(true).open(path)?;
+        // Without what an interrupted write left behind.
+        file.set_len(self.added)?;
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(lines.as_bytes())?;
+        file.sync_data()?;
+        self.added += length(lines.as_bytes());
+        Ok(())
+    }
+}
+
+/// The second file of the store with the main file `path`.
+fn added_path(path: &Path) -> PathBuf {
+    path.with_extension(ADDED_EXTENSION)
+}
+
+fn length(bytes: &[u8]) -> u64 {
+    bytes.len() as u64
+}
+
+/// `value` as one line of JSON.
+fn to_line(value: &impl Serialize) -> Result<String, PhaseError> {
+    let mut line = serde_json::to_string(value).map_err(|err| {
+        PhaseError::command_failed(format!("cannot serialize the pass store: {err}"))
+    })?;
+    line.push('\n');
+    Ok(line)
+}
+
+/// The lines of a second file after its header, `None` when it does not belong
+/// to the main file `id`.
+fn after_header<'a>(bytes: &'a [u8], id: &str) -> Option<&'a [u8]> {
+    let end = bytes.iter().position(|byte| *byte == b'\n')?;
+    let (header, lines) = bytes.split_at(end + 1);
+    let header: Header = serde_json::from_slice(header).ok()?;
+    (header.version == STORE_VERSION && header.id == id).then_some(lines)
+}
+
+/// The lines in `bytes` with their lengths, up to the first one that is cut
+/// off or not readable.
+fn lines_in(bytes: &[u8]) -> impl Iterator<Item = (Line, u64)> {
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .take_while(|line| line.ends_with(b"\n"))
+        .map_while(|line| Some((serde_json::from_slice(line).ok()?, length(line))))
+}
+
+/// Reads both files of the store at `path`. A missing or corrupt main file
+/// gives an empty store.
+fn read_files(path: &Path) -> Result<(Contents, Files), PhaseError> {
+    // The second file first. When another run writes the main file in between,
+    // the new one has all lines that were read here, and their id does not fit
+    // it. The other way round, those lines would be missing.
+    let added = read_from(&added_path(path), 0)?.unwrap_or_default();
+    let main = read_from(path, 0)?.unwrap_or_default();
+    let (mut contents, mut files) = read_main(&main).unwrap_or_default();
+    files.read_lines(&added, &mut contents);
+    Ok((contents, files))
+}
+
+/// Reads the text of a main file, also of [`OLD_VERSION`]. `None` when it is
+/// corrupt or has another version: starting over only selects more units.
+fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
+    let main = match serde_json::from_slice::<MainFile>(bytes) {
+        Ok(main) if main.version == STORE_VERSION => main,
+        _ => {
+            let old: OldFile = serde_json::from_slice(bytes).ok()?;
+            let contents = Contents {
+                records: old.units,
+                failed: old.failed,
+                serial: old.serial,
+                envs: old.envs,
+                lists: old.lists,
+            };
+            return (old.version == OLD_VERSION).then(|| (contents, Files::default()));
+        }
+    };
+    let mut files = Files {
+        main: Some((main.id, length(bytes))),
+        envs: main.envs,
+        ..Files::default()
+    };
+    let sets = main.tables.sets.len();
+    if !files.tables.add(main.tables) || !main.units.values().all(|entry| entry.fits(sets)) {
+        return None;
+    }
+    let mut shared = HashMap::new();
+    let records = main.units.into_iter();
+    let contents = Contents {
+        records: records
+            .map(|(unit, entry)| (unit, entry.into_record(&files.tables, &mut shared)))
+            .collect(),
+        failed: main.failed,
+        serial: main.serial,
+        envs: files.envs.clone(),
+        lists: main.lists,
+    };
+    Some((contents, files))
+}
+
+/// The bytes of the file at `path` from `start` on, `None` when it is missing
+/// or shorter.
+fn read_from(path: &Path, start: u64) -> Result<Option<Vec<u8>>, PhaseError> {
+    let Some(mut file) = open(path)? else {
+        return Ok(None);
+    };
+    if file.metadata()?.len() < start {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn open(path: &Path) -> Result<Option<File>, PhaseError> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Id and length of the main file at `path`, as in [`Files::main`], from its
+/// start only. `None` when phase did not write it in this form.
+fn main_on_disk(path: &Path) -> Result<Option<(String, u64)>, PhaseError> {
+    let Some(file) = open(path)? else {
+        return Ok(None);
+    };
+    let length = file.metadata()?.len();
+    let mut start = Vec::new();
+    file.take(ID_WITHIN).read_to_end(&mut start)?;
+    let start = String::from_utf8_lossy(&start);
+    let id = start
+        .strip_prefix(&format!(r#"{{"version":{STORE_VERSION},"id":""#))
+        .and_then(|rest| rest.split_once('"'));
+    Ok(id.map(|(id, _)| (id.to_string(), length)))
+}
+
+/// The pass records of every unit, loaded from and saved to two files (see the
+/// module documentation).
+#[derive(Debug, Clone)]
+pub struct PassStore {
+    path: PathBuf,
+    contents: Contents,
+    pending: Pending,
+    files: Files,
+}
+
+/// Two stores are equal when they know the same; how their files number it does
+/// not matter.
+impl PartialEq for PassStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.contents == other.contents && self.pending == other.pending
+    }
+}
+
+impl Eq for PassStore {}
 
 impl PassStore {
     /// `<phase_dir>/test-select/passes.json`.
@@ -308,15 +1017,9 @@ impl PassStore {
     pub fn empty(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            records: BTreeMap::new(),
-            failed: BTreeSet::new(),
-            serial: BTreeSet::new(),
-            envs: BTreeMap::new(),
-            lists: BTreeMap::new(),
-            changes: BTreeMap::new(),
-            serial_changes: BTreeMap::new(),
-            env_changes: BTreeMap::new(),
-            list_changes: BTreeMap::new(),
+            contents: Contents::default(),
+            pending: Pending::default(),
+            files: Files::default(),
         }
     }
 
@@ -325,75 +1028,69 @@ impl PassStore {
         Self::load_file(Self::path_in(phase_dir))
     }
 
-    /// Loads the store at `path`. A missing or corrupt file gives an empty
-    /// store; any other read failure is an error.
+    /// Loads the store with the main file `path`. A missing or corrupt file
+    /// gives an empty store; any other read failure is an error.
     pub fn load_file(path: impl Into<PathBuf>) -> Result<Self, PhaseError> {
         let path = path.into();
-        let file = read_store_file(&path)?;
+        let (contents, files) = read_files(&path)?;
         Ok(Self {
             path,
-            records: file.units,
-            failed: file.failed,
-            serial: file.serial,
-            envs: file.envs,
-            lists: file.lists,
-            changes: BTreeMap::new(),
-            serial_changes: BTreeMap::new(),
-            env_changes: BTreeMap::new(),
-            list_changes: BTreeMap::new(),
+            contents,
+            pending: Pending::default(),
+            files,
         })
     }
 
-    /// The file this store saves to.
+    /// The main file of this store.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// The pass record of unit `id`.
     pub fn get(&self, id: &str) -> Option<&PassRecord> {
-        self.records.get(id)
+        self.contents.records.get(id)
     }
 
     /// Every record, sorted by unit id.
     pub fn records(&self) -> &BTreeMap<String, PassRecord> {
-        &self.records
+        &self.contents.records
     }
 
     /// Number of recorded units.
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.contents.records.len()
     }
 
     /// True when unit `id` failed its last recorded run.
     pub fn is_failed(&self, id: &str) -> bool {
-        self.failed.contains(id)
+        self.contents.failed.contains(id)
     }
 
     /// Units whose last recorded result was a failure, sorted by unit id.
     pub fn failed(&self) -> &BTreeSet<String> {
-        &self.failed
+        &self.contents.failed
     }
 
     /// True when unit `id` is marked serial (runs one at a time after parallel
     /// batches).
     pub fn is_serial(&self, id: &str) -> bool {
-        self.serial.contains(id)
+        self.contents.serial.contains(id)
     }
 
     /// Units marked serial, sorted by unit id.
     pub fn serial(&self) -> &BTreeSet<String> {
-        &self.serial
+        &self.contents.serial
     }
 
     /// The stored variable name -> value-hash map for environment digest
     /// `digest`, when recorded (T-340).
     pub fn env(&self, digest: &str) -> Option<&BTreeMap<String, String>> {
-        self.envs.get(digest)
+        self.contents.envs.get(digest)
     }
 
     /// Every stored environment map, keyed by environment digest.
     pub fn envs(&self) -> &BTreeMap<String, BTreeMap<String, String>> {
-        &self.envs
+        &self.contents.envs
     }
 
     /// Stores the variable value-hash map for `snapshot.digest` (never raw
@@ -404,76 +1101,76 @@ impl PassStore {
         if snapshot.digest.is_empty() {
             return;
         }
-        if self.envs.get(&snapshot.digest) != Some(&snapshot.vars) {
-            self.envs
-                .insert(snapshot.digest.clone(), snapshot.vars.clone());
-        }
-        if !self.env_changes.contains_key(&snapshot.digest) {
-            self.env_changes
-                .insert(snapshot.digest.clone(), snapshot.vars.clone());
+        for envs in [&mut self.contents.envs, &mut self.pending.envs] {
+            if envs.get(&snapshot.digest) != Some(&snapshot.vars) {
+                envs.insert(snapshot.digest.clone(), snapshot.vars.clone());
+            }
         }
     }
 
     /// The last answer of the runner of the `stack` project in `project_dir`
     /// about its test files, `None` when it never answered (DEC-081).
     pub fn test_list(&self, stack: Stack, project_dir: &str) -> Option<&TestList> {
-        self.lists.get(&list_key(stack, project_dir))
+        self.contents.lists.get(&list_key(stack, project_dir))
     }
 
     /// Records the answer of the runner of the `stack` project in
     /// `project_dir`, in place of its last one.
     pub fn record_test_list(&mut self, stack: Stack, project_dir: &str, list: TestList) {
         let key = list_key(stack, project_dir);
-        self.lists.insert(key.clone(), list.clone());
-        self.list_changes.insert(key, list);
+        self.contents.lists.insert(key.clone(), list.clone());
+        self.pending.lists.insert(key, list);
     }
 
     /// True when no unit has a pass, failure or serial record.
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty() && self.failed.is_empty() && self.serial.is_empty()
+        let Contents {
+            records,
+            failed,
+            serial,
+            ..
+        } = &self.contents;
+        records.is_empty() && failed.is_empty() && serial.is_empty()
     }
 
     /// True when records, serial flags, environment maps or answers of runners
     /// changed since the last load or save.
     pub fn is_dirty(&self) -> bool {
-        !self.changes.is_empty()
-            || !self.serial_changes.is_empty()
-            || !self.env_changes.is_empty()
-            || !self.list_changes.is_empty()
+        self.pending != Pending::default()
     }
 
     /// Marks unit `id` as serial so future runs execute it one at a time.
     pub fn mark_serial(&mut self, id: &str) {
-        self.serial.insert(id.to_string());
-        self.serial_changes.insert(id.to_string(), true);
+        self.contents.set_serial(id, true);
+        self.pending.serial.insert(id.to_string(), true);
     }
 
     /// Clears the serial mark for unit `id`, if it was marked serial.
     pub fn clear_serial(&mut self, id: &str) {
-        if self.serial.remove(id) {
-            self.serial_changes.insert(id.to_string(), false);
+        if self.contents.serial.remove(id) {
+            self.pending.serial.insert(id.to_string(), false);
         }
     }
 
     /// Records that unit `id` passed. If its recorded observations changed
     /// since the previous traced pass, any serial mark for the unit is cleared.
     pub fn record_pass(&mut self, id: &str, record: PassRecord) {
-        if observations_changed(self.records.get(id), &record) {
+        if observations_changed(self.get(id), &record) {
             self.clear_serial(id);
         }
-        self.records.insert(id.to_string(), record.clone());
-        self.failed.remove(id);
-        self.changes.insert(id.to_string(), Some(record));
-        prune_unused_envs(&self.records, &mut self.envs);
+        self.set_unit(id, Some(record));
     }
 
     /// Records that unit `id` failed: its pass record is removed and its id is
     /// added to the failed set.
     pub fn record_fail(&mut self, id: &str) {
-        self.records.remove(id);
-        self.failed.insert(id.to_string());
-        self.changes.insert(id.to_string(), None);
-        prune_unused_envs(&self.records, &mut self.envs);
+        self.set_unit(id, None);
+    }
+
+    fn set_unit(&mut self, id: &str, record: Option<PassRecord>) {
+        self.contents.set_unit(id, record.clone());
+        self.pending.units.insert(id.to_string(), record);
+        self.contents.prune_envs();
     }
 
     /// Records the result of the unit of `choice`: a pass at commit `sha`
@@ -506,80 +1203,139 @@ impl PassStore {
         }
     }
 
-    /// Writes the store atomically. The file is read again first and only
-    /// the units this store changed are applied to it, so a concurrent run
-    /// in another worktree keeps its records.
-    pub fn save(&mut self) -> Result<(), PhaseError> {
-        let mut current = read_store_file(&self.path)?;
-        for (id, change) in &self.changes {
-            match change {
-                Some(record) => {
-                    current.units.insert(id.clone(), record.clone());
-                    current.failed.remove(id);
-                }
-                None => {
-                    current.units.remove(id);
-                    current.failed.insert(id.clone());
-                }
-            }
+    /// Adds the changes to the second file, for a save while a run goes on. The
+    /// main file is written instead when there is none yet, and when the
+    /// second file would be larger than a quarter of it.
+    pub fn add(&mut self) -> Result<(), PhaseError> {
+        if self.is_dirty() {
+            self.write(false)?;
         }
-        for (id, is_serial) in &self.serial_changes {
-            if *is_serial {
-                current.serial.insert(id.clone());
-            } else {
-                current.serial.remove(id);
-            }
-        }
-        for (digest, vars) in &self.env_changes {
-            current.envs.insert(digest.clone(), vars.clone());
-        }
-        prune_unused_envs(&current.units, &mut current.envs);
-        for (key, list) in &self.list_changes {
-            current.lists.insert(key.clone(), list.clone());
-        }
-        let file = StoreFile {
-            version: STORE_VERSION,
-            units: current.units,
-            failed: current.failed,
-            serial: current.serial,
-            envs: current.envs,
-            lists: current.lists,
-        };
-        // Without indentation: a large project has millions of lines (GitHub #51).
-        let mut text = serde_json::to_string(&file).map_err(|err| {
-            PhaseError::command_failed(format!("cannot serialize the pass store: {err}"))
-        })?;
-        text.push('\n');
-        write_atomic_str(&self.path, &text)?;
-        self.records = file.units;
-        self.failed = file.failed;
-        self.serial = file.serial;
-        self.envs = file.envs;
-        self.lists = file.lists;
-        self.changes.clear();
-        self.serial_changes.clear();
-        self.env_changes.clear();
-        self.list_changes.clear();
         Ok(())
     }
-}
 
-/// Drops every entry in `envs` whose digest is not referenced by any traced
-/// record in `records`.
-fn prune_unused_envs(
-    records: &BTreeMap<String, PassRecord>,
-    envs: &mut BTreeMap<String, BTreeMap<String, String>>,
-) {
-    if envs.is_empty() {
-        return;
+    /// Writes the main file with all changes, for the end of a run.
+    pub fn save(&mut self) -> Result<(), PhaseError> {
+        self.write(true)
     }
-    let used: BTreeSet<&str> = records
-        .values()
-        .filter_map(|record| record.trace.as_ref())
-        .map(|traced| traced.env.as_str())
-        .filter(|digest| !digest.is_empty())
-        .collect();
-    envs.retain(|digest, _| used.contains(digest.as_str()));
+
+    /// Writes the changes. What other runs wrote is read first and only the
+    /// units this store changed are applied to it, so a concurrent run in
+    /// another worktree keeps its records.
+    fn write(&mut self, at_end: bool) -> Result<(), PhaseError> {
+        let lock = self.path.with_extension(LOCK_EXTENSION);
+        let _lock = FileLock::acquire_with_timeout(lock, LOCK_TIMEOUT)?;
+        // `self.files` stays empty when a step fails, so the next write reads
+        // both files again.
+        let mut files = self.catch_up()?;
+        let lines = self.pending_lines(&mut files)?;
+        let added = files.added + length(lines.as_bytes());
+        match files.main.clone() {
+            Some((id, main)) if added <= main / ADDED_FRACTION && !(at_end && added > 0) => {
+                if !lines.is_empty() {
+                    files.append(&added_path(&self.path), &id, &lines)?;
+                }
+            }
+            _ => files = self.write_main()?,
+        }
+        self.files = files;
+        self.pending = Pending::default();
+        Ok(())
+    }
+
+    /// Reads what other runs wrote since this store last read or wrote the
+    /// files, and returns them as they are now. Needs the lock.
+    fn catch_up(&mut self) -> Result<Files, PhaseError> {
+        let mut files = mem::take(&mut self.files);
+        let is_same_main = files.main.is_some() && files.main == main_on_disk(&self.path)?;
+        let news = if !is_same_main {
+            None
+        } else if files.added == 0 {
+            Some(read_from(&added_path(&self.path), 0)?.unwrap_or_default())
+        } else {
+            read_from(&added_path(&self.path), files.added)?
+        };
+        match news {
+            Some(news) if news.is_empty() => return Ok(files),
+            Some(news) => files.read_lines(&news, &mut self.contents),
+            None => (self.contents, files) = read_files(&self.path)?,
+        }
+        self.contents.apply(&self.pending);
+        Ok(files)
+    }
+
+    /// The changes as lines of the second file. The rows they add are added to
+    /// `files`.
+    fn pending_lines(&self, files: &mut Files) -> Result<String, PhaseError> {
+        let mut lines = String::new();
+        let mut push = |tables: Rows, change: Change| -> Result<(), PhaseError> {
+            lines.push_str(&to_line(&Line { tables, change })?);
+            Ok(())
+        };
+        for (digest, vars) in &self.pending.envs {
+            if self.contents.envs.contains_key(digest) && files.envs.get(digest) != Some(vars) {
+                files.envs.insert(digest.clone(), vars.clone());
+                let (digest, vars) = (digest.clone(), vars.clone());
+                push(Rows::default(), Change::Env { digest, vars })?;
+            }
+        }
+        for (unit, record) in &self.pending.units {
+            let unit = unit.clone();
+            let sizes = files.tables.sizes();
+            let change = match record {
+                Some(record) => Change::Pass {
+                    unit,
+                    record: Entry::new(record, &mut files.tables),
+                },
+                None => Change::Fail { unit },
+            };
+            push(files.tables.since(sizes), change)?;
+        }
+        for (unit, on) in &self.pending.serial {
+            let (unit, on) = (unit.clone(), *on);
+            push(Rows::default(), Change::Serial { unit, on })?;
+        }
+        for (key, list) in &self.pending.lists {
+            let (key, list) = (key.clone(), list.clone());
+            push(Rows::default(), Change::List { key, list })?;
+        }
+        Ok(lines)
+    }
+
+    /// Writes a new main file with everything this store knows, and only the
+    /// rows that its records use.
+    fn write_main(&mut self) -> Result<Files, PhaseError> {
+        self.contents.prune_envs();
+        let contents = &self.contents;
+        let mut tables = Tables::default();
+        let units = contents.records.iter();
+        let units = units
+            .map(|(unit, record)| (unit.clone(), Entry::new(record, &mut tables)))
+            .collect();
+        // Only one run at a time writes, and no write takes less than a
+        // microsecond, so this is unique.
+        let now = Utc::now().timestamp_micros();
+        let id = format!("{:x}-{now:x}", std::process::id());
+        let text = to_line(&MainFile {
+            version: STORE_VERSION,
+            id: id.clone(),
+            tables: tables.since([0; 4]),
+            units,
+            failed: contents.failed.clone(),
+            serial: contents.serial.clone(),
+            envs: contents.envs.clone(),
+            lists: contents.lists.clone(),
+        })?;
+        write_atomic_str(&self.path, &text)?;
+        // Its lines are in the main file now. One that cannot be removed is
+        // ignored because of its id, and replaced by the next line.
+        let _ = fs::remove_file(added_path(&self.path));
+        Ok(Files {
+            main: Some((id, length(text.as_bytes()))),
+            added: 0,
+            tables,
+            envs: contents.envs.clone(),
+        })
+    }
 }
 
 /// True when both `old` and `new` carry traced observations and the set of
@@ -601,20 +1357,4 @@ fn observations_changed(old: Option<&PassRecord>, new: &PassRecord) -> bool {
 /// The current time as RFC 3339 in UTC, seconds precision, for [`PassRecord::at`].
 pub fn timestamp_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
-fn read_store_file(path: &Path) -> Result<StoreFile, PhaseError> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(StoreFile::default()),
-        // Not UTF-8: as corrupt as bad JSON.
-        Err(err) if err.kind() == io::ErrorKind::InvalidData => return Ok(StoreFile::default()),
-        Err(err) => return Err(err.into()),
-    };
-    match serde_json::from_str::<StoreFile>(&text) {
-        Ok(file) if file.version == STORE_VERSION => Ok(file),
-        // A corrupt file or another format version: start over, which only
-        // selects more units.
-        _ => Ok(StoreFile::default()),
-    }
 }

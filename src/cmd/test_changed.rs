@@ -175,12 +175,13 @@ pub const OLD_ENV_DIGEST_NOTE: &str = "Note: pass records from before the update
 /// all of them.
 const MAX_NAMES: usize = 10;
 
-/// The shortest time between two saves of the pass store while traced units
-/// finish; it is always saved at the end.
+/// The shortest time between two additions to the pass store while traced units
+/// finish ([`PassStore::add`]). Its main file is always written at the end.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
-/// The time between two saves is at least this many times as long as the last
-/// save took, so a large store takes at most about 5 percent of a run
-/// (GitHub #51). A run that is stopped loses the passes since the last save.
+/// The time until the next addition is at least this many times as long as the
+/// last one took. Most take a few milliseconds, but now and then one writes the
+/// main file again, and this keeps that at about 5 percent of a run at most
+/// (GitHub #51). A run that is stopped loses the passes since the last addition.
 const SAVE_PAUSE_FACTOR: u32 = 20;
 
 /// Makes the tracer that traces the unit runs. It is called once for the
@@ -1558,7 +1559,8 @@ fn execute(
         run_untraced(repo, ctx, plan, &mut recorder)
     };
     if let Err(error) = outcome {
-        // Keep the passes recorded so far; the original error is the one to report.
+        // Keep the passes recorded so far, in the main file as after every
+        // other run; the original error is the one to report.
         let _ = recorder.store.save();
         return Err(error);
     }
@@ -1786,12 +1788,12 @@ impl Recorder {
         }
     }
 
-    /// Saves the store when the last save is long enough ago, see
-    /// [`pause_after_save`].
+    /// Adds the new results to the store when the last time is long enough ago,
+    /// see [`pause_after_save`].
     fn save_now_and_then(&mut self) -> Result<(), PhaseError> {
         if self.last_save.elapsed() >= self.save_pause {
             let start = Instant::now();
-            self.store.save()?;
+            self.store.add()?;
             self.save_pause = pause_after_save(start.elapsed());
             self.last_save = Instant::now();
         }
@@ -1824,8 +1826,8 @@ fn run_untraced(
             }
             recorder.results.push(result);
         }
-        // Save after every project, so a later crash keeps the passes.
-        recorder.store.save()?;
+        // After every project, so a later crash keeps the passes.
+        recorder.store.add()?;
     }
     Ok(())
 }
@@ -2122,7 +2124,7 @@ fn run_traced(
             }
             recorder.results.push(result);
         }
-        recorder.store.save()?;
+        recorder.store.add()?;
     }
     Ok(())
 }
