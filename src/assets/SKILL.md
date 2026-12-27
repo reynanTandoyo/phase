@@ -52,9 +52,10 @@ waiting run or `phase advance` (it loses its place), never run the test or build
 command directly to skip the line, and do not start the app or test by hand before
 `LIVE_TEST` has begun. After a failed shared `phase run test` that looks like a
 timeout, repeat it with `phase run test --alone`; do not use `--alone` by default.
-Finish `LIVE_TEST` without pauses; when a question to the owner would keep the screen
-for long, tell the owner that other projects wait. `phase queue` shows who has the
-screen and both lanes; the owner can free the screen with `phase queue free-screen`.
+Finish `LIVE_TEST` without pauses; when a question to the user would keep the screen
+for long, tell the user that other projects wait. `phase queue` shows who has the
+screen and both lanes; the orchestrator can free the screen with
+`phase queue free-screen --reason "<why>"` when the project that has it is stuck.
 
 ## Worker commands
 

@@ -48,5 +48,5 @@ Follow the rules for the active phase and report back to your orchestrator.
 ## Protected Files and Commands
 
 - Never edit `phase.toml` during an active cycle, `<git-common-dir>/phase/`, or remove the `phase guard` hook from `.claude/settings.json` or `.agents/hooks.json`.
-- Never run owner-only commands (`phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`, or `phase run test --all` in a cycle).
+- A dispatched worker never runs these commands, even with a `--reason`, and phase refuses them for a worker: `phase off`, `phase set --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`, or `phase run test --all`. If your work needs one of them, do not work around it: run `todo stuck <id> --note "<which command and why>" --agent phase-<id>-<runner>` and report to the orchestrator, which runs it.
 - If blocked, run `todo stuck <id> --note "<reason>" --agent phase-<id>-<runner>` and report to the orchestrator.
