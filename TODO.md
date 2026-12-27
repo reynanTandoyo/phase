@@ -8604,6 +8604,7 @@
   1. Cargo.toml and Cargo.lock: version 1.14.0.
   2. CHANGELOG.md: a section ## 1.14.0 in the style of 1.13.0, one line per task, with GitHub #52, #59, #60, #61, #63, #65, #66. First a note that every traced unit whose record has the old form runs once.
   3. README.md, Test selection: the pytest plugin, programs ended at once, reused process ids, shared_files with an example, the new message about units that run one at a time, a search through PATH counts only the names it asked for, a unit that cannot be started.
+  4. CHANGELOG.md also names T-397: a Dart file that a test reads while it runs stays an input after a Flutter call that could not be split, and in every run of dart test (this second part was wrong since 1.9.0, so a test could be skipped although such a file had changed).
 - accept: The version is 1.14.0 and the README explains each new rule.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
