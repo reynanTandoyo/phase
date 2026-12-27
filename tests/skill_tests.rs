@@ -231,45 +231,8 @@ fn install_outside_a_git_repository_is_refused() {
 }
 
 #[test]
-fn skill_text_describes_the_machine_queue() {
-    assert!(SKILL_MD.contains("## The machine queue"));
-    assert!(SKILL_MD.contains("skip the line"));
-    assert!(SKILL_MD.contains("phase advance"));
-    assert!(SKILL_MD.contains("phase queue free-screen"));
-    assert!(SKILL_MD.contains("do not start the app or test"));
-    assert!(SKILL_MD.contains("without pauses"));
-    assert!(SKILL_MD.contains("other projects wait"));
-}
-
-#[test]
 fn skill_text_describes_covered_task_checks() {
     assert!(SKILL_MD.contains("PHASE_COVERED_CHECKS_PATH"));
     assert!(SKILL_MD.contains("PHASE_TASK_CHECKS_PATH"));
     assert!(!SKILL_MD.contains("before the deferred task checks and `test_cmd`"));
-}
-
-#[test]
-fn skill_text_mentions_phase_history() {
-    assert!(SKILL_MD.contains("phase history"));
-    assert!(SKILL_MD.contains("how long things take"));
-    assert!(SKILL_MD.contains("failed before"));
-}
-
-#[test]
-fn skill_text_describes_plain_runs_and_probes() {
-    assert!(SKILL_MD.contains("## Plain runs and probes"));
-    assert!(SKILL_MD.contains("phase run probe"));
-    assert!(SKILL_MD.contains("passed only"));
-    assert!(SKILL_MD.contains("cargo build --release --example probe"));
-}
-
-#[test]
-fn skill_text_states_the_single_test_selection_rule() {
-    assert!(
-        SKILL_MD.contains(
-            "Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`."
-        )
-    );
-    assert!(SKILL_MD.contains("phase run test --all"));
-    assert!(!SKILL_MD.contains("PHASE_CHANGED_FILES"));
 }

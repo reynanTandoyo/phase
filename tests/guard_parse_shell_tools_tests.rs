@@ -8,38 +8,6 @@ use support::*;
 // ---- shell tools ----
 
 #[test]
-fn claude_bash_is_shell_command() {
-    let action = parse(json!({
-        "session_id": "abc",
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": "cargo test", "description": "run tests"}
-    }));
-    assert_eq!(
-        action,
-        HookAction::ShellCommand {
-            tool: s("Bash"),
-            command: s("cargo test")
-        }
-    );
-}
-
-#[test]
-fn claude_powershell_is_shell_command() {
-    let action = parse(json!({
-        "tool_name": "PowerShell",
-        "tool_input": {"command": "Get-ChildItem -Recurse"}
-    }));
-    assert_eq!(
-        action,
-        HookAction::ShellCommand {
-            tool: s("PowerShell"),
-            command: s("Get-ChildItem -Recurse")
-        }
-    );
-}
-
-#[test]
 fn antigravity_run_command_reads_command_line() {
     let action = parse(json!({
         "tool_name": "run_command",

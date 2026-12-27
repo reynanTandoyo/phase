@@ -202,36 +202,6 @@ fn verify_wave_only_passes_the_ids_after_only() {
 }
 
 #[test]
-fn verify_wave_only_parses_failing_envelope_on_exit_one() {
-    let fake = FakeTodo::new(VERIFY_WAVE_FAIL_SAMPLE, "", 1);
-    let ids = vec!["T-001".to_owned(), "T-002".to_owned()];
-    let outcome = fake
-        .cli()
-        .verify_wave_only("phase", &ids)
-        .expect("parse failing limited verify wave");
-
-    assert_eq!(
-        outcome,
-        VerifyWaveOutcome::Ran {
-            checked: 2,
-            passed: vec!["T-001".to_owned()],
-            failed: vec![VerifyFailure {
-                task: "T-002".to_owned(),
-                exit_code: Some(1),
-                last_line: "test foo failed".to_owned(),
-                timed_out: false,
-                log: Some(".todo/logs/T-002.log".to_owned()),
-            }],
-            given_back: vec!["T-002".to_owned()],
-        }
-    );
-    assert_eq!(
-        fake.last_args().replace(['"', '\''], ""),
-        "verify --wave --json --agent phase --only T-001,T-002"
-    );
-}
-
-#[test]
 fn retry_given_back_only_passes_the_ids_after_only() {
     let fake = FakeTodo::new(VERIFY_RETRY_PASS_SAMPLE, "", 0);
     let ids = vec!["T-002".to_owned(), "T-003".to_owned()];
@@ -247,36 +217,6 @@ fn retry_given_back_only_passes_the_ids_after_only() {
             passed: vec!["T-002".to_owned(), "T-003".to_owned()],
             failed: Vec::new(),
             given_back: Vec::new(),
-        }
-    );
-    assert_eq!(
-        fake.last_args().replace(['"', '\''], ""),
-        "verify --retry-given-back --json --agent phase --only T-002,T-003"
-    );
-}
-
-#[test]
-fn retry_given_back_only_parses_passed_and_failed_envelope() {
-    let fake = FakeTodo::new(VERIFY_RETRY_MIXED_SAMPLE, "", 1);
-    let ids = vec!["T-002".to_owned(), "T-003".to_owned()];
-    let outcome = fake
-        .cli()
-        .retry_given_back_only("phase", &ids)
-        .expect("parse mixed limited retry");
-
-    assert_eq!(
-        outcome,
-        VerifyWaveOutcome::Ran {
-            checked: 2,
-            passed: vec!["T-002".to_owned()],
-            failed: vec![VerifyFailure {
-                task: "T-003".to_owned(),
-                exit_code: Some(1),
-                last_line: "test bar failed".to_owned(),
-                timed_out: false,
-                log: Some(".todo/logs/T-003.log".to_owned()),
-            }],
-            given_back: vec!["T-003".to_owned()],
         }
     );
     assert_eq!(

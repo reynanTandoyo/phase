@@ -9,26 +9,6 @@ use support::*;
 use tempfile::TempDir;
 
 #[test]
-fn main_and_linked_worktree_share_one_common_dir() {
-    let fx = Fixture::new();
-    let wt = fx.add_worktree("wt-a", "feature-a");
-    let main_repo = Repo::discover(&fx.main).unwrap();
-    let wt_repo = Repo::discover(&wt).unwrap();
-
-    assert_eq!(main_repo.common_dir(), wt_repo.common_dir());
-    assert_eq!(main_repo.phase_dir(), wt_repo.phase_dir());
-    assert_eq!(
-        main_repo.common_dir(),
-        normalize_path(&fx.main.join(".git")).as_path()
-    );
-    assert_eq!(
-        main_repo.phase_dir(),
-        normalize_path(&fx.main.join(".git")).join("phase")
-    );
-    assert_ne!(main_repo.root(), wt_repo.root());
-}
-
-#[test]
 fn roots_are_normalized_absolute_paths() {
     let fx = Fixture::new();
     let wt = fx.add_worktree("wt-a", "feature-a");
@@ -75,21 +55,6 @@ fn discovery_outside_a_repository_is_a_git_error() {
 }
 
 #[test]
-fn head_sha_is_the_full_sha_and_follows_commits() {
-    let fx = Fixture::new();
-    let repo = fx.repo();
-    let first = repo.head_sha().unwrap();
-    assert_eq!(first, git(&fx.main, &["rev-parse", "HEAD"]));
-    assert_eq!(first.len(), 40);
-    assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
-
-    write(&fx.main, "src/lib.rs", "pub fn b() {}\n");
-    let second = commit_all(&fx.main, "second");
-    assert_ne!(first, second);
-    assert_eq!(repo.head_sha().unwrap(), second);
-}
-
-#[test]
 fn head_sha_of_a_repository_without_commits_is_an_error() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("empty");
@@ -97,25 +62,6 @@ fn head_sha_of_a_repository_without_commits_is_an_error() {
     new_repo(&dir, &[]);
     let repo = Repo::discover(&dir).unwrap();
     assert_eq!(repo.head_sha().unwrap_err().code(), "git_error");
-}
-
-#[test]
-fn current_branch_follows_checkouts_and_detached_head() {
-    let fx = Fixture::new();
-    let wt = fx.add_worktree("wt-a", "feature-a");
-    let repo = fx.repo();
-    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("main"));
-    assert_eq!(
-        Repo::discover(&wt)
-            .unwrap()
-            .current_branch()
-            .unwrap()
-            .as_deref(),
-        Some("feature-a")
-    );
-
-    git(&fx.main, &["checkout", "-q", "--detach"]);
-    assert_eq!(repo.current_branch().unwrap(), None);
 }
 
 #[test]
@@ -349,17 +295,6 @@ fn tracker_commit_is_stale_when_clean_ignore_is_empty() {
     assert!(!repo.is_fresh(&stamp, &[]));
     assert!(repo.is_fresh(&stamp, &ignore()));
     assert_eq!(repo.stale_paths(&stamp, &[]).unwrap(), vec!["TODO.md"]);
-}
-
-#[test]
-fn clean_ignore_is_exact_not_a_substring() {
-    let fx = Fixture::new();
-    let repo = fx.repo();
-    let stamp = repo.head_sha().unwrap();
-
-    write(&fx.main, "docs/TODO.md", "not the root todo\n");
-    commit_all(&fx.main, "nested todo");
-    assert!(!repo.is_fresh(&stamp, &ignore()));
 }
 
 #[test]

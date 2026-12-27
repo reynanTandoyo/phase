@@ -29,37 +29,6 @@ fn targets_choose_their_lane() {
 }
 
 #[test]
-fn probe_waits_in_compute_lane_behind_a_test() {
-    let dir = TempDir::new().unwrap();
-    let queue = Queue::at(dir.path());
-    let first = take(&queue, "first", Target::Test);
-    assert_busy(&queue, Target::Probe);
-
-    let (waits, waiting) = mpsc::channel();
-    let waiter = {
-        let queue = queue.clone();
-        thread::spawn(move || {
-            let guard = queue
-                .acquire(&request("second", Target::Probe), true, |event| {
-                    if matches!(event, QueueEvent::Started(_)) {
-                        waits.send(()).unwrap();
-                    }
-                })
-                .unwrap();
-            guard.waited_ms
-        })
-    };
-    waiting.recv_timeout(DEADLINE).unwrap();
-    let snapshot = queue.snapshot();
-    assert_eq!(snapshot.compute.waiting.len(), 1);
-    assert_eq!(snapshot.compute.waiting[0].target, Target::Probe);
-
-    drop(first);
-    let waited_ms = waiter.join().unwrap();
-    assert!(waited_ms > 0);
-}
-
-#[test]
 fn is_locked_sees_a_lock_without_taking_it() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("x.lock");

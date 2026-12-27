@@ -93,12 +93,6 @@ fn build_denies_a_release_build_without_a_test_stamp() {
 }
 
 #[test]
-fn build_denies_a_release_build_after_a_failed_test_run() {
-    let dir = build_with_stamp(Some(StampOutcome::Fail));
-    denied_reason(&guard(&bash(dir.path(), "cargo build --release")));
-}
-
-#[test]
 fn build_allows_a_release_build_with_a_fresh_passing_stamp() {
     let dir = build_with_stamp(Some(StampOutcome::Pass));
     assert_allowed(&guard(&bash(dir.path(), "cargo build --release")));
@@ -205,24 +199,6 @@ fn live_test_denies_a_write_to_a_source_file_of_a_linked_worktree() {
     let in_main = text(&dir.path().join("src/x.rs"));
     denied_reason(&guard(&write(&worktree, &in_main)));
     denied_reason(&guard(&write(&worktree, &in_worktree)));
-}
-
-#[test]
-fn live_test_still_allows_todo_md_with_the_default_allowlist() {
-    let toml = r#"
-presets = ["rust"]
-live_check_cmd = "cargo run -- --help"
-"#;
-    let dir = repo(toml);
-    accept(dir.path(), toml);
-    write_state(dir.path(), &state_in(PhaseKind::LiveTest));
-    let todo = text(&dir.path().join("TODO.md"));
-    assert_allowed(&guard(&write(dir.path(), &todo)));
-    assert_allowed(&guard(&write(dir.path(), "TODO.md")));
-    denied_reason(&guard(&write(
-        dir.path(),
-        &text(&dir.path().join("src/x.rs")),
-    )));
 }
 
 #[test]

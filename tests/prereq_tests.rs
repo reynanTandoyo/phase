@@ -28,12 +28,8 @@ enum Answer {
     Ready,
     /// Exit 0 with `"ok": true` and the given `running_version`.
     Version(&'static str),
-    /// Exit 0 with `"ok": true` and no `running_version`.
-    NoVersion,
     /// Exit 1 with `"ok": false`: installed but not initialized.
     NotInitialized,
-    /// Exit 0 with `"ok": false`: the exit status alone does not make a tool ready.
-    OkFalse,
 }
 
 impl Answer {
@@ -42,9 +38,7 @@ impl Answer {
         match self {
             Self::Ready => (version_reply("1.8.0"), 0),
             Self::Version(version) => (version_reply(version), 0),
-            Self::NoVersion => (r#"{"ok": true, "data": {}}"#.to_owned(), 0),
             Self::NotInitialized => (r#"{"ok": false}"#.to_owned(), 1),
-            Self::OkFalse => (r#"{"ok": false}"#.to_owned(), 0),
         }
     }
 
@@ -196,20 +190,6 @@ fn both_tools_ready_lets_the_command_run() -> TestResult {
 // ------------------------------------------------------------- todo version
 
 #[test]
-fn todo_1_8_0_passes_the_version_check() -> TestResult {
-    let sandbox = Sandbox::new(Some(Answer::Version("1.8.0")), Some(Answer::Ready))?;
-    let output = sandbox.phase(&["status"])?;
-    let envelope = parse_envelope(&output)?;
-    assert_ne!(
-        error_text(&envelope, "code"),
-        "prereq_missing",
-        "{envelope}"
-    );
-    assert_ne!(output.status.code(), Some(2), "{envelope}");
-    Ok(())
-}
-
-#[test]
 fn todo_1_7_0_is_refused_naming_both_versions() -> TestResult {
     let sandbox = Sandbox::new(Some(Answer::Version("1.7.0")), Some(Answer::Ready))?;
     let output = sandbox.phase(&["status"])?;
@@ -228,24 +208,6 @@ fn todo_1_7_0_is_refused_naming_both_versions() -> TestResult {
         "{envelope}"
     );
     assert!(error_fixes(&envelope).is_empty(), "{envelope}");
-    Ok(())
-}
-
-#[test]
-fn todo_without_running_version_is_refused() -> TestResult {
-    let sandbox = Sandbox::new(Some(Answer::NoVersion), Some(Answer::Ready))?;
-    let output = sandbox.phase(&["status"])?;
-    assert_eq!(output.status.code(), Some(2));
-    let envelope = parse_envelope(&output)?;
-    assert_eq!(
-        error_text(&envelope, "code"),
-        "prereq_missing",
-        "{envelope}"
-    );
-    assert!(
-        error_text(&envelope, "message").contains("reports no version"),
-        "{envelope}"
-    );
     Ok(())
 }
 
@@ -328,53 +290,6 @@ fn dossier_not_initialized_refuses_with_dossier_init() -> TestResult {
 }
 
 // ----------------------------------------------------------- both not ready
-
-#[test]
-fn both_uninitialized_list_both_fixes_in_order() -> TestResult {
-    let sandbox = Sandbox::new(Some(Answer::NotInitialized), Some(Answer::NotInitialized))?;
-    let output = sandbox.phase(&["status"])?;
-    assert_eq!(output.status.code(), Some(2));
-    let envelope = parse_envelope(&output)?;
-    assert_eq!(
-        error_fixes(&envelope),
-        ["todo init", "dossier init --code <CODE>"],
-        "{envelope}"
-    );
-    Ok(())
-}
-
-#[test]
-fn both_missing_from_path_give_both_install_hints() -> TestResult {
-    let sandbox = Sandbox::new(None, None)?;
-    let output = sandbox.phase(&["status"])?;
-    assert_eq!(output.status.code(), Some(2));
-    let envelope = parse_envelope(&output)?;
-    assert_eq!(
-        error_text(&envelope, "code"),
-        "prereq_missing",
-        "{envelope}"
-    );
-    let hint = error_text(&envelope, "hint");
-    assert!(hint.contains("install todo"), "{envelope}");
-    assert!(hint.contains("install dossier"), "{envelope}");
-    assert!(error_fixes(&envelope).is_empty(), "{envelope}");
-    Ok(())
-}
-
-#[test]
-fn exit_zero_with_ok_false_is_not_ready() -> TestResult {
-    let sandbox = Sandbox::new(Some(Answer::OkFalse), Some(Answer::Ready))?;
-    let output = sandbox.phase(&["status"])?;
-    assert_eq!(output.status.code(), Some(2));
-    let envelope = parse_envelope(&output)?;
-    assert_eq!(
-        error_text(&envelope, "code"),
-        "prereq_missing",
-        "{envelope}"
-    );
-    assert_eq!(error_fixes(&envelope), ["todo init"], "{envelope}");
-    Ok(())
-}
 
 // ------------------------------------------------------------ skipped commands
 

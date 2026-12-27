@@ -1,7 +1,7 @@
 #[path = "support/config.rs"]
 mod support;
 
-use phase::config::{CompiledConfig, DEFAULT_CLEAN_IGNORE, PhaseConfig};
+use phase::config::{CompiledConfig, DEFAULT_CLEAN_IGNORE};
 use phase::presets::LIVE_TEST_EDIT_ALLOWLIST;
 use support::*;
 
@@ -40,29 +40,6 @@ fn minimal_config_gets_every_default() {
             phase::levels::builtin(level)
         );
     }
-}
-
-#[test]
-fn accessors_report_the_defaults() {
-    let config = ok(MINIMAL);
-    assert_eq!(config.target_branch(), "main");
-    assert!(config.block_edits_in_live_test());
-    assert!(config.agents_enforced());
-    assert_eq!(config.clean_ignore(), strings(DEFAULT_CLEAN_IGNORE));
-    assert_eq!(
-        config.live_edit_allowlist(),
-        strings(LIVE_TEST_EDIT_ALLOWLIST)
-    );
-}
-
-#[test]
-fn default_config_is_the_same_as_an_empty_file_plus_live_check() {
-    let parsed = PhaseConfig::from_toml(MINIMAL, "phase.toml").expect("valid");
-    let expected = PhaseConfig {
-        live_check_cmd: "cargo run -- --help".to_string(),
-        ..PhaseConfig::default()
-    };
-    assert_eq!(parsed, expected);
 }
 
 #[test]

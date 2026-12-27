@@ -19,7 +19,19 @@ fn classify_cache_gb(from: f64, to: f64) -> Vec<Change> {
 
 #[test]
 fn classify_identifies_no_changes_when_identical() {
-    let old = base_config();
+    assert!(classify(&base_config(), &base_config()).is_empty());
+
+    let mut old = PhaseConfig::from_toml(
+        &format!("deferred_checks = \"all\"\ntest_scope = \"all\"\n{BASE_TOML}\n[[test_stages]]\nname = \"quick\"\ncmd = \"cargo fmt --check\"\n"),
+        "phase.toml",
+    )
+    .expect("parse config");
+    old.max_build_cache_gb = 40.0;
+    old.max_test_minutes = Some(30.0);
+    old.test_select.separate = vec!["mobile/".to_string()];
+    old.test_select.ignore = vec!["docs/**".to_string()];
+    old.test_select.python_runner = Some("pytest -q".to_string());
+    old.test_select.dart_integration_tests = true;
     let new = old.clone();
     assert!(classify(&old, &new).is_empty());
 }
@@ -293,12 +305,6 @@ fn classify_max_build_cache_gb_lower_is_stricter() {
 }
 
 #[test]
-fn classify_max_build_cache_gb_unchanged_reports_nothing() {
-    assert!(classify_cache_gb(20.0, 20.0).is_empty());
-    assert!(classify_cache_gb(0.0, 0.0).is_empty());
-}
-
-#[test]
 fn classify_deferred_checks_all_to_cycle_is_loosening() {
     let all = PhaseConfig::from_toml(
         &format!("deferred_checks = \"all\"\n{BASE_TOML}"),
@@ -338,19 +344,6 @@ fn classify_deferred_checks_cycle_to_all_is_stricter() {
 }
 
 #[test]
-fn classify_deferred_checks_unchanged_reports_nothing() {
-    let cycle = base_config();
-    assert!(classify(&cycle, &cycle.clone()).is_empty());
-
-    let all = PhaseConfig::from_toml(
-        &format!("deferred_checks = \"all\"\n{BASE_TOML}"),
-        "phase.toml",
-    )
-    .expect("parse config with deferred_checks = all");
-    assert!(classify(&all, &all.clone()).is_empty());
-}
-
-#[test]
 fn classify_test_scope_all_to_changed_is_stricter() {
     let all = PhaseConfig::from_toml(&format!("test_scope = \"all\"\n{BASE_TOML}"), "phase.toml")
         .expect("parse config with test_scope = all");
@@ -374,16 +367,6 @@ fn classify_test_scope_changed_to_all_is_loosening() {
     assert_eq!(changes[0].key, "test_scope");
     assert_eq!(changes[0].kind, ChangeKind::Loosening);
     assert_eq!(changes[0].summary, "changed from `changed` to `all`");
-}
-
-#[test]
-fn classify_test_scope_unchanged_reports_nothing() {
-    let changed = base_config();
-    assert!(classify(&changed, &changed.clone()).is_empty());
-
-    let all = PhaseConfig::from_toml(&format!("test_scope = \"all\"\n{BASE_TOML}"), "phase.toml")
-        .expect("parse config with test_scope = all");
-    assert!(classify(&all, &all.clone()).is_empty());
 }
 
 #[test]

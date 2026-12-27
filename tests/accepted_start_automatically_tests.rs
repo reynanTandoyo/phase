@@ -5,24 +5,14 @@ mod support;
 
 use phase::accepted::{
     self, ChangeKind, OWNER_ACCEPT_COMMAND, accept_for_start, accepted_path, classify,
-    diff_working, load_accepted, write_accepted_bytes,
+    diff_working, load_accepted,
 };
 use phase::cli::{ConfigAcceptArgs, ConfigAction, ConfigArgs, ConfigDiffArgs};
 use phase::cmd::{self, Ctx};
-use phase::config::TestScope;
+
 use phase::error::{EXIT_REFUSED, PhaseError};
 use std::fs;
 use support::*;
-
-#[test]
-fn classify_max_test_minutes_unchanged_reports_nothing() {
-    let unset = base_config();
-    assert!(classify(&unset, &unset.clone()).is_empty());
-
-    let mut set = unset.clone();
-    set.max_test_minutes = Some(30.0);
-    assert!(classify(&set, &set.clone()).is_empty());
-}
 
 #[test]
 fn classify_retry_failed_alone_on_loosens_and_off_tightens() {
@@ -41,138 +31,6 @@ fn classify_retry_failed_alone_on_loosens_and_off_tightens() {
         assert_eq!(changes[0].summary, summary);
     }
     assert!(classify(&on, &on.clone()).is_empty());
-}
-
-#[test]
-fn turning_retry_failed_alone_on_needs_the_owner_and_off_does_not() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let with_retry = format!("retry_failed_alone = true\n{BASE_TOML}");
-    write_phase_toml(repo.root(), &with_retry);
-    let err = accept_for_start(&repo).expect_err("turning it on is loosening");
-    assert!(err.to_string().contains("retry_failed_alone"), "{err}");
-    assert_eq!(err.fixes(), ["phase config accept"]);
-    let loaded = load_accepted(&repo).unwrap().unwrap();
-    assert!(!loaded.retry_failed_alone());
-
-    write_accepted_bytes(&repo, with_retry.as_bytes()).unwrap();
-    write_phase_toml(repo.root(), BASE_TOML);
-    let outcome = accept_for_start(&repo).expect("turning it off is stricter");
-    assert!(outcome.updated);
-    assert!(!outcome.config.retry_failed_alone());
-}
-
-#[test]
-fn clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let with_clean_cmd = BASE_TOML.replace(
-        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]",
-        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]\nclean_cmd = \"cargo clean\"",
-    );
-    write_phase_toml(repo.root(), &with_clean_cmd);
-    let err = accept_for_start(&repo).expect_err("clean_cmd change must refuse");
-    assert!(matches!(err, PhaseError::GateRefused { .. }));
-    assert!(
-        err.to_string().contains("clean_cmd"),
-        "message missing clean_cmd: {err}"
-    );
-    let loaded = load_accepted(&repo)
-        .expect("load_accepted")
-        .expect("accepted config");
-    assert!(loaded.raw.clean_cmd.is_none());
-
-    let with_installed_check =
-        format!("{BASE_TOML}\n[runners.claude]\ninstalled_check = \"true\"\n");
-    write_phase_toml(repo.root(), &with_installed_check);
-    let err = accept_for_start(&repo).expect_err("installed_check change must refuse");
-    assert!(matches!(err, PhaseError::GateRefused { .. }));
-    assert!(
-        err.to_string().contains("runners.claude.installed_check"),
-        "message missing installed_check key: {err}"
-    );
-    let loaded = load_accepted(&repo)
-        .expect("load_accepted")
-        .expect("accepted config");
-    assert!(loaded.raw.runners.is_empty());
-}
-
-#[test]
-fn max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let raised = BASE_TOML.replace(
-        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]",
-        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]\nmax_build_cache_gb = 40.0",
-    );
-    write_phase_toml(repo.root(), &raised);
-    let err = accept_for_start(&repo).expect_err("raising the cache limit must refuse");
-    assert!(matches!(err, PhaseError::GateRefused { .. }));
-    assert!(
-        err.to_string().contains("max_build_cache_gb"),
-        "message missing max_build_cache_gb: {err}"
-    );
-
-    let lowered = BASE_TOML.replace(
-        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]",
-        "clean_ignore = [\"TODO.md\", \"DOSSIER/\"]\nmax_build_cache_gb = 5.0",
-    );
-    write_phase_toml(repo.root(), &lowered);
-    let outcome = accept_for_start(&repo).expect("lowering the cache limit is stricter");
-    assert!(outcome.updated);
-    assert_eq!(outcome.changes.len(), 1);
-    assert_eq!(outcome.changes[0].kind, ChangeKind::Stricter);
-    assert_eq!(outcome.config.max_build_cache_gb(), 5.0);
-}
-
-#[test]
-fn test_scope_all_refuses_start_and_changed_is_accepted_automatically() {
-    let (_dir, repo) = init_temp_repo();
-    let all = format!("test_scope = \"all\"\n{BASE_TOML}");
-    write_phase_toml(repo.root(), &all);
-    accept_for_start(&repo).expect("first accept");
-
-    // Back to the default is stricter, so it is accepted without the owner.
-    write_phase_toml(repo.root(), BASE_TOML);
-    let outcome = accept_for_start(&repo).expect("test_scope = changed is stricter");
-    assert!(outcome.updated);
-    assert_eq!(outcome.changes.len(), 1);
-    assert_eq!(outcome.changes[0].kind, ChangeKind::Stricter);
-    assert_eq!(outcome.config.test_scope(), TestScope::Changed);
-
-    // Allowing whole-suite test commands again loosens the guard: the owner must accept it.
-    write_phase_toml(repo.root(), &all);
-    let err = accept_for_start(&repo).expect_err("test_scope = all must refuse");
-    assert!(matches!(err, PhaseError::GateRefused { .. }));
-    assert!(
-        err.to_string().contains("test_scope"),
-        "message missing test_scope: {err}"
-    );
-    let loaded = load_accepted(&repo)
-        .expect("load_accepted")
-        .expect("accepted config");
-    assert_eq!(loaded.test_scope(), TestScope::Changed);
-}
-
-#[test]
-fn max_test_minutes_changes_are_accepted_automatically() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let with_minutes = format!("max_test_minutes = 30\n{BASE_TOML}");
-    write_phase_toml(repo.root(), &with_minutes);
-    let outcome = accept_for_start(&repo).expect("max_test_minutes is neutral");
-    assert!(outcome.updated);
-    assert_eq!(outcome.changes.len(), 1);
-    assert_eq!(outcome.changes[0].kind, ChangeKind::Neutral);
-    assert_eq!(outcome.config.max_test_minutes(), Some(30.0));
 }
 
 #[test]

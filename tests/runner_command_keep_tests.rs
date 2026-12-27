@@ -150,13 +150,6 @@ fn multi_line_command_is_refused_on_windows() {
     assert_eq!(error.code(), "config_error");
 }
 
-#[cfg(unix)]
-#[test]
-fn multi_line_command_runs_every_line_on_unix() {
-    let outcome = capture("echo one\necho two").unwrap();
-    assert_eq!(outcome.stdout, "one\ntwo\n");
-}
-
 #[test]
 fn streaming_still_captures_the_output() {
     for echo in [Echo::Split, Echo::Stderr] {

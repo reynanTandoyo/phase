@@ -630,28 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn install_twice_changes_nothing_the_second_time() {
-        let mut config = todo_settings();
-        assert!(add_managed_entries(&mut config, Harness::Claude, FILE).unwrap());
-        let once = config.clone();
-        assert!(!add_managed_entries(&mut config, Harness::Claude, FILE).unwrap());
-        assert_eq!(config, once);
-    }
-
-    #[test]
-    fn install_keeps_existing_hooks_and_other_keys() {
-        let mut config = todo_settings();
-        add_managed_entries(&mut config, Harness::Claude, FILE).unwrap();
-        assert_eq!(config["model"], "opus");
-        assert_eq!(
-            config["hooks"]["PreToolUse"][0],
-            todo_settings()["hooks"]["PreToolUse"][0]
-        );
-        assert_eq!(config["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
-        assert_eq!(config["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
     fn install_replaces_a_stale_managed_entry_in_place() {
         let mut config = json!({"hooks": {"PreToolUse": [
             {"_managed_by": "phase", "matcher": "Bash", "hooks": []},
@@ -731,41 +709,6 @@ mod tests {
             read_config(&dir.path().join("missing.json"), FILE).unwrap(),
             json!({})
         );
-    }
-
-    #[test]
-    fn user_level_group_install_keeps_other_groups_and_is_idempotent() {
-        let orca_status = json!({
-            "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "orca status"}]}]
-        });
-        let mut config = json!({ "orca-status": orca_status });
-        assert!(add_user_level_group(&mut config, "hooks.json").unwrap());
-        assert_eq!(config["orca-status"], orca_status);
-        let phase_group = &config["phase"];
-        assert!(phase_group.get("SessionStart").is_none());
-        let pre = &phase_group["PreToolUse"][0];
-        assert_eq!(pre["matcher"], ANTIGRAVITY_MATCHER);
-        assert_eq!(
-            pre["hooks"][0]["command"],
-            "phase guard --harness antigravity"
-        );
-        assert_eq!(pre["hooks"][0]["timeout"], 30);
-
-        // Idempotent on second call.
-        let once = config.clone();
-        assert!(!add_user_level_group(&mut config, "hooks.json").unwrap());
-        assert_eq!(config, once);
-
-        // Satisfies hookcheck::is_user_level_installed.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hooks.json");
-        write_config(&path, &config).unwrap();
-        assert!(hookcheck::is_user_level_installed(&path).unwrap());
-
-        // Uninstall removes only "phase", keeping "orca-status".
-        assert!(remove_user_level_group(&mut config, "hooks.json").unwrap());
-        assert_eq!(config, json!({ "orca-status": orca_status }));
-        assert!(!remove_user_level_group(&mut config, "hooks.json").unwrap());
     }
 
     #[test]

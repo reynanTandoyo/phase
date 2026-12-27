@@ -863,6 +863,7 @@ impl Plan {
                 .any(|(pattern, _)| is_ignored(&file.to_lowercase(), &[pattern.to_lowercase()]))
             || is_python_env_lock(&self.root, file)
             || is_uv_cache(file)
+            || trace::is_run_state(file)
     }
 
     /// Why unit `id` runs one at a time according to `store`. `None` when it

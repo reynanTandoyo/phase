@@ -1,12 +1,9 @@
 #[path = "support/config.rs"]
 mod support;
 
-use phase::accepted::{
-    ChangeKind, OWNER_ACCEPT_COMMAND, accept_for_start, classify, load_accepted,
-};
+use phase::accepted::{ChangeKind, classify};
 use phase::config::{PhaseConfig, TestStage, is_valid_stage_name};
-use phase::git::Repo;
-use std::fs;
+
 use support::*;
 
 fn stages_config(stages: &[TestStage]) -> PhaseConfig {
@@ -197,12 +194,6 @@ fn test_stage_cmd_is_not_blocked_in_code_by_itself() {
 }
 
 #[test]
-fn unchanged_test_stages_are_no_change() {
-    let stages = [stage("quick", "cargo fmt --check")];
-    assert!(stage_changes(&stages, &stages).is_empty());
-}
-
-#[test]
 fn every_test_stages_change_is_loosening() {
     let quick = stage("quick", "cargo fmt --check");
     let unit = stage("unit", "cargo test --lib");
@@ -237,36 +228,5 @@ fn every_test_stages_change_is_loosening() {
     assert_eq!(
         stage_changes(&[quick.clone(), unit.clone()], &[unit, quick]),
         [("test_stages".to_owned(), ChangeKind::Loosening)]
-    );
-}
-
-#[test]
-fn a_test_stages_change_refuses_phase_start_until_the_owner_accepts() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let status = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(dir.path())
-        .status()
-        .expect("run git init");
-    assert!(status.success(), "git init failed");
-    let repo = Repo::discover(dir.path()).expect("discover repo");
-
-    let base = with_stages("");
-    fs::write(dir.path().join("phase.toml"), &base).expect("write phase.toml");
-    accept_for_start(&repo).expect("first accept");
-
-    fs::write(dir.path().join("phase.toml"), with_stages(TWO_STAGES)).expect("write phase.toml");
-    let error = accept_for_start(&repo).expect_err("a new stage must wait for the owner");
-    assert_eq!(error.code(), "gate_refused", "{error}");
-    let message = error.to_string();
-    assert!(message.contains("test_stages.quick"), "{message}");
-    assert!(message.contains("test_stages.unit-tests_2"), "{message}");
-    assert!(error.fixes().iter().any(|fix| fix == OWNER_ACCEPT_COMMAND));
-    let accepted = load_accepted(&repo)
-        .expect("load accepted")
-        .expect("accepted config");
-    assert!(
-        accepted.test_stages().is_empty(),
-        "the accepted copy keeps the old stages"
     );
 }

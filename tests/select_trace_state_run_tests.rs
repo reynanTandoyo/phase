@@ -3,14 +3,16 @@
 #[path = "support/select_trace.rs"]
 mod support;
 
-use phase::select::trace::{Normalizer, TraceLog, TraceRoots, normalize, run_state_paths};
+use phase::select::trace::{
+    Normalizer, TraceLog, TraceRoots, is_run_state, normalize, run_state_paths,
+};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use support::*;
 
-// ---- run state of phase and Dart (DEC-082) -----------------------------
+// ---- run state of phase and other programs (DEC-082) -------------------
 
 /// An environment for [`run_state_paths`] with exactly these variables set.
 fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
@@ -28,6 +30,18 @@ fn dart_telemetry(appdata: &str) -> Vec<PathBuf> {
         dart_tool.join("dart-flutter-telemetry-session.json"),
         dart_tool.join("dart-flutter-telemetry.log"),
     ]
+}
+
+/// The start-up profiles of both PowerShells under `localappdata`.
+fn powershell_profiles(localappdata: &str) -> Vec<PathBuf> {
+    [
+        r"PowerShell\StartupProfileData-Interactive",
+        r"PowerShell\StartupProfileData-NonInteractive",
+        r"Windows\PowerShell\StartupProfileData-Interactive",
+        r"Windows\PowerShell\StartupProfileData-NonInteractive",
+    ]
+    .map(|file| Path::new(localappdata).join("Microsoft").join(file))
+    .into()
 }
 
 #[test]
@@ -120,7 +134,37 @@ fn run_state_paths_with_both_variables_use_the_localappdata_queue() {
             .join("queue"),
     ];
     expected.extend(dart_telemetry(r"C:\Users\u\AppData\Roaming"));
+    expected.extend(powershell_profiles(r"C:\Users\u\AppData\Local"));
     assert_eq!(paths, expected);
+}
+
+#[test]
+fn run_state_paths_hold_the_last_use_notes_of_cargo() {
+    let names = [
+        ".global-cache",
+        ".global-cache-journal",
+        ".global-cache-wal",
+        ".global-cache-shm",
+    ];
+    let user = ("USERPROFILE", r"C:\Users\u");
+    assert_eq!(
+        run_state_paths(env_of(&[user])),
+        names.map(|name| Path::new(r"C:\Users\u\.cargo").join(name))
+    );
+    assert_eq!(
+        run_state_paths(env_of(&[user, ("CARGO_HOME", r"D:\cargo")])),
+        names.map(|name| Path::new(r"D:\cargo").join(name))
+    );
+}
+
+#[test]
+fn a_mark_of_an_older_phase_with_a_run_state_file_is_recognised() {
+    let home = std::env::var("CARGO_HOME")
+        .unwrap_or_else(|_| format!(r"{}\.cargo", std::env::var("USERPROFILE").unwrap()));
+    let home = home.replace('\\', "/");
+    assert!(is_run_state(&format!("{home}/.global-cache")));
+    assert!(!is_run_state(&format!("{home}/.global-cache-other")));
+    assert!(!is_run_state(&format!("{home}/config.toml")));
 }
 
 #[test]
@@ -132,6 +176,7 @@ fn run_state_paths_with_phase_queue_dir_replace_the_localappdata_queue() {
     ]));
     let mut expected = vec![PathBuf::from(r"D:\phase-queue")];
     expected.extend(dart_telemetry(r"C:\Users\u\AppData\Roaming"));
+    expected.extend(powershell_profiles(r"C:\Users\u\AppData\Local"));
     assert_eq!(paths, expected);
 }
 
@@ -142,12 +187,10 @@ fn run_state_paths_with_an_empty_queue_dir_fall_back_to_localappdata() {
         ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
     ]));
     assert_eq!(
-        paths,
-        vec![
-            Path::new(r"C:\Users\u\AppData\Local")
-                .join("phase")
-                .join("queue")
-        ]
+        paths[0],
+        Path::new(r"C:\Users\u\AppData\Local")
+            .join("phase")
+            .join("queue")
     );
 }
 

@@ -11,7 +11,7 @@
 //!   paths inside the repository become repository-relative with `/`; paths
 //!   outside stay absolute behind [`ABS_PREFIX`]; paths under the system temp
 //!   folder, the git common folder, the work tree's own `.git`, phase's queue
-//!   folder and Dart's two telemetry files ([`run_state_paths`]) are dropped,
+//!   folder and the run state of other programs ([`run_state_paths`]) are dropped,
 //!   and so is npm's log folder `_logs` with its files when `_cacache` (npm's
 //!   cache) lies next to it (FND-059); cargo's `.rustc_info.json` is dropped
 //!   too when its folder also holds `CACHEDIR.TAG`, as every cargo target
@@ -791,8 +791,8 @@ pub struct TraceRoots {
     /// them is a repository path.
     pub repo: Vec<PathBuf>,
     /// Folders and files whose paths are dropped: the system temp folder, the
-    /// git common folder, and the run state of phase and Dart (phase's queue
-    /// folder and Dart's two telemetry files, see [`run_state_paths`]). A
+    /// git common folder, and the run state of phase and other programs (see
+    /// [`run_state_paths`]). A
     /// path under one of them is dropped, and the file path names exactly
     /// that file. When a path lies under a repository root and a dropped
     /// entry, the more specific (longer) one decides.
@@ -833,7 +833,7 @@ impl TraceRoots {
 
     /// The roots of `repo`: its work tree root, the system temp folder and
     /// the git common folder, each also in its canonical spelling, and the
-    /// run state of phase and Dart (see [`run_state_paths`]). Phase's queue
+    /// run state of phase and other programs (see [`run_state_paths`]). Phase's queue
     /// folder (`%LOCALAPPDATA%\phase\queue`, or `PHASE_QUEUE_DIR`) changes
     /// with every phase run, and Dart's telemetry files
     /// (`%APPDATA%\.dart-tool\dart-flutter-telemetry-session.json` and
@@ -864,11 +864,23 @@ fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-/// The run state of phase and Dart, which is no input of a test (DEC-082):
+/// The files in which Cargo notes when it last used which package, with those
+/// SQLite puts next to them. Every start of Cargo writes them.
+const CARGO_LAST_USE: [&str; 4] = [
+    ".global-cache",
+    ".global-cache-journal",
+    ".global-cache-wal",
+    ".global-cache-shm",
+];
+
+/// The run state of phase, Dart, Cargo and PowerShell, which is no input of a
+/// test (DEC-082):
 /// phase's queue folder (`PHASE_QUEUE_DIR` when set, else
 /// `%LOCALAPPDATA%\phase\queue`, the folder the queue uses), and Dart's two
 /// telemetry files `%APPDATA%\.dart-tool\dart-flutter-telemetry-session.json`
-/// and `%APPDATA%\.dart-tool\dart-flutter-telemetry.log`. `get` reads one
+/// and `%APPDATA%\.dart-tool\dart-flutter-telemetry.log`, [`CARGO_LAST_USE`]
+/// in the home folder of Cargo, and the start-up profiles of PowerShell, which
+/// only say what to compile first. `get` reads one
 /// environment variable, such as `std::env::var_os`; an empty value counts as
 /// unset, as it does for the queue itself.
 pub fn run_state_paths(get: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
@@ -882,7 +894,39 @@ pub fn run_state_paths(get: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
         paths.push(dart_tool.join("dart-flutter-telemetry-session.json"));
         paths.push(dart_tool.join("dart-flutter-telemetry.log"));
     }
+    let cargo_home = non_empty("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| non_empty("USERPROFILE").map(|home| PathBuf::from(home).join(".cargo")));
+    if let Some(home) = cargo_home {
+        paths.extend(CARGO_LAST_USE.map(|name| home.join(name)));
+    }
+    if let Some(local) = non_empty("LOCALAPPDATA") {
+        let microsoft = PathBuf::from(local).join("Microsoft");
+        for shell in ["PowerShell", r"Windows\PowerShell"] {
+            for mode in ["Interactive", "NonInteractive"] {
+                paths.push(
+                    microsoft
+                        .join(shell)
+                        .join(format!("StartupProfileData-{mode}")),
+                );
+            }
+        }
+    }
     paths
+}
+
+/// True when `file` (absolute) is one of the [`run_state_paths`] or below one.
+/// A trace does not hold them any more, but a mark of an older phase may.
+pub fn is_run_state(file: &str) -> bool {
+    let plain = |path: &str| path.replace('\\', "/").to_lowercase();
+    let file = plain(file);
+    run_state_paths(|name| std::env::var_os(name))
+        .iter()
+        .filter_map(|path| path.to_str())
+        .any(|path| {
+            file.strip_prefix(&plain(path))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
 /// Normalizes `log` (see [`Normalizer::normalize`]).

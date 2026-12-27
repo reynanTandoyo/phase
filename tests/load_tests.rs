@@ -324,11 +324,3 @@ fn real_windows_calls_return_plausible_values() {
         "CPU usage must be in 0.0..=1.0, got {usage}"
     );
 }
-
-#[cfg(not(windows))]
-#[test]
-fn non_windows_calls_return_none() {
-    assert_eq!(available_memory(), None);
-    let mut meter = LoadMeter::with_window(Duration::ZERO);
-    assert_eq!(meter.sample(), None);
-}

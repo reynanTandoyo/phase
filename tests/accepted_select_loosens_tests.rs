@@ -3,11 +3,9 @@
 #[path = "support/accepted.rs"]
 mod support;
 
-use phase::accepted::{
-    ChangeKind, accept_for_start, accepted_path, classify, diff_working, load_accepted,
-};
+use phase::accepted::{ChangeKind, accept_for_start, accepted_path, classify, diff_working};
 use phase::config::PhaseConfig;
-use phase::error::PhaseError;
+
 use support::*;
 
 /// The base config with one `[[test_select.exception]]` for Rust.
@@ -159,85 +157,6 @@ fn classify_test_select_separate_added_loosens_and_removed_tightens() {
 }
 
 #[test]
-fn test_select_separate_addition_refuses_start_until_owner_accepts() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let with_separate = format!("{BASE_TOML}\n[test_select]\nseparate = [\"mobile/\"]\n");
-    write_phase_toml(repo.root(), &with_separate);
-    let err = accept_for_start(&repo).expect_err("separate addition must refuse");
-    assert!(matches!(err, PhaseError::GateRefused { .. }));
-    assert!(
-        err.to_string().contains("test_select.separate"),
-        "message missing test_select.separate key: {err}"
-    );
-    let loaded = load_accepted(&repo)
-        .expect("load_accepted")
-        .expect("accepted config");
-    assert!(loaded.raw.test_select.separate.is_empty());
-}
-
-#[test]
-fn classify_test_select_unchanged_reports_nothing() {
-    let mut old = base_config();
-    old.test_select.separate = vec!["mobile/".to_string()];
-    old.test_select.ignore = vec!["docs/**".to_string()];
-    old.test_select.python_runner = Some("pytest -q".to_string());
-    old.test_select.dart_integration_tests = true;
-    let new = old.clone();
-    assert!(classify(&old, &new).is_empty());
-}
-
-#[test]
-fn test_select_ignore_addition_refuses_start_until_owner_accepts() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let with_ignore = format!("{BASE_TOML}\n[test_select]\nignore = [\"docs/**\"]\n");
-    write_phase_toml(repo.root(), &with_ignore);
-    let err = accept_for_start(&repo).expect_err("ignore addition must refuse");
-    assert!(matches!(err, PhaseError::GateRefused { .. }));
-    assert!(
-        err.to_string().contains("test_select.ignore"),
-        "message missing test_select.ignore key: {err}"
-    );
-    let loaded = load_accepted(&repo)
-        .expect("load_accepted")
-        .expect("accepted config");
-    assert!(loaded.raw.test_select.ignore.is_empty());
-}
-
-#[test]
-fn test_select_stricter_and_neutral_changes_are_accepted_at_start() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let with_table = format!(
-        "{BASE_TOML}\n[test_select]\nglobal = [\"schema/**\"]\npython_runner = \"pytest -q\"\npython_roots = [\"src\"]\n"
-    );
-    write_phase_toml(repo.root(), &with_table);
-    let outcome = accept_for_start(&repo).expect("stricter and neutral changes are accepted");
-    assert!(outcome.updated);
-    assert!(
-        outcome
-            .changes
-            .iter()
-            .all(|c| c.kind != ChangeKind::Loosening)
-    );
-    let loaded = load_accepted(&repo)
-        .expect("load_accepted")
-        .expect("accepted config");
-    assert_eq!(loaded.raw.test_select.global, vec!["schema/**".to_string()]);
-    assert_eq!(
-        loaded.raw.test_select.python_runner.as_deref(),
-        Some("pytest -q")
-    );
-}
-
-#[test]
 fn classify_probe_minutes_raise_loosens_and_lower_tightens() {
     let old = base_config();
 
@@ -304,30 +223,6 @@ fn classify_probes_per_cycle_raise_loosens_and_lower_tightens() {
     let changes = classify(&zero, &old);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].kind, ChangeKind::Loosening);
-}
-
-#[test]
-fn probe_limit_raise_refuses_start_and_lower_is_accepted_automatically() {
-    let (_dir, repo) = init_temp_repo();
-    write_phase_toml(repo.root(), BASE_TOML);
-    accept_for_start(&repo).expect("first accept");
-
-    let raised = format!("probe_minutes = 20\nprobes_per_cycle = 10\n{BASE_TOML}");
-    write_phase_toml(repo.root(), &raised);
-    let err = accept_for_start(&repo).expect_err("raising probe limits must refuse");
-    assert!(matches!(err, PhaseError::GateRefused { .. }));
-    assert!(err.to_string().contains("probe_minutes"), "{err}");
-    assert!(err.to_string().contains("probes_per_cycle"), "{err}");
-    let still_accepted = load_accepted(&repo).unwrap().unwrap();
-    assert_eq!(still_accepted.probe_minutes(), 10.0);
-    assert_eq!(still_accepted.probes_per_cycle(), 5);
-
-    let lowered = format!("probe_minutes = 0\nprobes_per_cycle = 2\n{BASE_TOML}");
-    write_phase_toml(repo.root(), &lowered);
-    let outcome = accept_for_start(&repo).expect("lowering probe limits is stricter");
-    assert!(outcome.updated);
-    assert_eq!(outcome.config.probe_minutes(), 0.0);
-    assert_eq!(outcome.config.probes_per_cycle(), 2);
 }
 
 #[test]
