@@ -8274,6 +8274,7 @@
 - milestone: T-351
 - why: Review of T-353: a module that a macro declares is in no unit's import graph. After the first pass the trace knows it, but a unit without history is judged by its static inputs only, so a change in such a file selects no program, example, bench or integration test and the run says nothing.
 - summary: A change in a Rust file that phase cannot place runs every test unit that has no history yet.
+- final: Needs the rules of cargo packages
 - depends: T-353
 - files: src/select/rust.rs, tests/select_rust_tests.rs
 - read: src/select/engine.rs, src/select/mod.rs
