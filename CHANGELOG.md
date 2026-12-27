@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0 (2026-12-27)
+
+- `phase help tests` prints the rules for tests that fit phase: few of them run after a change, and they run side by side. They cover Rust, Python, JS/TS/Svelte and Dart/Flutter, and say how to refactor the tests of an existing project (T-411).
+- Both playbooks and the phase block in `AGENTS.md` tell agents to read them before they write or change tests. Run `phase agents install` and `phase skill install` once in each project to get the new texts.
+
 ## 2.0.0 (2026-12-27)
 
 M51 and M54: GitHub #47, #50, #53, #54, #55, #57 and #59: selected Vitest files share one call, Rust tests whose program did not change are skipped, and fewer runs and task checks repeat. **Note:** after the update every Rust unit runs once more when the target folder is missing, because older records hold the content of the programs (T-376). Older Rust records also run once more at their next change before the same program can skip them (T-403).

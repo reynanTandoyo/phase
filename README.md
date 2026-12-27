@@ -37,7 +37,7 @@ The primary user is the **orchestrator agent**, not the person. The orchestrator
 
 The person is needed only to set the project up once and for the **owner-only** commands, which loosen rules or bypass enforcement (see [What needs the owner](#what-needs-the-owner)).
 
-Workers are dispatched agents that each finish one task. Run `phase help orchestrator` or `phase help worker` to print the playbook for your role.
+Workers are dispatched agents that each finish one task. Run `phase help orchestrator` or `phase help worker` to print the playbook for your role, and `phase help tests` for the rules that make the tests of a project fit phase.
 
 ## phase, todo and dossier
 

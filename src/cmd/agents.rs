@@ -41,7 +41,8 @@ phase enforces this repository's delivery cycle: CODE -> TEST -> BUILD -> LIVE_T
 - Worker: run `phase help worker` and follow it.
 - While a cycle runs (from `phase start` until `phase finish`), task workers start only through `phase dispatch <task-id>`, which sets the model and effort for the task's level. Never start a task worker any other way.
 - Tests are chosen by `phase test-changed`. Never write your own selection and never set a whole-suite `test_cmd`.
-- With no cycle running (`phase status` shows OFF or DONE), these rules do not apply: work normally, edit, commit and push directly, without dispatching workers.
+- Before you write, change or plan tests, run `phase help tests` and follow it. This holds with no cycle running too.
+- With no cycle running (`phase status` shows OFF or DONE), the other rules do not apply: work normally, edit, commit and push directly, without dispatching workers.
 <!-- phase:end -->
 ";
 

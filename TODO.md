@@ -9323,8 +9323,10 @@
 - note (2026-12-27, claude-opus-5.5): done — phase run live-check green with v2.0.0 (5 of 5 parts)
 
 ### T-411 · phase help tests prints the test rules for projects
-- status: open
-- owner: —
+- status: claimed
+- owner: claude-opus-5.5
+- claimed: 2026-12-27T13:11+01:00
+- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-400
 - why: The owner wants the agents of all projects to fit their tests to phase. The rules are in docs/TEST-RULES.md of this repository; inside phase.exe every project gets them with the update.

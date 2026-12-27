@@ -94,7 +94,7 @@ pub enum Command {
     History(HistoryArgs),
     /// Show what runs and what waits in the machine-wide queue.
     Queue(QueueArgs),
-    /// Print a playbook (`orchestrator` or `worker`) or the help of a command.
+    /// Print a playbook (`orchestrator` or `worker`), the test rules (`tests`) or the help of a command.
     Help(HelpArgs),
     /// Print a shell completion script.
     Completions(CompletionsArgs),
@@ -644,8 +644,9 @@ pub struct FreeScreenArgs {}
 /// Arguments of `phase help`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct HelpArgs {
-    /// The playbook (`orchestrator` or `worker`) or the command to explain,
-    /// such as `status` or `run test`; omit to list both.
+    /// The playbook (`orchestrator` or `worker`), `tests` for the test rules,
+    /// or the command to explain, such as `status` or `run test`; omit to list
+    /// them all.
     #[arg(value_name = "TOPIC")]
     pub topic: Vec<String>,
 }

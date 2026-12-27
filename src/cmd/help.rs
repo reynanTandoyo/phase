@@ -1,5 +1,6 @@
 //! `phase help [topic]...`: prints the embedded orchestrator and worker
-//! playbooks or the help of a command, or lists topics and commands (DEC-015).
+//! playbooks, the test rules or the help of a command, or lists topics and
+//! commands (DEC-015).
 
 use clap::CommandFactory;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -15,6 +16,9 @@ pub const ORCHESTRATOR_PLAYBOOK: &str = include_str!("../assets/orchestrator.md"
 /// Embedded worker playbook (`src/assets/worker.md`).
 pub const WORKER_PLAYBOOK: &str = include_str!("../assets/worker.md");
 
+/// Embedded rules for the tests of a project (`src/assets/tests.md`, T-411).
+pub const TEST_RULES: &str = include_str!("../assets/tests.md");
+
 const TOPICS: &[(&str, &str)] = &[
     (
         "orchestrator",
@@ -23,6 +27,10 @@ const TOPICS: &[(&str, &str)] = &[
     (
         "worker",
         "Rules per phase, claiming/finishing dispatched tasks, and protected files",
+    ),
+    (
+        "tests",
+        "How to write and refactor tests so that few of them run, side by side",
     ),
 ];
 
@@ -39,6 +47,7 @@ pub fn run(args: &HelpArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
         [word] if word == "orchestrator" => Ok(topic_report(word, ORCHESTRATOR_PLAYBOOK)
             .with_next(vec!["phase status --json".to_owned()])),
         [word] if word == "worker" => Ok(topic_report(word, WORKER_PLAYBOOK)),
+        [word] if word == "tests" => Ok(topic_report(word, TEST_RULES)),
         _ => command_report(&words),
     }
 }
@@ -78,7 +87,7 @@ fn unknown_topic(words: &[String]) -> PhaseError {
         hint.push_str(&format!("; did you mean `phase help {similar}`?"));
     }
     PhaseError::invalid_args(format!(
-        "unknown help topic '{}'; expected 'orchestrator', 'worker' or a command",
+        "unknown help topic '{}'; expected 'orchestrator', 'worker', 'tests' or a command",
         words.join(" ")
     ))
     .with_hint(hint)
@@ -155,5 +164,6 @@ fn overview_report() -> Report {
     .with_next(vec![
         "phase help orchestrator".to_owned(),
         "phase help worker".to_owned(),
+        "phase help tests".to_owned(),
     ])
 }

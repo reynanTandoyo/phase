@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use phase::cli::HelpArgs;
 use phase::cmd::Ctx;
-use phase::cmd::help::{self, ORCHESTRATOR_PLAYBOOK, WORKER_PLAYBOOK};
+use phase::cmd::help::{self, ORCHESTRATOR_PLAYBOOK, TEST_RULES, WORKER_PLAYBOOK};
 use phase::config::{CompiledConfig, PhaseConfig};
 use phase::error::PhaseError;
 use phase::gates::GateBlocker;
@@ -269,7 +269,11 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     assert!(overview.human.contains("advance"));
     assert_eq!(
         overview.next,
-        vec!["phase help orchestrator", "phase help worker"]
+        vec![
+            "phase help orchestrator",
+            "phase help worker",
+            "phase help tests"
+        ]
     );
 
     // `phase help orchestrator` prints embedded orchestrator playbook
@@ -320,6 +324,29 @@ fn help_lists_topics_and_commands_and_prints_both_playbooks() {
     .unwrap_err();
     assert_eq!(err.code(), "invalid_args");
     assert_eq!(err.fixes(), &["phase help".to_owned()]);
+}
+
+#[test]
+fn help_tests_prints_the_test_rules_and_both_playbooks_name_it() {
+    let ctx = Ctx {
+        json: false,
+        dir: PathBuf::from("."),
+        quiet: true,
+    };
+    let topic = vec!["tests".to_owned()];
+    let rules = help::run(&HelpArgs { topic }, &ctx).unwrap();
+    assert_eq!(rules.human, TEST_RULES);
+    assert_eq!(rules.data["topic"], "tests");
+    assert_eq!(rules.data["content"], TEST_RULES);
+    for language in ["## Rust", "## Python", "Svelte (Vitest)", "## Dart"] {
+        assert!(TEST_RULES.contains(language), "{language}");
+    }
+    assert!(!TEST_RULES.contains('\r'));
+    let overview = help::run(&HelpArgs { topic: Vec::new() }, &ctx).unwrap();
+    assert!(overview.human.contains("  tests "), "{}", overview.human);
+    for text in [ORCHESTRATOR_PLAYBOOK, WORKER_PLAYBOOK] {
+        assert!(text.contains("`phase help tests`"));
+    }
 }
 
 #[test]
