@@ -10117,21 +10117,23 @@
 - note (2026-12-27, phase-T-446-claude): done — waiting_on includes the unfinished dependencies of the milestones above a task; check clippy clean, tests run in TEST
 
 ### T-447 · The release build uses 8 parts; version 2.3.2
-- status: claimed
+- status: done
 - owner: claude-opus-5.5
-- claimed: 2026-12-27T20:19+01:00
-- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-445
 - why: The release build used one of 16 cores and took 5 minutes.
 - summary: A new version of phase is built in about a minute instead of five.
-- files: Cargo.toml, AGENTS.md, CHANGELOG.md
+- files: Cargo.toml, AGENTS.md, CHANGELOG.md, Cargo.lock
 - steps:
   1. Cargo.toml: [profile.release] lto = "thin", codegen-units = 8, version 2.3.2; the same version in Cargo.lock.
   2. AGENTS.md and CHANGELOG.md say so.
 - accept: The release build takes about a minute and phase is as fast as before.
 - verify: cargo check --locked
+- commit: 5d40d40
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): files added: Cargo.lock — The version is also in the lock file
+- note (2026-12-27, claude-opus-5.5): done — The release build took 57 seconds in the measurement, and phase is as fast as before
 
 ## Ideas
 
