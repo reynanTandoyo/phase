@@ -7957,12 +7957,15 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-351 · [M50] GitHub #49: phase test-changed leaves no test out
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: Every test that the project's own runner would run belongs to a unit of phase test-changed: Rust (cargo test), Vitest and Jest, and pytest. When phase cannot tell, the run says so. Checked in small repositories by comparing the tests that ran with cargo test, vitest list and pytest --collect-only. Released as v1.11.0, before M49.
 - summary: phase finds every test of a project, also those that a macro, a special file name or a setting hides from it today.
+- commit: 9a39d60
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — GitHub #49 fixed and released as v1.11.0. Every library has a rest unit, so tests in modules that the source text does not show run too; programs, examples and benches with test = true have units; Vitest, Jest and pytest are asked which files they run as tests, and a runner that cannot answer is a warning.
 
 ### T-352 · Rust: every unit test of a library belongs to exactly one unit
 - status: done
