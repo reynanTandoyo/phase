@@ -8733,8 +8733,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-390 · The run names Rust targets left out because of required features
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-390-claude
+- claimed: 2026-12-27T02:41+01:00
+- session: 7a7c8cda-f07d-4083-b005-1f3810fe1a7b
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-345
 - why: GitHub #58 and #64: since 1.11.0 a target whose required features are off gets no unit, as in cargo test, and phase does not say so. In #64 tests were lost and nobody noticed.
@@ -8788,8 +8790,8 @@
 - note (2026-12-27, phase-T-392-claude): done — Trace drops npm's _logs folder and its files when _cacache lies next to it, wherever the cache is; three tests in tests/select_trace_tests.rs; check, clippy and fmt clean
 
 ### T-393 · Tests of a crate that turns on its own features for its tests get their unit back
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-393-claude
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-345
 - why: GitHub #64, a regression of 1.11.0: a [[test]] with required-features gets no unit when the feature is turned on by a dev-dependency on the package itself. cargo test -p builds and runs it. enabled_features sees only default features and rust_args.
@@ -8804,7 +8806,10 @@
   5. Tests with real cargo and path dependencies only: a dev-dependency on itself with a feature that turns on another one; a helper crate; a dependency only for another platform with resolver 2 (stays without a unit); a feature that nobody turns on (stays without a unit); no Cargo.lock.
 - accept: Every test target that cargo test -p <package> builds has a unit, and none that it leaves out.
 - verify: cargo test --test select_rust_tests
+- commit: 45fa626cb78db9ed8c2855ec7a2e098cc05d2ee2
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-393-claude): done — cargo tree decides the features of a package whose gated test targets would be left out; with --edges no-build,no-proc-macro, because plain cargo tree also prints the host copy's features
 
 ### T-394 · A search for a program through PATH depends only on the names it asked for
 - status: open
