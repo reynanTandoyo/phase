@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1 (2026-12-27)
+
+M58: GitHub #72: Flutter's own notes about build hooks select no test any more.
+
+- A `flutter` call outside phase no longer selects every Flutter test again when only Flutter's own notes about build hooks changed. In `.dart_tool/hooks_runner` these are `.lock`, `stdout.txt`, `stderr.txt`, `dependencies.dependencies_hash_file.json` and the time stamp in `output.json`; they are no input of a test any more. The hook itself, its `input.json` and the library it builds still count (T-441, #72).
+
 ## 2.3.0 (2026-12-27)
 
 M57: GitHub #70 and #71: no command needs the owner at a terminal any more, and tests wait for each other only when they really disturb each other. **Note:** run `phase agents install` and `phase skill install` once in each project to get the new texts. A mark whose paths no longer count is lifted when its unit next runs, so the marks that cargo's and Vite's own files caused go away by themselves.
