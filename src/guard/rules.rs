@@ -153,7 +153,12 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     {
         return Decision::Allow;
     }
-    match first_match(&config.blocked_in_code, command, dialect) {
+    match first_match(
+        &config.blocked_in_code,
+        command,
+        dialect,
+        is_test_changed_plan,
+    ) {
         Some(matched) => block(
             format!(
                 "CODE blocks test runs and builds: `{}` matches blocked_in_code `{}`",
@@ -174,7 +179,7 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
     let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    if let Some(matched) = first_match(&config.blocked_in_test, command, dialect) {
+    if let Some(matched) = first_match(&config.blocked_in_test, command, dialect, |_| false) {
         return block(
             format!(
                 "TEST blocks release and app builds: `{}` matches blocked_in_test `{}`",
@@ -227,7 +232,7 @@ fn build_rule(
     let Some((command, dialect)) = judged_command(action) else {
         return Decision::Allow;
     };
-    let Some(matched) = first_match(&config.blocked_in_test, command, dialect) else {
+    let Some(matched) = first_match(&config.blocked_in_test, command, dialect, |_| false) else {
         return Decision::Allow;
     };
     match test_stamp_problem(state, test_stamp_fresh) {
@@ -359,6 +364,14 @@ fn test_changed_run(command: &str, dialect: Dialect) -> Option<Decision> {
     })
 }
 
+/// True when `start` is a `phase test-changed` call that runs no test (T-409):
+/// `--dry-run`, `--explain`, `-h`, `--help`, `-V` or `--version`. CODE leaves
+/// such a start out of the `blocked_in_code` match, because the test command
+/// pattern of `test_cmd = "phase test-changed"` would otherwise block it.
+fn is_test_changed_plan(start: &str) -> bool {
+    whole_suite::test_changed_args(start).is_some_and(|args| !whole_suite::test_changed_runs(&args))
+}
+
 /// The subcommand of a `todo` run: the first word of `args` that does not start
 /// with `-`. The value word after `--file`, `--agent` and `--session` is
 /// skipped; the `--file=x` form has no separate value.
@@ -394,15 +407,23 @@ struct MatchedPattern<'p> {
 /// the beginning of one of its command-start texts, split in `dialect`. When
 /// the command cannot be split into command starts, the pattern may match
 /// anywhere in the whole text.
+///
+/// A command start for which `leave_out` returns true is not judged (T-409);
+/// the other starts of the same command are judged as before. An unsplit
+/// command is always judged whole, whatever `leave_out` says.
 fn first_match<'p>(
     patterns: &'p [Regex],
     command: &str,
     dialect: Dialect,
+    leave_out: impl Fn(&str) -> bool,
 ) -> Option<MatchedPattern<'p>> {
     let starts = shell::command_starts_in(command, dialect);
     patterns.iter().find_map(|regex| match &starts {
         Some(starts) => starts.iter().enumerate().find_map(|(index, start)| {
             let trimmed = start.trim();
+            if leave_out(trimmed) {
+                return None;
+            }
             regex
                 .find(trimmed)
                 .is_some_and(|found| found.start() == 0)

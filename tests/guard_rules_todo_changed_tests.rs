@@ -315,3 +315,61 @@ fn test_allows_phase_test_changed_all_under_test_scope_all() {
         "TEST with test_scope = all should allow `phase test-changed --all`"
     );
 }
+
+// ---- test_cmd = "phase test-changed" (T-409) ----
+
+/// The Rust preset with `test_cmd = "phase test-changed"`, as most projects set it.
+fn test_changed_cmd_config() -> CompiledConfig {
+    compiled(PhaseConfig {
+        presets: vec!["rust".to_string()],
+        test_cmd: Some("phase test-changed".to_string()),
+        ..base()
+    })
+}
+
+/// The CODE decision for `command` under [`test_changed_cmd_config`].
+fn test_changed_cmd_code_decision(command: &str) -> Decision {
+    evaluate(
+        &shell(command),
+        PhaseKind::Code,
+        &test_changed_cmd_config(),
+        &CycleState::default(),
+        false,
+        &root(),
+    )
+}
+
+#[test]
+fn code_allows_phase_test_changed_plans_with_test_cmd_set() {
+    for command in [
+        "phase test-changed --explain src/lib.rs",
+        "phase test-changed --explain src/lib.rs 2>&1",
+        "phase test-changed --explain src/lib.rs | head -5",
+        "phase test-changed --explain a.rs",
+        "phase test-changed --dry-run",
+        "phase test-changed --help",
+        "phase --json test-changed --dry-run",
+    ] {
+        assert!(
+            !blocked(&test_changed_cmd_code_decision(command)),
+            "CODE should allow `{command}` with test_cmd = \"phase test-changed\""
+        );
+    }
+}
+
+#[test]
+fn code_still_blocks_test_runs_with_test_cmd_set() {
+    for command in [
+        "phase test-changed",
+        "phase test-changed --all",
+        "phase test-changed --dry-run && phase test-changed",
+        "phase test-changed --explain src/lib.rs && phase test-changed",
+        "phase test-changed --dry-run && cargo test",
+        "cargo test",
+    ] {
+        assert!(
+            blocked(&test_changed_cmd_code_decision(command)),
+            "CODE should block `{command}` with test_cmd = \"phase test-changed\""
+        );
+    }
+}
