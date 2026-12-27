@@ -10101,7 +10101,7 @@
 - why: todo shows such a task as not ready, but phase looks only at the depends of the task itself.
 - summary: phase no longer offers a task whose milestone still has to wait.
 - final: Two ways to read tasks must give the same answer
-- files: src/todo_cli.rs, tests/todo_cli_task_open_tests.rs
+- files: src/todo_cli.rs, tests/todo_cli_task_open_tests.rs, tests/todo_cli_inherited_waits_tests.rs
 - read: tests/support/todo_cli.rs, src/cmd/dispatch.rs, src/gates.rs
 - steps:
   1. TaskInfo::waiting_on in src/todo_cli.rs also holds the unfinished dependencies of every milestone above the task, after those of the task itself and nearest milestone first, each ID once (compare without regard to case). Its doc comment says so (GitHub #73). phase status, next, the gates and phase dispatch read this field already and need no change.
@@ -10111,10 +10111,12 @@
   5. Extend tests/todo_cli_task_open_tests.rs with its fake todo: a task two levels below a milestone with depends waits for it, in open_tasks and in task; a finished dependency does not count; the own dependencies come first and none is named twice; a milestone that depends on an ancestor of the task does not block it; a done ancestor is not asked. The existing tests there still pass.
 - accept: The cases hold, and phase dispatch refuses such a task with the name of what it waits for.
 - verify: cargo test --test todo_cli_task_open_tests --test dispatch_refused_task_tests --test gates_open_cmd_tests
+- verified: 2026-12-27
 - commit: 084af4401e6ce2ad753e0728f724329112d43966
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-446-claude): done — waiting_on includes the unfinished dependencies of the milestones above a task; check clippy clean, tests run in TEST
+- note (2026-12-27, claude-opus-5.5): files added: tests/todo_cli_inherited_waits_tests.rs — The new tests have a file of their own (limit of 500 lines)
 
 ### T-447 · The release build uses 8 parts; version 2.3.2
 - status: done
@@ -10129,6 +10131,7 @@
   2. AGENTS.md and CHANGELOG.md say so.
 - accept: The release build takes about a minute and phase is as fast as before.
 - verify: cargo check --locked
+- verified: 2026-12-27
 - commit: 5d40d40
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
