@@ -15,8 +15,8 @@ use phase::cmd::{Ctx, Report};
 use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::runner::{RunOptions, RunOutcome};
-use phase::select::store::PassStore;
-use phase::select::trace::{SplitTrace, TraceLog, Tracer};
+use phase::select::store::{PassRecord, PassStore};
+use phase::select::trace::{Observation, SplitTrace, TraceLog, Tracer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
@@ -280,7 +280,11 @@ fn a_test_with_the_same_program_is_skipped_after_the_build() {
     let store = project.store();
     let renewed = store.get(A_TEST).expect("a record");
     assert_eq!((&renewed.sha, &renewed.at), (&passed.sha, &passed.at));
-    assert_ne!(renewed.inputs, passed.inputs);
+    let observed = |record: &PassRecord| record.trace.clone().expect("a trace").observations;
+    let source = Observation::Read("src/b.rs".to_string());
+    let (now, before) = (observed(renewed), observed(&passed));
+    assert!(before.contains_key(&source));
+    assert_ne!(now.get(&source), before.get(&source));
 
     // The program that `starts` started does not use `a`.
     project.write("src/a.rs", &returns(2));

@@ -1594,8 +1594,8 @@ pub fn library_dirs(artifacts: &[Artifact], native: &BTreeSet<PathBuf>) -> Vec<P
         }
     }
     for artifact in artifacts {
-        let is_library = |kind: &String| kind == "dylib" || kind == "cdylib";
-        if !artifact.test && artifact.kinds.iter().any(is_library) {
+        // Cargo leaves out a `cdylib`, which no other crate links to.
+        if !artifact.test && artifact.kinds.iter().any(|kind| kind == "dylib") {
             let folders = artifact.filenames.iter().filter_map(|file| file.parent());
             folders.for_each(&mut add);
         }

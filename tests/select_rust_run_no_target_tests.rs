@@ -269,6 +269,9 @@ fn other_files_in_the_target_folder_count_by_content() {
             .map(|it| (it.clone(), digest(it)))
             .collect();
         judge.outputs.settle(&judged, &mut digests);
+        // What the build script wrote is named too, as an output of cargo.
+        let is_output = |digest: &String| digest == trace::OUTPUT;
+        digests.retain(|it, digest| all.contains(it) || !is_output(digest));
         digests.into_keys().collect()
     };
     fs::create_dir_all(root.join("target/data")).unwrap();

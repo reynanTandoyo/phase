@@ -301,7 +301,11 @@ fn a_missing_target_folder_selects_nothing_and_a_changed_source_its_tests() {
     let of_tool = &units["tool"];
     let of_both: BTreeSet<String> = units["helper"].union(of_tool).cloned().collect();
     for (path, content, units) in [
-        ("tool/src/main.rs", "fn main() {}\n", of_tool),
+        (
+            "tool/src/main.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n\nfn main() {\n    println!(\"{}\", VALUE);\n}\n",
+            of_tool,
+        ),
         ("tool/gen.txt", "2\n", of_tool),
         (
             "helper/src/lib.rs",

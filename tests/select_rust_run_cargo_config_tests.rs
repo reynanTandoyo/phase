@@ -241,11 +241,21 @@ fn library_folders_come_in_the_order_of_cargo() {
     // Since cargo 1.100, with a dynamic library.
     let new = test(profile.join("build/demo/12ab/out/uses-12ab"));
     let mut library = test(profile.join("build/plug/34cd/out/plug.dll"));
-    library.kinds = vec!["cdylib".to_string()];
+    library.kinds = vec!["dylib".to_string()];
     library.test = false;
     assert_eq!(
+        library_dirs(&[new.clone(), library.clone()], &linked),
+        [
+            native.clone(),
+            profile.clone(),
+            profile.join("build/plug/34cd/out")
+        ]
+    );
+    // Cargo does not add the folder of a library that no crate links to.
+    library.kinds = vec!["cdylib".to_string()];
+    assert_eq!(
         library_dirs(&[new, library], &linked),
-        [native, profile.clone(), profile.join("build/plug/34cd/out")]
+        [native, profile.clone()]
     );
     assert!(library_dirs(&[], &BTreeSet::new()).is_empty());
 }
@@ -380,7 +390,7 @@ fn a_test_program_finds_the_dll_of_a_workspace_library() {
     write_file(
         root,
         "plug/Cargo.toml",
-        "[package]\nname = \"plug\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n",
+        "[package]\nname = \"plug\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"dylib\"]\n",
     );
     write_file(
         root,
