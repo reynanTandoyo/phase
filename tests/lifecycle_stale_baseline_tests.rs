@@ -31,7 +31,10 @@ fn status_shows_an_accepted_baseline_without_the_accept_command() {
     assert!(!report.human.contains("not accepted"), "{}", report.human);
     assert!(report.data["baseline"]["accepted_at"].is_string());
     assert!(
-        !report.next.iter().any(|cmd| cmd == "phase baseline accept"),
+        !report
+            .next
+            .iter()
+            .any(|cmd| cmd == "phase baseline accept --reason \"<why>\""),
         "{:?}",
         report.next
     );
@@ -59,7 +62,8 @@ fn status_leaves_out_the_baseline_when_none_was_recorded() {
         !report
             .next
             .iter()
-            .any(|cmd| cmd == "phase baseline accept" || cmd.starts_with("todo add --title")),
+            .any(|cmd| cmd == "phase baseline accept --reason \"<why>\""
+                || cmd.starts_with("todo add --title")),
         "{:?}",
         report.next
     );

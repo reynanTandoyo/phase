@@ -94,7 +94,7 @@ fn accept_proposed(cycle: &mut CycleState, accepted_at: &str) -> Result<Baseline
             short_sha(&baseline.sha)
         ))
         .with_hint(
-            "`phase baseline` records a new proposal, accept it again with `phase baseline accept`",
+            "`phase baseline` records a new proposal, accept it again with `phase baseline accept --reason \"<why>\"`",
         )
         .with_fix("phase status"));
     }
@@ -223,13 +223,13 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
             vec!["phase status".to_owned()],
         )
     } else {
-        let mut next = vec!["phase baseline accept".to_owned()];
+        let mut next = vec!["phase baseline accept --reason \"<why>\"".to_owned()];
         for step in &baseline.failed_steps {
             next.push(format!("todo add \"Fix pre-cycle test failure: {step}\""));
         }
         (
             format!(
-                "Recorded proposed baseline at {short} ({} of {} steps failed) in {} ms: {}.\nAccept it with `phase baseline accept`, and file each failure with `todo add`.",
+                "Recorded proposed baseline at {short} ({} of {} steps failed) in {} ms: {}.\nAccept it with `phase baseline accept --reason \"<why>\"`, and file each failure with `todo add`.",
                 baseline.failed_steps.len(),
                 baseline.step_count,
                 baseline.duration_ms,

@@ -1295,7 +1295,9 @@ fn check_task_id(id: &str) -> Result<(), PhaseError> {
 fn cycle_config(repo: &Repo) -> Result<CompiledConfig, PhaseError> {
     accepted::load_accepted(repo)?.ok_or_else(|| {
         PhaseError::config_error("no accepted phase.toml; the cycle has no frozen config")
-            .with_hint("stop this cycle with `phase off`, then run `phase start`")
+            .with_hint(
+                "stop this cycle with `phase off --reason \"<why>\"`, then run `phase start`",
+            )
             .with_fix("phase start")
     })
 }

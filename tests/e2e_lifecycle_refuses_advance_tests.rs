@@ -109,7 +109,9 @@ fn hand_edited_state_refuses_advance_while_guard_fails_open() -> TestResult {
         .cloned()
         .unwrap_or_default();
     assert!(
-        fixes.iter().any(|f| f.as_str() == Some("phase repair")),
+        fixes
+            .iter()
+            .any(|f| f.as_str() == Some("phase repair --reason \"<why>\"")),
         "expected phase repair fix: {body}"
     );
 

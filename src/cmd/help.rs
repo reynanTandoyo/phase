@@ -22,7 +22,7 @@ pub const TEST_RULES: &str = include_str!("../assets/tests.md");
 const TOPICS: &[(&str, &str)] = &[
     (
         "orchestrator",
-        "Delivery cycle, command loop, dispatch/levels, defer, and owner-only commands",
+        "Delivery cycle, command loop, dispatch/levels, defer, and commands that loosen a rule",
     ),
     (
         "worker",

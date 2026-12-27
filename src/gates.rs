@@ -361,10 +361,14 @@ where
 fn check_integrity(common_dir: &Path) -> Result<(), PhaseError> {
     let store = StateStore::open(common_dir);
     integrity::verify(&store).map_err(|err| {
-        if err.fixes().iter().any(|fix| fix == "phase repair") {
+        if err
+            .fixes()
+            .iter()
+            .any(|fix| fix == "phase repair --reason \"<why>\"")
+        {
             err
         } else {
-            err.with_fix("phase repair")
+            err.with_fix("phase repair --reason \"<why>\"")
         }
     })
 }

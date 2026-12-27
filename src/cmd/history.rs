@@ -205,7 +205,7 @@ pub fn report(
     let mut head = Vec::new();
     if !mismatches.is_empty() {
         head.push(format!(
-            "WARNING: the journal does not verify ({} mismatches); the record may be wrong. Run: phase repair",
+            "WARNING: the journal does not verify ({} mismatches); the record may be wrong. Run: phase repair --reason \"<why>\"",
             mismatches.len()
         ));
     }
@@ -278,7 +278,7 @@ pub fn report(
         .map_err(|err| PhaseError::command_failed(format!("cannot encode the report: {err}")))?;
     let mut report = Report::new("history", data, text);
     if !mismatches.is_empty() {
-        report = report.with_next(vec!["phase repair".to_owned()]);
+        report = report.with_next(vec!["phase repair --reason \"<why>\"".to_owned()]);
     }
     Ok(report)
 }

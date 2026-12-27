@@ -207,7 +207,10 @@ fn tampered_state_refuses_every_gate_with_phase_repair_fix() {
     );
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert!(err.to_string().contains("hash mismatch"), "{err}");
-    assert!(err.fixes().contains(&"phase repair".to_string()));
+    assert!(
+        err.fixes()
+            .contains(&"phase repair --reason \"<why>\"".to_string())
+    );
 }
 
 #[test]
@@ -244,7 +247,10 @@ fn tampered_journal_refuses_with_integrity_error_and_phase_repair_fix() {
     );
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     assert!(err.to_string().contains("hash mismatch"), "{err}");
-    assert!(err.fixes().contains(&"phase repair".to_string()));
+    assert!(
+        err.fixes()
+            .contains(&"phase repair --reason \"<why>\"".to_string())
+    );
 }
 
 #[test]

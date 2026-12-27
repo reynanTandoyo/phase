@@ -392,7 +392,7 @@ fn refuse_active_cycle(state: &CycleState) -> Result<(), PhaseError> {
             "a cycle is already active in {}; its scope and accepted phase.toml stay frozen until it reaches DONE",
             state.phase
         ))
-        .with_hint("finish the cycle with `phase advance`, or stop it with `phase off`")
+        .with_hint("finish the cycle with `phase advance`, or stop it with `phase off --reason \"<why>\"`")
         .with_fix("phase status"));
     }
     Ok(())
@@ -719,7 +719,9 @@ fn refuse_without_cycle(phase: PhaseKind) -> Result<(), PhaseError> {
 fn cycle_config(repo: &Repo) -> Result<CompiledConfig, PhaseError> {
     accepted::load_accepted(repo)?.ok_or_else(|| {
         PhaseError::config_error("no accepted phase.toml; the cycle has no frozen config")
-            .with_hint("stop this cycle with `phase off`, then run `phase start`")
+            .with_hint(
+                "stop this cycle with `phase off --reason \"<why>\"`, then run `phase start`",
+            )
             .with_fix("phase start")
     })
 }
@@ -1241,7 +1243,7 @@ fn log(args: &LogArgs, repo: &Repo) -> Result<Report, PhaseError> {
         let human = render_log_cycles(&data, &entries);
         let mut report = Report::new("log", to_value(&data)?, human);
         if !data.integrity_ok {
-            report = report.with_next(vec!["phase repair".to_owned()]);
+            report = report.with_next(vec!["phase repair --reason \"<why>\"".to_owned()]);
         }
         return Ok(report);
     }
@@ -1259,7 +1261,7 @@ fn log(args: &LogArgs, repo: &Repo) -> Result<Report, PhaseError> {
     let human = render_log(&data);
     let mut report = Report::new("log", to_value(&data)?, human);
     if !data.integrity_ok {
-        report = report.with_next(vec!["phase repair".to_owned()]);
+        report = report.with_next(vec!["phase repair --reason \"<why>\"".to_owned()]);
     }
     Ok(report)
 }
@@ -1341,7 +1343,7 @@ fn render_log_cycles(data: &LogCyclesData, entries: &[JournalEntry]) -> String {
         lines.push("Integrity: ok".to_owned());
     } else {
         lines.push(format!(
-            "Integrity: {} mismatch(es); run `phase repair`:",
+            "Integrity: {} mismatch(es); run `phase repair --reason \"<why>\"`:",
             data.mismatches.len()
         ));
         for mismatch in &data.mismatches {
@@ -1403,7 +1405,7 @@ fn render_log(data: &LogData) -> String {
         lines.push("Integrity: ok".to_owned());
     } else {
         lines.push(format!(
-            "Integrity: {} mismatch(es); run `phase repair`:",
+            "Integrity: {} mismatch(es); run `phase repair --reason \"<why>\"`:",
             data.mismatches.len()
         ));
         for mismatch in &data.mismatches {

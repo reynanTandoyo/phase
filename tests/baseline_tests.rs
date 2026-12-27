@@ -98,7 +98,10 @@ fn baseline_records_failing_steps_and_removes_worktree() {
     assert_eq!(report.command, "baseline");
     assert!(report.human.contains("api"), "human: {}", report.human);
     assert!(
-        report.next.iter().any(|cmd| cmd == "phase baseline accept"),
+        report
+            .next
+            .iter()
+            .any(|cmd| cmd == "phase baseline accept --reason \"<why>\""),
         "next: {:?}",
         report.next
     );

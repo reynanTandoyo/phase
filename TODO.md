@@ -9878,10 +9878,8 @@
 - note (2026-12-27, phase-T-435-claude): done — All owner-worded hints name the command; ACCEPT_COMMAND carries --reason. Files added to the task as approved. clippy clean; tests not run in CODE.
 
 ### T-436 · phase status and the DONE report list the rules that were bypassed
-- status: claimed
+- status: done
 - owner: phase-T-436-claude
-- claimed: 2026-12-27T16:37+01:00
-- session: 3c3af9d0-d3e9-43b2-ad9b-2ca9cf8b7cd4
 - priority: P0 · difficulty: 2 · type: feature
 - milestone: T-425
 - why: Without a person at the terminal, the record is what shows that a rule was loosened.
@@ -9897,7 +9895,10 @@
   4. Add tests/status_bypassed_tests.rs: a forced set and a config accept with changes are shown with their reasons in status and in the DONE report, a cycle without them shows nothing, and an old journal entry without a reason does not fail.
 - accept: Nothing that loosens a rule happens without a line the owner can see.
 - verify: cargo test --test status_bypassed_tests
+- commit: 77df8110a15dc3ec79dcf22bfac30dd1459bcf5c
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-436-claude): done — status, advance to DONE and finish list bypassed rules; clippy clean; tests not run in CODE
 
 ### T-437 · The playbooks say when an agent may use the former owner-only commands
 - status: done

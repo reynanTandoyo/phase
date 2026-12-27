@@ -47,7 +47,8 @@ pub const DEADLINE: Duration = Duration::from_secs(300);
 pub const CLAUDE_HOOK: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"phase guard"}]}]}}"#;
 
 /// Hint printed once when a wait is caused by another project's screen claim.
-pub const FREE_SCREEN_HINT: &str = "Free the screen with: phase queue free-screen";
+pub const FREE_SCREEN_HINT: &str =
+    "Free the screen with: phase queue free-screen --reason \"<why>\"";
 
 /// Stands in for `todo` and `dossier`, which phase needs in every repository:
 /// ready, and without any open task. Reads `PHASE_QUEUE_RUN_MAX_TASK_ID_FILE`

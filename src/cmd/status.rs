@@ -1134,7 +1134,7 @@ fn baseline_next(baseline: Option<&Baseline>) -> Vec<String> {
     };
     let mut next = Vec::new();
     if baseline.accepted_at.is_none() {
-        next.push("phase baseline accept".to_owned());
+        next.push("phase baseline accept --reason \"<why>\"".to_owned());
     }
     for step in &baseline.failed_steps {
         next.push(format!("todo add --title \"Fix {step}\" ..."));
@@ -1836,7 +1836,7 @@ fn integrity_lines(integrity: &IntegrityStatus) -> Vec<String> {
         return vec!["Integrity: ok".to_owned()];
     }
     let mut lines = vec![format!(
-        "Integrity: {} mismatch(es); run `phase repair`",
+        "Integrity: {} mismatch(es); run `phase repair --reason \"<why>\"`",
         integrity.mismatches.len()
     )];
     for mismatch in &integrity.mismatches {
@@ -1956,7 +1956,7 @@ fn baseline_lines(baseline: Option<&Baseline>) -> Vec<String> {
     let verdict = if baseline.accepted_at.is_some() {
         "accepted"
     } else {
-        "not accepted (accept it with: phase baseline accept)"
+        "not accepted (accept it with: phase baseline accept --reason \"<why>\")"
     };
     vec![
         format!("Baseline at {short}: {verdict}"),

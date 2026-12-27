@@ -210,7 +210,7 @@ fn test_blocks_whole_suite_commands_under_test_scope_changed() {
             );
             assert_eq!(
                 hint,
-                "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); you can set test_scope = \"all\""
+                "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES)"
             );
         }
         Decision::Allow => {

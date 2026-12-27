@@ -214,7 +214,7 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
                     snippet(start)
                 ),
                 &with_advance_hint(
-                    "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); you can set test_scope = \"all\"",
+                    "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES)",
                     has_phase_advance(&starts[..index]),
                 ),
             );

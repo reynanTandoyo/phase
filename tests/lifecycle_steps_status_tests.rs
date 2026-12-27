@@ -351,7 +351,7 @@ fn status_shows_a_proposed_baseline_with_its_failing_steps_and_next_commands() {
 
     assert!(
         report.human.contains(&format!(
-            "Baseline at {}: not accepted (accept it with: phase baseline accept)\n2 failing steps: api, integration",
+            "Baseline at {}: not accepted (accept it with: phase baseline accept --reason \"<why>\")\n2 failing steps: api, integration",
             &sha[..8]
         )),
         "{}",
@@ -364,7 +364,10 @@ fn status_shows_a_proposed_baseline_with_its_failing_steps_and_next_commands() {
     );
     assert!(report.data["baseline"]["accepted_at"].is_null());
     assert!(
-        report.next.iter().any(|cmd| cmd == "phase baseline accept"),
+        report
+            .next
+            .iter()
+            .any(|cmd| cmd == "phase baseline accept --reason \"<why>\""),
         "{:?}",
         report.next
     );

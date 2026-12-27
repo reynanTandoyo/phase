@@ -99,7 +99,10 @@ fn a_journal_that_does_not_verify_is_shown_with_a_warning_on_top() {
     .unwrap();
     assert!(shown.human.starts_with("WARNING:"), "{}", shown.human);
     assert!(shown.human.contains("Cycle c0"), "{}", shown.human);
-    assert_eq!(shown.next, vec!["phase repair".to_owned()]);
+    assert_eq!(
+        shown.next,
+        vec!["phase repair --reason \"<why>\"".to_owned()]
+    );
 }
 
 #[test]

@@ -257,7 +257,7 @@ fn diagnose_parts(state: &CycleState, entries: &[JournalEntry]) -> Result<Vec<St
 fn integrity_err(reason: String) -> PhaseError {
     PhaseError::integrity_error(reason)
         .with_hint("run `phase repair --reason \"<why>\"` to rebuild the hash chain")
-        .with_fix("phase repair")
+        .with_fix("phase repair --reason \"<why>\"")
 }
 
 fn canonical_json(value: &Value) -> Result<String, PhaseError> {

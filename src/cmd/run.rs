@@ -301,7 +301,7 @@ pub(super) fn load_config_and_state(
 }
 
 /// Hint printed once after the first `Waiting` line caused by a screen claim.
-const FREE_SCREEN_HINT: &str = "Free the screen with: phase queue free-screen";
+const FREE_SCREEN_HINT: &str = "Free the screen with: phase queue free-screen --reason \"<why>\"";
 
 /// Another project's run that was active beside this one (DEC-074).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2588,13 +2588,13 @@ where
                 .collect();
             if !new_failures.is_empty() {
                 format!(
-                    "test command failed with exit code {} (new failures: {}; proposed baseline is not accepted — run `phase baseline accept`); TEST remains open",
+                    "test command failed with exit code {} (new failures: {}; proposed baseline is not accepted — run `phase baseline accept --reason \"<why>\"`); TEST remains open",
                     outcome.exit_code,
                     new_failures.join(", ")
                 )
             } else if !failed_steps.is_empty() {
                 format!(
-                    "test command failed with exit code {} (proposed baseline is not accepted — run `phase baseline accept`); TEST remains open",
+                    "test command failed with exit code {} (proposed baseline is not accepted — run `phase baseline accept --reason \"<why>\"`); TEST remains open",
                     outcome.exit_code
                 )
             } else {

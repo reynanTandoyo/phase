@@ -243,7 +243,9 @@ fn render_lane(label: &str, lane: &LaneView) -> Vec<String> {
     }
     // The waiters are waiting for the claim, which has no time limit.
     if lane.claim.is_some() && !lane.waiting.is_empty() {
-        lines.push(format!("  Free the screen with: {FREE_SCREEN_COMMAND}"));
+        lines.push(format!(
+            "  Free the screen with: {FREE_SCREEN_COMMAND} --reason \"<why>\""
+        ));
     }
     lines
 }
