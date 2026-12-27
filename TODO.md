@@ -9942,8 +9942,8 @@
 - note (2026-12-27, phase-T-438-claude): done — README, AGENTS.md and CLAUDE.md no longer say owner-only: the loosening commands are run by the orchestrator with --reason, and a dispatched worker never runs them. Doc-only change; the deferred cargo check runs in TEST.
 
 ### T-439 · Hints name the whole command with --reason
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-425
 - why: Found in the review of T-435: an agent would need a second try for these commands.
@@ -9956,8 +9956,11 @@
   3. phase help no longer says owner-only commands, and the CHANGELOG no longer says that --explain shows the clashing path.
 - accept: An agent can run every printed command as it is, after it put in the reason.
 - verify: cargo check --all-targets
+- commit: 3e67501
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): files added: src/cmd/test_changed.rs — Also: the warning about marked Vitest files comes when marks leave no shared call at all (gap of T-429)
+- note (2026-12-27, claude-opus-5.5): done — Every printed command can be run as it is, and the warning about marked Vitest files always comes
 
 ## Ideas
 
