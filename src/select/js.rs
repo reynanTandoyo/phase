@@ -1442,6 +1442,7 @@ impl<'a> Graph<'a> {
             units,
             global_files,
             toolchain: String::new(),
+            left_out_targets: Vec::new(),
         }
     }
 

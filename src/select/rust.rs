@@ -33,8 +33,8 @@ use serde::Deserialize;
 
 use crate::error::PhaseError;
 use crate::select::{
-    Deps, FileUniverse, Project, RunSpec, Stack, StackGraph, TestUnit, id_path, in_dir,
-    normalize_dir,
+    Deps, FileUniverse, LeftOutTarget, Project, RunSpec, Stack, StackGraph, TestUnit, id_path,
+    in_dir, normalize_dir,
 };
 
 /// Windows process creation flag that stops a console window from opening.
@@ -815,6 +815,17 @@ fn has_required_features(target: &MetaTarget, enabled: &BTreeSet<&str>) -> bool 
         .all(|feat| feat.contains('/') || enabled.contains(feat.as_str()))
 }
 
+/// The required features of `target` that are not in `enabled`, without the
+/// `dep/feature` ones that [`has_required_features`] counts as switched on.
+fn missing_features(target: &MetaTarget, enabled: &BTreeSet<&str>) -> Vec<String> {
+    target
+        .required_features
+        .iter()
+        .filter(|feat| !feat.contains('/') && !enabled.contains(feat.as_str()))
+        .cloned()
+        .collect()
+}
+
 fn analyze_workspace(
     root: &Path,
     ws_dir: &str,
@@ -865,6 +876,7 @@ fn analyze_workspace(
 
     // Build PackageGraph for each member.
     let mut pkg_graphs: Vec<PackageGraph> = Vec::with_capacity(member_pkgs.len());
+    let mut left_out_targets: Vec<LeftOutTarget> = Vec::new();
     for (idx, pkg) in member_pkgs.iter().enumerate() {
         let mut ws_deps: BTreeMap<String, usize> = BTreeMap::new();
         for dep in &pkg.dependencies {
@@ -916,6 +928,17 @@ fn analyze_workspace(
             let Some(src_rel) = relativize(root, Path::new(&target.src_path)) else {
                 continue;
             };
+            let has_unit_kind = target
+                .kind
+                .iter()
+                .any(|k| matches!(k.as_str(), "bin" | "example" | "bench" | "test"));
+            if has_unit_kind && target.test && !has_required_features(target, &enabled) {
+                left_out_targets.push(LeftOutTarget {
+                    package: pkg.name.clone(),
+                    target: target.name.clone(),
+                    features: missing_features(target, &enabled),
+                });
+            }
             if is_lib_target(target) {
                 lib_test = target.test;
                 lib_doctest = target.doctest;
@@ -1125,6 +1148,7 @@ fn analyze_workspace(
     }
 
     units.sort_by(|a, b| a.id.cmp(&b.id));
+    left_out_targets.sort_by(|a, b| (&a.package, &a.target).cmp(&(&b.package, &b.target)));
 
     Ok(Project {
         dir: ws_dir.to_string(),
@@ -1132,6 +1156,7 @@ fn analyze_workspace(
         units,
         global_files,
         toolchain: toolchain.to_string(),
+        left_out_targets,
     })
 }
 

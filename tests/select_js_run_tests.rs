@@ -42,6 +42,7 @@ fn make_project(project_dir: &str, units: Vec<TestUnit>) -> Project {
         units,
         global_files: BTreeSet::new(),
         toolchain: "node v22.0.0".to_string(),
+        left_out_targets: Vec::new(),
     }
 }
 

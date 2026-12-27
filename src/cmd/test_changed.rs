@@ -858,6 +858,28 @@ impl Plan {
         data["not_proven"] = json!(not_proven);
     }
 
+    /// Adds the targets left out because a required feature is off: the
+    /// `left_out_targets` key of `data`, and with `line` one line of `human`.
+    fn report_left_out_targets(&self, line: bool, data: &mut Value, human: &mut String) {
+        let targets: Vec<_> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.left_out_targets)
+            .collect();
+        data["left_out_targets"] = json!(targets);
+        if !line || targets.is_empty() {
+            return;
+        }
+        let named: Vec<String> = targets
+            .iter()
+            .map(|left| format!("{} ({})", left.target, left.features.join(", ")))
+            .collect();
+        human.push_str(&format!(
+            "\nLeft out, because a required feature is off: {}",
+            named.join(", ")
+        ));
+    }
+
     /// Adds the stacks left out to a report: one line of `human` and the
     /// `left_out` key of `data`. Does nothing when there are none.
     fn report_left_out(&self, data: &mut Value, human: &mut String) {
@@ -999,6 +1021,7 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
         data["note"] = json!(line);
     }
     plan.report_listed(false, &mut data, &mut human);
+    plan.report_left_out_targets(true, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed".to_string()])
 }
@@ -1301,6 +1324,7 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
     });
     let mut human = human.join("\n");
     plan.report_listed(false, &mut data, &mut human);
+    plan.report_left_out_targets(false, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed --dry-run".to_string()])
 }
@@ -1681,6 +1705,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
     let mut human = lines.join("\n");
     report_lib_findings(&outcome.findings, true, &mut data, &mut human);
     plan.report_listed(true, &mut data, &mut human);
+    plan.report_left_out_targets(true, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if !missed.is_empty() {
@@ -3252,6 +3277,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
     }
     report_lib_findings(&outcome.findings, all, &mut data, &mut human);
     plan.report_listed(all, &mut data, &mut human);
+    plan.report_left_out_targets(all, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if failed.is_empty() {

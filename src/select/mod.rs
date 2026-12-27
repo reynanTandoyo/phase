@@ -192,6 +192,20 @@ pub struct Project {
     /// One line naming the toolchain that runs the tests, such as the output
     /// of `rustc -V`. A different line selects every unit of the project.
     pub toolchain: String,
+    /// The targets with `test = true` that get no unit because a required
+    /// feature is off. Only Rust fills it.
+    pub left_out_targets: Vec<LeftOutTarget>,
+}
+
+/// A test target that gets no unit because a required feature is off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOutTarget {
+    /// The package of the target.
+    pub package: String,
+    /// The target's name.
+    pub target: String,
+    /// The required features that are off.
+    pub features: Vec<String>,
 }
 
 /// A project whose own runner can say which files it runs as tests (DEC-081).

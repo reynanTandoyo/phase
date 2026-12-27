@@ -38,6 +38,7 @@ fn make_project(project_dir: &str, units: Vec<TestUnit>) -> Project {
         units,
         global_files: BTreeSet::new(),
         toolchain: "Dart SDK version: 3.5.0".to_string(),
+        left_out_targets: Vec::new(),
     }
 }
 

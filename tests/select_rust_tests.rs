@@ -1650,3 +1650,42 @@ fn without_a_lock_file_the_features_of_the_package_itself_decide() {
         ["rust:app:test:gated"]
     );
 }
+
+#[test]
+fn left_out_targets_are_named_with_their_missing_features() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let universe = write_crate(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"gated\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\nx = []\n\n[[bin]]\nname = \"gated_bin\"\npath = \"src/bin/gated_bin.rs\"\nrequired-features = [\"x\"]\n\n[[bin]]\nname = \"untested_bin\"\npath = \"src/bin/untested_bin.rs\"\ntest = false\nrequired-features = [\"x\"]\n\n[[test]]\nname = \"gated_it\"\nrequired-features = [\"x\"]\n",
+            ),
+            ("src/lib.rs", "#[test]\nfn t() {}\n"),
+            ("src/bin/gated_bin.rs", "fn main() {}\n"),
+            ("src/bin/untested_bin.rs", "fn main() {}\n"),
+            ("tests/gated_it.rs", "#[test]\nfn t() {}\n"),
+            ("tests/plain.rs", "#[test]\nfn t() {}\n"),
+        ],
+    );
+    let left_out = |args: &[&str]| -> Vec<(String, Vec<String>)> {
+        let projects = RustGraph::new(strings(args))
+            .discover(&universe, root)
+            .unwrap();
+        projects[0]
+            .left_out_targets
+            .iter()
+            .map(|left| (left.target.clone(), left.features.clone()))
+            .collect()
+    };
+
+    assert_eq!(
+        left_out(&[]),
+        vec![
+            ("gated_bin".to_string(), strings(&["x"])),
+            ("gated_it".to_string(), strings(&["x"])),
+        ]
+    );
+    assert!(left_out(&["--features", "x"]).is_empty());
+}

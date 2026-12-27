@@ -5486,3 +5486,30 @@ fn an_outdated_list_of_test_files_waits() {
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(project.asked(), 1);
 }
+
+// ------------------------- targets left out by required features (T-390)
+
+#[test]
+fn a_dry_run_names_the_targets_left_out_because_of_required_features() {
+    let project = Project::new();
+    let root = project.root();
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nx = []\n\n[[bin]]\nname = \"gated_bin\"\npath = \"src/bin/gated_bin.rs\"\nrequired-features = [\"x\"]\n\n[[test]]\nname = \"gated_it\"\nrequired-features = [\"x\"]\n",
+    );
+    write(root, "src/bin/gated_bin.rs", "fn main() {}\n");
+    write(root, "tests/gated_it.rs", "#[test]\nfn t() {}\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "add gated targets"]);
+
+    let report = project.run(&dry_run()).expect("dry run");
+    assert!(
+        report
+            .human
+            .contains("Left out, because a required feature is off: gated_bin (x), gated_it (x)"),
+        "{}",
+        report.human
+    );
+    assert_eq!(report.data["left_out_targets"][1]["target"], "gated_it");
+}

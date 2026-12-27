@@ -205,6 +205,7 @@ impl StackGraph for PythonGraph {
                 units,
                 global_files,
                 toolchain,
+                left_out_targets: Vec::new(),
             });
         }
 

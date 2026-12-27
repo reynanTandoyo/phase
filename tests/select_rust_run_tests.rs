@@ -30,6 +30,7 @@ fn demo_project(units: Vec<TestUnit>) -> Project {
         units,
         global_files: BTreeSet::new(),
         toolchain: String::new(),
+        left_out_targets: Vec::new(),
     }
 }
 

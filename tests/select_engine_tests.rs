@@ -53,6 +53,7 @@ fn project(dir: &str, units: Vec<TestUnit>, global: &[&str]) -> Project {
         units,
         global_files: global.iter().map(|p| (*p).to_string()).collect(),
         toolchain: "rustc 1.89.0 (29483883e 2025-08-04)".to_string(),
+        left_out_targets: Vec::new(),
     }
 }
 
@@ -562,6 +563,7 @@ fn dart_project(dir: &str, units: Vec<TestUnit>) -> Project {
         units,
         global_files: [format!("{dir}/pubspec.yaml")].into_iter().collect(),
         toolchain: "Dart SDK 3.9.0".to_string(),
+        left_out_targets: Vec::new(),
     }
 }
 
@@ -1073,6 +1075,7 @@ fn py_project(dir: &str, units: Vec<TestUnit>, global: &[&str]) -> Project {
         units,
         global_files: global.iter().map(|p| (*p).to_string()).collect(),
         toolchain: "Python 3.13.0".to_string(),
+        left_out_targets: Vec::new(),
     }
 }
 

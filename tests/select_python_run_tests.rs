@@ -36,6 +36,7 @@ fn make_project(project_dir: &str, units: Vec<TestUnit>) -> Project {
         units,
         global_files: BTreeSet::new(),
         toolchain: "Python 3.12.0".to_string(),
+        left_out_targets: Vec::new(),
     }
 }
 

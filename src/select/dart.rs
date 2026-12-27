@@ -201,6 +201,7 @@ impl StackGraph for DartGraph {
                 units,
                 global_files,
                 toolchain,
+                left_out_targets: Vec::new(),
             });
         }
 
