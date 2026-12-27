@@ -1040,7 +1040,42 @@ std::wstring object_attributes_raw_name(POBJECT_ATTRIBUTES oa) {
     return raw_name_under_root(oa->RootDirectory, name, name_len);
 }
 
-void record_open_paths(HANDLE handle, POBJECT_ATTRIBUTES oa, char kind, const char* api) {
+// Two device names GetFileType calls a disk although they are no files:
+// the control device of the DFS client (`net use` opens it) and a whole disk
+// opened without access to its data (the linker asks a disk for its name).
+// Only these exact names, so a path below them is not one of them.
+bool is_known_device_name(const std::wstring& name, ACCESS_MASK desired_access) {
+    const wchar_t* text = name.c_str();
+    if (_wcsicmp(text, L"\\Device\\DfsClient") == 0 ||
+        _wcsicmp(text, L"\\??\\DfsClient") == 0 ||
+        _wcsicmp(text, L"\\\\.\\DfsClient") == 0) {
+        return true;
+    }
+    constexpr size_t kPrefixLen = 4;
+    constexpr size_t kDriveLen = 13;  // "PhysicalDrive"
+    if (name.size() <= kPrefixLen + kDriveLen ||
+        (wcsncmp(text, L"\\??\\", kPrefixLen) != 0 &&
+         wcsncmp(text, L"\\\\.\\", kPrefixLen) != 0) ||
+        _wcsnicmp(text + kPrefixLen, L"PhysicalDrive", kDriveLen) != 0) {
+        return false;
+    }
+    for (size_t i = kPrefixLen + kDriveLen; i < name.size(); ++i) {
+        if (name[i] < L'0' || name[i] > L'9') {
+            return false;
+        }
+    }
+    // A raw read of the disk could read any file on it.
+    constexpr ACCESS_MASK kDataAccessMask =
+        kWriteAccessMask | GENERIC_READ | FILE_READ_DATA | MAXIMUM_ALLOWED;
+    return (desired_access & kDataAccessMask) == 0;
+}
+
+void record_open_paths(
+    HANDLE handle,
+    POBJECT_ATTRIBUTES oa,
+    ACCESS_MASK desired_access,
+    char kind,
+    const char* api) {
     if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -1067,6 +1102,9 @@ void record_open_paths(HANDLE handle, POBJECT_ATTRIBUTES oa, char kind, const ch
     }
 
     if (!has_final && !has_requested) {
+        if (is_known_device_name(object_attributes_raw_name(oa), desired_access)) {
+            return;
+        }
         if (file_type == FILE_TYPE_DISK ||
             (file_type == FILE_TYPE_UNKNOWN && ft_err != NO_ERROR &&
              req_res != ResolveResult::NonDiskDevice)) {
@@ -1213,7 +1251,7 @@ NTSTATUS NTAPI Hook_NtCreateFile(
         char kind = is_write_create(DesiredAccess, CreateDisposition, CreateOptions, IoStatusBlock)
             ? 'W'
             : 'O';
-        record_open_paths(handle, ObjectAttributes, kind, "NtCreateFile");
+        record_open_paths(handle, ObjectAttributes, DesiredAccess, kind, "NtCreateFile");
     } else if (is_not_found_status(status)) {
         std::wstring path;
         if (resolve_object_attributes(ObjectAttributes, path)) {
@@ -1256,7 +1294,7 @@ NTSTATUS NTAPI Hook_NtOpenFile(
         HANDLE handle = (FileHandle != nullptr) ? *FileHandle : INVALID_HANDLE_VALUE;
         evict_listed_handle(handle);
         char kind = is_write_open(DesiredAccess, OpenOptions) ? 'W' : 'O';
-        record_open_paths(handle, ObjectAttributes, kind, "NtOpenFile");
+        record_open_paths(handle, ObjectAttributes, DesiredAccess, kind, "NtOpenFile");
     } else if (is_not_found_status(status)) {
         std::wstring path;
         if (resolve_object_attributes(ObjectAttributes, path)) {

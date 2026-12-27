@@ -1452,3 +1452,158 @@ fn real_flutter_test_call_is_split_by_test_file() {
     }
     assert_eq!(split.shared.untraceable, None);
 }
+
+// ---- devices that are no files (GitHub #47, FND-056) ---------------------
+
+#[test]
+fn traced_net_use_is_traceable() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (outcome, trace_log) = tracer
+        .run(
+            "net use",
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced run should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    assert_eq!(trace_log.untraceable, None);
+}
+
+/// Opens `\\.\PhysicalDrive0` in a traced Python with `access`. Returns what
+/// the script printed (`opened` or `refused`) and the trace.
+fn traced_open_of_the_first_disk(python: &str, access: &str) -> (String, TraceLog) {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+    fs::write(
+        work.path().join("disk.py"),
+        format!(
+            "import ctypes\n\
+             create = ctypes.WinDLL('kernel32').CreateFileW\n\
+             create.restype = ctypes.c_void_p\n\
+             create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,\n    \
+             ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]\n\
+             handle = create(r'\\\\.\\PhysicalDrive0', {access}, 3, None, 3, 0, None)\n\
+             print('refused' if handle == ctypes.c_void_p(-1).value else 'opened')\n"
+        ),
+    )
+    .unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (outcome, trace_log) = tracer
+        .run(
+            &format!("{python} disk.py"),
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced python run should succeed");
+
+    assert!(outcome.success(), "stderr={}", outcome.stderr);
+    (outcome.stdout.trim().to_string(), trace_log)
+}
+
+#[test]
+fn traced_open_of_a_disk_without_data_access_is_traceable() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+    let (printed, trace_log) = traced_open_of_the_first_disk(python, "0");
+    assert_eq!(printed, "opened");
+    assert_eq!(trace_log.untraceable, None);
+}
+
+#[test]
+fn traced_open_of_a_disk_for_reading_is_untraceable_or_refused() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+    // GENERIC_READ: Windows refuses it without administrator rights.
+    let (printed, trace_log) = traced_open_of_the_first_disk(python, "0x80000000");
+    if printed != "refused" {
+        assert!(
+            trace_log
+                .untraceable
+                .as_deref()
+                .is_some_and(|reason| reason.contains("PhysicalDrive0")),
+            "unexpected untraceable: {:?}",
+            trace_log.untraceable
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs npm and the network and takes about a minute; run it by hand"]
+fn real_vitest_project_selects_nothing_in_a_second_run() {
+    let work = TempDir::new().unwrap();
+    let tools = TempDir::new().unwrap();
+    let app = work.path();
+    fs::write(
+        app.join("package.json"),
+        r#"{"name":"demo","private":true,"type":"module","devDependencies":{"vitest":"^2.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(app.join(".gitignore"), "node_modules/\n").unwrap();
+    fs::write(app.join("phase.toml"), "live_check_cmd = \"exit 0\"\n").unwrap();
+    fs::write(app.join("a.js"), "export const a = 1;\n").unwrap();
+    fs::write(
+        app.join("a.test.js"),
+        "import { expect, test } from 'vitest';\nimport { a } from './a.js';\n\
+         test('a', () => expect(a).toBe(1));\n",
+    )
+    .unwrap();
+
+    let options = RunOptions::new().cwd(app);
+    let install = phase::runner::run_shell("npm install", &options).unwrap();
+    assert!(install.success(), "{}{}", install.stdout, install.stderr);
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test User"],
+        &["add", "."],
+        &["commit", "-m", "initial commit"],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(app)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    let phase = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_phase"))
+            .arg("--dir")
+            .arg(app)
+            .args(args)
+            .env("PHASE_QUEUE_DIR", tools.path().join("queue"))
+            .env_remove("PHASE_QUEUE_TOKEN")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+
+    phase(&["test-changed"]);
+    let dry: serde_json::Value =
+        serde_json::from_str(&phase(&["--json", "test-changed", "--dry-run"])).unwrap();
+    assert_eq!(
+        dry["data"]["selected"].as_array().map(Vec::len),
+        Some(0),
+        "{dry}"
+    );
+}
