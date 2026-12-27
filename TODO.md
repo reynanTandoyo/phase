@@ -8335,15 +8335,16 @@
 - why: Release of the milestone.
 - summary: The guides explain the shared Vitest call.
 - final: A release needs four files, all of them small text changes
-- depends: T-364,T-375,T-376,T-386,T-387,T-388,T-389,T-403
-- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
+- depends: T-364,T-375,T-376,T-386,T-387,T-388,T-389,T-403,T-406,T-407,T-408
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md, src/assets/worker.md
 - read: src/select/js_run.rs, src/assets/vitest-reporter.mjs
 - steps:
   1. Cargo.toml and Cargo.lock: version 2.0.0.
   2. CHANGELOG.md: a section ## 2.0.0 in the style of 1.14.0, with GitHub #47. Say that vitest_batch = false switches the shared call off and that a project with its own js_runner keeps one call per file.
   3. README.md, Test selection: the shared Vitest call next to the Flutter part: which input belongs to which file, when files run alone (threads, no isolation, browser mode, js_runner), vitest_batch in the config table and the example.
-  4. CHANGELOG.md: the same section ## 2.0.0, one line per task, with GitHub #50, #53, #55, #59, #54 and #57. Also the changes since 1.14.0 that have no task here: git show aaf914c, ab908bc and the T-402 commits after them (fewer starts of git, cargo and PowerShell files that are no inputs, when the tracer is tried again), and T-403.
-  5. README.md: what a new Python test file selects, build outputs of cargo are judged by their sources, covered checks without a script, node:test files, the runner and the [env] table of the cargo config. orchestrator.md: the sentence about test_cmd and covered checks.
+  4. CHANGELOG.md: the same section ## 2.0.0, one line per task, with GitHub #50, #53, #55, #59, #54 and #57. Also the changes since 1.14.0 that have no task here: git show aaf914c, ab908bc and the T-402 commits after them (fewer starts of git, cargo and PowerShell files that are no inputs, when the tracer is tried again), and T-403, T-406, T-407.
+  5. README.md: what a new Python test file selects, build outputs of cargo are judged by their sources, covered checks without a script (which commands count, see the head of src/select/covered.rs and T-408), node:test files, the runner and the [env] table of the cargo config.
+  6. src/assets/orchestrator.md (the sentence about test_cmd and covered checks) and src/assets/worker.md (the line about PHASE_COVERED_CHECKS_PATH): phase test-changed reports covered checks itself, and a test that was skipped because nothing changed since its last pass counts (DEC-087). A script of a project may do the same.
 - accept: The version is 2.0.0, the README says when Vitest files share a call and explains each other point.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
@@ -8525,10 +8526,8 @@
 - note (2026-12-27, phase-T-374-claude): done — Runs of named test files load a small pytest plugin that ignores the files next to them; tests not run yet (CODE)
 
 ### T-375 · A new Python test file selects only itself
-- status: claimed
+- status: done
 - owner: phase-T-375-claude
-- claimed: 2026-12-27T10:54+01:00
-- session: 442f767d-d4d8-4a59-b1f6-d3d9df4dcc51
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #59, second part: pytest and the import system list the tests folder, so a new test file changes the list for every Python unit and all of them run.
@@ -8545,8 +8544,11 @@
   5. The same for clashes: when a test creates a file or folder in a folder that only the pytest process of another unit listed, and that unit has no flag, the two do not disturb each other (detect_clashes, ClashKind::Listed). Seen on 2026-12-27: one test that makes the folder out/ in the project folder marked all 10 Python units to run one at a time. A unit with the flag, and a listing by a started program, still clash. Test both.
 - accept: A new test file selects itself and only the tests that could see it, and --audit misses none.
 - verify: cargo test --test 'select_python_*' --test test_changed_new_file_tests
+- commit: 752d7be0adcd9c2b6ba1cfa5c842c60a6a1e0966
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-375-claude): forced claim (files held by T-364)
+- note (2026-12-27, phase-T-375-claude): done — A folder on the way to a Python test file that only the pytest process listed is digested without the names of other test files (digest starts with without-tests:), unless the own code could look into a folder; the same listing is no clash. The pytest process is known from the raw tracer logs: it wrote the JUnit report. Beyond the brief: repository modules that only the trace shows (tests/helpers.py) are searched for the words too, the name of a test file that the code names still counts, a pattern search by another program (cmd looks for python.*) counts only for names it finds, and --explain leaves out what the digest leaves out. Known limit (DEC-085 word list): code that lists a folder without one of the nine words, such as shutil.copytree or py.path visit, is not seen; --audit would show it. Tests not run yet (CODE); one test uses real pytest and the real tracer.
 
 ### T-376 · A missing target folder does not select every Rust test
 - status: open
@@ -8760,10 +8762,8 @@
 - note (2026-12-27, claude-opus-5.5): dropped — Joined with T-362: v1.15.0 and v1.16.0 are one release
 
 ### T-386 · phase test-changed reports the task checks it covered
-- status: claimed
+- status: done
 - owner: phase-T-386-claude
-- claimed: 2026-12-27T10:54+01:00
-- session: d513d1b5-906a-43ea-9596-e5d3c55d071c
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #50: only a script around the tests can fill PHASE_COVERED_CHECKS_PATH (DEC-071). Projects that now call phase test-changed run the tests of their task checks twice.
@@ -8779,8 +8779,11 @@
   5. Tests: every form, every refused form, a failed unit, a skipped unit, a unit that does not exist.
 - accept: A check that names whole test files which passed is reported, and every check with anything else in it still runs.
 - verify: cargo test --test select_covered_tests --test test_changed_covered_tests
+- commit: e23513eacd09c5c6a5989e1d0bb5839d03f78c2d
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-386-claude): forced claim (files held by T-364, T-375)
+- note (2026-12-27, phase-T-386-claude): done — phase test-changed adds the ID of every task check it fully understands and whose units all passed or were skipped as unchanged (DEC-087) to PHASE_COVERED_CHECKS_PATH; everything else still runs. Tests written, not run yet (CODE).
 
 ### T-387 · Test files for Node's own runner run with node --test
 - status: done
@@ -9218,6 +9221,29 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-407-claude): files added: tests/select_rust_run_build_depends_tests.rs — Coordinator approved (reply to msg_210c03e127e9): ScriptRun gets field env, so the two ScriptRun literals there need env: Vec::new()
 - note (2026-12-27, phase-T-407-claude): done — Traced Rust tests get the build script variables of their own package; ScriptRun.env, run_env order, two literal fixes in the depends test file
+
+### T-408 · Covered task checks work with the settings and commands that projects really use
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-362
+- why: GitHub #50 is not solved by T-386 alone. Counted on the real checks: every cargo check is refused in Zephium, todo and dossier where rust_args has an option that the check does not repeat (rust_args --all-features, check cargo test --test output), every JS and Python check where js_runner or python_runner is set (Zephium, MusicDownloader), and cargo test --test 'select_js_run_*' here. DEC-087 only asks that every unit the check names ran and passed; the accepted phase.toml says how a project runs its tests.
+- summary: The checks of tasks no longer repeat tests that phase has just run, also in projects with their own test settings.
+- final: A wrong rule here would skip a check that still has to run
+- depends: T-386
+- files: src/select/covered.rs, tests/select_covered_tests.rs, tests/select_covered_projects_tests.rs, tests/test_changed_covered_tests.rs, tests/support/covered.rs
+- read: src/select/js_run.rs, src/select/python_run.rs, src/select/rust.rs, phase.toml
+- steps:
+  1. cargo options: every option of the check must be in rust_args with the same value; further rust_args do not matter. An option that only the check has (--features x, --release) still refuses it.
+  2. Runners: a configured js_runner or python_runner counts when one of its words is the program of the check (vitest, jest, pytest), also with options or a script in front, such as: pnpm --silent -w exec node scripts/phase-js.mjs vitest, or .venv/Scripts/python.exe -m pytest --confcutdir=tests. A runner that does not name the program still refuses.
+  3. Options of the check that do not widen what runs: vitest --project NAME (also --project=NAME); pytest -q, -v, -x and their long forms, before or after the files; uv run --extra NAME. Every other option still refuses.
+  4. Folders: pnpm --dir X exec and pnpm -C X exec, also with --config.KEY=VALUE before them, mean the folder X below the current one. cargo test --manifest-path X/Cargo.toml means the folder X. An absolute path or one that leaves the repository refuses.
+  5. A quoted pattern with * or ? after --test or --bin names every matching unit of that kind in the package. Refuse it when it matches none, or when it also matches a target of the package that has no unit (test = false in the manifest, or left_out_targets), because cargo runs that one too. Without quotes it stays refused: sh may expand it.
+  6. A name filter, everything after --, folders as arguments and pipes stay refused (DEC-087: whole targets or files).
+  7. Tests: tests/select_covered_tests.rs has 499 lines and 500 is the limit, so move its struct Run and helpers to tests/support/covered.rs and put the new cases into tests/select_covered_projects_tests.rs, with one test per step, each with accepted and refused commands. Change the old tests that expect the stricter rules. In tests/test_changed_covered_tests.rs one run with rust_args set and a check that does not repeat them.
+- accept: With the settings of Zephium, MusicDownloader, todo, dossier and phase, their plain checks on whole targets or files are covered after a green run, and a check with an option, a filter or a target that phase did not run still runs.
+- verify: cargo test --test select_covered_tests --test select_covered_projects_tests --test test_changed_covered_tests
+- note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
 
