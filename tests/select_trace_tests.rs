@@ -11,14 +11,16 @@ use std::time::Duration;
 
 use phase::error::PhaseError;
 use phase::runner::{RunOptions, RunOutcome};
-use phase::select::FileUniverse;
+use phase::select::engine::{Reason, TraceContext, select_traced};
+use phase::select::store::{PassStore, TracedPassInput};
 use phase::select::trace::{
     ABSENT, CANNOT_SPLIT_REASON, DIR, DigestContext, ENV_VALUE_HASH_LEN, MAX_CONTENT_HASH_BYTES,
     NoTracer, Normalizer, OUTPUT, Observation, Observed, SplitTrace, TraceLog, TraceRoots, Tracer,
     changed_env_vars_for, digest, digest_all, digest_matches, env_digest, env_digest_for,
     env_snapshot, env_snapshot_for, env_value_hash, is_run_variable, is_session_variable,
-    normalize, run_state_paths, session_env_names_in,
+    matches_pattern, normalize, run_state_paths, session_env_names_in,
 };
+use phase::select::{Deps, FileUniverse, Project, RunSpec, Stack, TestUnit};
 
 fn set(paths: &[&str]) -> BTreeSet<String> {
     paths.iter().map(|p| (*p).to_string()).collect()
@@ -30,6 +32,27 @@ fn read(path: &str) -> Observation {
 
 fn listed(path: &str) -> Observation {
     Observation::Listed(path.to_string())
+}
+
+fn searched(folder: &str, pattern: &str) -> Observation {
+    Observation::Searched {
+        folder: folder.to_string(),
+        pattern: pattern.to_string(),
+    }
+}
+
+fn searches(list: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    list.iter()
+        .map(|(folder, pattern)| ((*folder).to_string(), (*pattern).to_string()))
+        .collect()
+}
+
+/// A log with only these searches: folder and pattern as NT got it.
+fn searching(list: &[(&str, &str)]) -> TraceLog {
+    TraceLog {
+        searched: searches(list),
+        ..TraceLog::default()
+    }
 }
 
 fn absent(path: &str) -> Observation {
@@ -76,6 +99,7 @@ fn merge_unions_every_set_and_keeps_each_reason_once() {
         opened: set(&["a"]),
         written: set(&["w1"]),
         listed: set(&["d1"]),
+        searched: searches(&[("d1", "a*")]),
         absent: set(&["m1"]),
         untraceable: Some("child not traced".to_string()),
     };
@@ -83,6 +107,7 @@ fn merge_unions_every_set_and_keeps_each_reason_once() {
         opened: set(&["a", "b"]),
         written: set(&["w2"]),
         listed: set(&["d2"]),
+        searched: searches(&[("d1", "a*"), ("d1", "b*")]),
         absent: set(&["m2"]),
         untraceable: Some("32-bit child".to_string()),
     };
@@ -94,6 +119,7 @@ fn merge_unions_every_set_and_keeps_each_reason_once() {
     assert_eq!(all.opened, set(&["a", "b"]));
     assert_eq!(all.written, set(&["w1", "w2"]));
     assert_eq!(all.listed, set(&["d1", "d2"]));
+    assert_eq!(all.searched, searches(&[("d1", "a*"), ("d1", "b*")]));
     assert_eq!(all.absent, set(&["m1", "m2"]));
     assert_eq!(
         all.untraceable.as_deref(),
@@ -105,6 +131,7 @@ fn merge_unions_every_set_and_keeps_each_reason_once() {
     log.mark_untraceable("x");
     assert_eq!(log.untraceable.as_deref(), Some("x"));
     assert!(!log.is_empty());
+    assert!(!searching(&[("d", "a*")]).is_empty());
 }
 
 #[test]
@@ -118,6 +145,7 @@ fn add_keeps_each_reason_once_when_both_logs_have_several() {
         opened: set(&["b"]),
         written: set(&["w"]),
         listed: set(&["d"]),
+        searched: searches(&[("d", "a*")]),
         absent: set(&["m"]),
         untraceable: Some("two; three; one".to_string()),
     });
@@ -127,6 +155,7 @@ fn add_keeps_each_reason_once_when_both_logs_have_several() {
             opened: set(&["a", "b"]),
             written: set(&["w"]),
             listed: set(&["d"]),
+            searched: searches(&[("d", "a*")]),
             absent: set(&["m"]),
             untraceable: Some("one; two; three".to_string()),
         }
@@ -218,6 +247,7 @@ fn the_whole_of_a_split_run_is_the_shared_log_and_every_file() {
 fn trace_log_and_observed_round_trip_through_json() {
     let log = TraceLog {
         opened: set(&[r"C:\Repo\src\a.py"]),
+        searched: searches(&[(r"C:\Repo\src", "<.py")]),
         ..TraceLog::default()
     };
     let text = serde_json::to_string(&log).unwrap();
@@ -357,7 +387,7 @@ fn temp_git_common_dir_and_dot_git_are_dropped() {
         written: set(&[r"C:\Users\u\AppData\Local\Temp\out.bin"]),
         listed: set(&[r"C:\Main\.git\refs"]),
         absent: set(&[r"C:\Users\u\AppData\Local\Temp\nope"]),
-        untraceable: None,
+        ..TraceLog::default()
     };
     let observed = normalize(&log, &win_roots(), &win_universe());
     assert_eq!(observations(&observed), vec![read("src/a.py")]);
@@ -433,7 +463,7 @@ fn other_pycache_entries_are_dropped() {
         written: set(&[r"C:\Repo\src\__pycache__\a.cpython-313.pyc"]),
         listed: set(&[r"C:\Repo\src\__pycache__"]),
         absent: set(&[r"C:\Repo\src\__pycache__\a.cpython-313.pyc"]),
-        untraceable: None,
+        ..TraceLog::default()
     };
     let observed = normalize(&log, &win_roots(), &win_universe());
     assert_eq!(
@@ -449,7 +479,7 @@ fn written_wins_over_opened_and_absent() {
         written: set(&[r"C:\Repo\out\report.json", r"C:\Repo\out\new.txt"]),
         listed: set(&[r"C:\Repo\out"]),
         absent: set(&[r"C:\Repo\out\new.txt", r"C:\Repo\missing.cfg"]),
-        untraceable: None,
+        ..TraceLog::default()
     };
     let observed = normalize(&log, &win_roots(), &win_universe());
     assert_eq!(
@@ -482,6 +512,212 @@ fn a_listed_folder_is_not_also_read_and_the_root_is_only_listed() {
     assert_eq!(observations(&observed), vec![listed(""), listed("src")]);
     assert_eq!(listed("").to_string(), "listed .");
     assert_eq!(read("src/a.py").to_string(), "read src/a.py");
+}
+
+#[test]
+fn a_folder_searched_with_a_pattern_is_kept_with_it() {
+    let log = TraceLog {
+        opened: set(&[r"C:\tools", r"C:\Repo\src"]),
+        absent: set(&[r"C:\Repo\src"]),
+        ..searching(&[
+            (r"C:\tools", "pnpm\"*"),
+            (r"C:\tools", "node\"*"),
+            (r"C:\", "pnpm\"*"),
+            (r"c:\repo\SRC", "<.py"),
+            (r"C:\Repo", "<.txt"),
+            // Dropped like any other path there.
+            (r"C:\Main\.git", "h*"),
+            (r"C:\Repo\src\__pycache__", "<.pyc"),
+        ])
+    };
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(observed.untraceable, None);
+    assert_eq!(
+        observations(&observed),
+        vec![
+            searched("", "<.txt"),
+            searched(r"abs:C:\", "pnpm\"*"),
+            searched(r"abs:C:\tools", "node\"*"),
+            searched(r"abs:C:\tools", "pnpm\"*"),
+            searched("src", "<.py"),
+        ]
+    );
+    assert!(observed.after_run().next().is_none());
+
+    let relative = normalize(
+        &searching(&[("tools", "a*")]),
+        &win_roots(),
+        &win_universe(),
+    );
+    assert!(relative.untraceable.is_some());
+}
+
+#[test]
+fn a_search_is_shown_with_the_pattern_a_person_wrote() {
+    let search = searched(r"abs:C:\tools", "pnpm\"*");
+    assert_eq!(search.shown(), r"abs:C:\tools (pnpm.*)");
+    assert_eq!(search.to_string(), r"searched abs:C:\tools (pnpm.*)");
+    assert_eq!(search.path(), r"abs:C:\tools");
+    assert_eq!(searched("", "<.txt").shown(), ". (*.txt)");
+    assert_eq!(searched("web", ">>\"js*").shown(), "web (??.js*)");
+    assert_eq!(listed("web").shown(), "web");
+    // What was asked of the entries of the folder.
+    assert_eq!(search.pattern(), Some("pnpm\"*"));
+    assert_eq!(listed("web").pattern(), Some("*"));
+    assert_eq!(read("web").pattern(), None);
+}
+
+#[test]
+fn a_folder_listed_whole_is_not_also_searched() {
+    let log = TraceLog {
+        listed: set(&[r"C:\tools"]),
+        ..searching(&[(r"C:\tools", "pnpm\"*"), (r"C:\other", "pnpm\"*")])
+    };
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(
+        observations(&observed),
+        vec![
+            listed(r"abs:C:\tools"),
+            searched(r"abs:C:\other", "pnpm\"*")
+        ]
+    );
+}
+
+#[test]
+fn a_search_that_cannot_be_judged_counts_as_the_whole_folder() {
+    // `*` finds everything; the others hold a sign no file name can have, or
+    // one that got lost on the way into the log.
+    for pattern in ["*", "", r"sub\*", "sub/*", "a|*", "a\t*", "a\u{FFFD}*"] {
+        let log = searching(&[(r"C:\tools", pattern), (r"C:\tools", "pnpm\"*")]);
+        let observed = normalize(&log, &win_roots(), &win_universe());
+        assert_eq!(
+            observations(&observed),
+            vec![listed(r"abs:C:\tools")],
+            "{pattern:?}"
+        );
+    }
+    // The server of a network share compares by rules of its own.
+    let log = searching(&[(r"\\srv\share\bin", "pnpm\"*")]);
+    let observed = normalize(&log, &win_roots(), &win_universe());
+    assert_eq!(
+        observations(&observed),
+        vec![listed(r"abs:\\srv\share\bin")]
+    );
+}
+
+/// Checks which of `names` the pattern finds.
+fn assert_finds(pattern: &str, names: &[(&str, bool)]) {
+    for (name, found) in names {
+        assert_eq!(
+            matches_pattern(pattern, name),
+            *found,
+            "{pattern:?} and {name:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_without_the_signs_of_dos_matches_as_written() {
+    assert_finds(
+        "a*c",
+        &[
+            ("ac", true),
+            ("abc", true),
+            ("A.b.C", true),
+            ("abcd", false),
+        ],
+    );
+    assert_finds("*", &[("a", true), ("a.b.c", true)]);
+    assert_finds("**", &[("a", true), ("a.b.c", true)]);
+    // `*.*` as a program gives it to NT itself needs a dot.
+    assert_finds("*.*", &[("a.b", true), (".git", true), ("a", false)]);
+    // Exactly one character, also a dot.
+    assert_finds("a?", &[("ab", true), ("a.", true), ("a", false)]);
+    assert_finds("a?c", &[("abc", true), ("a.c", true), ("ac", false)]);
+}
+
+#[test]
+fn dos_star_takes_everything_up_to_the_last_dot() {
+    // `*.txt`
+    assert_finds(
+        "<.txt",
+        &[
+            ("a.txt", true),
+            ("A.B.TXT", true),
+            (".txt", true),
+            ("a.txt.bak", false),
+            ("a.txts", false),
+            ("txt", false),
+        ],
+    );
+    // Alone it takes the last dot too, but nothing behind it.
+    assert_finds("<", &[("a", true), ("a.b", false), ("a.b.c", false)]);
+    // Another one takes the rest.
+    assert_finds("<<", &[("a", true), ("a.b", true), ("a.b.c", true)]);
+    assert_finds("<b", &[("a.b", true), ("ab", true), ("a.bc", false)]);
+}
+
+#[test]
+fn dos_question_mark_takes_one_character_or_none_before_a_dot() {
+    // `??.txt`
+    assert_finds(
+        ">>.txt",
+        &[
+            ("ab.txt", true),
+            ("a.txt", true),
+            (".txt", true),
+            ("abc.txt", false),
+        ],
+    );
+    // `a??`
+    assert_finds(
+        "a>>",
+        &[("a", true), ("ab", true), ("abc", true), ("abcd", false)],
+    );
+    assert_finds("a>>", &[("a.b", false)]);
+    assert_finds("a>b", &[("acb", true), ("ab", false), ("a.b", false)]);
+    // One UTF-16 unit, as in NT: this sign has two.
+    assert_finds(">.txt", &[("\u{e4}.txt", true), ("\u{1F600}.txt", false)]);
+}
+
+#[test]
+fn dos_dot_takes_a_dot_or_the_end_of_the_name() {
+    // `pnpm.*`
+    assert_finds(
+        "pnpm\"*",
+        &[
+            ("pnpm", true),
+            ("pnpm.cmd", true),
+            ("PNPM.PS1", true),
+            ("pnpm.old.exe", true),
+            ("pnpmx.cmd", false),
+            ("pnp", false),
+            ("phase.old.exe", false),
+        ],
+    );
+    assert_finds("a\"b", &[("a.b", true), ("a", false), ("ab", false)]);
+    assert_finds("a\"\"", &[("a", true), ("a.", true), ("a.b", false)]);
+}
+
+#[test]
+fn letters_of_a_pattern_match_without_case() {
+    assert_finds(
+        "\u{c4}rger*",
+        &[
+            ("\u{e4}RGER.txt", true),
+            ("\u{c4}rger", true),
+            ("arger", false),
+        ],
+    );
+    // Greek has letters with two capital forms and two small ones.
+    assert_finds("\u{3c3}*", &[("\u{3a3}", true), ("\u{3c2}", true)]);
+    assert_finds("\u{1fb3}*", &[("\u{1fbc}", true)]);
+    // Cyrillic, and a letter outside of the first 65536 characters.
+    assert_finds("\u{43f}*", &[("\u{41f}.exe", true), ("p.exe", false)]);
+    assert_finds(
+        "\u{1F600}*",
+        &[("\u{1F600}.txt", true), ("\u{1F601}", false)],
+    );
 }
 
 #[test]
@@ -656,7 +892,7 @@ fn npm_log_folder_and_its_files_are_dropped_next_to_the_cache() {
         written: trace_set(&[logs.join("write.log")]),
         listed: trace_set(&[logs.clone(), index.clone(), cache.clone()]),
         absent: trace_set(&[logs.join("missing.log")]),
-        untraceable: None,
+        ..TraceLog::default()
     };
     let observed = normalize(
         &log,
@@ -691,7 +927,7 @@ fn npm_log_folder_is_dropped_wherever_the_cache_is() {
         written: trace_set(&[logs.join("write.log")]),
         listed: trace_set(std::slice::from_ref(&logs)),
         absent: trace_set(&[logs.join("missing.log")]),
-        untraceable: None,
+        ..TraceLog::default()
     };
     let observed = normalize(
         &log,
@@ -751,7 +987,7 @@ fn rustc_info_in_a_cargo_target_folder_is_dropped_and_the_rest_kept() {
         written: trace_set(std::slice::from_ref(&info)),
         listed: trace_set(std::slice::from_ref(&target)),
         absent: trace_set(std::slice::from_ref(&info)),
-        untraceable: None,
+        ..TraceLog::default()
     };
     let observed = normalize(
         &log,
@@ -1282,6 +1518,190 @@ fn looking_up_many_paths_ahead_gives_the_same_digests() {
         digest_all(list.iter(), &on_demand).unwrap()
     );
     assert_eq!(ahead.lookups(), list.len());
+}
+
+#[test]
+fn a_searched_repo_folder_counts_only_the_names_that_match() {
+    let tmp = repo();
+    let root = tmp.path();
+    let texts = searched("data", "<.txt");
+    let logs = searched("data", "<.log");
+    let before = digest_of(root, &texts);
+    let no_logs = digest_of(root, &logs);
+    assert_eq!(before.len(), 64, "{before}");
+
+    // Another kind of file, other content, and a folder for compiled output.
+    fs::write(root.join("data/notes.md"), "new\n").unwrap();
+    fs::write(root.join("data/one.txt"), "changed\n").unwrap();
+    fs::create_dir_all(root.join("data/__pycache__")).unwrap();
+    assert_eq!(digest_of(root, &texts), before);
+    assert_ne!(digest_of(root, &listed("data")), before);
+
+    // The rules for ignored names are those of a listing.
+    fs::write(root.join("data/run.log"), "log").unwrap();
+    assert_eq!(digest_of(root, &logs), no_logs);
+    git_ok(root, &["add", "-f", "data/run.log"]);
+    assert_ne!(digest_of(root, &logs), no_logs);
+
+    // A new file that matches, tracked or not.
+    fs::write(root.join("data/TWO.TXT"), "two\n").unwrap();
+    let added = digest_of(root, &texts);
+    assert_ne!(added, before);
+    git_ok(root, &["add", "data/TWO.TXT"]);
+    assert_eq!(digest_of(root, &texts), added);
+    fs::remove_file(root.join("data/TWO.TXT")).unwrap();
+    assert_eq!(digest_of(root, &texts), before);
+
+    // A missing folder is absent; the root can be searched.
+    assert_eq!(digest_of(root, &searched("nope", "<.txt")), ABSENT);
+    let root_files = searched("", "<.txt");
+    let none = digest_of(root, &root_files);
+    fs::write(root.join("top.txt"), "").unwrap();
+    assert_ne!(digest_of(root, &root_files), none);
+}
+
+#[test]
+fn a_search_and_a_listing_of_one_folder_share_one_look_up() {
+    let tmp = repo();
+    let root = tmp.path();
+    let outside = tempfile::tempdir().unwrap();
+    for name in ["pnpm.cmd", "node.exe"] {
+        fs::write(outside.path().join(name), "").unwrap();
+    }
+    let folder = format!("abs:{}", outside.path().display());
+    let list = [
+        listed(&folder),
+        searched(&folder, "pnpm\"*"),
+        searched(&folder, "node\"*"),
+        searched(&folder, "yarn\"*"),
+        read(&folder),
+    ];
+    let universe = FileUniverse::from_git(root).unwrap();
+    let ctx = DigestContext::new(root, &universe);
+    ctx.look_up(list.iter());
+    let all = digest_all(list.iter(), &ctx).unwrap();
+    assert_eq!(ctx.lookups(), 1);
+    let distinct: BTreeSet<&String> = all.values().collect();
+    assert_eq!(distinct.len(), list.len(), "{all:?}");
+
+    // The names count, not how they were asked for.
+    let either = digest(&searched(&folder, "<"), &ctx).unwrap();
+    assert_eq!(either, all[&searched(&folder, "yarn\"*")]);
+    let every = digest(&searched(&folder, "<<"), &ctx).unwrap();
+    assert_eq!(every, all[&listed(&folder)]);
+
+    let gone = searched(&format!("{folder}-gone"), "pnpm\"*");
+    assert_eq!(digest(&gone, &ctx).unwrap(), ABSENT);
+}
+
+/// Why the unit that started `pnpm` runs, `None` when it is skipped.
+fn reason_to_run(root: &Path, project: &Project, env: &str, store: &PassStore) -> Option<Reason> {
+    let selection = select_traced(
+        std::slice::from_ref(project),
+        &FileUniverse::from_git(root).unwrap(),
+        &[],
+        &[],
+        store,
+        false,
+        TraceContext::new(root, env),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(selection.selected.len() + selection.skipped.len(), 1);
+    selection.selected.into_iter().next().map(|c| c.reason)
+}
+
+/// GitHub #65: phase.old.exe in a `PATH` folder selected every JavaScript test.
+#[test]
+fn a_new_program_in_a_path_folder_selects_only_a_unit_that_looked_for_its_name() {
+    let tmp = repo();
+    let root = tmp.path();
+    let tools = tempfile::tempdir().unwrap();
+    fs::write(tools.path().join("phase.exe"), "1.13").unwrap();
+    let folder = tools.path().display().to_string();
+    let unit = TestUnit {
+        id: "js:src/a.py".to_string(),
+        stack: Stack::Js,
+        project_dir: String::new(),
+        run: RunSpec {
+            target: "src/a.py".to_string(),
+            ..RunSpec::default()
+        },
+        deps: Deps::Global,
+    };
+    let project = Project {
+        dir: String::new(),
+        stack: Stack::Js,
+        units: vec![unit.clone()],
+        global_files: BTreeSet::new(),
+        toolchain: "node v24".to_string(),
+        left_out_targets: Vec::new(),
+    };
+    let env = env_digest([("MODE", "test")]);
+    let universe = FileUniverse::from_git(root).unwrap();
+
+    // Records a pass with this log and reads it back from disk.
+    let stores = tempfile::tempdir().unwrap();
+    let record = |name: &str, log: TraceLog| -> PassStore {
+        let log = TraceLog {
+            opened: set(&[&root.join("src/a.py").to_string_lossy()]),
+            ..log
+        };
+        let observed = normalize(&log, &TraceRoots::new(root), &universe);
+        assert_eq!(observed.untraceable, None);
+        let context = DigestContext::new(root, &universe);
+        let observations = digest_all(&observed.observations, &context).unwrap();
+        let file = stores.path().join(name);
+        let mut store = PassStore::empty(&file);
+        store.record_traced_result(
+            TracedPassInput {
+                unit: &unit,
+                toolchain: &project.toolchain,
+                universe: &universe,
+                observations: observations.clone(),
+                env: env.clone(),
+                untraceable: None,
+                executable: None,
+            },
+            true,
+            "aaaaaaaa11111111aaaaaaaa11111111aaaaaaaa",
+            "2026-12-27T06:00:00Z",
+        );
+        store.save().unwrap();
+        let store = PassStore::load_file(&file).unwrap();
+        let trace = store.get(&unit.id).and_then(|pass| pass.trace.clone());
+        assert_eq!(*trace.unwrap().observations, observations);
+        store
+    };
+    let by_name = record(
+        "by_name.json",
+        searching(&[(&folder, "pnpm\"*"), (&folder, "npx\"*")]),
+    );
+    // What an older phase recorded: the whole folder.
+    let whole = record(
+        "whole.json",
+        TraceLog {
+            listed: set(&[&folder]),
+            ..TraceLog::default()
+        },
+    );
+    let reason = |store: &PassStore| reason_to_run(root, &project, &env, store);
+    assert_eq!(reason(&by_name), None);
+    assert_eq!(reason(&whole), None);
+
+    fs::write(tools.path().join("phase.old.exe"), "1.12").unwrap();
+    assert_eq!(reason(&by_name), None);
+    let changed = format!("changed: abs:{folder}");
+    assert_eq!(reason(&whole).unwrap().to_string(), changed);
+
+    fs::write(tools.path().join("pnpm.cmd"), "@echo off").unwrap();
+    assert_eq!(
+        reason(&by_name).unwrap().to_string(),
+        format!("{changed} (pnpm.*)")
+    );
+    fs::remove_file(tools.path().join("pnpm.cmd")).unwrap();
+    assert_eq!(reason(&by_name), None);
 }
 
 // ---- environment -------------------------------------------------------

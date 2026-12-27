@@ -80,12 +80,13 @@
 //!   config file and its import.
 //! - `--explain <path>...` prints every unit that has the path among its
 //!   inputs and why: for a unit with a traced pass what it observed (`read
-//!   it`, `listed its folder`, `looked for it while it was missing`,
-//!   `compiled it`, `wrote it`) and `static import` from the graph, else the
-//!   static input, together with the shortest import path when the stack
-//!   computes one. It then lists the units that always run (`untraceable:
-//!   <reason>`, `no traced pass yet`). For a path that `[test_select] ignore`
-//!   matches it names the entry that leaves it out. It runs nothing either.
+//!   it`, `listed its folder`, or `listed its folder (*.txt)` for a search that
+//!   finds the path, `looked for it while it was missing`, `compiled it`, `wrote
+//!   it`) and `static import` from the graph, else the static input, together
+//!   with the shortest import path when the stack computes one. It then lists
+//!   the units that always run (`untraceable: <reason>`, `no traced pass yet`).
+//!   For a path that `[test_select] ignore` matches it names the entry that
+//!   leaves it out. It runs nothing either.
 //! - `--all` selects every unit.
 //! - `--audit` (T-208) computes the selection, then runs every unit traced and
 //!   records the results as a normal run. Each unit that failed although the
@@ -1430,9 +1431,9 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
                 continue;
             };
             let facts = match traced_pass_of(plan, &unit.id) {
-                Some(traced) => observed_facts(unit, traced, path),
+                Some(traced) => observed_facts(&plan.root, unit, traced, path),
                 None if choice.inputs.contains_key(path) => {
-                    vec![(input_kind(project, unit, path), "input")]
+                    vec![(input_kind(project, unit, path).to_string(), "input")]
                 }
                 None => Vec::new(),
             };
@@ -1449,7 +1450,7 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
             };
             let mut why = facts
                 .iter()
-                .map(|(words, _)| *words)
+                .map(|(words, _)| words.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
             if let Some(chain) = &import_path {
@@ -1490,13 +1491,16 @@ fn traced_pass_of<'a>(plan: &'a Plan, id: &str) -> Option<&'a TracedPass> {
         .filter(|traced| traced.untraceable.is_none())
 }
 
-/// What the unit's last traced pass did with `path` (words and one-word
-/// kind), in a fixed order: the observations, then the static import.
+/// What the unit's last traced pass did with `path` in the checkout at `root`
+/// (words and one-word kind), in a fixed order: the observations, then the
+/// static import. A search of a folder counts only for the paths it finds, and
+/// the words name its pattern.
 fn observed_facts(
+    root: &Path,
     unit: &TestUnit,
     traced: &TracedPass,
     path: &str,
-) -> Vec<(&'static str, &'static str)> {
+) -> Vec<(String, &'static str)> {
     let static_import = matches!(&unit.deps, Deps::Files(files) if files.contains(path));
     let rust = unit.stack == crate::select::Stack::Rust;
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
@@ -1514,16 +1518,29 @@ fn observed_facts(
             Observation::Listed(p) if p == folder && !path.is_empty() => {
                 ("listed its folder", "listed-folder")
             }
+            Observation::Searched { folder: p, .. } if p == path => ("listed it", "listed"),
+            Observation::Searched { folder: p, pattern }
+                if p == folder && trace::search_finds(pattern, &root.join(path)) =>
+            {
+                ("listed its folder", "listed-folder")
+            }
             Observation::Absent(p) if p == path => ("looked for it while it was missing", "absent"),
             Observation::Written(p) if p == path => ("wrote it", "written"),
             _ => continue,
         };
-        if seen.insert(fact.1) {
-            facts.push(fact);
+        let (words, how) = fact;
+        if seen.insert(how) {
+            let words = match observation {
+                Observation::Searched { pattern, .. } => {
+                    format!("{words} ({})", trace::shown_pattern(pattern))
+                }
+                _ => words.to_string(),
+            };
+            facts.push((words, how));
         }
     }
     if static_import {
-        facts.push(("static import", "static-import"));
+        facts.push(("static import".to_string(), "static-import"));
     }
     facts
 }
@@ -3293,8 +3310,8 @@ fn shown_path(path: &str) -> String {
 
 /// Finds units in a parallel batch that clashed: two units clash when one
 /// wrote a path the other opened, listed (itself or its containing folder),
-/// looked up or wrote. Normalized observations already drop paths under the
-/// system temp dir. A path for which `is_harmless` is true is no clash.
+/// looked up or wrote. A folder that was only searched with a pattern counts as
+/// listed. Normalized observations already drop paths under the system temp dir. A path for which `is_harmless` is true is no clash.
 ///
 /// Returns the path and what the unit did with it by unit id. Of several paths
 /// a unit gets the one that the most units share, so one line of the report
@@ -3315,7 +3332,7 @@ fn detect_clashes(
                         .or_insert_with(|| (path, BTreeMap::new()));
                     units.insert(index, ClashKind::Wrote);
                 }
-                Observation::Listed(path) => {
+                Observation::Listed(path) | Observation::Searched { folder: path, .. } => {
                     listed_by.entry(clash_key(path)).or_default().push(index);
                 }
                 Observation::Read(_) | Observation::Absent(_) => {}
@@ -3328,7 +3345,7 @@ fn detect_clashes(
                 Observation::Written(_) => continue,
                 Observation::Read(_) => ClashKind::Read,
                 Observation::Absent(_) => ClashKind::LookedFor,
-                Observation::Listed(_) => ClashKind::Listed,
+                Observation::Listed(_) | Observation::Searched { .. } => ClashKind::Listed,
             };
             if let Some((_, units)) = written.get_mut(&clash_key(obs.path())) {
                 units.entry(index).or_insert(kind);
@@ -3898,6 +3915,58 @@ mod tests {
         assert_eq!(reads_of_b(own(), &dart_test, true), paths);
         // A file without a process in a call of several ran no test.
         assert_eq!(reads_of_b(own(), &dart_test, false), ["test/b_test.dart"]);
+    }
+
+    #[test]
+    fn a_folder_search_is_explained_by_its_pattern_and_clashes_like_a_listing() {
+        let search = |pattern: &str| Observation::Searched {
+            folder: "web".to_string(),
+            pattern: pattern.to_string(),
+        };
+        let unit = TestUnit {
+            id: "js:web/a.test.js".to_string(),
+            stack: Stack::Js,
+            project_dir: "web".to_string(),
+            run: RunSpec::default(),
+            deps: Deps::Global,
+        };
+        let traced = TracedPass {
+            observations: [search("<.txt"), search("pnpm\"*")]
+                .map(|seen| (seen, "names".to_string()))
+                .into_iter()
+                .collect(),
+            ..TracedPass::default()
+        };
+        let facts = |path: &str| observed_facts(Path::new("nowhere"), &unit, &traced, path);
+        let found = |words: &str| vec![(words.to_string(), "listed-folder")];
+        assert_eq!(facts("web/new.txt"), found("listed its folder (*.txt)"));
+        assert_eq!(facts("web/pnpm.cmd"), found("listed its folder (pnpm.*)"));
+        assert_eq!(facts("web/new.md"), []);
+        assert_eq!(facts("web/sub/new.txt"), []);
+        assert_eq!(facts("web"), [("listed it (*.txt)".to_string(), "listed")]);
+
+        // What a test looks for in a folder that another one writes to can
+        // differ from run to run, as with a listing.
+        let batch = [
+            ("a", BTreeSet::from([search("<.txt")])),
+            (
+                "b",
+                BTreeSet::from([Observation::Written("web/new.txt".to_string())]),
+            ),
+        ]
+        .map(|(id, observations)| {
+            let observed = trace::Observed {
+                observations,
+                untraceable: None,
+            };
+            (id, observed)
+        });
+        let clashes = detect_clashes(&batch, |_| false);
+        assert_eq!(clashes.len(), 2);
+        assert!(matches!(
+            clashes.get("a"),
+            Some((path, ClashKind::Listed)) if path == "web/new.txt"
+        ));
     }
 
     #[test]

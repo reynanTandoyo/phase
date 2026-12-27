@@ -494,7 +494,10 @@ where
     };
     observations.into_iter().any(|obs| match obs {
         Observation::Read(path) => trace_paths_match(path, &expected),
-        Observation::Listed(_) | Observation::Absent(_) | Observation::Written(_) => false,
+        Observation::Listed(_)
+        | Observation::Searched { .. }
+        | Observation::Absent(_)
+        | Observation::Written(_) => false,
     })
 }
 
@@ -576,8 +579,8 @@ pub fn select_since(
 /// environment digest, the resolved static dependencies (`Deps::Files`) and
 /// the recorded observations matter (`Deps::Global` and `project_inputs` no
 /// longer apply). The distinct paths of all records are looked up first, on
-/// several threads and once each ([`DigestContext::look_up`], T-381). Listed
-/// folder observations are then re-digested in one batched call to
+/// several threads and once each ([`DigestContext::look_up`], T-381). Listed and
+/// searched folder observations are then re-digested in one batched call to
 /// [`trace::digest_all`]; file observations are compared through
 /// [`trace::digest_matches`], each pair of path and recorded digest once. Units
 /// without a traced record keep the static selection rules of [`select`].
@@ -664,9 +667,7 @@ pub fn select_traced_in(
     } else {
         let needed = needed_observations(projects, store, trace_ctx.env_digest, user_ignore);
         digest_ctx.look_up(needed.iter().copied());
-        let listed = needed
-            .into_iter()
-            .filter(|obs| matches!(obs, Observation::Listed(_)));
+        let listed = needed.into_iter().filter(|obs| obs.pattern().is_some());
         trace::digest_all(listed, digest_ctx)?
     };
     Ok(select_with_digests(
@@ -686,15 +687,16 @@ pub fn select_traced_in(
 }
 
 /// The observations whose state on disk decides about a unit of `projects`,
-/// one per path (and one more when the path was also listed). Records that are
-/// decided without their observations and written outputs need none.
+/// one per path (and one more for each pattern its entries were asked for with,
+/// see [`Observation::pattern`]). Records that are decided without their
+/// observations and written outputs need none.
 fn needed_observations<'s>(
     projects: &[Project],
     store: &'s PassStore,
     env_digest: &str,
     user_ignore: &[String],
 ) -> Vec<&'s Observation> {
-    let mut seen: HashSet<(bool, &str)> = HashSet::new();
+    let mut seen: HashSet<(Option<&str>, &str)> = HashSet::new();
     let mut needed = Vec::new();
     for project in projects {
         let toolchain = project.toolchain.trim();
@@ -713,9 +715,9 @@ fn needed_observations<'s>(
                 continue;
             }
             for (obs, recorded) in &traced.observations {
-                let listed = matches!(obs, Observation::Listed(_));
-                if (listed || recorded != trace::OUTPUT)
-                    && seen.insert((listed, obs.path()))
+                let pattern = obs.pattern();
+                if (pattern.is_some() || recorded != trace::OUTPUT)
+                    && seen.insert((pattern, obs.path()))
                     && !observation_ignored(obs, user_ignore)
                 {
                     needed.push(obs);
@@ -726,9 +728,9 @@ fn needed_observations<'s>(
     needed
 }
 
-/// Whether an observation still holds, by whether it is a listing, its path
+/// Whether an observation still holds, by its [`Observation::pattern`], its path
 /// and its recorded digest: many units share the same ones.
-type Compared<'s> = HashMap<(bool, &'s str, &'s str), bool>;
+type Compared<'s> = HashMap<(Option<&'s str>, &'s str, &'s str), bool>;
 
 #[allow(clippy::too_many_arguments)]
 fn select_with_digests(
@@ -888,24 +890,19 @@ fn decide<'s>(
             changed.extend(changed_paths(&record.inputs, inputs));
         }
         for (obs, recorded) in &traced.observations {
-            let listed = matches!(obs, Observation::Listed(_));
+            let pattern = obs.pattern();
             let unchanged = *compared
-                .entry((listed, obs.path(), recorded.as_str()))
+                .entry((pattern, obs.path(), recorded.as_str()))
                 .or_insert_with(|| {
                     observation_ignored(obs, user_ignore)
-                        || if listed {
+                        || if pattern.is_some() {
                             listed_digests.get(obs) == Some(recorded)
                         } else {
                             trace::digest_matches(recorded, obs.path(), digest_ctx)
                         }
                 });
             if !unchanged {
-                let path = obs.path();
-                changed.insert(if path.is_empty() {
-                    ".".to_string()
-                } else {
-                    path.to_string()
-                });
+                changed.insert(obs.shown());
             }
         }
         if changed.is_empty() && record.digest == digest {

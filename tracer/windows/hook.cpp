@@ -8,6 +8,7 @@
 #include <cwctype>
 #include <new>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -18,6 +19,11 @@ constexpr NTSTATUS kStatusObjectNameNotFound = static_cast<NTSTATUS>(0xC0000034L
 constexpr NTSTATUS kStatusObjectPathNotFound = static_cast<NTSTATUS>(0xC000003AL);
 constexpr NTSTATUS kStatusNoSuchFile = static_cast<NTSTATUS>(0xC000000FL);
 constexpr NTSTATUS kStatusNoMoreFiles = static_cast<NTSTATUS>(0x80000006L);
+// The buffer was too small for the whole entry, but the caller has its start.
+constexpr NTSTATUS kStatusBufferOverflow = static_cast<NTSTATUS>(0x80000005L);
+
+// NtQueryDirectoryFileEx, QueryFlags: SL_RESTART_SCAN.
+constexpr ULONG kRestartScan = 0x00000001UL;
 
 constexpr ULONG kFileSupersede = 0;
 constexpr ULONG kFileCreate = 2;
@@ -280,7 +286,9 @@ struct TracerState {
     std::unordered_set<std::string> unresolved_names;
 
     std::unordered_set<std::string> seen_paths;
-    std::unordered_set<ULONG_PTR> listed_handles;
+    // Open folder handle -> the name or pattern its entries were last asked for
+    // with; empty for all of them (see handle_directory_query).
+    std::unordered_map<ULONG_PTR, std::wstring> queried_folders;
 
     std::vector<std::pair<std::wstring, std::wstring>> drive_map;
     bool drive_map_loaded = false;
@@ -562,27 +570,44 @@ void record_path_event(char kind, const std::wstring& path) {
     LeaveCriticalSection(&state->log_cs);
 }
 
-void evict_listed_handle(HANDLE handle) {
+void forget_queried_folder(HANDLE handle) {
     TracerState* state = g_state;
     if (state == nullptr || !state->cs_initialized || handle == nullptr ||
         handle == INVALID_HANDLE_VALUE) {
         return;
     }
     EnterCriticalSection(&state->log_cs);
-    state->listed_handles.erase(reinterpret_cast<ULONG_PTR>(handle));
+    state->queried_folders.erase(reinterpret_cast<ULONG_PTR>(handle));
     LeaveCriticalSection(&state->log_cs);
 }
 
-bool mark_handle_listed_if_new(HANDLE handle) {
+// Whether a query for `name` (empty: no name given) can return entries of the
+// folder `handle` that no earlier query on it asked for.
+//
+// NT keeps the name of the first query for the life of the handle and ignores
+// that of the later ones. Only when the scan starts again may another name count,
+// which depends on the file system, so both are logged then.
+bool is_new_folder_query(HANDLE handle, const std::wstring& name, bool restart) {
     TracerState* state = g_state;
-    if (state == nullptr || !state->cs_initialized || handle == nullptr ||
-        handle == INVALID_HANDLE_VALUE) {
+    if (state == nullptr || !state->cs_initialized) {
         return false;
     }
     EnterCriticalSection(&state->log_cs);
-    auto inserted = state->listed_handles.insert(reinterpret_cast<ULONG_PTR>(handle));
+    auto known = state->queried_folders.find(reinterpret_cast<ULONG_PTR>(handle));
+    bool is_new =
+        known == state->queried_folders.end() || (restart && known->second != name);
     LeaveCriticalSection(&state->log_cs);
-    return inserted.second;
+    return is_new;
+}
+
+void remember_folder_query(HANDLE handle, const std::wstring& name) {
+    TracerState* state = g_state;
+    if (state == nullptr || !state->cs_initialized) {
+        return;
+    }
+    EnterCriticalSection(&state->log_cs);
+    state->queried_folders[reinterpret_cast<ULONG_PTR>(handle)] = name;
+    LeaveCriticalSection(&state->log_cs);
 }
 
 DWORD get_parent_pid() {
@@ -1163,54 +1188,65 @@ bool is_write_open(ACCESS_MASK desired_access, ULONG open_options) {
            (open_options & kFileDeleteOnClose) != 0;
 }
 
-bool has_wildcards(const wchar_t* name, size_t len) {
-    for (size_t i = 0; i < len; ++i) {
-        wchar_t ch = name[i];
-        if (ch == L'*' || ch == L'?' || ch == L'<' || ch == L'>' || ch == L'"') {
-            return true;
-        }
-    }
-    return false;
+bool has_wildcards(const std::wstring& name) {
+    return name.find_first_of(L"*?<>\"") != std::wstring::npos;
 }
 
+// Logs what a query for the entries of a folder asked for:
+//
+// - a name without wildcards: `O <path>` or `A <path>`, as for an open;
+// - a pattern: `S <folder>|<pattern>`. No file name can hold a `|`. The pattern
+//   is written as NT got it: Win32 has changed `pnpm.*` to `pnpm"*` by then;
+// - no name or `*`, so all entries: `L <folder>`.
 void handle_directory_query(
     HANDLE file_handle,
     PUNICODE_STRING file_name,
+    bool restart,
     NTSTATUS status) {
     if (file_handle == nullptr || file_handle == INVALID_HANDLE_VALUE) {
         return;
     }
-
-    if (file_name != nullptr && file_name->Buffer != nullptr && file_name->Length > 0) {
-        size_t name_len = file_name->Length / sizeof(wchar_t);
-        if (!has_wildcards(file_name->Buffer, name_len)) {
-            if (status == kStatusNoSuchFile || status == kStatusNoMoreFiles ||
-                is_not_found_status(status)) {
-                std::wstring dir_path;
-                std::wstring full_path;
-                if (get_handle_path(file_handle, dir_path) &&
-                    join_relative_path(dir_path, file_name->Buffer, name_len, full_path)) {
-                    record_path_event('A', full_path);
-                }
-            } else if (NT_SUCCESS(status)) {
-                std::wstring dir_path;
-                std::wstring full_path;
-                if (get_handle_path(file_handle, dir_path) &&
-                    join_relative_path(dir_path, file_name->Buffer, name_len, full_path)) {
-                    record_path_event('O', full_path);
-                }
-            }
-            return;
-        }
+    bool found = NT_SUCCESS(status) || status == kStatusBufferOverflow;
+    bool nothing_there = status == kStatusNoSuchFile || status == kStatusNoMoreFiles ||
+        is_not_found_status(status);
+    if (!found && !nothing_there) {
+        return;
     }
 
-    if (NT_SUCCESS(status) || status == kStatusNoMoreFiles || status == kStatusNoSuchFile) {
-        if (mark_handle_listed_if_new(file_handle)) {
-            std::wstring dir_path;
-            if (get_handle_path(file_handle, dir_path)) {
-                record_path_event('L', dir_path);
-            }
+    std::wstring name;
+    if (file_name != nullptr && file_name->Buffer != nullptr) {
+        name.assign(file_name->Buffer, file_name->Length / sizeof(wchar_t));
+    }
+    bool is_exact = !name.empty() && !has_wildcards(name);
+    bool is_new = is_new_folder_query(file_handle, name, restart);
+    if (is_new && found) {
+        // Not after a query that found nothing: whether NT keeps its name is not
+        // known, so what comes next on this handle is logged as well.
+        remember_folder_query(file_handle, name);
+    }
+    if (!is_new && !is_exact) {
+        return;
+    }
+
+    std::wstring folder;
+    if (!get_handle_path(file_handle, folder)) {
+        return;
+    }
+    if (is_exact) {
+        std::wstring path;
+        if (join_relative_path(folder, name.data(), name.size(), path)) {
+            record_path_event(found ? 'O' : 'A', path);
         }
+        return;
+    }
+    // A control character would end the log line early. No file name has one, but
+    // the whole folder is always right.
+    bool is_loggable = std::none_of(
+        name.begin(), name.end(), [](wchar_t ch) { return ch < 0x20; });
+    if (name.empty() || name == L"*" || !is_loggable) {
+        record_path_event('L', folder);
+    } else {
+        record_path_event('S', folder + L'|' + name);
     }
 }
 
@@ -1258,7 +1294,7 @@ NTSTATUS NTAPI Hook_NtCreateFile(
 
     if (NT_SUCCESS(status)) {
         HANDLE handle = (FileHandle != nullptr) ? *FileHandle : INVALID_HANDLE_VALUE;
-        evict_listed_handle(handle);
+        forget_queried_folder(handle);
         char kind = is_write_create(DesiredAccess, CreateDisposition, CreateOptions, IoStatusBlock)
             ? 'W'
             : 'O';
@@ -1303,7 +1339,7 @@ NTSTATUS NTAPI Hook_NtOpenFile(
 
     if (NT_SUCCESS(status)) {
         HANDLE handle = (FileHandle != nullptr) ? *FileHandle : INVALID_HANDLE_VALUE;
-        evict_listed_handle(handle);
+        forget_queried_folder(handle);
         char kind = is_write_open(DesiredAccess, OpenOptions) ? 'W' : 'O';
         record_open_paths(handle, ObjectAttributes, DesiredAccess, kind, "NtOpenFile");
     } else if (is_not_found_status(status)) {
@@ -1588,7 +1624,7 @@ NTSTATUS NTAPI Hook_NtQueryDirectoryFile(
         RestartScan);
     DWORD saved_error = GetLastError();
 
-    handle_directory_query(FileHandle, FileName, status);
+    handle_directory_query(FileHandle, FileName, RestartScan != FALSE, status);
 
     SetLastError(saved_error);
     return status;
@@ -1633,7 +1669,7 @@ NTSTATUS NTAPI Hook_NtQueryDirectoryFileEx(
         FileName);
     DWORD saved_error = GetLastError();
 
-    handle_directory_query(FileHandle, FileName, status);
+    handle_directory_query(FileHandle, FileName, (QueryFlags & kRestartScan) != 0, status);
 
     SetLastError(saved_error);
     return status;

@@ -794,6 +794,17 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                         log.listed.insert(rest.to_string());
                     });
                 }
+            } else if let Some(rest) = line.strip_prefix("S ") {
+                // `S <folder>|<pattern>`: only the entries that match were
+                // asked for (T-394). Without a pattern it was the whole folder.
+                parsed.record(owner, |log| {
+                    match rest.split_once('|') {
+                        Some((folder, pattern)) => log
+                            .searched
+                            .insert((folder.to_string(), pattern.to_string())),
+                        None => log.listed.insert(rest.to_string()),
+                    };
+                });
             } else if let Some(rest) = line.strip_prefix("U ")
                 && !rest.is_empty()
             {

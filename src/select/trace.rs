@@ -21,8 +21,9 @@
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
 //!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file, a
-//!   hash of the entry names for a listed folder, and [`ABSENT`] for a path
-//!   that does not exist. Written paths are digested after the run, every
+//!   hash of the entry names for a listed folder, a hash of the names that match
+//!   for a folder searched with a pattern ([`Observation::Searched`], T-394),
+//!   and [`ABSENT`] for a path that does not exist. Written paths are digested after the run, every
 //!   other observation before it ([`Observation::after_run`]); the caller
 //!   decides when to call. [`digest_matches`] compares a recorded non-listing
 //!   digest against what is on disk now, hashing lazily at most once per path.
@@ -324,6 +325,11 @@ pub struct TraceLog {
     /// Folders whose entries were listed.
     #[serde(default)]
     pub listed: BTreeSet<String>,
+    /// Folders that were asked only for the entries that match a pattern, each
+    /// with the pattern as NT got it (`pnpm"*` for `pnpm.*`, see
+    /// [`Observation::Searched`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub searched: BTreeSet<(String, String)>,
     /// Paths that were looked up and did not exist.
     #[serde(default)]
     pub absent: BTreeSet<String>,
@@ -341,6 +347,7 @@ impl TraceLog {
         self.opened.extend(other.opened);
         self.written.extend(other.written);
         self.listed.extend(other.listed);
+        self.searched.extend(other.searched);
         self.absent.extend(other.absent);
         self.untraceable = join_reasons(self.untraceable.take(), other.untraceable);
     }
@@ -360,6 +367,7 @@ impl TraceLog {
         self.opened.extend(other.opened.iter().cloned());
         self.written.extend(other.written.iter().cloned());
         self.listed.extend(other.listed.iter().cloned());
+        self.searched.extend(other.searched.iter().cloned());
         self.absent.extend(other.absent.iter().cloned());
         for reason in other.untraceable.iter().flat_map(|all| all.split("; ")) {
             self.mark_untraceable(reason);
@@ -376,6 +384,7 @@ impl TraceLog {
         self.opened.is_empty()
             && self.written.is_empty()
             && self.listed.is_empty()
+            && self.searched.is_empty()
             && self.absent.is_empty()
             && self.untraceable.is_none()
     }
@@ -465,6 +474,15 @@ pub enum Observation {
     Read(String),
     /// A folder whose entries were listed.
     Listed(String),
+    /// A folder that was asked only for the entries that match a pattern, as
+    /// cmd does in each `PATH` folder for the program it starts (T-394).
+    Searched {
+        /// The folder.
+        folder: String,
+        /// The pattern as NT got it. Win32 passes `*` and `?` on as `<`, `>`
+        /// and `"` where DOS had rules of its own, see [`matches_pattern`].
+        pattern: String,
+    },
     /// A path that was looked up and did not exist.
     Absent(String),
     /// A path that was written (whether or not it was also opened).
@@ -472,21 +490,50 @@ pub enum Observation {
 }
 
 impl Observation {
-    /// The observed path.
+    /// The observed path; for a search the folder.
     pub fn path(&self) -> &str {
         match self {
             Observation::Read(path)
             | Observation::Listed(path)
+            | Observation::Searched { folder: path, .. }
             | Observation::Absent(path)
             | Observation::Written(path) => path,
         }
     }
 
-    /// The kind as one word: `read`, `listed`, `absent` or `written`.
+    /// Which entries of the folder were asked for, as a pattern: `*` for all of
+    /// them. `None` when the observation is not about the entries of a folder.
+    pub fn pattern(&self) -> Option<&str> {
+        match self {
+            Observation::Listed(_) => Some(ALL_NAMES),
+            Observation::Searched { pattern, .. } => Some(pattern),
+            Observation::Read(_) | Observation::Absent(_) | Observation::Written(_) => None,
+        }
+    }
+
+    /// The path as a report names it: `.` for the repository root, and a search
+    /// with its pattern the way a person writes it, such as
+    /// `abs:C:\tools (pnpm.*)`.
+    pub fn shown(&self) -> String {
+        let path = match self.path() {
+            "" => ".",
+            path => path,
+        };
+        match self {
+            Observation::Searched { pattern, .. } => {
+                format!("{path} ({})", shown_pattern(pattern))
+            }
+            _ => path.to_string(),
+        }
+    }
+
+    /// The kind as one word: `read`, `listed`, `searched`, `absent` or
+    /// `written`.
     pub fn kind(&self) -> &'static str {
         match self {
             Observation::Read(_) => "read",
             Observation::Listed(_) => "listed",
+            Observation::Searched { .. } => "searched",
             Observation::Absent(_) => "absent",
             Observation::Written(_) => "written",
         }
@@ -506,13 +553,110 @@ impl Observation {
 
 impl fmt::Display for Observation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let path = self.path();
-        if path.is_empty() {
-            write!(f, "{} .", self.kind())
-        } else {
-            write!(f, "{} {path}", self.kind())
-        }
+        write!(f, "{} {}", self.kind(), self.shown())
     }
+}
+
+/// The pattern of a listing: every name matches it.
+const ALL_NAMES: &str = "*";
+
+/// `pattern` as a person writes it, without the signs of NT.
+pub fn shown_pattern(pattern: &str) -> String {
+    pattern
+        .chars()
+        .map(|sign| match sign {
+            '<' => '*',
+            '>' => '?',
+            '"' => '.',
+            other => other,
+        })
+        .collect()
+}
+
+/// True when phase can tell which names `pattern` matches. The others count as a
+/// listing of the whole folder: `*`, one with a sign that no file name can hold,
+/// and one that could not be written to the log as it was (`\u{FFFD}` stands for
+/// half of a UTF-16 pair).
+fn is_judgeable(pattern: &str) -> bool {
+    pattern != ALL_NAMES
+        && !pattern.is_empty()
+        && !pattern
+            .chars()
+            .any(|sign| sign.is_control() || "\\/|\u{FFFD}".contains(sign))
+}
+
+/// True when NT finds an entry called `name` with `pattern`
+/// (`FsRtlIsNameInExpression`). Letters match without case, and these signs
+/// stand for:
+///
+/// - `*`: any characters, also none;
+/// - `?`: one character;
+/// - `<` (`DOS_STAR`, from the `*` in `*.txt`): any characters up to the last
+///   `.` of the name, which may be the last one it takes;
+/// - `>` (`DOS_QM`, from `?`): one character, but nothing before a `.` and at
+///   the end of the name;
+/// - `"` (`DOS_DOT`, from the `.` in `pnpm.*`): a `.`, or nothing at the end of
+///   the name.
+///
+/// A character is one UTF-16 unit, as in NT. When in doubt a name matches: one
+/// too many can only select a test that need not run, one too few would leave
+/// out a test that must run.
+pub fn matches_pattern(pattern: &str, name: &str) -> bool {
+    const DOT: u16 = b'.' as u16;
+    let pattern: Vec<u16> = pattern.encode_utf16().collect();
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let end = pattern.len();
+    // From the end of the name to its start: `rest[p]` says whether the pattern
+    // from sign `p` on matches the name behind this character.
+    let mut rest = vec![false; end + 1];
+    let mut here = vec![false; end + 1];
+    for at in (0..=name.len()).rev() {
+        let letter = name.get(at).copied();
+        // NT also counts the last character as taken when only signs are left
+        // that may stand for nothing.
+        here[end] = at + 1 >= name.len();
+        for (p, &sign) in pattern.iter().enumerate().rev() {
+            here[p] = match (u8::try_from(sign), letter) {
+                (Ok(b'*' | b'<' | b'>' | b'"'), None) => here[p + 1],
+                (_, None) => false,
+                (Ok(b'<'), Some(DOT)) if !name[at + 1..].contains(&DOT) => {
+                    here[p + 1] || rest[p + 1]
+                }
+                (Ok(b'*' | b'<'), Some(_)) => here[p + 1] || rest[p],
+                (Ok(b'>'), Some(DOT)) => here[p + 1],
+                (Ok(b'>' | b'?'), Some(_)) => rest[p + 1],
+                (Ok(b'"'), Some(letter)) => letter == DOT && rest[p + 1],
+                (_, Some(letter)) => is_same_letter(sign, letter) && rest[p + 1],
+            };
+        }
+        here[end] = at == name.len();
+        std::mem::swap(&mut rest, &mut here);
+    }
+    rest[0]
+}
+
+/// True when two UTF-16 units may be the same letter for NT, which compares
+/// them in upper case by a table of its own. Rust's rules join all pairs that
+/// the table joins, and a few more.
+fn is_same_letter(a: u16, b: u16) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(a), Some(b)) = (char::from_u32(a.into()), char::from_u32(b.into())) else {
+        return false;
+    };
+    a.to_uppercase().eq(b.to_uppercase()) || a.to_lowercase().eq(b.to_lowercase())
+}
+
+/// True when a search for `pattern` in the folder of `path` finds the entry
+/// `path`: by its name, or by the 8.3 name it has on disk.
+pub fn search_finds(pattern: &str, path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    matches_pattern(pattern, &name.to_string_lossy())
+        || short_names(path)
+            .is_ok_and(|short| short.values().any(|short| matches_pattern(pattern, short)))
 }
 
 /// The normalized observations of one unit run.
@@ -736,7 +880,11 @@ impl Normalizer {
     /// - a path that was written is one [`Observation::Written`], even when
     ///   it was also opened or looked up;
     /// - a listed folder is one [`Observation::Listed`], even when it was
-    ///   also opened or looked up;
+    ///   also opened, looked up or searched with a pattern;
+    /// - a folder that was only searched is one [`Observation::Searched`] for
+    ///   each pattern. It counts as listed when phase cannot tell what matches
+    ///   ([`is_judgeable`]) or when it is on the network, where the server
+    ///   compares by rules of its own;
     /// - an opened path is an [`Observation::Read`], a path looked up and
     ///   not found an [`Observation::Absent`];
     /// - the repository root itself is only kept as a listed folder.
@@ -763,7 +911,23 @@ impl Normalizer {
                 }
             }
         }
-        let [opened, written, listed, absent] = sets;
+        let [opened, written, mut listed, absent] = sets;
+        let mut searched: BTreeSet<(String, &str)> = BTreeSet::new();
+        for (raw, pattern) in &log.searched {
+            match self.resolve(raw, RawKind::Listed) {
+                Ok(Some(folder)) if is_judgeable(pattern) && !self.is_on_network(raw) => {
+                    searched.insert((folder, pattern));
+                }
+                Ok(Some(folder)) => {
+                    listed.insert(folder);
+                }
+                Ok(None) => {}
+                Err(reason) => untraceable = join_reasons(untraceable, Some(reason)),
+            }
+        }
+        searched.retain(|(folder, _)| !listed.contains(folder));
+        let folders: BTreeSet<&String> = searched.iter().map(|(folder, _)| folder).collect();
+        let is_folder = |path: &String| listed.contains(path) || folders.contains(path);
         let mut observations = BTreeSet::new();
         for path in &written {
             if !path.is_empty() {
@@ -773,15 +937,21 @@ impl Normalizer {
         for path in &listed {
             observations.insert(Observation::Listed(path.clone()));
         }
+        for (folder, pattern) in &searched {
+            observations.insert(Observation::Searched {
+                folder: folder.clone(),
+                pattern: (*pattern).to_string(),
+            });
+        }
         for path in &opened {
-            if !path.is_empty() && !written.contains(path) && !listed.contains(path) {
+            if !path.is_empty() && !written.contains(path) && !is_folder(path) {
                 observations.insert(Observation::Read(path.clone()));
             }
         }
         for path in &absent {
             if !path.is_empty()
                 && !written.contains(path)
-                && !listed.contains(path)
+                && !is_folder(path)
                 && !opened.contains(path)
             {
                 observations.insert(Observation::Absent(path.clone()));
@@ -805,6 +975,11 @@ impl Normalizer {
                 .pycache(parts, kind)
                 .map(|parts| format!("{ABS_PREFIX}{}", self.render_abs(&prefix, &parts))),
         })
+    }
+
+    /// True when `raw` lies on a network share.
+    fn is_on_network(&self, raw: &str) -> bool {
+        matches!(parse(raw, self.windows), Parsed::Abs(abs) if abs.prefix.starts_with('\\'))
     }
 
     /// Places `raw` inside or outside the repository, or drops it.
@@ -1084,8 +1259,11 @@ pub struct DigestContext<'a> {
     content_hashes: RefCell<HashMap<PathBuf, Result<String, io::ErrorKind>>>,
     /// What each path is, keyed by OS path.
     states: RefCell<HashMap<PathBuf, PathState>>,
-    /// The entry names of each listed folder, keyed by OS path.
+    /// The entry names of each listed or searched folder, keyed by OS path.
     listings: RefCell<HashMap<PathBuf, FolderNames>>,
+    /// The [`short_names`] of each searched folder, keyed by OS path; `None`
+    /// when they cannot be read.
+    short_names: RefCell<HashMap<PathBuf, Option<ShortNames>>>,
     /// How many paths were looked up on disk.
     lookups: Cell<usize>,
 }
@@ -1099,6 +1277,7 @@ impl<'a> DigestContext<'a> {
             content_hashes: RefCell::new(HashMap::new()),
             states: RefCell::new(HashMap::new()),
             listings: RefCell::new(HashMap::new()),
+            short_names: RefCell::new(HashMap::new()),
             lookups: Cell::new(0),
         }
     }
@@ -1109,7 +1288,7 @@ impl<'a> DigestContext<'a> {
     }
 
     /// Looks up the paths of `observations` that git does not track, and lists
-    /// the listed folders, on several threads (at most the number of cores
+    /// the listed and searched folders, on several threads (at most the number of cores
     /// minus one). [`digest_all`] and [`digest_matches`] then answer from
     /// memory; a path that is not looked up here is looked up when needed.
     pub fn look_up<'o, I>(&self, observations: I)
@@ -1120,7 +1299,7 @@ impl<'a> DigestContext<'a> {
         let mut wanted: BTreeMap<PathBuf, bool> = BTreeMap::new();
         for observation in observations {
             let path = observation.path();
-            let list = matches!(observation, Observation::Listed(_));
+            let list = observation.pattern().is_some();
             let on_disk = match path.strip_prefix(ABS_PREFIX) {
                 Some(abs) => PathBuf::from(abs),
                 None if !list && (path.is_empty() || self.universe.contains(path)) => continue,
@@ -1198,6 +1377,29 @@ impl<'a> DigestContext<'a> {
         names.map_or(Listing::Unreadable, Listing::Names)
     }
 
+    /// The entry names of the folder `dir` that a search for `pattern` finds,
+    /// by the name itself or by the 8.3 name next to it.
+    fn names_like(&self, dir: &Path, pattern: &str) -> Listing {
+        let mut names = match self.names(dir) {
+            Listing::Names(names) if pattern != ALL_NAMES => names,
+            all => return all,
+        };
+        let mut known = self.short_names.borrow_mut();
+        let short = known
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| short_names(&dir.join(ALL_NAMES)).ok());
+        let Some(short) = short else {
+            return Listing::Unreadable;
+        };
+        names.retain(|(name, _)| {
+            matches_pattern(pattern, name)
+                || short
+                    .get(name)
+                    .is_some_and(|short| matches_pattern(pattern, short))
+        });
+        Listing::Names(names)
+    }
+
     /// The SHA-256 hex digest of the file at `path`, computed lazily and
     /// cached for the lifetime of this context.
     fn file_sha256(&self, path: &Path) -> Result<String, io::ErrorKind> {
@@ -1271,6 +1473,8 @@ pub fn digest(observation: &Observation, ctx: &DigestContext<'_>) -> Result<Stri
 ///   folder (T-371) and, inside the repository, without the entries git
 ///   ignores (inside a submodule every entry counts; [`ABSENT`] when the
 ///   folder does not exist);
+/// - a searched folder: the same over the names that its pattern finds now, by
+///   the name itself or by its 8.3 name ([`matches_pattern`]);
 /// - [`Observation::Absent`]: [`ABSENT`] while the path is still missing,
 ///   else the digest of what is there now.
 ///
@@ -1287,9 +1491,10 @@ where
     let mut listings: Vec<RepoListing> = Vec::new();
     for observation in observations {
         match observation {
-            Observation::Listed(dir) => {
+            Observation::Listed(dir) | Observation::Searched { folder: dir, .. } => {
+                let pattern = observation.pattern().unwrap_or(ALL_NAMES);
                 if let Some(abs) = dir.strip_prefix(ABS_PREFIX) {
-                    let digest = match ctx.names(Path::new(abs)) {
+                    let digest = match ctx.names_like(Path::new(abs), pattern) {
                         Listing::Names(names) => {
                             names_digest(names.into_iter().map(|(name, _)| name))
                         }
@@ -1299,7 +1504,7 @@ where
                     digests.insert(observation.clone(), digest);
                 } else {
                     let on_disk = ctx.root.join(dir);
-                    match ctx.names(&on_disk) {
+                    match ctx.names_like(&on_disk, pattern) {
                         Listing::Names(names) if in_gitlink(ctx.universe, dir) => {
                             // Inside a submodule git cannot judge ignores:
                             // every entry counts.
@@ -1359,9 +1564,9 @@ where
     Ok(digests)
 }
 
-/// A listed repository folder waiting for `git check-ignore`.
+/// A listed or searched repository folder waiting for `git check-ignore`.
 struct RepoListing {
-    /// The [`Observation::Listed`] itself.
+    /// The observation itself.
     observation: Observation,
     /// Entry names the universe explains (not ignored).
     kept: Vec<String>,
@@ -1545,6 +1750,89 @@ fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
         names.push((name, is_dir));
     }
     Ok(names)
+}
+
+/// The name of a folder entry -> the 8.3 name that the volume keeps next to it.
+type ShortNames = HashMap<String, String>;
+
+/// The 8.3 names of the entries that `search` finds: a path, or a folder joined
+/// with `*`. An entry without one is left out: its name is short enough, or the
+/// volume keeps none. Empty when `search` finds nothing.
+#[cfg(windows)]
+fn short_names(search: &Path) -> io::Result<ShortNames> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoStandard, FindExSearchNameMatch,
+        FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
+    };
+
+    let text = |units: &[u16]| {
+        let end = units.iter().position(|unit| *unit == 0);
+        String::from_utf16_lossy(&units[..end.unwrap_or(units.len())])
+    };
+    // The prefix allows paths of more than 260 characters.
+    let search = std::path::absolute(search)?;
+    let prefix = if search.as_os_str().to_string_lossy().starts_with('\\') {
+        ""
+    } else {
+        r"\\?\"
+    };
+    let search: Vec<u16> = prefix
+        .encode_utf16()
+        .chain(search.as_os_str().encode_wide())
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut entry = WIN32_FIND_DATAW::default();
+    // SAFETY: `search` is a null-terminated UTF-16 string and `entry` a live
+    // structure of the kind that `FindExInfoStandard` fills.
+    let find = unsafe {
+        FindFirstFileExW(
+            search.as_ptr(),
+            FindExInfoStandard,
+            ptr::from_mut(&mut entry).cast(),
+            FindExSearchNameMatch,
+            ptr::null(),
+            FIND_FIRST_EX_LARGE_FETCH,
+        )
+    };
+    if find == INVALID_HANDLE_VALUE {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
+            Ok(ShortNames::new())
+        } else {
+            Err(error)
+        };
+    }
+    let mut names = ShortNames::new();
+    loop {
+        let short = text(&entry.cAlternateFileName);
+        if !short.is_empty() {
+            names.insert(text(&entry.cFileName), short);
+        }
+        // SAFETY: `find` is an open search handle and `entry` a live structure.
+        if unsafe { FindNextFileW(find, &mut entry) } == 0 {
+            break;
+        }
+    }
+    let end = io::Error::last_os_error();
+    // SAFETY: `find` is an open search handle, used here for the last time.
+    unsafe { FindClose(find) };
+    if end.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+        Ok(names)
+    } else {
+        Err(end)
+    }
+}
+
+/// Only Windows keeps 8.3 names.
+#[cfg(not(windows))]
+fn short_names(_search: &Path) -> io::Result<ShortNames> {
+    Ok(ShortNames::new())
 }
 
 /// The names (folded as by [`fold`]) of the entries directly inside the

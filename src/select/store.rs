@@ -34,7 +34,7 @@
 //! (corrupt) one counts as an empty store: every unit is then selected,
 //! which is always safe. A line that an interrupted write cut off is ignored.
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::hash::Hash;
@@ -480,14 +480,18 @@ impl Entry {
             digest: record.digest.clone(),
             toolchain: record.toolchain.clone(),
             inputs: tables.set(inputs.map(|(path, digest)| (READ, path.as_str(), digest.as_str()))),
-            trace: record.trace.as_ref().map(|trace| TraceEntry {
-                observations: tables.set(trace.observations.iter().map(|(observation, digest)| {
-                    (kind_of(observation), observation.path(), digest.as_str())
-                })),
-                ignored: trace.ignored.clone(),
-                env: trace.env.clone(),
-                untraceable: trace.untraceable.clone(),
-                phase_version: trace.phase_version.clone(),
+            trace: record.trace.as_ref().map(|trace| {
+                let paths: Vec<Cow<'_, str>> = trace.observations.keys().map(row_path).collect();
+                let facts = trace.observations.iter().zip(&paths);
+                TraceEntry {
+                    observations: tables.set(facts.map(|((observation, digest), path)| {
+                        (kind_of(observation), path.as_ref(), digest.as_str())
+                    })),
+                    ignored: trace.ignored.clone(),
+                    env: trace.env.clone(),
+                    untraceable: trace.untraceable.clone(),
+                    phase_version: trace.phase_version.clone(),
+                }
             }),
             at: record.at.clone(),
             sha: record.sha.clone(),
@@ -543,13 +547,38 @@ const WRITTEN: u8 = 3;
 fn kind_of(observation: &Observation) -> u8 {
     match observation {
         Observation::Read(_) => READ,
-        Observation::Listed(_) => LISTED,
+        Observation::Listed(_) | Observation::Searched { .. } => LISTED,
         Observation::Absent(_) => ABSENT,
         Observation::Written(_) => WRITTEN,
     }
 }
 
+/// Stands between the folder and the pattern of a search in [`Rows::paths`]. No
+/// file name on Windows can hold it.
+const PATTERN_SIGN: char = '|';
+
+/// The path of an observation in [`Rows::paths`]. A search is a [`LISTED`] row
+/// with `<folder>|<pattern>` (T-394): a phase that does not know searches takes
+/// it for a folder that it cannot read, so it runs the unit.
+fn row_path(observation: &Observation) -> Cow<'_, str> {
+    match observation {
+        Observation::Searched { folder, pattern } => {
+            Cow::Owned(format!("{folder}{PATTERN_SIGN}{pattern}"))
+        }
+        _ => Cow::Borrowed(observation.path()),
+    }
+}
+
+/// The observation of a row, see [`kind_of`] and [`row_path`].
 fn observation(kind: u8, path: &str) -> Observation {
+    if kind == LISTED
+        && let Some((folder, pattern)) = path.split_once(PATTERN_SIGN)
+    {
+        return Observation::Searched {
+            folder: folder.to_string(),
+            pattern: pattern.to_string(),
+        };
+    }
     let path = path.to_string();
     match kind {
         LISTED => Observation::Listed(path),
