@@ -9323,15 +9323,13 @@
 - note (2026-12-27, claude-opus-5.5): done — phase run live-check green with v2.0.0 (5 of 5 parts)
 
 ### T-411 · phase help tests prints the test rules for projects
-- status: claimed
+- status: done
 - owner: claude-opus-5.5
-- claimed: 2026-12-27T13:11+01:00
-- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-400
 - why: The owner wants the agents of all projects to fit their tests to phase. The rules are in docs/TEST-RULES.md of this repository; inside phase.exe every project gets them with the update.
 - summary: Every project gets the rules for good tests together with phase.
-- files: src/assets/tests.md, docs/TEST-RULES.md, src/cmd/help.rs, src/cli.rs, src/assets/worker.md, src/assets/orchestrator.md, tests/next_help_tests.rs, README.md, CHANGELOG.md
+- files: src/assets/tests.md, docs/TEST-RULES.md, src/cmd/help.rs, src/cli.rs, src/assets/worker.md, src/assets/orchestrator.md, tests/next_help_tests.rs, README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/cmd/agents.rs
 - read: src/cmd/skill.rs, tests/skill_tests.rs
 - steps:
   1. Move docs/TEST-RULES.md to src/assets/tests.md and embed it in src/cmd/help.rs as a third playbook, topic tests, beside orchestrator and worker. docs/TEST-RULES.md keeps one line that names phase help tests.
@@ -9341,7 +9339,11 @@
   5. tests/next_help_tests.rs: phase help tests prints the rules, as JSON too, and the two playbooks name it.
 - accept: phase help tests prints the rules, and both playbooks point to it.
 - verify: cargo test --test next_help_tests --test skill_tests
+- commit: 38755e08
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): files added: Cargo.toml, Cargo.lock, src/cmd/agents.rs — The release needs the version, and the AGENTS.md block names the rules too
+- note (2026-12-27, claude-opus-5.5): done — Released in v2.1.0: phase help tests; both playbooks and the AGENTS.md block name it. Affected tests run (93 passed), no full run.
 
 ## Ideas
 
