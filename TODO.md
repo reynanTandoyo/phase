@@ -9145,6 +9145,7 @@
 - accept: A change that leaves a test program the same runs none of its tests, and --audit misses none.
 - verify: cargo test --test 'select_rust_run_*' --test test_changed_same_program_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): Approved: claim with --force if T-364 still holds src/cmd/test_changed.rs; no need to ask. Keep the edits there small, whoever lands second rebases.
 
 ### T-404 · The live checks with real projects are part of the repository
 - status: open
