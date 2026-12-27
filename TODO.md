@@ -10065,8 +10065,8 @@
 - note (2026-12-27, phase-T-443-claude): done — Version 2.3.1 in Cargo.toml and Cargo.lock; CHANGELOG 2.3.1 entry with the one point (#72). cargo check --locked passed; the verify runs after the wave.
 
 ### T-444 · The Flutter sample of the live check makes its empty folder outside the project
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-440
 - why: The live check of 2.3.1 failed because of the sample itself.
@@ -10076,7 +10076,10 @@
   1. In direct() make the empty folder in LAB, not in ROOT: a new folder in the project is a real change of its listing.
 - accept: The whole script passes with this version and fails with 2.3.0 because of Flutter's notes.
 - verify: python -B -c "import ast,pathlib;[ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('live').glob('*.py')]"
+- commit: 02476d8
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — The script passes with 2.3.1, and 2.3.0 fails it with the files named in the report.
 
 ## Ideas
 
