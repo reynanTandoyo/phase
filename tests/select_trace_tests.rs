@@ -727,6 +727,87 @@ fn npm_log_folder_stays_without_a_cache_next_to_it() {
     assert!(names(&lines, "listed", "/tool/_logs"), "{lines:?}");
 }
 
+// ---- cargo's .rustc_info.json (T-371) -----------------------------------
+
+/// Makes `dir` a cargo target folder: it holds `CACHEDIR.TAG`, as cargo writes.
+fn cargo_target(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn rustc_info_in_a_cargo_target_folder_is_dropped_and_the_rest_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("target");
+    cargo_target(&target);
+    let info = target.join(".rustc_info.json");
+    fs::write(&info, "{}").unwrap();
+    let log = TraceLog {
+        opened: trace_set(&[info.clone(), target.join("CACHEDIR.TAG")]),
+        written: trace_set(std::slice::from_ref(&info)),
+        listed: trace_set(std::slice::from_ref(&target)),
+        absent: trace_set(std::slice::from_ref(&info)),
+        untraceable: None,
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    // The file is gone whichever way the run touched it; the tag file and the
+    // target folder stay.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(names(&lines, "read", "/target/CACHEDIR.TAG"), "{lines:?}");
+    assert!(names(&lines, "listed", "/target"), "{lines:?}");
+}
+
+#[test]
+fn rustc_info_in_a_cargo_target_folder_inside_the_repo_is_dropped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    cargo_target(&repo_root.join("target"));
+    let log = TraceLog {
+        opened: trace_set(&[
+            repo_root.join("target").join(".rustc_info.json"),
+            repo_root.join("src").join("a.py"),
+        ]),
+        ..TraceLog::default()
+    };
+    let observed = normalize(&log, &TraceRoots::new(&repo_root), &win_universe());
+    assert_eq!(observations(&observed), vec![read("src/a.py")]);
+}
+
+#[test]
+fn rustc_info_in_a_folder_without_cachedir_tag_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let info = plain.join(".rustc_info.json");
+    fs::write(&info, "{}").unwrap();
+    let log = TraceLog {
+        opened: trace_set(std::slice::from_ref(&info)),
+        listed: trace_set(std::slice::from_ref(&plain)),
+        ..TraceLog::default()
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        names(&lines, "read", "/plain/.rustc_info.json"),
+        "{lines:?}"
+    );
+    assert!(names(&lines, "listed", "/plain"), "{lines:?}");
+}
+
 // ---- digest ------------------------------------------------------------
 
 fn git_ok(dir: &Path, args: &[&str]) {
@@ -1059,6 +1140,42 @@ fn a_listed_outside_folder_hashes_its_sorted_names_without_pycache() {
     );
     let gone = listed(&format!("abs:{}", first.path().join("gone").display()));
     assert_eq!(digest_of(root, &gone), ABSENT);
+}
+
+#[test]
+fn a_listed_cargo_target_folder_leaves_rustc_info_out_of_its_listing() {
+    let tmp = repo();
+    let root = tmp.path();
+    // Outside the repository: cargo rewrites the file, the listing stays.
+    let outside = tempfile::tempdir().unwrap();
+    cargo_target(outside.path());
+    let outside_dir = listed(&format!("abs:{}", outside.path().display()));
+    let before = digest_of(root, &outside_dir);
+    fs::write(outside.path().join(".rustc_info.json"), r#"{"rustc":1}"#).unwrap();
+    assert_eq!(digest_of(root, &outside_dir), before);
+    fs::write(
+        outside.path().join(".rustc_info.json"),
+        r#"{"rustc":2,"x":3}"#,
+    )
+    .unwrap();
+    assert_eq!(digest_of(root, &outside_dir), before);
+    // Any other new entry still changes it.
+    fs::write(outside.path().join("output.txt"), "x").unwrap();
+    assert_ne!(digest_of(root, &outside_dir), before);
+
+    // Inside the repository, where git does not ignore the file either.
+    cargo_target(&root.join("data/target"));
+    let inside = listed("data/target");
+    let inside_before = digest_of(root, &inside);
+    fs::write(root.join("data/target/.rustc_info.json"), "{}").unwrap();
+    assert_eq!(digest_of(root, &inside), inside_before);
+
+    // A folder without CACHEDIR.TAG counts the name.
+    let plain = tempfile::tempdir().unwrap();
+    let plain_dir = listed(&format!("abs:{}", plain.path().display()));
+    let plain_before = digest_of(root, &plain_dir);
+    fs::write(plain.path().join(".rustc_info.json"), "{}").unwrap();
+    assert_ne!(digest_of(root, &plain_dir), plain_before);
 }
 
 #[test]

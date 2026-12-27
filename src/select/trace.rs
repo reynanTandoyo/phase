@@ -13,9 +13,11 @@
 //!   folder, the git common folder, the work tree's own `.git`, phase's queue
 //!   folder and Dart's two telemetry files ([`run_state_paths`]) are dropped,
 //!   and so is npm's log folder `_logs` with its files when `_cacache` (npm's
-//!   cache) lies next to it (FND-059); a `__pycache__` `.pyc` read becomes a
-//!   read of its source (PEP 3147) and every other `__pycache__` path is
-//!   dropped.
+//!   cache) lies next to it (FND-059); cargo's `.rustc_info.json` is dropped
+//!   too when its folder also holds `CACHEDIR.TAG`, as every cargo target
+//!   folder does (T-371), and a listed folder of that kind leaves the name out
+//!   as well; a `__pycache__` `.pyc` read becomes a read of its source (PEP
+//!   3147) and every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
 //!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file, a
@@ -283,6 +285,16 @@ const NPM_LOG_DIR: &str = "_logs";
 /// npm's cache folder, which holds [`NPM_LOG_DIR`] next to it, wherever
 /// `npm_config_cache` puts it.
 const NPM_CACHE_DIR: &str = "_cacache";
+
+/// The file cargo rewrites in its target folder with the answers of
+/// `rustc -vV` (T-371). The toolchain is already part of the digest, so the
+/// file is no input of a test.
+const CARGO_RUSTC_INFO: &str = ".rustc_info.json";
+
+/// The tag file cargo writes into every target folder (T-371). A folder that
+/// holds it is a cargo target folder, and [`CARGO_RUSTC_INFO`] there is no
+/// input.
+const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
 
 /// Environment variables that would point git at another repository.
 const GIT_REDIRECT_ENV: [&str; 5] = [
@@ -632,7 +644,8 @@ enum Place {
     Repo(Vec<String>),
     /// Outside the repository.
     Outside(AbsPath),
-    /// Not an observation (temp, git, device, npm's log folder, empty).
+    /// Not an observation (temp, git, device, npm's log folder, cargo's
+    /// `.rustc_info.json` in a target folder, empty).
     Dropped,
 }
 
@@ -779,7 +792,7 @@ impl Normalizer {
                 return Err(format!("the trace has a path that is not absolute: {raw}"));
             }
         };
-        if self.is_npm_log_path(&abs) {
+        if self.is_npm_log_path(&abs) || self.is_cargo_rustc_info(&abs) {
             return Ok(Place::Dropped);
         }
         // The most specific root decides; on a tie the repository wins, so
@@ -825,6 +838,18 @@ impl Normalizer {
                     .join(NPM_CACHE_DIR)
                     .is_dir()
         })
+    }
+
+    /// True when `abs` is cargo's `.rustc_info.json` in a target folder, that
+    /// is a file of that name whose folder also holds `CACHEDIR.TAG` (T-371).
+    /// Cargo rewrites it on every clippy run, and it holds only what
+    /// `rustc -vV` answered, which the toolchain part of the digest covers.
+    fn is_cargo_rustc_info(&self, abs: &AbsPath) -> bool {
+        let Some((name, dir)) = abs.parts.split_last() else {
+            return false;
+        };
+        self.same_name(name, CARGO_RUSTC_INFO)
+            && is_cargo_target_folder(Path::new(&self.render_abs(&abs.prefix, dir)))
     }
 
     /// True when `path` is `root` or lies below it.
@@ -1215,7 +1240,8 @@ pub fn digest(observation: &Observation, ctx: &DigestContext<'_>) -> Result<Stri
 ///   for larger files;
 /// - a path that does not exist: [`ABSENT`]; a folder: [`DIR`];
 /// - a listed folder: SHA-256 over its sorted entry names, without
-///   `__pycache__` and, inside the repository, without the entries git
+///   `__pycache__`, without cargo's `.rustc_info.json` in a cargo target
+///   folder (T-371) and, inside the repository, without the entries git
 ///   ignores (inside a submodule every entry counts; [`ABSENT`] when the
 ///   folder does not exist);
 /// - [`Observation::Absent`]: [`ABSENT`] while the path is still missing,
@@ -1468,7 +1494,14 @@ fn mtime_ns(meta: &fs::Metadata) -> String {
     }
 }
 
-/// The entry names of folder `dir` without `__pycache__`, each with whether
+/// True when `dir` is a cargo target folder: it holds the `CACHEDIR.TAG` file
+/// cargo writes into every target folder (T-371).
+fn is_cargo_target_folder(dir: &Path) -> bool {
+    dir.join(CACHEDIR_TAG).is_file()
+}
+
+/// The entry names of folder `dir` without `__pycache__` and, when `dir` is a
+/// cargo target folder, without `.rustc_info.json` (T-371), each with whether
 /// it is a folder.
 fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
     let mut names = Vec::new();
@@ -1476,6 +1509,9 @@ fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if fold(&name) == PYCACHE {
+            continue;
+        }
+        if fold(&name) == CARGO_RUSTC_INFO && is_cargo_target_folder(dir) {
             continue;
         }
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
