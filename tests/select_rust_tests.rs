@@ -1565,7 +1565,7 @@ required-features = ["outer"]
         .unwrap();
     match &unit.deps {
         Deps::Files(files) => assert!(files.contains("src/bin/tool.rs"), "{files:?}"),
-        Deps::Global => {}
+        Deps::Global => panic!("the program is not known"),
     }
 }
 
