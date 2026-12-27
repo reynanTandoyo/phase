@@ -616,6 +616,117 @@ fn run_state_paths_are_dropped_and_other_app_data_is_kept() {
     );
 }
 
+// ---- npm's log folder (FND-059) ----------------------------------------
+
+/// The trace path of each of `paths`, as the tracer reports it.
+fn trace_set(paths: &[PathBuf]) -> BTreeSet<String> {
+    paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The observations of `observed` as `kind path` lines with `/` separators,
+/// so a test names a folder outside the repository the same on every system.
+fn slashed_lines(observed: &Observed) -> Vec<String> {
+    observed
+        .observations
+        .iter()
+        .map(|obs| format!("{} {}", obs.kind(), obs.path().replace('\\', "/")))
+        .collect()
+}
+
+/// True when `lines` holds a `kind` observation whose path ends with `tail`.
+fn names(lines: &[String], kind: &str, tail: &str) -> bool {
+    lines
+        .iter()
+        .any(|line| line.starts_with(kind) && line.ends_with(tail))
+}
+
+#[test]
+fn npm_log_folder_and_its_files_are_dropped_next_to_the_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("npm-cache");
+    let logs = cache.join("_logs");
+    let index = cache.join("_cacache").join("index-v5");
+    fs::create_dir_all(&index).unwrap();
+    fs::create_dir_all(&logs).unwrap();
+    let log = TraceLog {
+        opened: trace_set(&[logs.join("run.log"), index.join("abc")]),
+        written: trace_set(&[logs.join("write.log")]),
+        listed: trace_set(&[logs.clone(), index.clone(), cache.clone()]),
+        absent: trace_set(&[logs.join("missing.log")]),
+        untraceable: None,
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    // The log folder and its three files are gone; the other folders and
+    // files of the cache stay.
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(names(&lines, "listed", "/npm-cache"), "{lines:?}");
+    assert!(
+        names(&lines, "listed", "/npm-cache/_cacache/index-v5"),
+        "{lines:?}"
+    );
+    assert!(
+        names(&lines, "read", "/npm-cache/_cacache/index-v5/abc"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn npm_log_folder_is_dropped_wherever_the_cache_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    // A cache that npm_config_cache put in another folder, not %LOCALAPPDATA%.
+    let cache = tmp.path().join("custom").join("npm-data");
+    let logs = cache.join("_logs");
+    fs::create_dir_all(cache.join("_cacache")).unwrap();
+    fs::create_dir_all(&logs).unwrap();
+    let log = TraceLog {
+        opened: trace_set(&[logs.join("run.log"), cache.join("_cacache").join("x")]),
+        written: trace_set(&[logs.join("write.log")]),
+        listed: trace_set(std::slice::from_ref(&logs)),
+        absent: trace_set(&[logs.join("missing.log")]),
+        untraceable: None,
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(names(&lines, "read", "/npm-data/_cacache/x"), "{lines:?}");
+}
+
+#[test]
+fn npm_log_folder_stays_without_a_cache_next_to_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    // `_cacache` one folder above `_logs` is not next to it: the parent of
+    // `_logs` must hold it.
+    fs::create_dir_all(tmp.path().join("_cacache")).unwrap();
+    let logs = tmp.path().join("tool").join("_logs");
+    fs::create_dir_all(&logs).unwrap();
+    let log = TraceLog {
+        opened: trace_set(&[logs.join("run.log")]),
+        listed: trace_set(std::slice::from_ref(&logs)),
+        ..TraceLog::default()
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(names(&lines, "read", "/tool/_logs/run.log"), "{lines:?}");
+    assert!(names(&lines, "listed", "/tool/_logs"), "{lines:?}");
+}
+
 // ---- digest ------------------------------------------------------------
 
 fn git_ok(dir: &Path, args: &[&str]) {

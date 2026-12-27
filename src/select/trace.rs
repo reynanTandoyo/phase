@@ -11,9 +11,11 @@
 //!   paths inside the repository become repository-relative with `/`; paths
 //!   outside stay absolute behind [`ABS_PREFIX`]; paths under the system temp
 //!   folder, the git common folder, the work tree's own `.git`, phase's queue
-//!   folder and Dart's two telemetry files ([`run_state_paths`]) are dropped;
-//!   a `__pycache__` `.pyc` read becomes a read of its source (PEP 3147) and
-//!   every other `__pycache__` path is dropped.
+//!   folder and Dart's two telemetry files ([`run_state_paths`]) are dropped,
+//!   and so is npm's log folder `_logs` with its files when `_cacache` (npm's
+//!   cache) lies next to it (FND-059); a `__pycache__` `.pyc` read becomes a
+//!   read of its source (PEP 3147) and every other `__pycache__` path is
+//!   dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
 //!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file, a
@@ -260,6 +262,13 @@ pub const SESSION_ENV_RULES: &[EnvRule] = &[
 
 /// Python's compiled-module folder (PEP 3147).
 const PYCACHE: &str = "__pycache__";
+
+/// npm's log folder: npx writes a log file into it at each start (FND-059).
+const NPM_LOG_DIR: &str = "_logs";
+
+/// npm's cache folder, which holds [`NPM_LOG_DIR`] next to it, wherever
+/// `npm_config_cache` puts it.
+const NPM_CACHE_DIR: &str = "_cacache";
 
 /// Environment variables that would point git at another repository.
 const GIT_REDIRECT_ENV: [&str; 5] = [
@@ -609,7 +618,7 @@ enum Place {
     Repo(Vec<String>),
     /// Outside the repository.
     Outside(AbsPath),
-    /// Not an observation (temp, git, device, empty).
+    /// Not an observation (temp, git, device, npm's log folder, empty).
     Dropped,
 }
 
@@ -756,6 +765,9 @@ impl Normalizer {
                 return Err(format!("the trace has a path that is not absolute: {raw}"));
             }
         };
+        if self.is_npm_log_path(&abs) {
+            return Ok(Place::Dropped);
+        }
         // The most specific root decides; on a tie the repository wins, so
         // an observation is kept rather than lost.
         let best_repo = self
@@ -784,6 +796,21 @@ impl Normalizer {
             _ if best_dropped.is_some() => Ok(Place::Dropped),
             _ => Ok(Place::Outside(abs)),
         }
+    }
+
+    /// True when `abs` is npm's log folder or lies below it: a folder named
+    /// `_logs` whose parent folder also holds `_cacache`, npm's cache. npx
+    /// writes a log file there at each start and lists the folder, which
+    /// would select every unit that runs through npx, while the folder is no
+    /// input of a test (FND-059). A `_logs` folder with no `_cacache` beside
+    /// it stays.
+    fn is_npm_log_path(&self, abs: &AbsPath) -> bool {
+        abs.parts.iter().enumerate().any(|(index, part)| {
+            self.same_name(part, NPM_LOG_DIR)
+                && Path::new(&self.render_abs(&abs.prefix, &abs.parts[..index]))
+                    .join(NPM_CACHE_DIR)
+                    .is_dir()
+        })
     }
 
     /// True when `path` is `root` or lies below it.
