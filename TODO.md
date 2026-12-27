@@ -9322,6 +9322,25 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): done — phase run live-check green with v2.0.0 (5 of 5 parts)
 
+### T-411 · phase help tests prints the test rules for projects
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-400
+- why: The owner wants the agents of all projects to fit their tests to phase. The rules are in docs/TEST-RULES.md of this repository; inside phase.exe every project gets them with the update.
+- summary: Every project gets the rules for good tests together with phase.
+- files: src/assets/tests.md, docs/TEST-RULES.md, src/cmd/help.rs, src/cli.rs, src/assets/worker.md, src/assets/orchestrator.md, tests/next_help_tests.rs, README.md, CHANGELOG.md
+- read: src/cmd/skill.rs, tests/skill_tests.rs
+- steps:
+  1. Move docs/TEST-RULES.md to src/assets/tests.md and embed it in src/cmd/help.rs as a third playbook, topic tests, beside orchestrator and worker. docs/TEST-RULES.md keeps one line that names phase help tests.
+  2. src/cli.rs and the unknown-topic error list the new topic. phase help without a topic lists it too.
+  3. src/assets/worker.md and orchestrator.md: one sentence each: before you write or change tests, read phase help tests.
+  4. README.md and CHANGELOG.md name it.
+  5. tests/next_help_tests.rs: phase help tests prints the rules, as JSON too, and the two playbooks name it.
+- accept: phase help tests prints the rules, and both playbooks point to it.
+- verify: cargo test --test next_help_tests --test skill_tests
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
