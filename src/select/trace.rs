@@ -18,7 +18,9 @@
 //!   folder does (T-371), and Vitest's `_manifest-*.json` directly in a
 //!   `.vitest-cache` folder and its `results.json` in `.vite/vitest` or one
 //!   folder below it are dropped too (T-398); a listed folder of these kinds
-//!   leaves the names out as well; a `__pycache__` `.pyc` read becomes a read
+//!   leaves the names out as well; Flutter's notes about a build hook in
+//!   `.dart_tool/hooks_runner` are dropped and left out of listings the same way
+//!   ([`is_flutter_hook_note`], GitHub #72); a `__pycache__` `.pyc` read becomes a read
 //!   of its source (PEP 3147) and every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
@@ -340,6 +342,32 @@ const VITEST_DIR: &str = "vitest";
 /// the run times and failures of the last run, only to order the files, so it
 /// is no input of a test (T-398).
 const VITEST_RESULTS: &str = "results.json";
+
+/// Dart's folder of a package, which holds [`HOOKS_RUNNER_DIR`].
+const DART_TOOL_DIR: &str = ".dart_tool";
+
+/// The folder in which Flutter keeps the state of the build hooks.
+const HOOKS_RUNNER_DIR: &str = "hooks_runner";
+
+/// The folder in [`HOOKS_RUNNER_DIR`] with what a package's hooks share.
+const HOOKS_SHARED_DIR: &str = "shared";
+
+/// The lock of a build hook.
+const HOOK_LOCK: &str = ".lock";
+
+/// The notes in the `<hash>` folder of a build hook that are no input of a test.
+const HOOK_NOTES: [&str; 4] = [
+    HOOK_LOCK,
+    "stdout.txt",
+    "stderr.txt",
+    "dependencies.dependencies_hash_file.json",
+];
+
+/// The file in the `<hash>` folder of a build hook that names what it built.
+const HOOK_OUTPUT: &str = "output.json";
+
+/// The key of [`HOOK_OUTPUT`] that says when the hook ran.
+const HOOK_OUTPUT_TIME: &str = "timestamp";
 
 /// Environment variables that would point git at another repository.
 const GIT_REDIRECT_ENV: [&str; 5] = [
@@ -1178,6 +1206,7 @@ impl Normalizer {
         if self.is_npm_log_path(&abs)
             || self.is_cargo_rustc_info(&abs)
             || self.is_vitest_cache_file(&abs)
+            || self.is_flutter_hook_file(&abs)
         {
             return Ok(Place::Dropped);
         }
@@ -1242,6 +1271,12 @@ impl Normalizer {
     /// (T-398), see [`is_vitest_cache_path`].
     fn is_vitest_cache_file(&self, abs: &AbsPath) -> bool {
         is_vitest_cache_path(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
+    }
+
+    /// True when `abs` is one of Flutter's notes about a build hook, see
+    /// [`is_flutter_hook_note`].
+    fn is_flutter_hook_file(&self, abs: &AbsPath) -> bool {
+        is_flutter_hook_note(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
     }
 
     /// True when `path` is `root` or lies below it.
@@ -1596,7 +1631,11 @@ impl<'a> DigestContext<'a> {
         if let Some(cached) = self.content_hashes.borrow().get(path) {
             return cached.clone();
         }
-        let result = sha256_file(path);
+        let result = if is_flutter_hook_output(path) {
+            sha256_hook_output(path)
+        } else {
+            sha256_file(path)
+        };
         self.content_hashes
             .borrow_mut()
             .insert(path.to_path_buf(), result.clone());
@@ -1793,6 +1832,10 @@ fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
 /// - Folders ([`DIR`]), missing paths ([`ABSENT`]) and unreadable paths
 ///   ([`UNREADABLE`]) compare by exact digest equality.
 pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bool {
+    // A record of an older phase may still have one of Flutter's notes.
+    if is_flutter_hook_note(Path::new(path.strip_prefix(ABS_PREFIX).unwrap_or(path))) {
+        return true;
+    }
     if recorded == OUTPUT {
         return true;
     }
@@ -1898,6 +1941,23 @@ fn sha256_file(path: &Path) -> Result<String, io::ErrorKind> {
     Ok(hex(hasher.finalize().as_slice()))
 }
 
+/// The SHA-256 of a build hook's `output.json` without its `timestamp`, which
+/// Flutter renews even when the hook built the same. A file that is no JSON
+/// object is hashed as it is. The length check of [`digest_matches`] stays as
+/// it is: the time stamp always has the same length.
+fn sha256_hook_output(path: &Path) -> Result<String, io::ErrorKind> {
+    let bytes = fs::read(path).map_err(|error| error.kind())?;
+    let without_time = match serde_json::from_slice(&bytes) {
+        Ok(serde_json::Value::Object(mut object)) => {
+            object.remove(HOOK_OUTPUT_TIME);
+            serde_json::to_vec(&object).ok()
+        }
+        _ => None,
+    };
+    let content = without_time.as_deref().unwrap_or(&bytes);
+    Ok(hex(Sha256::digest(content).as_slice()))
+}
+
 fn is_missing(error: &io::Error) -> bool {
     is_missing_kind(error.kind())
 }
@@ -1959,6 +2019,44 @@ fn is_vitest_cache_path(path: &Path) -> bool {
         || (name == VITEST_RESULTS && is_vitest_results_dir(dir))
 }
 
+/// True when `dir` is the folder `.dart_tool/hooks_runner/<package>/<hash>`, in
+/// which Flutter keeps the state of one build hook.
+fn is_flutter_hook_dir(dir: &Path) -> bool {
+    let is = |up: usize, name: &str| folded_name_at(dir, up).as_deref() == Some(name);
+    is(2, HOOKS_RUNNER_DIR) && is(3, DART_TOOL_DIR) && !is(1, HOOKS_SHARED_DIR)
+}
+
+/// True when `dir` is the folder `.dart_tool/hooks_runner/shared/<package>`.
+fn is_flutter_shared_hook_dir(dir: &Path) -> bool {
+    let is = |up: usize, name: &str| folded_name_at(dir, up).as_deref() == Some(name);
+    is(1, HOOKS_SHARED_DIR) && is(2, HOOKS_RUNNER_DIR) && is(3, DART_TOOL_DIR)
+}
+
+/// True when `path` is one of Flutter's notes about a build hook (GitHub #72):
+/// `.lock`, `stdout.txt`, `stderr.txt` or
+/// `dependencies.dependencies_hash_file.json` directly in a
+/// `.dart_tool/hooks_runner/<package>/<hash>` folder, or `.lock` directly in a
+/// `.dart_tool/hooks_runner/shared/<package>` folder. They hold who took the
+/// lock, the output of the hook, and hashes of environment variables such as
+/// `PATH`, so they are no input of a test. A name anywhere else, also deeper
+/// such as below `out/` or `shared/<package>/build/`, is not one.
+fn is_flutter_hook_note(path: &Path) -> bool {
+    let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+        return false;
+    };
+    let name = fold(&name.to_string_lossy());
+    (HOOK_NOTES.contains(&name.as_str()) && is_flutter_hook_dir(dir))
+        || (name == HOOK_LOCK && is_flutter_shared_hook_dir(dir))
+}
+
+/// True when `path` is the `output.json` of a build hook.
+fn is_flutter_hook_output(path: &Path) -> bool {
+    let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+        return false;
+    };
+    fold(&name.to_string_lossy()) == HOOK_OUTPUT && is_flutter_hook_dir(dir)
+}
+
 /// The folded name of the folder `up` levels above `dir` (0 is `dir` itself),
 /// when it has one.
 fn folded_name_at(dir: &Path, up: usize) -> Option<String> {
@@ -1967,9 +2065,9 @@ fn folded_name_at(dir: &Path, up: usize) -> Option<String> {
 }
 
 /// The entry names of folder `dir` without `__pycache__`, without
-/// `.rustc_info.json` when `dir` is a cargo target folder (T-371) and without
-/// Vitest's cache files in their folders (T-398), each with whether it is a
-/// folder.
+/// `.rustc_info.json` when `dir` is a cargo target folder (T-371), without
+/// Vitest's cache files in their folders (T-398) and without Flutter's notes
+/// about build hooks (GitHub #72), each with whether it is a folder.
 fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -1981,7 +2079,8 @@ fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
         if fold(&name) == CARGO_RUSTC_INFO && is_cargo_target_folder(dir) {
             continue;
         }
-        if is_vitest_cache_path(&dir.join(&name)) {
+        let path = dir.join(&name);
+        if is_vitest_cache_path(&path) || is_flutter_hook_note(&path) {
             continue;
         }
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
