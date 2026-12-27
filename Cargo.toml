@@ -45,6 +45,11 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
+# There are over 250 test programs. Linking them with debug information takes three
+# times as long and 26 GB more. A panic still names its file and line.
+[profile.dev]
+debug = 0
+
 [profile.release]
 lto = true
 codegen-units = 1
