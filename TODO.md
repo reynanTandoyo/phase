@@ -8395,8 +8395,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-370 · The tracer tells two processes with the same id apart
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-370-claude
+- claimed: 2026-12-27T06:31+01:00
+- session: da7c3f2b-145d-4e70-a3bf-b6fbe2beadd8
 - priority: P0 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: GitHub #61: Windows gives a process id away again soon after its process ended. One reuse in a call of several minutes makes testers() refuse the split, so all 161 Flutter files depend on everything the call read. It happened in every full run of that project.
@@ -8417,8 +8419,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-371 · Cargo's file .rustc_info.json is no input of a test
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-371-claude
+- claimed: 2026-12-27T06:31+01:00
+- session: be616c34-2104-42ee-9d89-a92533a91edb
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-369
 - why: Comment in GitHub #61: cargo clippy rewrites target/.rustc_info.json, which holds only the answers of rustc -vV. The toolchain is part of the digest already, but every unit that saw the file runs again.
@@ -8432,8 +8436,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-372 · A Flutter call that cannot be split still uses the import graph
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-372-claude
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-369
 - why: GitHub #61, way 4: when a call cannot be split, every file gets every Dart source the call read, although the import graph is exact for them.
@@ -8448,7 +8452,10 @@
   3. Tests with the fake tracer: not split, a source of one test selects only that test, a data file selects all.
 - accept: After a call that was not split a changed test file selects only itself.
 - verify: cargo test --test test_changed_tests
+- commit: 9f960e8e1999513e87700e0bde23be3c46f61c25
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-372-claude): done — A call that cannot be split now leaves out Dart sources only other tests import; warning says so; tests updated (not run yet, TEST phase)
 
 ### T-373 · A program that is ended before it began does not make its test run always
 - status: open
@@ -8471,8 +8478,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-374 · pytest looks only at the test files it was asked to run
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-374-claude
+- claimed: 2026-12-27T06:31+01:00
+- session: ccbb66c8-db6d-449c-b03e-c9b4f35dc817
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-369
 - why: GitHub #59: to run one file pytest looks at the attributes of every file next to it and in the main folder. The tracer cannot tell this from reading, so a change in one of 106 test files or in README.md or TODO.md selected 103 to 105 of them.
@@ -8532,8 +8541,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-377 · [test_select] shared_files names files that tests may write at the same time
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-377-claude
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-369
 - why: GitHub #52: every headless Chrome writes the same files of the graphics driver and a log. phase takes that for tests that disturb each other and runs them one at a time.
@@ -8547,11 +8556,16 @@
   4. Tests next to those of ignore.
 - accept: The key is read, checked and classified, and phase init shows it.
 - verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- commit: 7b7e03c392a7815f81340e6600bb8f3d4b20a7fa
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-377-claude): done — shared_files added to config, accepted classification, init comment and tests; public matcher config::is_shared_file for T-378
 
 ### T-378 · Tests run one at a time only when they really disturb each other, and the run says why
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-378-claude
+- claimed: 2026-12-27T06:33+01:00
+- session: 218c2313-1e9f-4299-ae5d-a717fe7ce7da
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-369
 - why: GitHub #52 and #60: uv writes .venv/.lock at every start and Chrome writes files outside the repository, so 106 Python and 9 of 10 browser units were run one at a time for good, without a word. Hours instead of minutes.
@@ -8578,7 +8592,7 @@
 - why: Release of the milestone.
 - summary: The guides explain what counts as an input and how to share files.
 - final: A release needs four files, all of them small text changes
-- depends: T-370,T-371,T-372,T-373,T-374,T-378,T-394,T-395
+- depends: T-370,T-371,T-372,T-373,T-374,T-378,T-394,T-395,T-397
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.14.0.
@@ -8892,7 +8906,7 @@
 - why: GitHub #66: one unit with a command that was too long ended a full run after 73 minutes, without a summary. 45 units had no result, 10 of them waited for their second try.
 - summary: One broken test no longer costs the result of a long run.
 - final: Error paths of parallel runs
-- depends: T-378
+- depends: T-378,T-397
 - files: src/cmd/test_changed.rs, src/runner.rs, tests/test_changed_tests.rs
 - steps:
   1. runner.rs: the error of a command that Windows cannot start is told apart from other errors by its own code or type, not by its text.
@@ -8928,6 +8942,26 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-396-claude): forced claim (files held by T-382)
 - note (2026-12-27, phase-T-396-claude): done — Shell variables left out of the environment digest and of test runs, HOME only when it equals USERPROFILE; PATH still counts; tests written, not run in CODE
+
+### T-397 · A Flutter call that cannot be split keeps the Dart files its tests read while they run
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-369
+- why: Found in the review of T-372: SplitTrace::not_split has no files, so own is empty in trace_files, and every Dart source that a test does not import is dropped. A test that reads sources as text (such as a check over all of lib/) loses them and is skipped although one changed. That breaks DEC-081.
+- summary: No Flutter test is skipped wrongly after a call that could not be split.
+- final: Too little here skips needed tests
+- depends: T-370,T-371,T-378
+- files: src/select/trace.rs, src/select/trace_windows.rs, src/cmd/test_changed.rs, tests/test_changed_tests.rs, tests/select_trace_windows_tests.rs
+- steps:
+  1. trace.rs: SplitTrace gets what all test programs of the call observed together, as an Option: Some for a call whose tester processes are known, None when not. A split call does not need it.
+  2. trace_windows.rs, for a call that is not split: the logs of every process that is a flutter_tester.exe or has a T line, and of all processes below one. When it is unclear whether a process belongs to a tester (a reused id, two parents), its log counts: too much is safe, too little is not.
+  3. test_changed.rs, trace_files, when the call was not split: a Dart source that any test program observed stays for every unit of the call, as touched does for one unit of a split call. With None no Dart source is left out at all. When trace_files itself refuses the split (a process ran a file that is no unit), use the logs of the testers in the same way.
+  4. The warning keeps its text when sources were divided, and has the old one when none were.
+  5. Tests with the fake tracer: not split, one test reads lib/b.dart while it runs without importing it, and a change of lib/b.dart selects it (and the others); None leaves nothing out; the case of T-372 still selects only the importing test. One test of the Windows log reader: a call with two testers for one file, and one with a reused id.
+- accept: After a call that was not split, a Dart file that any test read while it ran selects every test of the call when it changes, and a Dart file that was only compiled selects the tests that import it.
+- verify: cargo test --test test_changed_tests --test select_trace_windows_tests
+- note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
 
