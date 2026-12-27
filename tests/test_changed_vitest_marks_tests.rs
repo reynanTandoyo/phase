@@ -164,3 +164,34 @@ fn a_mark_stays_when_the_file_itself_uses_the_path_or_fails_in_the_shared_call()
         assert_eq!(cause(&project, name), Some(wrote_in_shared_call()));
     }
 }
+
+/// The warning for two files that marks keep out of the shared call (T-429).
+const KEPT_OUT: &str =
+    "warning: 2 Vitest files run one at a time and not in the shared call: they use state/out.json";
+
+#[test]
+fn two_files_that_marks_keep_out_of_the_shared_call_are_named_in_a_warning() {
+    let project = project();
+    for name in ["a", "b"] {
+        mark(&project, name, wrote_in_shared_call());
+    }
+    let tracer = VitestTracer::new(writing(&project, &["a", "b"]));
+    let report = passes(&project, &all_args(), &tracer);
+    assert!(report.human.contains(KEPT_OUT), "{}", report.human);
+    let warnings = report.data["warnings"].as_array().expect("warnings");
+    assert!(warnings.contains(&json!(KEPT_OUT)), "{warnings:?}");
+}
+
+#[test]
+fn a_run_without_marks_says_nothing_about_files_kept_out_of_the_shared_call() {
+    let project = project();
+    let tracer = VitestTracer::new(writing(&project, &["a", "b"]));
+    let report = passes(&project, &all_args(), &tracer);
+    assert!(
+        !report
+            .human
+            .contains("one at a time and not in the shared call"),
+        "{}",
+        report.human
+    );
+}

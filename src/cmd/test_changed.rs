@@ -2629,6 +2629,8 @@ fn run_traced(
     let mut serial: Vec<TracedJob<'_>> = Vec::new();
     let mut untraced: Vec<(usize, Vec<&TestUnit>)> = Vec::new();
     let mut build_failures: Vec<UnitResult> = Vec::new();
+    // Per JS project with a shared call: the units that a mark keeps out of it.
+    let mut kept_out: Vec<BTreeMap<Option<String>, usize>> = Vec::new();
     let mut outputs = CargoOutputs::new(root, &plan.projects, &plan.universe, &plan.rust_args);
     for (index, units) in selected_by_project(plan) {
         let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
@@ -2644,6 +2646,7 @@ fn run_traced(
         } else {
             None
         };
+        let (serial_before, shared_before) = (serial.len(), shared.len());
         let mut plain = Vec::new();
         let mut parallel: Vec<TracedJob<'_>> = Vec::new();
         for unit in units {
@@ -2720,6 +2723,19 @@ fn run_traced(
         let (offered, rest): (Vec<_>, Vec<_>) = parallel.into_iter().partition(|job| job.offered);
         serial.extend(offered);
         alone.extend(rest);
+        if project.stack == Stack::Js && shared.len() > shared_before {
+            kept_out.push(kept_out_by_mark(
+                plan,
+                &recorder.store,
+                &serial[serial_before..],
+            ));
+        }
+    }
+    for kept in &kept_out {
+        if let Some(line) = kept_out_line(kept) {
+            warn_line(ctx, &line);
+            recorder.warnings.push(line);
+        }
     }
     for result in build_failures {
         echo_line(ctx, &format_step_line(&result));
@@ -4533,6 +4549,56 @@ fn most_shared<'a>(units: impl Iterator<Item = (&'a str, usize)>) -> Vec<(&'a st
     let mut paths: Vec<_> = units.collect();
     paths.sort_by_cached_key(|&(path, count)| (std::cmp::Reverse(count), clash_key(path)));
     paths
+}
+
+/// How many of `jobs` run one at a time because of a mark, by the path of the
+/// mark. `None` counts the marks of FailedBesideOthers, which have no path.
+fn kept_out_by_mark(
+    plan: &Plan,
+    store: &PassStore,
+    jobs: &[TracedJob<'_>],
+) -> BTreeMap<Option<String>, usize> {
+    let mut kept = BTreeMap::new();
+    for job in jobs {
+        let by = match plan.serial_cause(store, &job.unit.id) {
+            Some(OneAtATime::Clash { path, .. }) => Some(shown_path(path)),
+            Some(OneAtATime::FailedBesideOthers) => None,
+            None => continue,
+        };
+        *kept.entry(by).or_default() += 1;
+    }
+    kept
+}
+
+/// The warning for the Vitest files of one JS project that run one at a time
+/// and not in its shared call, counted by [`kept_out_by_mark`]. It names the
+/// mark that keeps the most files out and counts the other marks. `None` when
+/// no file is kept out.
+fn kept_out_line(kept: &BTreeMap<Option<String>, usize>) -> Option<String> {
+    let total: usize = kept.values().sum();
+    let (lead, _) = kept
+        .iter()
+        .min_by_key(|&(by, count)| (std::cmp::Reverse(*count), by))?;
+    let (one, many) = match lead {
+        Some(path) => (format!("it uses {path}"), format!("they use {path}")),
+        None => (
+            "it failed beside other files".to_string(),
+            "they failed beside other files".to_string(),
+        ),
+    };
+    let line = match total {
+        1 => format!("warning: 1 Vitest file runs one at a time and not in the shared call: {one}"),
+        count => {
+            let others = match kept.len().saturating_sub(1) {
+                0 => String::new(),
+                more => format!(" and {more} other files"),
+            };
+            format!(
+                "warning: {count} Vitest files run one at a time and not in the shared call: {many}{others}"
+            )
+        }
+    };
+    Some(line)
 }
 
 /// One warning per first path for the units that `clashes` marks serial. It
