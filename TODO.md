@@ -9076,8 +9076,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-401 · Every test file over 500 lines is split by topic
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · difficulty: 3 · type: chore
 - milestone: T-400
 - why: 25 of 69 files have over 1,000 lines; workers block each other there and a small change runs a whole file.
@@ -9088,7 +9088,9 @@
   2. The list of test names before and after is the same.
 - accept: No file in tests has more than 500 lines and every one of the 2203 test names is still there.
 - verify: cargo check --all-targets
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — Split into small files; helper processes moved next to the code that starts them. Full run 278 of 278 passed.
 
 ### T-402 · The ten slowest test files run in seconds
 - status: open
@@ -9104,12 +9106,14 @@
 - accept: The sum of these files is at most a third of what it was, and each removed test has a reason.
 - verify: cargo check --all-targets
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): Full run with build 3 min 37 s (about 8 min before), 278 of 278 passed. git starts per run 24245 -> about 9000. 43 tests removed. Not reached: a third per slow file; e2e_lifecycle_delivery_full still 83 s in a full run. The test-picker tests were not searched for duplicates.
+- note (2026-12-27, claude-opus-5.5): Removed tests and why: tests/prereq_tests.rs: todo_1_8_0_passes_the_version_check, todo_without_running_version_is_refused, both_uninitialized_list_both_fixes_in_order, both_missing_from_path_give_both_install_hints, exit_zero_with_ok_false_is_not_ready: the same answer is checked by the unit tests of src/prereq.rs; each one compiled two programs  src/cmd/hooks.rs: install_twice_changes_nothing_the_second_time, install_keeps_existing_hooks_and_other_keys, user_level_group_install_keeps_other_groups_and_is_idempotent: the same check runs through the command in hooks_install_status_tests  tests/skill_tests.rs: skill_text_describes_the_machine_queue, skill_text_mentions_phase_history, skill_text_describes_plain_runs_and_probes, skill_text_states_the_single_test_selection_rule: the skill holds both playbooks word for word (first test there), and next_help_tests checks their text  tests/todo_cli_verify_wave_tests.rs: verify_wave_only_parses_failing_envelope_on_exit_one, retry_given_back_only_parses_passed_and_failed_envelope: the same parser as without --only; the arguments of --only have a test of their own  tests/accepted_select_loosens_tests.rs: test_select_separate_addition_refuses_start_until_owner_accepts, test_select_ignore_addition_refuses_start_until_owner_accepts, test_select_stricter_and_neutral_changes_are_accepted_at_start, probe_limit_raise_refuses_start_and_lower_is_accepted_automatically: phase start handles every key with the same code (loosening_change_refuses_start...); the kind of each key has a classify test  tests/accepted_start_automatically_tests.rs: turning_retry_failed_alone_on_needs_the_owner_and_off_does_not, clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts, max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically, test_scope_all_refuses_start_and_changed_is_accepted_automatically, max_test_minutes_changes_are_accepted_automatically: as above  tests/config_stage_change_tests.rs: a_test_stages_change_refuses_phase_start_until_the_owner_accepts, unchanged_test_stages_are_no_change: as above; unchanged stages are in the one test for unchanged configs  tests/accepted_classify_loosening_tests.rs: classify_max_build_cache_gb_unchanged_reports_nothing, classify_deferred_checks_unchanged_reports_nothing, classify_test_scope_unchanged_reports_nothing: one test compares a config with every key set with itself  tests/accepted_select_loosens_tests.rs: classify_test_select_unchanged_reports_nothing: as above  tests/accepted_start_automatically_tests.rs: classify_max_test_minutes_unchanged_reports_nothing: as above  tests/config_live_ignore_tests.rs: accessors_report_the_defaults, default_config_is_the_same_as_an_empty_file_plus_live_check: minimal_config_gets_every_default checks the same values  tests/git_paths_stamp_tests.rs: main_and_linked_worktree_share_one_common_dir, head_sha_is_the_full_sha_and_follows_commits, current_branch_follows_checkouts_and_detached_head, clean_ignore_is_exact_not_a_substring: git_files_tests compares the same answers with git; the exact match of clean_ignore has a unit test in src/git.rs  tests/guard_cmd_denies_allows_tests.rs: build_denies_a_release_build_after_a_failed_test_run, live_test_still_allows_todo_md_with_the_default_allowlist: the rule is checked in guard_rules_paths_live_tests, the way through the command by the test next to it  tests/guard_parse_shell_tools_tests.rs: claude_bash_is_shell_command, claude_powershell_is_shell_command: hook_compat_* parses recorded payloads of the same tools  tests/queue_compute_lane_tests.rs: probe_waits_in_compute_lane_behind_a_test: targets_choose_their_lane says that a probe is in the compute lane; probe_compute_queue_exe_tests waits in it with the real program  tests/load_tests.rs: non_windows_calls_return_none: never runs: phase is for Windows only (DEC-046)  tests/runner_command_keep_tests.rs: multi_line_command_runs_every_line_on_unix: never runs: phase is for Windows only (DEC-046)
 
 ### T-403 · A Rust test whose built program is the same is skipped
 - status: open
 - owner: —
 - priority: P0 · difficulty: 4 · type: feature
-- milestone: T-400
+- milestone: T-362
 - why: DEC-090. A change in test_changed.rs left 11 of 12 test programs byte for byte the same, but all of them ran.
 - summary: A source change runs only the Rust tests whose program it changes.
 - files: src/select/rust_run.rs, src/cmd/test_changed.rs, src/select/store.rs
@@ -9133,10 +9137,13 @@
 - accept: phase run live-check runs the real projects and takes about two minutes.
 - verify: python -m compileall -q live
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): live/ passes 5 of 5 with the new build, but takes 5 min 35 s instead of about two minutes.
 
 ### T-405 · A test file with more than 500 lines is refused
-- status: open
-- owner: —
+- status: claimed
+- owner: claude-opus-5.5
+- claimed: 2026-12-27T10:48+01:00
+- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P1 · difficulty: 1 · type: chore
 - milestone: T-400
 - why: So the files do not grow again.
