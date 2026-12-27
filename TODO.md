@@ -8280,8 +8280,10 @@
 - note (2026-12-27, phase-T-363-claude): done — For T-364: Tracer::run_split_by_worker(command, options, log_dir) gives a SplitTrace whose files are keyed by the worker number ("1", "2"); then SplitTrace::by_test_file(&BTreeMap<test file, BTreeSet<worker number>>) puts the test files in. Pass every selected file, also one without a number (empty set), and all numbers of a file that several Vitest projects have. It is not split, with a reason, when a file has no process (threads, browser), two files share a process (no isolation) or a worker ran none of the files. run_split keeps its signature, because test_changed.rs and the fake tracer use it; the fake tracer of T-364 must add run_split_by_worker, the default is not split. NotSplit.testers is None for Vitest: which processes ran tests is not known then. Stricter than the brief: two workers with one number are never split, also one after the other, because Vitest kills its workers and the log has no end time; Vitest 5.1.2 gives no number twice in one run (read in its source). Other than for Flutter: a worker that is surely below another worker comes from a vitest call that a test made (it counts from 1 again), so it belongs only to the outer worker. A test that sets VITEST_WORKER_ID itself to another value makes the call not split. The tests, also those with Node, compile and are not run: they run in TEST.
 
 ### T-364 · Vitest files that were selected run in one call, each with its own record
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-364-claude
+- claimed: 2026-12-27T10:53+01:00
+- session: 5b98faa3-49a8-4dcf-9ff8-89639da0c105
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #47, comment of 2026-12-26. The vitest process reads and transforms the source files for all test files, so the tracer alone cannot say which file belongs to which test; the module graph of Vitest can. Checked on 2026-12-27: walking importedModules from the test file in viteEnvironment.moduleGraph gives the files each test really used, also one loaded with import(`../src/${n}.js`).
@@ -8523,8 +8525,10 @@
 - note (2026-12-27, phase-T-374-claude): done — Runs of named test files load a small pytest plugin that ignores the files next to them; tests not run yet (CODE)
 
 ### T-375 · A new Python test file selects only itself
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-375-claude
+- claimed: 2026-12-27T10:54+01:00
+- session: 442f767d-d4d8-4a59-b1f6-d3d9df4dcc51
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #59, second part: pytest and the import system list the tests folder, so a new test file changes the list for every Python unit and all of them run.
@@ -8542,6 +8546,7 @@
 - accept: A new test file selects itself and only the tests that could see it, and --audit misses none.
 - verify: cargo test --test 'select_python_*' --test test_changed_new_file_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-375-claude): forced claim (files held by T-364)
 
 ### T-376 · A missing target folder does not select every Rust test
 - status: open
@@ -8755,8 +8760,10 @@
 - note (2026-12-27, claude-opus-5.5): dropped — Joined with T-362: v1.15.0 and v1.16.0 are one release
 
 ### T-386 · phase test-changed reports the task checks it covered
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-386-claude
+- claimed: 2026-12-27T10:54+01:00
+- session: d513d1b5-906a-43ea-9596-e5d3c55d071c
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #50: only a script around the tests can fill PHASE_COVERED_CHECKS_PATH (DEC-071). Projects that now call phase test-changed run the tests of their task checks twice.
@@ -8773,10 +8780,11 @@
 - accept: A check that names whole test files which passed is reported, and every check with anything else in it still runs.
 - verify: cargo test --test select_covered_tests --test test_changed_covered_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-386-claude): forced claim (files held by T-364, T-375)
 
 ### T-387 · Test files for Node's own runner run with node --test
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-387-claude
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-362
 - why: GitHub #53: files that import node:test are started with Jest, which is not installed there, so they can never pass. js_runner is one command for the whole repository.
@@ -8790,11 +8798,17 @@
   4. Tests: discovery, a passing and a failing file with the real node (skipped without node), a mixed project, a runner that is missing.
 - accept: A repository with Vitest files and node:test files runs both without js_runner, and a missing runner gives one clear error.
 - verify: cargo test --test 'select_js_*'
+- commit: 18362f3e7fec28cb3a9d9aade95c4d17f8a15441
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-387-claude): forced claim (files held by T-364)
+- note (2026-12-27, phase-T-387-claude): done — node:test files run alone with node --test; a missing Vitest or Jest is one error that names the runner, the project and js_runner
 
 ### T-388 · Runner and variables from the cargo config are used under the tracer
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-388-claude
+- claimed: 2026-12-27T10:54+01:00
+- session: d15a94f6-74db-4e4e-90d7-53e22437481f
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-362
 - why: GitHub #54: cargo test starts test programs through target.<triple>.runner. The traced run starts them directly, so the same test runs differently with and without the tracer.
@@ -8814,8 +8828,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-389 · The skill file is written with one kind of line ending
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-389-claude
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-362
 - why: GitHub #57: SKILL.md has 204 lines with CRLF and 2 with LF, because the text comes from a Windows checkout and is joined with LF.
@@ -8827,7 +8841,10 @@
   3. Tests: the installed file and the text of phase help have no carriage return.
 - accept: Both installed files have only LF.
 - verify: cargo test --test skill_tests
+- commit: ba1033d5b813979f77c20de270e8845e5131f31b
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-389-claude): done — Added .gitattributes (src/assets/* text eol=lf). skill_md() turns CRLF into LF, so a CRLF build writes LF; an installed file differing only in line endings is rewritten. skill_tests cover no CR in the skill, the installed files and phase help; cargo clippy --all-targets -D warnings passes, cargo test --test skill_tests deferred to TEST.
 
 ### T-390 · The run names Rust targets left out because of required features
 - status: done
@@ -9141,10 +9158,8 @@
 - note (2026-12-27, claude-opus-5.5): live/ passes 5 of 5 with the new build, but takes 5 min 35 s instead of about two minutes.
 
 ### T-405 · A test file with more than 500 lines is refused
-- status: claimed
+- status: done
 - owner: claude-opus-5.5
-- claimed: 2026-12-27T10:48+01:00
-- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P1 · difficulty: 1 · type: chore
 - milestone: T-400
 - why: So the files do not grow again.
@@ -9154,8 +9169,28 @@
   1. A test counts the lines of every file in tests and names those over 500.
 - accept: The test fails for a file with 501 lines.
 - verify: cargo check --all-targets
+- commit: 507466c
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): files added: tests/ — the same commit holds the split of T-401
+- note (2026-12-27, claude-opus-5.5): forced done with files changed in later commits: 67 files (tests/ 67)
+- note (2026-12-27, claude-opus-5.5): done — tests/test_size_tests.rs refuses files over 500 lines. The same commit holds the split of T-401; later commits to tests/ belong to T-402.
+
+### T-406 · A node:test file with brackets in its name really runs
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-362
+- why: node --test reads its argument as a pattern: for [id].test.mjs Node 24 runs 0 tests and exits 0, so phase counted the file as passed. Found while T-387 was checked.
+- summary: Test files named like [id].test.mjs are run and not only counted as passed.
+- files: src/select/js_run.rs, tests/select_js_node_runner_tests.rs
+- steps:
+  1. In build_node_command of src/select/js_run.rs: when the path of the file (as it is written in the command) contains one of the characters [ ] { } ( ) ! + @ * ? leave out --test, so the command is node <file>. Node then runs the tests of the file itself and exits 1 when one fails. Say in the doc comment why.
+  2. In tests/select_js_node_runner_tests.rs: check the command for tests/[id].test.mjs and app/[id]/page.test.mjs (no --test) and for a plain name (with --test).
+  3. In the same file: a test that runs phase's JsRunner on a real [bad].test.mjs with one failing test and expects a failed result.
+- accept: A failing test in [bad].test.mjs fails its unit, and plain names still run with node --test.
+- verify: cargo test --test select_js_node_runner_tests
+- note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
 
