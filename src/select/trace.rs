@@ -112,6 +112,25 @@ pub trait Tracer {
             SplitTrace::not_split(log, None, CANNOT_SPLIT_REASON),
         ))
     }
+
+    /// Runs `command`, one Vitest call of several test files, as [`Tracer::run`]
+    /// does and returns what it observed split by worker process (DEC-084):
+    /// [`SplitTrace::files`] has the number of each worker, its
+    /// `VITEST_WORKER_ID`, in the place of a test file. Only Vitest knows which
+    /// file it gave to which worker; [`SplitTrace::by_test_file`] takes that and
+    /// puts the files in.
+    fn run_split_by_worker(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, SplitTrace), PhaseError> {
+        let (outcome, log) = self.run(command, options, log_dir)?;
+        Ok((
+            outcome,
+            SplitTrace::not_split(log, None, CANNOT_SPLIT_REASON),
+        ))
+    }
 }
 
 /// The tracer of a system that has none: its check always fails.
@@ -432,12 +451,13 @@ impl std::ops::Deref for NotSplit {
 }
 
 /// What one traced run of several test files observed, split by test file
-/// (DEC-078).
+/// (DEC-078, DEC-084).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SplitTrace {
     /// Absolute OS path of a test file -> what the process that ran it and all
     /// processes below that one observed. A file no process ran is missing:
     /// nothing is known about it alone, only [`SplitTrace::whole`] holds it.
+    /// After [`Tracer::run_split_by_worker`] the key is the worker number.
     pub files: BTreeMap<String, TraceLog>,
     /// What all other processes observed: it belongs to every file.
     pub shared: TraceLog,
@@ -458,6 +478,66 @@ impl SplitTrace {
                 reason: reason.into(),
                 testers,
             }),
+        }
+    }
+
+    /// Gives each test file what its worker processes observed, in a run that is
+    /// split by worker number ([`Tracer::run_split_by_worker`]). `workers` has
+    /// every test file the command was to run, with the numbers of the workers
+    /// that Vitest ran it in: more than one when several Vitest projects have the
+    /// file, none when Vitest named none.
+    ///
+    /// The run counts as not split when a file has no process of its own (it ran
+    /// in a thread or a browser), when two files ran in one process (Vitest does
+    /// not isolate them), or when a worker process ran none of the files: the log
+    /// of a file could then miss something. Which processes ran tests is not
+    /// known in such a run, so [`NotSplit::testers`] is `None`.
+    pub fn by_test_file(self, workers: &BTreeMap<String, BTreeSet<String>>) -> Self {
+        if self.unusable.is_some() {
+            return self;
+        }
+        match self.logs_by_test_file(workers) {
+            Ok(files) => Self { files, ..self },
+            Err(reason) => Self::not_split(self.whole(), None, reason),
+        }
+    }
+
+    /// The log of each test file of `workers`, or why it is not known (see
+    /// [`SplitTrace::by_test_file`]).
+    fn logs_by_test_file(
+        &self,
+        workers: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<BTreeMap<String, TraceLog>, String> {
+        let mut logs: BTreeMap<String, TraceLog> = BTreeMap::new();
+        let mut file_of: BTreeMap<&str, &str> = BTreeMap::new();
+        for (file, numbers) in workers {
+            if numbers.is_empty() {
+                return Err(format!("no worker process is known for {file}"));
+            }
+            let log = logs.entry(file.clone()).or_default();
+            for number in numbers {
+                let Some(worker) = self.files.get(number) else {
+                    return Err(format!(
+                        "no process has the number {number} of the worker that ran {file}"
+                    ));
+                };
+                if let Some(other) = file_of.insert(number, file) {
+                    return Err(format!(
+                        "the worker process with the number {number} ran both {other} and {file}"
+                    ));
+                }
+                log.add(worker);
+            }
+        }
+        match self
+            .files
+            .keys()
+            .find(|number| !file_of.contains_key(number.as_str()))
+        {
+            Some(number) => Err(format!(
+                "the worker process with the number {number} ran no test file of the call"
+            )),
+            None => Ok(logs),
         }
     }
 

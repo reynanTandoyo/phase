@@ -6,7 +6,8 @@
 //! through `runner::run_shell` wrapped in the launcher, and parses the `.log`
 //! files (one per process ID) into a [`TraceLog`]. A run of several Flutter
 //! test files can also be split into one log per file ([`ParsedTrace::split`],
-//! DEC-078).
+//! DEC-078), and one of several Vitest files into one log per worker process
+//! ([`ParsedTrace::split_by_worker`], DEC-084).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -103,6 +104,10 @@ pub struct TracedProcess {
     /// Percent-encoded `file:` URI of the test file a `flutter_tester.exe`
     /// runs (`T <pid> <uri>`).
     pub test_uris: BTreeSet<String>,
+    /// The values it gave its variable `VITEST_WORKER_ID` (`V <pid> <value>`):
+    /// the number by which Vitest knows a worker process. A child of the worker
+    /// only inherits the variable, so it has none.
+    pub worker_numbers: BTreeSet<String>,
     /// Whether it wrote an end marker (`E`) at DLL detach. A process that was
     /// killed, for example by `taskkill /f`, did not. Kept for debugging only:
     /// the hook writes every line before it returns to its caller, so the log
@@ -299,18 +304,41 @@ impl ParsedTrace {
     /// The run is not split when a tester does not name its file or two testers
     /// ran the same file, because a log could then go to the wrong file.
     pub fn split(&self) -> SplitTrace {
-        let testers = match self.testers() {
-            Ok(testers) => testers,
+        match self.testers() {
+            Ok(testers) => self.split_by(&testers),
             Err(reason) => {
-                return SplitTrace::not_split(self.log.clone(), Some(self.testers_log()), reason);
+                SplitTrace::not_split(self.log.clone(), Some(self.testers_log()), reason)
             }
-        };
+        }
+    }
+
+    /// Splits the run by Vitest worker (DEC-084), like [`ParsedTrace::split`]
+    /// but with the worker number in the place of the test file: a number gets
+    /// the logs of its worker process and of all processes below it. What the
+    /// vitest process and its other children observed is shared.
+    ///
+    /// The run is not split when a worker has several numbers, because it then
+    /// ran several test files, or when two workers have the same one. A test
+    /// file can also run without a process of its own, so nothing tells here
+    /// which processes ran tests ([`NotSplit::testers`] is `None`).
+    ///
+    /// [`NotSplit::testers`]: crate::select::trace::NotSplit::testers
+    pub fn split_by_worker(&self) -> SplitTrace {
+        match self.workers() {
+            Ok(workers) => self.split_by(&workers),
+            Err(reason) => SplitTrace::not_split(self.log.clone(), None, reason),
+        }
+    }
+
+    /// Splits the run by `testers`: the index of each process that ran tests,
+    /// with its test file or worker number.
+    fn split_by(&self, testers: &BTreeMap<usize, String>) -> SplitTrace {
         let mut split = SplitTrace {
             shared: self.unplaced.clone(),
             ..SplitTrace::default()
         };
         for (index, process) in self.processes.iter().enumerate() {
-            let (files, shared) = self.files_of(index, &testers);
+            let (files, shared) = self.files_of(index, testers);
             for file in files {
                 let log = split.files.entry(file.to_string()).or_default();
                 log.add(&process.log);
@@ -374,9 +402,10 @@ impl ParsedTrace {
         })
     }
 
-    /// The test files the process with this index can belong to, and whether it
-    /// can also belong to none. A tester below another tester (a test that runs
-    /// `flutter test`) belongs to both files.
+    /// The test files (or worker numbers) of `testers` the process with this
+    /// index can belong to, and whether it can also belong to none. A tester
+    /// below another tester (a test that runs `flutter test`) belongs to both
+    /// files.
     fn files_of<'a>(
         &self,
         index: usize,
@@ -433,6 +462,72 @@ impl ParsedTrace {
             testers.insert(index, path);
         }
         Ok(testers)
+    }
+
+    /// The number of each worker process of the Vitest call, by its index, or
+    /// why the run cannot be split.
+    ///
+    /// Each Vitest call counts its workers from 1. A worker that is surely below
+    /// another one is from a call that a test made, so it is left out and counts
+    /// as any other process below the outer worker.
+    fn workers(&self) -> Result<BTreeMap<usize, String>, String> {
+        let mut workers: BTreeMap<usize, String> = BTreeMap::new();
+        for (index, process) in self.processes.iter().enumerate() {
+            let mut numbers = process.worker_numbers.iter();
+            let Some(number) = numbers.next() else {
+                continue;
+            };
+            if self.is_below_a_worker(index) {
+                continue;
+            }
+            let pid = process.id.pid;
+            if let Some(second) = numbers.next() {
+                return Err(format!(
+                    "worker process {pid} has more than one number: {number} and {second}"
+                ));
+            }
+            // Whether the first one had ended is not known: Vitest kills its
+            // workers, and a killed process leaves no end marker. In one call no
+            // number is given twice, so this is not expected at all.
+            if let Some((other, _)) = workers.iter().find(|(_, known)| *known == number) {
+                let other = self.processes.get(*other).map_or(pid, |other| other.id.pid);
+                return Err(format!(
+                    "worker processes {other} and {pid} have the same number {number}"
+                ));
+            }
+            workers.insert(index, number.clone());
+        }
+        Ok(workers)
+    }
+
+    /// True when every way up from the process with this index comes to another
+    /// process with a worker number.
+    fn is_below_a_worker(&self, index: usize) -> bool {
+        let parents_of = |index: usize| {
+            let process = self.processes.get(index);
+            process.into_iter().flat_map(|process| &process.parents)
+        };
+        let mut open: Vec<Option<usize>> = parents_of(index).copied().collect();
+        let mut seen: BTreeSet<usize> = BTreeSet::from([index]);
+        let mut found = false;
+        while let Some(parent) = open.pop() {
+            let Some(parent) = parent else {
+                return false;
+            };
+            if !seen.insert(parent) {
+                continue;
+            }
+            let is_worker = self
+                .processes
+                .get(parent)
+                .is_some_and(|process| !process.worker_numbers.is_empty());
+            if is_worker {
+                found = true;
+            } else {
+                open.extend(parents_of(parent));
+            }
+        }
+        found
     }
 }
 
@@ -669,6 +764,16 @@ impl Tracer for WindowsTracer {
         let (outcome, parsed) = self.run_parsed(command, options, log_dir)?;
         Ok((outcome, parsed.split()))
     }
+
+    fn run_split_by_worker(
+        &self,
+        command: &str,
+        options: &RunOptions,
+        log_dir: &Path,
+    ) -> Result<(RunOutcome, SplitTrace), PhaseError> {
+        let (outcome, parsed) = self.run_parsed(command, options, log_dir)?;
+        Ok((outcome, parsed.split_by_worker()))
+    }
 }
 
 /// First 16 hex characters of the SHA-256 over the embedded tracer binaries.
@@ -757,6 +862,12 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                     && let Some(process) = owner.and_then(|index| parsed.processes.get_mut(index))
                 {
                     process.test_uris.insert(uri.to_string());
+                }
+            } else if let Some(rest) = line.strip_prefix("V ") {
+                if let Some((_, number)) = rest.split_once(' ')
+                    && let Some(process) = owner.and_then(|index| parsed.processes.get_mut(index))
+                {
+                    process.worker_numbers.insert(number.to_string());
                 }
             } else if line.starts_with("E ") {
                 if let Some(process) = owner.and_then(|index| parsed.processes.get_mut(index)) {
@@ -923,6 +1034,7 @@ fn parse_process_line(rest: &str) -> Option<TracedProcess> {
         exe,
         log: TraceLog::default(),
         test_uris: BTreeSet::new(),
+        worker_numbers: BTreeSet::new(),
         ended: false,
         parents: BTreeSet::new(),
     })

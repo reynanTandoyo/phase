@@ -11,8 +11,8 @@ use std::process::Command;
 use phase::runner::RunOptions;
 use phase::select::FileUniverse;
 use phase::select::trace::{
-    DigestContext, Observation, TraceLog, TraceRoots, Tracer, digest, digest_all, matches_pattern,
-    normalize, search_finds,
+    DigestContext, Observation, SplitTrace, TraceLog, TraceRoots, Tracer, digest, digest_all,
+    matches_pattern, normalize, search_finds,
 };
 use phase::select::trace_windows::{
     ParsedTrace, ProcessId, ProcessLine, TracedProcess, WindowsTracer, parse_log_dir,
@@ -50,19 +50,16 @@ fn contains_path_ending_with(paths: &BTreeSet<String>, suffix: &str) -> bool {
     })
 }
 
+/// True when `program` runs with `args` and prints `ok`.
+fn prints_ok(program: &str, args: &[&str]) -> bool {
+    let out = Command::new(program).args(args).output();
+    out.is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok")
+}
+
 fn find_working_python() -> Option<&'static str> {
-    for candidate in ["python", "python3"] {
-        let ok = Command::new(candidate)
-            .args(["-c", "print('ok')"])
-            .output()
-            .is_ok_and(|out| {
-                out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok"
-            });
-        if ok {
-            return Some(candidate);
-        }
-    }
-    None
+    ["python", "python3"]
+        .into_iter()
+        .find(|python| prints_ok(python, &["-c", "print('ok')"]))
 }
 
 #[test]
@@ -1414,13 +1411,16 @@ fn assert_testers_read(parsed: &ParsedTrace, expected: &[&str]) {
     let split = parsed.split();
     let not_split = split.unusable.expect("not split");
     let testers = not_split.testers.expect("the testers are known");
-    let in_repo: BTreeSet<String> = testers
-        .opened
-        .iter()
+    assert_eq!(opened_in_repo(&testers), paths(expected));
+}
+
+/// The files of `C:\repo` that a log has as opened.
+fn opened_in_repo(log: &TraceLog) -> BTreeSet<String> {
+    let opened = log.opened.iter();
+    opened
         .filter_map(|path| path.strip_prefix(r"C:\repo\"))
         .map(str::to_string)
-        .collect();
-    assert_eq!(in_repo, paths(expected));
+        .collect()
 }
 
 #[test]
@@ -1511,22 +1511,15 @@ fn parse_reused(logs: &[(&str, String)]) -> ParsedTrace {
 /// Checks which files of `C:\repo` each test file (by its short name) and the
 /// shared part got, and that nothing was lost.
 fn assert_split(parsed: &ParsedTrace, files: &[(&str, &[&str])], shared: &[&str]) {
-    let in_repo = |log: &TraceLog| -> BTreeSet<String> {
-        let opened = log.opened.iter();
-        opened
-            .filter_map(|path| path.strip_prefix(r"C:\repo\"))
-            .map(str::to_string)
-            .collect()
-    };
     let split = parsed.split();
     assert_eq!(split.unusable, None);
     assert_eq!(split.whole(), parsed.log);
     assert_eq!(split.files.len(), files.len(), "{:?}", split.files.keys());
     for (name, expected) in files {
         let log = &split.files[&format!(r"C:\repo\test\{name}_test.dart")];
-        assert_eq!(in_repo(log), paths(expected), "{name}");
+        assert_eq!(opened_in_repo(log), paths(expected), "{name}");
     }
-    assert_eq!(in_repo(&split.shared), paths(shared), "shared");
+    assert_eq!(opened_in_repo(&split.shared), paths(shared), "shared");
 }
 
 #[test]
@@ -2116,6 +2109,506 @@ fn real_flutter_test_call_is_split_by_test_file() {
         }
     }
     assert_eq!(split.shared.untraceable, None);
+}
+
+// ---- one vitest call, split by worker process (DEC-084) ------------------
+
+const NODE: &str = r"C:\node\node.exe";
+
+/// Parses a `vitest run` call: cmd 100 starts node 110, the vitest process,
+/// which starts what `logs` holds.
+fn parse_vitest(logs: &[(&str, String)]) -> ParsedTrace {
+    let vitest = format!("P 110@2 100@1 {NODE}\nO C:\\repo\\vitest.config.js\n");
+    let mut all = vec![
+        ("launch.log", "C 100@1\nJ 100@1\nJ 110@2\n"),
+        (
+            "100.log",
+            "P 100@1 1 C:\\Windows\\System32\\cmd.exe\nC 110@2\n",
+        ),
+        ("110.log", vitest.as_str()),
+    ];
+    all.extend(logs.iter().map(|(name, log)| (*name, log.as_str())));
+    parse_log_dir(write_logs(&all).path()).unwrap()
+}
+
+/// The log of a worker that `parent` started: it gets `numbers` one after the
+/// other and reads `C:\repo\<file>`. Vitest kills it, so there is no end marker.
+fn worker(id: &str, parent: &str, numbers: &[&str], file: &str) -> String {
+    let (pid, _) = id.split_once('@').unwrap();
+    let mut log = format!("P {id} {parent} {NODE}\nO C:\\node\\preload.js\n");
+    for number in numbers {
+        log.push_str(&format!("V {pid} {number}\n"));
+    }
+    log + &format!("O C:\\repo\\{file}\n")
+}
+
+/// Checks which files of `C:\repo` each worker number and the shared part got,
+/// and that nothing was lost.
+fn assert_split_by_worker(parsed: &ParsedTrace, numbers: &[(&str, &[&str])], shared: &[&str]) {
+    let split = parsed.split_by_worker();
+    assert_eq!(split.unusable, None);
+    assert_eq!(split.whole(), parsed.log);
+    let found: Vec<(&str, BTreeSet<String>)> = split
+        .files
+        .iter()
+        .map(|(number, log)| (number.as_str(), opened_in_repo(log)))
+        .collect();
+    let expected: Vec<(&str, BTreeSet<String>)> = numbers
+        .iter()
+        .map(|(number, files)| (*number, paths(files)))
+        .collect();
+    assert_eq!(found, expected);
+    assert_eq!(opened_in_repo(&split.shared), paths(shared), "shared");
+}
+
+/// Checks that nothing was split, that nothing was lost, and that the run does
+/// not claim to know which processes ran tests.
+fn assert_not_split_by_worker(parsed: &ParsedTrace, reason: &str) {
+    let split = parsed.split_by_worker();
+    assert_eq!(
+        split,
+        SplitTrace::not_split(parsed.log.clone(), None, reason)
+    );
+}
+
+#[test]
+fn split_by_worker_gives_each_number_its_process_and_all_below_it() {
+    let parsed = parse_vitest(&[
+        // The compiler, another child of the vitest process.
+        ("120.log", tool("120@3", "110@2", "src.ts")),
+        (
+            "200.log",
+            worker("200@10", "110@2", &["1"], "a.json") + "C 210@11\n",
+        ),
+        ("210.log", tool("210@11", "200@10", "a_child.txt")),
+        ("211.log", tool("211@12", "210@11", "a_grandchild.txt")),
+        // Vitest sets the number at the start and again for the run.
+        ("300.log", worker("300@13", "110@2", &["2", "2"], "b.json")),
+        // The worker of a later file got the ID of an ended one.
+        (
+            "400.log",
+            worker("400@14", "110@2", &["3"], "c.json")
+                + &worker("400@50", "110@2", &["10"], "d.json"),
+        ),
+    ]);
+    assert_eq!(parsed.log.untraceable, None);
+    assert_split_by_worker(
+        &parsed,
+        &[
+            ("1", &["a.json", "a_child.txt", "a_grandchild.txt"]),
+            ("10", &["d.json"]),
+            ("2", &["b.json"]),
+            ("3", &["c.json"]),
+        ],
+        &["src.ts", "vitest.config.js"],
+    );
+}
+
+#[test]
+fn split_by_worker_keeps_untraceable_reasons_with_their_part() {
+    let parsed = parse_vitest(&[
+        (
+            "200.log",
+            worker("200@10", "110@2", &["1"], "a.json") + "U unresolved path: NtCreateFile x\n",
+        ),
+        ("300.log", worker("300@12", "110@2", &["2"], "b.json")),
+    ]);
+    let split = parsed.split_by_worker();
+    assert_eq!(split.unusable, None);
+    assert_eq!(
+        split.files["1"].untraceable.as_deref(),
+        Some("unresolved path: NtCreateFile x")
+    );
+    assert_eq!(split.files["2"].untraceable, None);
+    assert_eq!(split.shared.untraceable, None);
+}
+
+#[test]
+fn split_by_worker_refuses_a_worker_with_two_numbers() {
+    // Without isolation one process runs several test files.
+    let parsed = parse_vitest(&[
+        ("200.log", worker("200@10", "110@2", &["1", "3"], "a.json")),
+        ("300.log", worker("300@12", "110@2", &["2"], "b.json")),
+    ]);
+    assert_not_split_by_worker(
+        &parsed,
+        "worker process 200 has more than one number: 1 and 3",
+    );
+    // An empty value is one too.
+    let parsed = parse_vitest(&[("200.log", worker("200@10", "110@2", &["1", ""], "a.json"))]);
+    assert_not_split_by_worker(
+        &parsed,
+        "worker process 200 has more than one number:  and 1",
+    );
+}
+
+#[test]
+fn split_by_worker_refuses_two_workers_with_one_number() {
+    let parsed = parse_vitest(&[
+        ("200.log", worker("200@10", "110@2", &["1"], "a.json")),
+        ("300.log", worker("300@12", "110@2", &["1"], "b.json")),
+    ]);
+    assert_not_split_by_worker(
+        &parsed,
+        "worker processes 200 and 300 have the same number 1",
+    );
+}
+
+#[test]
+fn split_by_worker_counts_a_vitest_call_of_a_test_as_part_of_the_test() {
+    // The test of worker 1 runs vitest itself, without isolation: its workers
+    // count from 1 again, and one of them gets two numbers.
+    let nested = |parent: &str| {
+        parse_vitest(&[
+            ("200.log", worker("200@10", "110@2", &["1"], "a.json")),
+            ("300.log", worker("300@11", "110@2", &["2"], "b.json")),
+            ("310.log", tool("310@20", "200@10", "inner.config.js")),
+            (
+                "320.log",
+                worker("320@21", parent, &["1", "2"], "inner_1.json"),
+            ),
+            (
+                "330.log",
+                worker("330@22", "310@20", &["2"], "inner_2.json"),
+            ),
+            ("340.log", tool("340@23", "330@22", "inner_child.txt")),
+        ])
+    };
+    assert_split_by_worker(
+        &nested("310@20"),
+        &[
+            (
+                "1",
+                &[
+                    "a.json",
+                    "inner.config.js",
+                    "inner_1.json",
+                    "inner_2.json",
+                    "inner_child.txt",
+                ],
+            ),
+            ("2", &["b.json"]),
+        ],
+        &["vitest.config.js"],
+    );
+    // Nothing is known about its parent, so it can be a worker of this call.
+    assert_not_split_by_worker(
+        &nested("999"),
+        "worker process 320 has more than one number: 1 and 2",
+    );
+}
+
+#[test]
+fn split_by_worker_does_not_leave_out_a_worker_that_may_not_be_below_another() {
+    // Two processes had the ID 310, one below worker 1 and one not, and no line
+    // has their creation times.
+    let parsed = |number: &str| {
+        parse_vitest(&[
+            ("200.log", worker("200@10", "110@2", &["1"], "a.json")),
+            (
+                "310.log",
+                tool("310", "200@10", "below.txt") + &tool("310", "110@2", "tool.txt"),
+            ),
+            (
+                "320.log",
+                worker("320@30", "310", &[number], "unclear.json"),
+            ),
+        ])
+    };
+    assert_not_split_by_worker(
+        &parsed("1"),
+        "worker processes 200 and 320 have the same number 1",
+    );
+    let two = parsed("2");
+    assert_eq!(two.reused_pids, BTreeSet::from([310]));
+    assert_split_by_worker(
+        &two,
+        &[
+            ("1", &["a.json", "below.txt", "unclear.json"]),
+            ("2", &["unclear.json"]),
+        ],
+        &["tool.txt", "vitest.config.js"],
+    );
+}
+
+#[test]
+fn a_run_is_split_by_test_file_or_by_worker_never_by_both() {
+    let parsed = parse_vitest(&[
+        ("200.log", tester("200@10", "a", "")),
+        ("300.log", worker("300@12", "110@2", &["1"], "b.json")),
+    ]);
+    assert_split(
+        &parsed,
+        &[("a", &["a.json"])],
+        &["b.json", "vitest.config.js"],
+    );
+    assert_split_by_worker(
+        &parsed,
+        &[("1", &["b.json"])],
+        &["a.json", "vitest.config.js"],
+    );
+}
+
+/// A test file of a Vitest call with the numbers of its workers.
+type FileWorkers<'a> = (&'a str, &'a [&'a str]);
+
+fn workers_of(files: &[FileWorkers]) -> BTreeMap<String, BTreeSet<String>> {
+    files
+        .iter()
+        .map(|(file, numbers)| ((*file).to_string(), paths(numbers)))
+        .collect()
+}
+
+#[test]
+fn by_test_file_gives_each_file_the_logs_of_its_workers() {
+    let parsed = parse_vitest(&[
+        ("200.log", worker("200@10", "110@2", &["1"], "a.json")),
+        ("300.log", worker("300@12", "110@2", &["2"], "b.json")),
+        // The same file in another Vitest project.
+        ("400.log", worker("400@14", "110@2", &["3"], "a_dom.json")),
+    ]);
+    let by_worker = parsed.split_by_worker();
+    let split = by_worker.clone().by_test_file(&workers_of(&[
+        (r"C:\repo\a.test.js", &["1", "3"]),
+        (r"C:\repo\b.test.js", &["2"]),
+    ]));
+    assert_eq!(split.unusable, None);
+    assert_eq!(split.shared, by_worker.shared);
+    assert_eq!(split.whole(), parsed.log);
+    let files: Vec<(&str, BTreeSet<String>)> = split
+        .files
+        .iter()
+        .map(|(file, log)| (file.as_str(), opened_in_repo(log)))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (r"C:\repo\a.test.js", paths(&["a.json", "a_dom.json"])),
+            (r"C:\repo\b.test.js", paths(&["b.json"])),
+        ]
+    );
+}
+
+#[test]
+fn by_test_file_refuses_every_file_that_is_not_clear() {
+    let parsed = parse_vitest(&[
+        ("200.log", worker("200@10", "110@2", &["1"], "a.json")),
+        ("300.log", worker("300@12", "110@2", &["2"], "b.json")),
+    ]);
+    let cases: [(&[FileWorkers], &str); 4] = [
+        (
+            &[("a.test.js", &["1"]), ("b.test.js", &["3"])],
+            "no process has the number 3 of the worker that ran b.test.js",
+        ),
+        (
+            &[("a.test.js", &["1"]), ("b.test.js", &[])],
+            "no worker process is known for b.test.js",
+        ),
+        (
+            &[("a.test.js", &["1"]), ("b.test.js", &["1"])],
+            "the worker process with the number 1 ran both a.test.js and b.test.js",
+        ),
+        (
+            &[("a.test.js", &["1"])],
+            "the worker process with the number 2 ran no test file of the call",
+        ),
+    ];
+    for (files, reason) in cases {
+        let split = parsed.split_by_worker().by_test_file(&workers_of(files));
+        assert_eq!(
+            split,
+            SplitTrace::not_split(parsed.log.clone(), None, reason)
+        );
+    }
+
+    // A run that is not split at all keeps its own reason.
+    let not_split = SplitTrace::not_split(parsed.log.clone(), None, "two numbers");
+    let files = workers_of(&[("a.test.js", &["1"])]);
+    assert_eq!(not_split.clone().by_test_file(&files), not_split);
+}
+
+/// Starts a worker for each argument `<name>:<numbers>` as Vitest does: it gets
+/// its numbers in a message after the start and is killed when it is done.
+const NODE_MAIN: &str = r"
+const { execFileSync, fork } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+
+readFileSync('main.txt');
+execFileSync('cmd', ['/d', '/c', 'type', 'tool.txt']);
+
+async function run(argument) {
+  const [name, numbers] = argument.split(':');
+  const worker = fork('worker.js');
+  const exited = new Promise((resolve) => worker.once('exit', resolve));
+  const answer = new Promise((resolve) => worker.once('message', resolve));
+  worker.send({ name, numbers: numbers.split(',') });
+  if (await Promise.race([answer, exited]) !== 'done') {
+    throw new Error(`the worker of ${argument} failed`);
+  }
+  worker.kill();
+  await exited;
+}
+
+Promise.all(process.argv.slice(2).map(run)).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+";
+
+const NODE_WORKER: &str = r"
+const { execFileSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+
+process.on('message', ({ name, numbers }) => {
+  process.env.PHASE_TEST_OTHER = 'not for the log';
+  for (const number of numbers) {
+    process.env.VITEST_WORKER_ID = number;
+    process.env.VITEST_WORKER_ID = number;
+  }
+  readFileSync(`${name}.txt`);
+  execFileSync('cmd', ['/d', '/c', 'type', `${name}_child.txt`]);
+  process.send('done');
+});
+";
+
+/// Runs `node <args>` traced and split by worker, in a folder with the scripts
+/// `main.js`, `worker.js` and `thread.js` and the files they read. Returns the
+/// raw logs, the parsed ones and the split run; `None` without Node.
+fn run_node_workers(args: &str) -> Option<(String, ParsedTrace, SplitTrace)> {
+    if !prints_ok("node", &["-e", "console.log('ok')"]) {
+        eprintln!("skipped: Node is not installed");
+        return None;
+    }
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let logs = TempDir::new().unwrap();
+    let log_dir = logs.path().join("log");
+    for name in ["main", "tool", "a", "a_child", "b", "b_child"] {
+        fs::write(work.path().join(format!("{name}.txt")), "x\r\n").unwrap();
+    }
+    fs::write(work.path().join("main.js"), NODE_MAIN).unwrap();
+    fs::write(work.path().join("worker.js"), NODE_WORKER).unwrap();
+    fs::write(
+        work.path().join("thread.js"),
+        "process.env.VITEST_WORKER_ID = '1';\nrequire('node:fs').readFileSync('a.txt');\n",
+    )
+    .unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+    let (outcome, split) = tracer
+        .run_split_by_worker(
+            &format!("node {args}"),
+            &RunOptions::new().cwd(work.path()),
+            &log_dir,
+        )
+        .expect("traced run should succeed");
+    assert!(
+        outcome.success(),
+        "expected exit 0, got {}: stdout={} stderr={}",
+        outcome.exit_code,
+        outcome.stdout,
+        outcome.stderr
+    );
+    let parsed = parse_log_dir(&log_dir).unwrap();
+    assert_eq!(parsed.log.untraceable, None);
+    Some((raw_logs(&log_dir), parsed, split))
+}
+
+/// The files of [`run_node_workers`] that a log has as opened.
+fn opened_texts(log: &TraceLog) -> BTreeSet<&'static str> {
+    [
+        "main.txt",
+        "tool.txt",
+        "a.txt",
+        "a_child.txt",
+        "b.txt",
+        "b_child.txt",
+    ]
+    .into_iter()
+    .filter(|name| contains_path_ending_with(&log.opened, name))
+    .collect()
+}
+
+#[test]
+fn traced_node_workers_split_the_run_by_their_number() {
+    let Some((raw, _, split)) = run_node_workers("main.js a:1 b:2") else {
+        return;
+    };
+    assert_eq!(split.unusable, None);
+    let numbers: Vec<&str> = split.files.keys().map(String::as_str).collect();
+    assert_eq!(numbers, ["1", "2"]);
+    for (log, own) in [
+        (&split.files["1"], ["a.txt", "a_child.txt"]),
+        (&split.files["2"], ["b.txt", "b_child.txt"]),
+        (&split.shared, ["main.txt", "tool.txt"]),
+    ] {
+        assert_eq!(opened_texts(log), BTreeSet::from(own));
+    }
+
+    // One line for each number, although each worker set it twice and its child
+    // inherited it, and none for the other variable.
+    let mut lines: Vec<&str> = raw.lines().filter(|line| line.starts_with("V ")).collect();
+    lines.sort_by_key(|line| line.rsplit(' ').next().map(str::to_string));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].ends_with(" 1") && lines[1].ends_with(" 2"));
+    assert!(!raw.contains("not for the log"));
+    assert!(!raw.contains("PHASE_TEST_OTHER"));
+
+    let files = workers_of(&[("a.test.js", &["1"]), ("b.test.js", &["2"])]);
+    let by_file = split.clone().by_test_file(&files);
+    assert_eq!(by_file.unusable, None);
+    assert_eq!(by_file.files["a.test.js"], split.files["1"]);
+    assert_eq!(by_file.files["b.test.js"], split.files["2"]);
+}
+
+#[test]
+fn traced_node_workers_with_unclear_numbers_are_not_split() {
+    for (args, reasons) in [
+        (
+            "main.js a:1,3 b:2",
+            ["worker process ", " has more than one number: 1 and 3"],
+        ),
+        (
+            "main.js a:1 b:1",
+            ["worker processes ", " have the same number 1"],
+        ),
+    ] {
+        let Some((_, parsed, split)) = run_node_workers(args) else {
+            return;
+        };
+        let reason = split.unusable.as_deref().unwrap_or_default();
+        assert!(
+            reason.starts_with(reasons[0]) && reason.ends_with(reasons[1]),
+            "{args}: {reason}"
+        );
+        assert!(split.files.is_empty(), "{:?}", split.files.keys());
+        assert_eq!(split.shared, parsed.log);
+        assert_eq!(opened_texts(&split.shared).len(), 6);
+    }
+}
+
+#[test]
+fn traced_node_thread_with_a_number_has_no_process_of_its_own() {
+    // A thread only gets a copy of the variables of its process.
+    let start = "-e \"new (require('node:worker_threads').Worker)('./thread.js')\"";
+    let Some((raw, parsed, split)) = run_node_workers(start) else {
+        return;
+    };
+    assert!(!raw.lines().any(|line| line.starts_with("V ")), "{raw}");
+    assert_eq!(split.unusable, None);
+    assert!(split.files.is_empty(), "{:?}", split.files.keys());
+    assert_eq!(opened_texts(&split.shared), BTreeSet::from(["a.txt"]));
+
+    let split = split.by_test_file(&workers_of(&[("a.test.js", &["1"])]));
+    assert_eq!(
+        split,
+        SplitTrace::not_split(
+            parsed.log,
+            None,
+            "no process has the number 1 of the worker that ran a.test.js"
+        )
+    );
 }
 
 // ---- devices that are no files (GitHub #47, FND-056) ---------------------

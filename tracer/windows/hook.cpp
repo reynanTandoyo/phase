@@ -120,6 +120,8 @@ typedef BOOL(WINAPI* PFN_CreateProcessInternalW)(
     LPPROCESS_INFORMATION lpProcessInformation,
     PHANDLE hNewToken);
 
+typedef BOOL(WINAPI* PFN_SetEnvironmentVariableW)(LPCWSTR lpName, LPCWSTR lpValue);
+
 typedef NTSTATUS(NTAPI* PFN_NtQueryInformationProcess)(
     HANDLE ProcessHandle,
     PROCESSINFOCLASS ProcessInformationClass,
@@ -315,6 +317,7 @@ PFN_NtSetInformationFile g_real_nt_set_information_file = nullptr;
 PFN_NtQueryDirectoryFile g_real_nt_query_directory_file = nullptr;
 PFN_NtQueryDirectoryFileEx g_real_nt_query_directory_file_ex = nullptr;
 PFN_CreateProcessInternalW g_real_create_process_internal_w = nullptr;
+PFN_SetEnvironmentVariableW g_real_set_environment_variable_w = nullptr;
 
 bool is_in_hook() {
     if (g_tls_index == TLS_OUT_OF_INDEXES) {
@@ -2005,6 +2008,37 @@ BOOL WINAPI Hook_CreateProcessInternalW(
     return TRUE;
 }
 
+// Vitest gives each worker process a number, in a message after its start, and
+// the worker sets this variable to it (DEC-084). A child inherits the variable
+// but does not set it.
+constexpr wchar_t kWorkerNumberVariable[] = L"VITEST_WORKER_ID";
+
+// Writes `V <pid> <value>` once for each value the variable gets, so that the
+// parser knows which test file this process ran. No other variable is logged:
+// it could hold a secret.
+BOOL WINAPI Hook_SetEnvironmentVariableW(LPCWSTR lpName, LPCWSTR lpValue) {
+    if (is_in_hook()) {
+        return g_real_set_environment_variable_w(lpName, lpValue);
+    }
+
+    HookGuard guard;
+    BOOL ok = g_real_set_environment_variable_w(lpName, lpValue);
+    DWORD saved_error = GetLastError();
+
+    // Without a value the variable was deleted.
+    if (ok && lpName != nullptr && lpValue != nullptr &&
+        _wcsicmp(lpName, kWorkerNumberVariable) == 0) {
+        std::wstring text = std::to_wstring(GetCurrentProcessId()) + L' ' + lpValue;
+        // A control character would end the log line early.
+        std::replace_if(
+            text.begin(), text.end(), [](wchar_t ch) { return ch < 0x20; }, L'?');
+        record_path_event('V', text);
+    }
+
+    SetLastError(saved_error);
+    return ok;
+}
+
 HANDLE open_pid_log_handle(const std::wstring& log_dir) {
     if (log_dir.empty()) {
         return INVALID_HANDLE_VALUE;
@@ -2271,6 +2305,19 @@ void write_end_marker(TracerState* state, bool use_try_lock) {
     }
 }
 
+// Finds an export of kernelbase.dll, which kernel32.dll only passes calls on to,
+// or of kernel32.dll itself where kernelbase.dll does not have it.
+FARPROC find_kernel_export(const char* name) {
+    for (const wchar_t* dll : {L"kernelbase.dll", L"kernel32.dll"}) {
+        HMODULE module = GetModuleHandleW(dll);
+        FARPROC found = (module != nullptr) ? GetProcAddress(module, name) : nullptr;
+        if (found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
 void attach_hooks() {
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     if (ntdll == nullptr) {
@@ -2295,18 +2342,10 @@ void attach_hooks() {
     g_real_nt_query_directory_file_ex = reinterpret_cast<PFN_NtQueryDirectoryFileEx>(
         GetProcAddress(ntdll, "NtQueryDirectoryFileEx"));
 
-    HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
-    if (kernelbase != nullptr) {
-        g_real_create_process_internal_w = reinterpret_cast<PFN_CreateProcessInternalW>(
-            GetProcAddress(kernelbase, "CreateProcessInternalW"));
-    }
-    if (g_real_create_process_internal_w == nullptr) {
-        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
-        if (kernel32 != nullptr) {
-            g_real_create_process_internal_w = reinterpret_cast<PFN_CreateProcessInternalW>(
-                GetProcAddress(kernel32, "CreateProcessInternalW"));
-        }
-    }
+    g_real_create_process_internal_w = reinterpret_cast<PFN_CreateProcessInternalW>(
+        find_kernel_export("CreateProcessInternalW"));
+    g_real_set_environment_variable_w = reinterpret_cast<PFN_SetEnvironmentVariableW>(
+        find_kernel_export("SetEnvironmentVariableW"));
 
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
@@ -2355,6 +2394,11 @@ void attach_hooks() {
         DetourAttach(
             reinterpret_cast<PVOID*>(&g_real_create_process_internal_w),
             reinterpret_cast<PVOID>(Hook_CreateProcessInternalW));
+    }
+    if (g_real_set_environment_variable_w != nullptr) {
+        DetourAttach(
+            reinterpret_cast<PVOID*>(&g_real_set_environment_variable_w),
+            reinterpret_cast<PVOID>(Hook_SetEnvironmentVariableW));
     }
 
     if (DetourTransactionCommit() == NO_ERROR) {
@@ -2413,6 +2457,11 @@ void detach_hooks() {
         DetourDetach(
             reinterpret_cast<PVOID*>(&g_real_create_process_internal_w),
             reinterpret_cast<PVOID>(Hook_CreateProcessInternalW));
+    }
+    if (g_real_set_environment_variable_w != nullptr) {
+        DetourDetach(
+            reinterpret_cast<PVOID*>(&g_real_set_environment_variable_w),
+            reinterpret_cast<PVOID>(Hook_SetEnvironmentVariableW));
     }
 
     DetourTransactionCommit();
