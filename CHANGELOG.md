@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.0 (2026-12-27)
+
+M51 and M54: GitHub #47, #50, #53, #54, #55, #57 and #59: selected Vitest files share one call, Rust tests whose program did not change are skipped, and fewer runs and task checks repeat. **Note:** after the update every Rust unit runs once more when the target folder is missing, because older records hold the content of the programs (T-376). Older Rust records also run once more at their next change before the same program can skip them (T-403).
+
+- The selected Vitest files of a project run in one traced `vitest` call, and each file keeps its own result, trace and pass record, as for Flutter. This needs Vitest 4 or newer. Files in browser mode, with threads, without isolation or as type tests run in calls of their own. `[test_select] vitest_batch = false` switches the shared call off, and a project with its own `js_runner` keeps one call per file (T-364, #47).
+- Adding a Python test file runs that file, not every Python test (T-375, #59).
+- A missing target folder or a new worktree selects no Rust test by itself: what cargo built is judged by its sources (T-376, #55).
+- `phase test-changed` reports the task checks that it covered, without a script of your own (T-386, #50), also with the settings and commands that projects really use (T-408).
+- Test files for Node's own test runner run with `node --test`; a missing Vitest or Jest is one error that names the runner, the project and `js_runner` (T-387, #53).
+- Traced Rust tests start as under `cargo test`: through cargo's runner, with the `[env]` variables and the library folders of the build in front of `PATH` (T-388, #54).
+- The installed skill file has one kind of line ending (T-389, #57).
+- A Rust test whose built program, start and observations are the same as at its last pass is skipped (T-403).
+- A `node:test` file with brackets in its name, such as `[id].test.mjs`, really runs (T-406).
+- Traced Rust tests get the `cargo::rustc-env` variables of their own build script (T-407).
+- `phase test-changed --explain`, `--dry-run` and `--help` work in CODE when `test_cmd` is `phase test-changed` (T-409).
+- phase starts git about 15000 times less in a full run of its own tests: it reads the root, the common directory and HEAD from the files of git and asks for the file list once (T-402).
+- Cargo's last-use notes and empty lock files and PowerShell's start-up profiles are no inputs of a test, and the lock files make no units run one at a time (T-402).
+- A test that fails only under the tracer is no longer tried under it again after each build: for Rust only a change of its `tests/<name>.rs` does, or of the test executable when there is none (T-402).
+
 ## 1.14.0 (2026-12-27)
 
 M52: GitHub #52, #59, #60, #61, #63, #65 and #66: a change reruns only what it can affect. **Note:** after the update every Rust unit runs once, because its old record does not hold the new inputs (T-399). Records of other units stay valid; one that lists a whole `PATH` folder can still select its unit until that unit has passed once.
