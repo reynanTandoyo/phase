@@ -3877,6 +3877,36 @@ fn rust_args_find_run_and_record_the_tests_of_a_feature() {
     }
 }
 
+#[test]
+fn a_test_whose_feature_a_dev_dependency_on_itself_turns_on_runs() {
+    const X_TEST: &str = "rust:demo:test:x_test";
+    let project = Project::new();
+    let root = project.root();
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nx = []\n\n[dev-dependencies]\ndemo = { path = \".\", features = [\"x\"] }\n\n[[test]]\nname = \"x_test\"\nrequired-features = [\"x\"]\n",
+    );
+    write(root, "tests/x_test.rs", "#[test]\nfn runs() {}\n");
+    // The package now depends on itself, which Cargo.lock records.
+    let lock = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(root)
+        .output()
+        .expect("cargo generate-lockfile");
+    assert!(lock.status.success(), "{lock:?}");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "add a gated test"]);
+    let tracer = FakeTracer::new(FakeState {
+        root: root.to_path_buf(),
+        ..FakeState::default()
+    });
+
+    let first = project.run_traced(&args(), &tracer).expect("run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    assert!(results_passed(&first, X_TEST), "{}", first.data);
+}
+
 // ------------------------------------------- the Rust rest unit (T-352)
 
 /// Adds a module `report` that a macro declares, with `count` tests, and a

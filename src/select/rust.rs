@@ -85,7 +85,6 @@ impl RustGraph {
             toolchain.push_str(&format!(" rust_args {:?}", self.rust_args));
         }
         let metadata_options = metadata_args(&self.rust_args);
-        let features = CargoFeatures::of(&self.rust_args);
         let mut seen_manifests: BTreeSet<String> = BTreeSet::new();
         let mut seen_workspaces: BTreeSet<String> = BTreeSet::new();
         let mut excluded_dirs: Vec<String> = Vec::new();
@@ -159,7 +158,7 @@ impl RustGraph {
                 &metadata,
                 universe,
                 &toolchain,
-                &features,
+                &self.rust_args,
                 include_untested,
             )?;
             projects.push(project);
@@ -234,6 +233,16 @@ const METADATA_OPTIONS: [&str; 6] = [
     "--locked",
     "--offline",
     "--frozen",
+];
+
+/// The cargo options that change the features `cargo tree` shows: the features
+/// themselves and the platform whose dependencies count.
+const TREE_OPTIONS: [&str; 5] = [
+    "--features",
+    "--all-features",
+    "--no-default-features",
+    "--target",
+    "--config",
 ];
 
 /// One option of `[test_select] rust_args`.
@@ -334,6 +343,18 @@ pub fn metadata_args(rust_args: &[String]) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .filter(|option| METADATA_OPTIONS.contains(&option.name))
+        .flat_map(|option| option.entries.iter().cloned())
+        .collect()
+}
+
+/// The entries of `rust_args` that decide which features `cargo tree` shows.
+/// `--locked` and `--offline` are left out: the caller always gives them, and
+/// cargo refuses them twice.
+fn tree_args(rust_args: &[String]) -> Vec<String> {
+    cargo_options(rust_args)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|option| TREE_OPTIONS.contains(&option.name))
         .flat_map(|option| option.entries.iter().cloned())
         .collect()
 }
@@ -746,6 +767,43 @@ fn enabled_features<'a>(pkg: &'a MetaPackage, cli: &CargoFeatures) -> BTreeSet<&
     active
 }
 
+/// The features of `pkg` that are on when cargo builds its tests, also those
+/// that a package in reach turns on (a dev-dependency of `pkg` on itself, or a
+/// helper crate that depends on `pkg`). Empty when `cargo tree` does not tell,
+/// such as without a `Cargo.lock` or with packages that are not downloaded.
+fn features_from_cargo<'a>(
+    ws_root: &Path,
+    pkg: &'a MetaPackage,
+    rust_args: &[String],
+) -> BTreeSet<&'a str> {
+    // The id names exactly this package, also when another one in the tree has
+    // the same name. Cargo before 1.77 writes ids that `-p` does not take.
+    let spec = if pkg.id.starts_with("path+") {
+        &pkg.id
+    } else {
+        &pkg.name
+    };
+    // Without these edges cargo does not also print the copy of the package
+    // that build scripts and proc macros use: its features are not the tests'.
+    let output = new_command("cargo", ws_root)
+        .args(["tree", "-p", spec, "--depth", "0", "--prefix", "none"])
+        .args(["--format", "{f}", "--edges", "no-build,no-proc-macro"])
+        .args(["--locked", "--offline"])
+        .args(tree_args(rust_args))
+        .output();
+    let Ok(output) = output else {
+        return BTreeSet::new();
+    };
+    if !output.status.success() {
+        return BTreeSet::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split([',', '\n'])
+        .filter_map(|name| pkg.features.get_key_value(name.trim()))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
 /// True when every feature in `target.required_features` is in `enabled`. A
 /// feature written as `dep/feature` cannot be judged from the package's own
 /// feature table, so it counts as switched on: the target gets a unit and cargo
@@ -763,9 +821,10 @@ fn analyze_workspace(
     metadata: &CargoMetadata,
     universe: &FileUniverse,
     toolchain: &str,
-    features: &CargoFeatures,
+    rust_args: &[String],
     include_untested: bool,
 ) -> Result<Project, PhaseError> {
+    let features = CargoFeatures::of(rust_args);
     let member_ids: BTreeSet<&str> = metadata
         .workspace_members
         .iter()
@@ -839,7 +898,20 @@ fn analyze_workspace(
         let mut tests: Vec<(String, TargetGraph)> = Vec::new();
         let mut build_script: Option<TargetGraph> = None;
 
-        let enabled = enabled_features(pkg, features);
+        let mut enabled = enabled_features(pkg, &features);
+        // Another package in reach may turn on more features. Only cargo knows
+        // those rules, and only a target that would be left out needs them.
+        if pkg
+            .targets
+            .iter()
+            .any(|target| target.test && !has_required_features(target, &enabled))
+        {
+            enabled.extend(features_from_cargo(
+                Path::new(&metadata.workspace_root),
+                pkg,
+                rust_args,
+            ));
+        }
         for target in &pkg.targets {
             let Some(src_rel) = relativize(root, Path::new(&target.src_path)) else {
                 continue;
