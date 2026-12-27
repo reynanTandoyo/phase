@@ -2629,7 +2629,7 @@ fn run_traced(
     let mut serial: Vec<TracedJob<'_>> = Vec::new();
     let mut untraced: Vec<(usize, Vec<&TestUnit>)> = Vec::new();
     let mut build_failures: Vec<UnitResult> = Vec::new();
-    // Per JS project with a shared call: the units that a mark keeps out of it.
+    // Per JS project that can share a call: the units that a mark keeps out of it.
     let mut kept_out: Vec<BTreeMap<Option<String>, usize>> = Vec::new();
     let mut outputs = CargoOutputs::new(root, &plan.projects, &plan.universe, &plan.rust_args);
     for (index, units) in selected_by_project(plan) {
@@ -2646,7 +2646,7 @@ fn run_traced(
         } else {
             None
         };
-        let (serial_before, shared_before) = (serial.len(), shared.len());
+        let serial_before = serial.len();
         let mut plain = Vec::new();
         let mut parallel: Vec<TracedJob<'_>> = Vec::new();
         for unit in units {
@@ -2702,6 +2702,19 @@ fn run_traced(
             .filter(|job| !job.untraced)
             .map(|job| job.unit)
             .collect();
+        // Marks can keep so many files out that no shared call is left, so ask
+        // for the call that all of them would share.
+        let without_marks: Vec<&TestUnit> = serial[serial_before..]
+            .iter()
+            .filter(|job| !job.untraced)
+            .map(|job| job.unit)
+            .chain(units.iter().copied())
+            .collect();
+        let can_share = project.stack == Stack::Js
+            && entry
+                .runner
+                .shared_commands(root, project, &without_marks)
+                .is_ok_and(|calls| !calls.is_empty());
         for SharedCommand { units, mut command } in
             entry.runner.shared_commands(root, project, &units)?
         {
@@ -2723,7 +2736,7 @@ fn run_traced(
         let (offered, rest): (Vec<_>, Vec<_>) = parallel.into_iter().partition(|job| job.offered);
         serial.extend(offered);
         alone.extend(rest);
-        if project.stack == Stack::Js && shared.len() > shared_before {
+        if can_share {
             kept_out.push(kept_out_by_mark(
                 plan,
                 &recorder.store,

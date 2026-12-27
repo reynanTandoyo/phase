@@ -183,6 +183,18 @@ fn two_files_that_marks_keep_out_of_the_shared_call_are_named_in_a_warning() {
 }
 
 #[test]
+fn the_warning_also_comes_when_marks_leave_no_shared_call() {
+    let project = project();
+    for name in NAMES {
+        mark(&project, name, wrote_in_shared_call());
+    }
+    let tracer = VitestTracer::new(writing(&project, &NAMES));
+    let report = passes(&project, &all_args(), &tracer);
+    let line = KEPT_OUT.replace("2 Vitest", "4 Vitest");
+    assert!(report.human.contains(&line), "{}", report.human);
+}
+
+#[test]
 fn a_run_without_marks_says_nothing_about_files_kept_out_of_the_shared_call() {
     let project = project();
     let tracer = VitestTracer::new(writing(&project, &["a", "b"]));

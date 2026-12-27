@@ -9646,8 +9646,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-426 · Files that cargo and Vite manage themselves are no clash
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-426-claude
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-425
 - why: Every start of cargo or Vite writes these files, so all units that start one were marked although nothing disturbs them.
@@ -9661,18 +9661,21 @@
   4. Add tests/test_changed_own_files_no_clash_tests.rs in the style of tests/test_changed_no_clash_tests.rs: two units that both write target/debug/.cargo-build-lock and target/debug/app.d run side by side with no warning; two that write notes/app.d in a folder without a cargo lock are still marked; two that write node_modules/.vite/vitest/abc/_svelte_metadata.json are not marked; two that write node_modules/.vite/deps/x.js are.
 - accept: The four cases hold and tests/test_changed_no_clash_tests.rs still passes.
 - verify: cargo test --test test_changed_own_files_no_clash_tests --test test_changed_no_clash_tests
+- commit: f74f0aaea24d650f611f035275575912c7e38c8e
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-426-claude): done — Cargo lock files and their .d files, and Vite's node_modules/.vite caches except deps, no longer mark tests; new tests in tests/test_changed_own_files_no_clash_tests.rs. cargo check, clippy -D warnings and fmt --check pass; tests not run in CODE.
 
 ### T-427 · A one-at-a-time mark and its warning name every clashing file
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-427-claude
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-425
 - why: GitHub #70: the advice names one file at a time, so each next file needs another full run and another accept by the owner.
 - summary: One warning names all files that tests share, so one change of the settings is enough.
 - final: The mark, the warning and the preview must agree, so they change together
 - depends: T-426
-- files: src/cmd/test_changed.rs, src/select/store.rs, tests/test_changed_all_clashes_tests.rs, tests/support/test_changed_3.rs
+- files: src/cmd/test_changed.rs, src/select/store.rs, tests/test_changed_all_clashes_tests.rs, tests/support/test_changed_3.rs, tests/test_changed_new_file_tests.rs
 - read: tests/test_changed_clash_detection_retry_tests.rs, tests/test_changed_folder_marks_tests.rs, tests/support/test_changed_3.rs
 - steps:
   1. In src/select/store.rs give SerialCause::Clash the field more: Vec<OtherClash> with serde default and skipped when empty. OtherClash holds path and kind like the variant itself. An old mark without the field still loads.
@@ -9683,18 +9686,22 @@
   6. Add tests/test_changed_all_clashes_tests.rs: two units that share three files get one warning that names all three, and clashes in --json has three entries; with only the first one in shared_files the preview still shows the units as one at a time with the second path; with all three they run side by side; an old mark without more still works.
 - accept: The cases hold and the two test files under read still pass.
 - verify: cargo test --test test_changed_all_clashes_tests --test test_changed_clash_detection_retry_tests --test test_changed_folder_marks_tests
+- commit: f285efb2b293aba6cff34116f6d2339bc2fa7c4c
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-427-claude): files added: tests/test_changed_new_file_tests.rs — it builds SerialCause::Clash literally; the new field needs more: Vec::new()
+- note (2026-12-27, phase-T-427-claude): done — A mark keeps every clashing path (SerialCause::Clash.more); one warning names them, a run's JSON has clashes, and a mark is lifted only when no path counts. --explain had no one-at-a-time output to change. cargo check and clippy pass; tests not run in CODE.
 
 ### T-428 · A clash between separate Vitest calls does not keep a file out of the shared call
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-428-claude
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-425
 - why: GitHub #71: after the pool was changed to forks, 99 files still ran one after the other, and the full run took 1653 s instead of 214 s.
 - summary: Vitest files run together again once the reason for keeping them apart is gone.
 - final: Marks, shared calls and traces work together here; a wrong rule either slows projects down or hides a real clash
 - depends: T-427
-- files: src/cmd/test_changed.rs, src/select/store.rs, tests/test_changed_vitest_marks_tests.rs, tests/support/test_changed_3.rs
+- files: src/cmd/test_changed.rs, src/select/store.rs, tests/test_changed_vitest_marks_tests.rs, tests/support/test_changed_3.rs, tests/test_changed_new_file_tests.rs, tests/test_changed_all_clashes_tests.rs, tests/test_changed_vitest_batch_tests.rs, tests/support/vitest.rs
 - read: tests/test_changed_vitest_batch_tests.rs, tests/select_trace_windows_vitest_call_split_tests.rs, src/select/js_run.rs
 - steps:
   1. In src/select/store.rs give SerialCause::Clash the field own_call: bool (serde default false): the clash was found while the unit ran in a call of its own. Raise CLASH_RULE to 2 and extend its doc comment (2: a mark says whether the unit had a call of its own, GitHub #71). The rule for folders in Plan::serial_cause must keep comparing with 1, not with the new number.
@@ -9706,11 +9713,16 @@
   7. Add tests/test_changed_vitest_marks_tests.rs with the fake Vitest of tests/test_changed_vitest_batch_tests.rs: a file marked in a call of its own (and one with an old mark) joins the shared call and loses the mark; with the pool vmThreads it still runs one at a time; two files whose own processes write the same file in the shared call are marked and stay marked in the next run.
 - accept: The cases hold and the two test files under read still pass.
 - verify: cargo test --test test_changed_vitest_marks_tests --test test_changed_vitest_batch_tests --test select_trace_windows_vitest_call_split_tests
+- commit: c76428059bade42637fa86b443d6d063e8d4361d
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-428-claude): files added: tests/test_changed_new_file_tests.rs, tests/test_changed_all_clashes_tests.rs — The new field own_call and CLASH_RULE 2 break a struct literal and an equality check in these two tests
+- note (2026-12-27, phase-T-428-claude): files added: tests/test_changed_vitest_batch_tests.rs, tests/support/vitest.rs — The fake Vitest moves from the batch tests to tests/support/vitest.rs so both test files use it
+- note (2026-12-27, phase-T-428-claude): done — A Vitest file marked in a call of its own (or by an older rule) is offered to the shared call and loses the mark when its own processes use no path of it; otherwise it stays marked with own_call false. Three test files beyond the brief changed: two for the new field, and the fake Vitest moved to tests/support/vitest.rs. cargo clippy passes; tests not run in CODE.
 
 ### T-429 · A warning says when marks keep Vitest files out of the shared call
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-429-claude
 - priority: P0 · difficulty: 1 · type: feature
 - milestone: T-425
 - why: Today a slow run with the pool forks gives no hint why it is slow.
@@ -9724,11 +9736,14 @@
   4. Add two tests to tests/test_changed_vitest_marks_tests.rs: a run with two files that are really marked prints the line, a run without marks does not.
 - accept: Both cases hold.
 - verify: cargo test --test test_changed_vitest_marks_tests
+- commit: fabdc999dba55d5436e8c48220f0b1a90b631c7b
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-429-claude): done — Added the warning that counts the Vitest files a mark keeps out of the shared call, one line per JS project, and two tests in tests/test_changed_vitest_marks_tests.rs; cargo clippy --all-targets passes, tests not run in CODE (verify check runs in TEST).
 
 ### T-430 · The live check runs real cargo and real Vitest side by side without marks
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-430-claude
 - priority: P0 · difficulty: 2 · type: chore
 - milestone: T-425
 - why: The tests use fake tools; only real cargo and Vitest show which files they write at each start.
@@ -9745,11 +9760,14 @@
   5. Do not leave __pycache__ behind: use the same way as the other scripts, or set PYTHONDONTWRITEBYTECODE for them in live/run.py.
 - accept: Both samples are part of the live check.
 - verify: python -B -c "import ast,pathlib;[ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('live').glob('*.py')]"
+- commit: b9c434849a5188772c68d804ba8fae6841915409
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-430-claude): done — live/clashes.py added and registered in live/run.py; syntax checked only, not run in CODE
 
 ### T-431 · README, CHANGELOG and test rules: tests that wait without need
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-431-claude
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-425
 - why: Users and agents read there what phase does.
@@ -9762,11 +9780,14 @@
   4. src/assets/tests.md: in the Vitest part say that after a change of the pool to forks the next run puts marked files into the shared call by itself. The last lines say that a loosening change of phase.toml needs the owner: say instead that the orchestrator accepts it with phase config accept --reason "<why>".
 - accept: The texts fit the behaviour of the other tasks of the milestone.
 - verify: cargo check
+- commit: e4bbe68a26bff6935ae6e1c541e0d3dfec0f852e
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-431-claude): done — Docs for 2.3.0: CHANGELOG section, README one-at-a-time and shared_files text, tests.md Vitest pool and config accept text; cargo check passes
 
 ### T-432 · Version 2.3.0, and git ignores Python's cache folders
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-432-claude
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-425
 - why: The task check of the live scripts leaves a cache folder behind, which made the test stamp of 2.2.0 stale.
@@ -9777,17 +9798,20 @@
   2. Add the line __pycache__/ to .gitignore, below a short comment in the style of the others.
 - accept: cargo check --locked passes and git status shows no __pycache__ folder.
 - verify: cargo check --locked
+- commit: ab6c2c65a084dac490c1756a4358846809614cb5
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-432-claude): done — Version 2.3.0 set in Cargo.toml and Cargo.lock; __pycache__/ added to .gitignore under a comment; cargo check --locked passes (exit 0).
 
 ### T-433 · No command needs the owner at a terminal: --reason is enough
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-433-claude
 - priority: P0 · difficulty: 2 · type: feature
 - milestone: T-425
 - why: The owner finds typing these commands in a terminal annoying and wants no owner-only rule any more.
 - summary: Agents can run every command of phase themselves; each unusual one needs a reason that is recorded.
 - final: One rule used by eight commands; they must change together
-- files: src/owner.rs, src/cli.rs, src/integrity.rs, src/cmd/lifecycle.rs, src/cmd/config.rs, src/cmd/baseline.rs, src/cmd/hooks.rs, src/cmd/queue.rs, src/cmd/repair.rs, src/cmd/run.rs, tests/owner_tests.rs, tests/baseline_tests.rs, tests/integrity_tests.rs, tests/hooks_install_status_tests.rs, tests/lifecycle_forced_stamp_tests.rs, tests/accepted_start_automatically_tests.rs, tests/support/cli_parse.rs
+- files: src/owner.rs, src/cli.rs, src/integrity.rs, src/cmd/lifecycle.rs, src/cmd/config.rs, src/cmd/baseline.rs, src/cmd/hooks.rs, src/cmd/queue.rs, src/cmd/repair.rs, src/cmd/run.rs, tests/owner_tests.rs, tests/baseline_tests.rs, tests/integrity_tests.rs, tests/hooks_install_status_tests.rs, tests/lifecycle_forced_stamp_tests.rs, tests/accepted_start_automatically_tests.rs, tests/support/cli_parse.rs, src/cmd/land.rs, tests/cli_parse_command_args_tests.rs, tests/plain_run_cycle_changed_tests.rs, tests/plain_run_exempts_report_tests.rs, tests/run_all_by_owner_tests.rs, tests/support/plain_run.rs, tests/e2e_lifecycle_refuses_advance_tests.rs
 - read: tests/owner_tests.rs, src/cmd/land.rs, src/cmd/adopt.rs
 - steps:
   1. The commands are: off, set --force, repair, config accept, baseline accept, hooks uninstall, queue free-screen, and run test --all in a cycle. Give each one that lacks it the option --reason <WHY> in src/cli.rs (set has it already).
@@ -9798,11 +9822,15 @@
   6. Rewrite tests/owner_tests.rs, and adapt the other tests that expect the refusal: each command works without a terminal when it has a reason, is refused without one, and is refused in the worktree of a dispatched task. The journal of config accept holds the reason and the changes.
 - accept: Each of the eight commands runs from an agent shell with --reason, and phase log shows it with its reason.
 - verify: cargo test --test owner_tests --test baseline_tests --test integrity_tests --test hooks_install_status_tests --test lifecycle_forced_stamp_tests --test accepted_start_automatically_tests
+- commit: c6f505e597df3fd5670a640d04ad95a479cac114
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-433-claude): files added: src/cmd/land.rs, tests/cli_parse_command_args_tests.rs, tests/plain_run_cycle_changed_tests.rs, tests/plain_run_exempts_report_tests.rs, tests/run_all_by_owner_tests.rs, tests/support/plain_run.rs, tests/e2e_lifecycle_refuses_advance_tests.rs — new --reason field breaks RunTestArgs literals; e2e test expects old refusal; reuse is_worktree_of_task
+- note (2026-12-27, phase-T-433-claude): done — A reason now lets every former owner-only command run without a terminal; dispatched task worktrees are refused; new tests not run yet (CODE)
 
 ### T-434 · The guard no longer blocks the former owner-only commands
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-434-claude
 - priority: P0 · difficulty: 1 · type: feature
 - milestone: T-425
 - why: The owner finds typing these commands in a terminal annoying and wants no owner-only rule any more.
@@ -9816,30 +9844,44 @@
   4. In the two test files turn the cases that expected a refusal of these commands into cases that expect them to be allowed, and delete those that only tested how the text was split for this rule.
 - accept: The guard allows the eight commands and still refuses what it protects otherwise.
 - verify: cargo test --test guard_protect_owner_run_tests --test guard_protect_ordinary_queue_tests
+- commit: 1a766baf69dadaa24789813e48bcf7b1c15a1cbb
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-434-claude): done — Owner-only refusals removed from the guard (protect.rs), phase.toml refusal names phase config accept --reason; the two guard_protect test files expect the commands allowed. Tests not run in CODE. Four tests in files outside the brief still expect the old refusal: guard_cmd_denies_allows_tests (protection_rules_still_run_in_off_and_done, protection_rules_run_before_the_phase_rules), guard_cmd_fails_open_tests (phase off), guard_protect_edits_hook_tests (phase off); rules.rs:49 comment is stale.
 
 ### T-435 · Hints name the command to run, not the owner
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-435-claude
 - priority: P0 · difficulty: 2 · type: chore
 - milestone: T-425
 - why: A hint that still says ask the owner would make agents stop and wait.
 - summary: The messages of phase tell the agent what to run instead of sending it to a person.
 - final: Easy text changes, but spread over seven source files that share one constant
 - depends: T-434
-- files: src/accepted.rs, src/select/rule.rs, src/guard/rules.rs, src/cmd/baseline.rs, src/cmd/probe.rs, src/cmd/run.rs, src/cmd/config.rs, tests/e2e_lifecycle_refuses_advance_tests.rs, tests/lifecycle_refuses_start_tests.rs, tests/lifecycle_stale_baseline_tests.rs, tests/test_rule_exceptions_tests.rs, tests/test_rule_start_tests.rs
+- files: src/accepted.rs, src/select/rule.rs, src/guard/rules.rs, src/cmd/baseline.rs, src/cmd/probe.rs, src/cmd/run.rs, src/cmd/config.rs, tests/e2e_lifecycle_refuses_advance_tests.rs, tests/lifecycle_refuses_start_tests.rs, tests/lifecycle_stale_baseline_tests.rs, tests/test_rule_exceptions_tests.rs, tests/test_rule_start_tests.rs, src/guard/protect.rs, src/cmd/lifecycle.rs, tests/guard_cmd_denies_allows_tests.rs, tests/guard_cmd_fails_open_tests.rs, tests/guard_protect_edits_hook_tests.rs, src/cmd/status.rs, src/cmd/history.rs, src/cmd/dispatch.rs, src/cmd/queue.rs, src/integrity.rs, src/state.rs, src/cmd/init.rs, tests/support/accepted.rs, tests/accepted_start_automatically_tests.rs, tests/lifecycle_steps_status_tests.rs, tests/support/queue_run_1.rs, tests/run_baseline_failures_tests.rs, tests/retry_alone_run_failed_tests.rs, tests/integrity_tests.rs, tests/baseline_tests.rs, tests/support/queue_run.rs, tests/guard_rules_suite_block_tests.rs, tests/queue_cmd_screen_tests.rs
 - steps:
   1. Set OWNER_ACCEPT_COMMAND in src/accepted.rs to phase config accept --reason "<why>" and rename it to ACCEPT_COMMAND. Use the constant for each fix or hint that has the text "phase config accept" today: src/cmd/baseline.rs, src/cmd/probe.rs, src/cmd/run.rs, src/cmd/config.rs, src/guard/rules.rs, src/select/rule.rs.
   2. Change the words of these hints: "ask the owner to run X" becomes "run X", and "the owner accepts" becomes "accept it with X". Do the same for the hints of phase baseline accept, phase repair and phase run test --all.
   3. Search src for the word owner afterwards (rg -n -i owner src) and change what still says that a person must run something. Leave text about the owner of a task or of a lock.
   4. Adapt the tests that compare these texts: tests/e2e_lifecycle_refuses_advance_tests.rs, tests/lifecycle_refuses_start_tests.rs, tests/lifecycle_stale_baseline_tests.rs, tests/test_rule_exceptions_tests.rs, tests/test_rule_start_tests.rs.
 - accept: No message of phase sends an agent to the owner for a command.
-- verify: cargo test --test e2e_lifecycle_refuses_advance_tests --test lifecycle_refuses_start_tests --test lifecycle_stale_baseline_tests --test test_rule_exceptions_tests --test test_rule_start_tests
+- verify: cargo test --test e2e_lifecycle_refuses_advance_tests --test lifecycle_refuses_start_tests --test lifecycle_stale_baseline_tests --test test_rule_exceptions_tests --test test_rule_start_tests --test guard_cmd_denies_allows_tests --test guard_cmd_fails_open_tests --test guard_protect_edits_hook_tests
+- commit: 3344dbee78866da1c2d94a074f32093e6c5674fa
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): files added: src/guard/protect.rs, src/cmd/lifecycle.rs, tests/guard_cmd_denies_allows_tests.rs, tests/guard_cmd_fails_open_tests.rs, tests/guard_protect_edits_hook_tests.rs — Four guard tests and three hints were left over from T-434
+- note (2026-12-27, claude-opus-5.5): forced set (owner was phase-T-435-claude)
+- note (2026-12-27, phase-T-435-claude): files added: src/cmd/status.rs, src/cmd/history.rs, src/cmd/dispatch.rs, src/cmd/queue.rs, src/integrity.rs, src/state.rs, src/cmd/init.rs, tests/support/accepted.rs, tests/accepted_start_automatically_tests.rs, tests/lifecycle_steps_status_tests.rs, tests/support/queue_run_1.rs, tests/run_baseline_failures_tests.rs, tests/retry_alone_run_failed_tests.rs, tests/integrity_tests.rs, tests/baseline_tests.rs — coordinator: change all owner-worded hints and their tests
+- note (2026-12-27, claude-opus-5.5): files added: tests/support/queue_run.rs — The rename and the owner wording reach these files too
+- note (2026-12-27, claude-opus-5.5): forced set (owner was phase-T-435-claude)
+- note (2026-12-27, phase-T-435-claude): files added: tests/guard_rules_suite_block_tests.rs, tests/queue_cmd_screen_tests.rs — they compare changed texts
+- note (2026-12-27, phase-T-435-claude): done — All owner-worded hints name the command; ACCEPT_COMMAND carries --reason. Files added to the task as approved. clippy clean; tests not run in CODE.
 
 ### T-436 · phase status and the DONE report list the rules that were bypassed
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-436-claude
+- claimed: 2026-12-27T16:37+01:00
+- session: 3c3af9d0-d3e9-43b2-ad9b-2ca9cf8b7cd4
 - priority: P0 · difficulty: 2 · type: feature
 - milestone: T-425
 - why: Without a person at the terminal, the record is what shows that a rule was loosened.
@@ -9858,8 +9900,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-437 · The playbooks say when an agent may use the former owner-only commands
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-437-claude
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-425
 - why: Agents follow these texts, so the freedom needs clear limits there.
@@ -9872,11 +9914,14 @@
   3. worker.md: a dispatched worker still never runs these commands; it tells the orchestrator. SKILL.md: the orchestrator can free the screen with phase queue free-screen --reason "<why>" when the project that has it is stuck.
 - accept: The three texts agree with each other and with the commands.
 - verify: cargo check
+- commit: 1f6aadf995c351f6f00091c33860534663e8e650
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-437-claude): done — Playbooks: orchestrator section 'Commands that loosen a rule' replaces 'What Needs the Owner'; other owner-only prints removed; worker.md refuses those commands; SKILL.md frees the screen with --reason. Only the three asset files changed; cargo check verification is deferred to TEST.
 
 ### T-438 · README, AGENTS.md and CLAUDE.md: no owner-only commands
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-438-claude
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-425
 - why: Agents of this repository read these files first.
@@ -9890,7 +9935,28 @@
   3. CLAUDE.md: change the reminder about owner-only commands in the same way.
 - accept: No text in the three files says that a person must type a command.
 - verify: cargo check
+- commit: 5aa5dbf7c1feaeee125f3115f439e683bb41b32f
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-438-claude): done — README, AGENTS.md and CLAUDE.md no longer say owner-only: the loosening commands are run by the orchestrator with --reason, and a dispatched worker never runs them. Doc-only change; the deferred cargo check runs in TEST.
+
+### T-439 · Hints name the whole command with --reason
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-425
+- why: Found in the review of T-435: an agent would need a second try for these commands.
+- summary: Every command that phase prints works at the first try.
+- depends: T-436
+- files: src/cmd/, src/gates.rs, src/guard/rules.rs, src/integrity.rs, CHANGELOG.md, tests/, src/cmd/test_changed.rs
+- steps:
+  1. Each fix, next entry and hint for phase repair, phase baseline accept, phase queue free-screen and phase off names --reason "<why>".
+  2. The guard hint for a whole-suite test command no longer invites the agent to set test_scope = "all".
+  3. phase help no longer says owner-only commands, and the CHANGELOG no longer says that --explain shows the clashing path.
+- accept: An agent can run every printed command as it is, after it put in the reason.
+- verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): files added: src/cmd/test_changed.rs — Also: the warning about marked Vitest files comes when marks leave no shared call at all (gap of T-429)
 
 ## Ideas
 
