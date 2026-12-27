@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.11.0 (2026-12-27)
+
+M50: GitHub #49: `phase test-changed` leaves no test out. **Note:** some projects now get more units and run tests that were left out before, so a run may take longer and fail on tests that never ran.
+
+- Rust: every library with `test = true` has the rest unit `rust:<pkg>:lib`, so tests that the source text does not show (such as a module declared by a macro) run too, and the run names them (T-352, #49).
+- Rust: every bin, example and bench target with `test = true` gets a unit; a target whose `required-features` are not switched on gets none, as with `cargo test` (T-353, #49).
+- JS/TS: Vitest or Jest is asked for its test files, so files that only the project's own pattern names are found; a runner that cannot list is a warning (T-354, #49).
+- Python: pytest is asked for the files it collects, so doctests and files that only a plugin collects are found (T-355, #49).
+- Rust: a source file of a member package that no target reaches now counts for every unit of the project that has no trace yet (T-367, #49).
+- Documented the Rust units, the questions to the runners and the new messages in the README (T-356, #49).
+
 ## 1.10.0 (2026-12-26)
 
 M48: GitHub #46: `phase test-changed` is enforced in every cycle, exceptions only from the owner (DEC-079). **Note:** `phase start` now refuses projects whose `test_cmd` runs whole suites instead of `phase test-changed`.

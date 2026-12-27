@@ -528,12 +528,13 @@ Tests are chosen by `phase test-changed`. Never write your own selection and nev
 1. Move lint and format commands out of `test_cmd` into `[[test_stages]]`.
 2. Set `test_cmd = "phase test-changed"`.
 3. Run `phase test-changed --all` once in DONE, from the same kind of shell the cycles use (Git Bash and PowerShell give tests a different environment, so a change between them runs every test again).
-4. Run `phase test-changed --audit` once.
-5. Have the owner run `phase config accept`.
+4. Compare the number of tests that ran with the number the old way ran (`cargo test`, `vitest list`, `pytest --collect-only`). Fewer means that a test was left out.
+5. Run `phase test-changed --audit` once.
+6. Have the owner run `phase config accept`.
 
 ### The rule
 
-A test unit is one independently runnable group of tests: a Rust test target, binary, doc test or unit-test module, or one Python, JS/TS or Dart test file. A unit runs when one of these holds:
+A test unit is one independently runnable group of tests: a Rust test target, binary, example, bench, doc test, unit-test module or rest unit, or one Python, JS/TS or Dart test file. A unit runs when one of these holds:
 
 - it has no pass record, because it never passed or failed the last time it ran (`new`, `failed last run`); a unit that never ran is judged by [the first run](#the-first-run) below;
 - its last pass was not traced, or its trace could not be trusted (`always runs: <reason>`); it runs, and the rules below apply from its next traced pass;
@@ -542,6 +543,37 @@ A test unit is one independently runnable group of tests: a Rust test target, bi
 - something it observed changed (`changed: <paths>`): a file it opened or wrote, a folder it listed, a path it looked for while missing, or a static dependency of its graph.
 
 Otherwise the unit is skipped (`unchanged since it passed at <sha>`). Repository files are compared by git blob id, so a rebase or a revert that leaves the content as it was gives the same answer. A skipped unit still prints `PHASE-STEP <id> skipped 0`, so `phase run test` sees every unit.
+
+### Which tests have a unit
+
+Every test that the project's own runner would run belongs to a unit. When `phase` cannot tell, the run says so.
+
+| Rust unit | What it runs |
+| --- | --- |
+| `rust:<pkg>:lib:<module::path>` | The unit tests of one library module that the source text shows |
+| `rust:<pkg>:lib` | The rest unit: every other unit test of the library. Each library with `test = true` has it |
+| `rust:<pkg>:bin:<name>` | A program with `test = true` |
+| `rust:<pkg>:example:<name>` | An example with `test = true` |
+| `rust:<pkg>:bench:<name>` | A bench with `test = true` |
+| `rust:<pkg>:test:<name>` | An integration test target |
+| `rust:<pkg>:doc` | The doc tests of the library |
+
+As with `cargo test`, a target whose `required-features` are not all switched on by the default features and `[test_select] rust_args` gets no unit. A feature written as `dep/feature` counts as switched on. A source file of a member package that no target reaches (such as a module a macro declares) counts for every unit of the project that has no trace yet. When the names of the rest unit do not fit on one command line, it runs the whole test program, so a test may run twice but none is left out.
+
+**Asking the runner.** A config can make any file a test file, so `phase` asks the project's own runner:
+
+| Stack | Command |
+| --- | --- |
+| Vitest | `vitest list --filesOnly --json` |
+| Jest | `jest --listTests --json` |
+| pytest | `<python_runner> -p no:cacheprovider --collect-only --verbosity=-1` |
+
+A run asks always with `--all` and `--audit`, else only when the file names, the configs, the lock files or the toolchain of the project changed since the last answer. When a doctest option is configured, a change in the content of any `.py` file asks pytest again, as does a change in a document that may hold doctests. A Python project that shows no use of pytest is not asked, unless `python_runner` is set. `npx` may not install a runner only to ask it. `--dry-run` and `--explain` start no runner: they use the last answer and say when it is out of date. Every listed file without a unit gets one, unless git does not list it or `[test_select] ignore` matches it; the run names those files.
+
+Two messages tell what `phase` could not see:
+
+- `rust:<pkg>:lib also runs N tests in modules that phase does not see in the source: ...`: these tests ran, in the rest unit.
+- `warning: the runner of <project> cannot list its test files, so a test file whose name phase does not know may be left out: <reason>`: `--all` and `--audit` then also say `It is not proven that every test file was found`. The next run asks again.
 
 ### The first run
 
@@ -585,9 +617,9 @@ The graph names the files each unit imports statically. They are the static depe
 
 | Stack | Test units | Followed by the graph | Gives up (names no files) when |
 | --- | --- | --- | --- |
-| Rust | Integration test targets, binaries with tests, doc tests and library unit-test modules, found with `cargo metadata` (nothing is built) | The module tree of each target, `mod` and path references, and literal `include!`, `include_str!` and `include_bytes!` paths | An `include*!` argument is not a literal, `#[ctor]`, `inventory::` or `linkme` is used, or a file cannot be parsed |
-| Python | Each pytest test file | Static imports, the `conftest.py` chain, `pytest_plugins` and dotted module names in string literals | An `import_module` or `__import__` argument is not a literal, `pytest_plugins` is dynamic, or a local package's submodule cannot be found |
-| JS/TS | Each `*.test.*` and `*.spec.*` file and every JS/TS file under `__tests__/` | `import`, `export ... from`, `require`, `import()`, `vi.mock` and `jest.mock`, `import.meta.glob`, `new URL(..., import.meta.url)` and `/// <reference path>`, resolved through `tsconfig` paths and `baseUrl`, `package.json` `imports` and workspace packages | A module argument is not a literal, `require` is used as a value, or a bundler or test config defines aliases that a bare import could hit |
+| Rust | Integration test targets, binaries, examples, benches, doc tests, library unit-test modules and the rest unit of each library, found with `cargo metadata` (nothing is built) | The module tree of each target, `mod` and path references, and literal `include!`, `include_str!` and `include_bytes!` paths | An `include*!` argument is not a literal, `#[ctor]`, `inventory::` or `linkme` is used, or a file cannot be parsed |
+| Python | Each pytest test file, and every other file pytest lists | Static imports, the `conftest.py` chain, `pytest_plugins` and dotted module names in string literals | An `import_module` or `__import__` argument is not a literal, `pytest_plugins` is dynamic, or a local package's submodule cannot be found |
+| JS/TS | Each `*.test.*` and `*.spec.*` file every JS/TS file under `__tests__/` and every other file the runner lists | `import`, `export ... from`, `require`, `import()`, `vi.mock` and `jest.mock`, `import.meta.glob`, `new URL(..., import.meta.url)` and `/// <reference path>`, resolved through `tsconfig` paths and `baseUrl`, `package.json` `imports` and workspace packages | A module argument is not a literal, `require` is used as a value, or a bundler or test config defines aliases that a bare import could hit |
 | Dart/Flutter | Each `*_test.dart` file under `test/`, and `integration_test/` when `dart_integration_tests = true` | `import`, `export`, `part` and `part of` (including conditional imports and `deferred as`), the `flutter_test_config.dart` chain and `matchesGoldenFile` literals | Nothing: Dart URIs are literal strings, so every one is followed |
 
 A Rust construct that reaches code without naming its file, such as an inherent `impl` of a foreign type, a trait `impl` where neither the trait nor the type is local, `#[macro_export]` or `macro_rules!`, needs no widening under the tracer: the compiler reads that file, and its dep-info lists it as an input (input 5).
