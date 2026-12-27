@@ -8042,15 +8042,15 @@
 - note (2026-12-27, phase-T-354-claude): done — Vitest and Jest are asked for their test files (always with --all/--audit, else when file names, configs, lock files or toolchain changed); each listed file without a unit gets one; the answer is in the pass store and the JS graph reads it there, so phase start and the stamp rule count it. A runner that cannot list is a warning, asked again next run; npx may not install one only to be asked. For T-355: implement StackGraph::list_requests, StackRunner::list_test_files and read store::listed_files in discover. Tests written, not run (CODE); the vitest output format was read in the source of Vitest 4.1.12 and 5.0.2, no real Vitest or Jest was run.
 
 ### T-355 · Python: doctests and other tests that only pytest knows are found
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-355-antigravity
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-351
 - why: FND-057, found while planning GitHub #49: with addopts = '--doctest-modules' pytest runs m.py::m.f, but phase has a unit only for files that match python_files, so doctests, --doctest-glob files and files collected by a plugin are left out without a word.
 - summary: phase asks pytest which files hold tests, so doctests in normal modules are run too.
 - final: When to ask again needs care, a miss leaves tests out
 - depends: T-354
-- files: src/select/python.rs, src/select/python_run.rs, tests/select_python_tests.rs, tests/select_python_run_tests.rs
+- files: src/select/python.rs, src/select/python_run.rs, tests/select_python_tests.rs, tests/select_python_run_tests.rs, src/select/mod.rs, src/select/js.rs, src/select/js_run.rs, src/cmd/test_changed.rs
 - read: src/select/mod.rs, src/select/js_run.rs, src/cmd/test_changed.rs
 - steps:
   1. python_run.rs: the listing method of the JS task with <python_runner> --collect-only -q; the file is the part of each line before the first '::'. Exit code 5 means no tests. An error (exit code 2 to 4) is 'cannot list' with the last lines of pytest.
@@ -8059,7 +8059,11 @@
   4. Tests: doctest-modules, doctest-glob with a .txt file, python_files as today, a new doctest in a known project, a collection error.
 - accept: For a project with doctests pytest --collect-only and phase test-changed --all name the same files, and a new doctest is found by the next run.
 - verify: cargo test --test select_python_tests --test select_python_run_tests
+- commit: a4d87faa29c11b3e0dc61938751673dc952a9904
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-355-antigravity): files added: src/select/mod.rs, src/select/js.rs, src/select/js_run.rs, src/cmd/test_changed.rs — The worker hit its usage limit; the orchestrator finished the task and closed five gaps found in review
+- note (2026-12-27, phase-T-355-antigravity): done — landed by phase land
 
 ### T-356 · README, CHANGELOG and version 1.11.0: no test is left out
 - status: open
@@ -8268,8 +8272,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-367 · Rust: a source file that no target reaches counts for every unit without a trace
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-367-claude
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-351
 - why: Review of T-353: a module that a macro declares is in no unit's import graph. After the first pass the trace knows it, but a unit without history is judged by its static inputs only, so a change in such a file selects no program, example, bench or integration test and the run says nothing.
@@ -8285,7 +8289,10 @@
   4. Tests in select_rust_tests.rs: a file declared by a macro in a library and in a program is in global_files; a normal module, a plain example, the file of a target whose required features are off and a file of a nested package are not; a bin with required-features = ["dep/feat"] gets a unit.
 - accept: In a repository without history a change in a file that only a macro names selects the units of that package, and a change in a file that phase can place selects no more than before.
 - verify: cargo test --test select_rust_tests
+- commit: ae1eba4fd7493fc9712690bf43ae1a2209093e97
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-367-claude): done — Unreached .rs files of member packages are global_files; dep/feature required-features count as on. Static checks clean; tests written, not run (CODE).
 
 ## Ideas
 
