@@ -8069,7 +8069,7 @@
 - why: Release of the milestone.
 - summary: The guides say how phase finds every test and what it prints when it is not sure.
 - final: A release needs four files, all of them small text changes
-- depends: T-353,T-355
+- depends: T-353,T-355,T-367
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - read: src/select/rust.rs, src/select/rust_run.rs, src/select/js_run.rs, src/select/python_run.rs, src/cmd/test_changed.rs
 - steps:
@@ -8265,6 +8265,25 @@
   3. README.md, Test selection: the shared Vitest call next to the Flutter part: which input belongs to which file, when files run alone (threads, no isolation, browser mode), vitest_batch in the config table and the example.
 - accept: The version is 1.13.0 and the README says when Vitest files share a call.
 - verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-367 · Rust: a source file that no target reaches counts for every unit without a trace
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-351
+- why: Review of T-353: a module that a macro declares is in no unit's import graph. After the first pass the trace knows it, but a unit without history is judged by its static inputs only, so a change in such a file selects no program, example, bench or integration test and the run says nothing.
+- summary: A change in a Rust file that phase cannot place runs every test unit that has no history yet.
+- depends: T-353
+- files: src/select/rust.rs, tests/select_rust_tests.rs
+- read: src/select/engine.rs, src/select/mod.rs
+- steps:
+  1. rust.rs, analyze_workspace: after all targets are walked, collect every .rs file of the FileUniverse that lies in the folder of a workspace member and is in no TargetGraph (files, included files), is no target's src_path in cargo metadata (also of targets that get no unit), and belongs to no other Cargo package (a deeper folder with its own Cargo.toml). Add them to the project's global_files. engine.rs needs no change: global_files count only for units without a trace (no_history_reason, project_inputs), traced_inputs ignores them.
+  2. has_required_features: a required feature written as dep/feature cannot be judged from the package's own feature table. Treat it as switched on, so the target gets a unit and cargo itself reports when it is off, instead of leaving the target out silently. Say so in the comment.
+  3. Module comment at the top of rust.rs: one sentence about these files.
+  4. Tests in select_rust_tests.rs: a file declared by a macro in a library and in a program is in global_files; a normal module, a plain example, the file of a target whose required features are off and a file of a nested package are not; a bin with required-features = ["dep/feat"] gets a unit.
+- accept: In a repository without history a change in a file that only a macro names selects the units of that package, and a change in a file that phase can place selects no more than before.
+- verify: cargo test --test select_rust_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
