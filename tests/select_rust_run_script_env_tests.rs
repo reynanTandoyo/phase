@@ -6,7 +6,7 @@
 mod support;
 
 use phase::runner::Echo;
-use phase::select::rust_run::{RustBuild, ScriptRun, read_script_runs};
+use phase::select::rust_run::{RustBuild, ScriptRun, gives_out_dir, read_script_runs};
 use phase::select::{FileUniverse, TestUnit};
 use std::path::{Path, PathBuf};
 use support::*;
@@ -84,7 +84,18 @@ fn read_script_runs_skips_a_pair_that_is_not_two_strings() {
     assert_eq!(env, [("OK", "1"), ("DEMO_LAST", "x")]);
 }
 
-const SCRIPT: &str = "fn main() {\n    println!(\"cargo::rustc-env=DEMO_SCRIPT=a b\");\n}\n";
+#[test]
+fn cargo_gives_out_dir_up_to_1_100() {
+    for release in ["1.89.0", "1.100.0"] {
+        assert!(gives_out_dir(release), "{release}");
+    }
+    for release in ["1.101.0", "1.102.0-nightly", "2.0.0", ""] {
+        assert!(!gives_out_dir(release), "{release}");
+    }
+}
+
+/// Sets `DEMO_SCRIPT` twice: cargo gives the last value.
+const SCRIPT: &str = "fn main() {\n    println!(\"cargo::rustc-env=DEMO_SCRIPT=first\");\n    println!(\"cargo::rustc-env=DEMO_SCRIPT=a b\");\n}\n";
 
 /// A package `demo` whose build script sets `DEMO_SCRIPT`, with a lib test and
 /// an integration test that both run `body`; `extra` follows its `[package]`
@@ -131,10 +142,18 @@ fn a_test_program_gets_the_variables_of_its_build_script() {
         root,
         "",
         r#"    assert_eq!(std::env::var("DEMO_SCRIPT").unwrap(), "a b");
-    // Cargo does not give the folder of the script output at run time.
-    assert!(std::env::var_os("OUT_DIR").is_none());"#,
+    // The first run is under cargo; phase gives the same OUT_DIR or none.
+    let seen = format!("{:?}", std::env::var_os("OUT_DIR"));
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("CARGO_CRATE_NAME"), ".txt");
+    match std::fs::read_to_string(file) {
+        Ok(under_cargo) => assert_eq!(seen, under_cargo),
+        Err(_) => std::fs::write(file, seen).unwrap(),
+    }"#,
     );
     pass_both_ways(root, &units);
+    for name in ["demo.txt", "uses.txt"] {
+        assert!(root.join(name).is_file(), "{name}");
+    }
 }
 
 #[test]

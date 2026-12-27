@@ -402,10 +402,19 @@ impl RustBuild {
             env::var_os(name).is_some() && !stripped.iter().any(|other| is_same_var(other, name))
         });
 
-        let host = rustc_output(cwd, &["-vV"]).and_then(|output| {
-            let host = output.lines().find_map(|line| line.strip_prefix("host: "));
-            host.map(|host| host.trim().to_string())
-        });
+        let version = rustc_output(cwd, &["-vV"]).unwrap_or_default();
+        let field = |name: &str| {
+            let value = version.lines().find_map(|line| line.strip_prefix(name));
+            value.map(|value| value.trim().to_string())
+        };
+        let host = field("host: ");
+        if !gives_out_dir(&field("release: ").unwrap_or_default()) {
+            for package in self.packages.values_mut() {
+                for vars in package.script_env.values_mut() {
+                    vars.retain(|(name, _)| name != "OUT_DIR");
+                }
+            }
+        }
         let triples = settings.targets(rust_args, env::var("CARGO_BUILD_TARGET").ok().as_deref());
         let mut triples: Vec<String> = triples
             .into_iter()
@@ -1320,21 +1329,27 @@ fn message_env(message: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The run-time variables of each package's build script, by package id. A
-/// variable that is named twice keeps its first value; `OUT_DIR` is left out,
-/// as cargo leaves it out at run time.
+/// True when the cargo of the toolchain `release` (as in `rustc -vV`) gives a
+/// test program the `OUT_DIR` of its build script: up to 1.100, no longer from
+/// 1.101 on.
+pub fn gives_out_dir(release: &str) -> bool {
+    let mut numbers = release.split('.').map(str::parse::<u32>);
+    matches!((numbers.next(), numbers.next()), (Some(Ok(1)), Some(Ok(minor))) if minor <= 100)
+}
+
+/// The run-time variables of each package's build script, by package id, in the
+/// order cargo sets them: `OUT_DIR` (see [`gives_out_dir`]), then those the
+/// script named. When a name comes twice, the last value counts.
 fn script_env(runs: &[ScriptRun]) -> BTreeMap<String, Vec<(OsString, OsString)>> {
     let mut by_package: BTreeMap<String, Vec<(OsString, OsString)>> = BTreeMap::new();
     for run in runs {
         let vars = by_package.entry(run.package_id.clone()).or_default();
-        for (name, value) in &run.env {
-            let known = vars
+        vars.push(("OUT_DIR".into(), run.out_dir.clone().into_os_string()));
+        vars.extend(
+            run.env
                 .iter()
-                .any(|(other, _)| is_same_var(other, OsStr::new(name)));
-            if name != "OUT_DIR" && !known {
-                vars.push((name.into(), value.into()));
-            }
-        }
+                .map(|(name, value)| (name.into(), value.into())),
+        );
     }
     by_package
 }

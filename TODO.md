@@ -9198,13 +9198,13 @@
 - note (2026-12-27, phase-T-406-claude): done — Node runs a file whose path has pattern characters without --test; the three tests are in select_js_node_runner_tests.rs (verify runs in TEST)
 
 ### T-407 · Traced Rust tests get the variables of their build script
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-407-claude
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-362
 - why: cargo test gives a test program the cargo::rustc-env variables of its package's build script at run time; phase does not when it starts the program itself, so a test that reads one with std::env::var fails only in phase. Found while T-388 was done.
 - summary: Rust tests that read a variable set by their build script also pass in phase.
-- files: src/select/rust_run.rs, tests/select_rust_run_script_env_tests.rs
+- files: src/select/rust_run.rs, tests/select_rust_run_script_env_tests.rs, tests/select_rust_run_build_depends_tests.rs
 - read: tests/select_rust_run_cargo_config_tests.rs
 - steps:
   1. ScriptRun and read_script_runs in src/select/rust_run.rs: also read the field env of the build-script-executed message, a list of [name, value] pairs, into a new field env: Vec<(String, String)>. A missing field or a pair that is not two strings is skipped.
@@ -9213,7 +9213,11 @@
   4. Tests in the new file tests/select_rust_run_script_env_tests.rs (at most 500 lines): read_script_runs with env, without env and with a broken pair; a real small package whose build.rs prints cargo::rustc-env=DEMO_SCRIPT=a b, with a lib test and an integration test that read it with std::env::var, passing under cargo test and through RustBuild (copy the small helpers from the config test file); a package that depends on another one with a build script does not get that one's variable.
 - accept: A test that reads a rustc-env variable of its own build script at run time passes traced and untraced, and the variable of a dependency's script is not set.
 - verify: cargo test --test select_rust_run_script_env_tests
+- commit: d94b8ec731eda1d1ac7ed3ae15c7c09a7b3babec
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-407-claude): files added: tests/select_rust_run_build_depends_tests.rs — Coordinator approved (reply to msg_210c03e127e9): ScriptRun gets field env, so the two ScriptRun literals there need env: Vec::new()
+- note (2026-12-27, phase-T-407-claude): done — Traced Rust tests get the build script variables of their own package; ScriptRun.env, run_env order, two literal fixes in the depends test file
 
 ## Ideas
 
