@@ -124,6 +124,17 @@ impl Unit {
         outputs.program_pass(&self.inputs, &self.command, &ran, &recorded, &[])
     }
 
+    /// Whether the unit would run the same again, for programs read ahead before
+    /// `change`.
+    pub fn is_same_after(&self, pass: &ProgramPass, change: impl FnOnce()) -> bool {
+        let outputs = CargoOutputs::new(self.root(), &[], &self.universe, &[]);
+        let missing = self.root().join("out/missing.exe");
+        outputs.read_ahead(self.inputs.executable.iter().chain([&missing]));
+        change();
+        let left = outputs.still_same(pass, &self.inputs, &self.command);
+        left.is_some()
+    }
+
     /// What is left to compare of `pass`, by the path of each observation.
     pub fn left(&self, pass: &ProgramPass) -> Option<Vec<String>> {
         let outputs = CargoOutputs::new(self.root(), &[], &self.universe, &[]);

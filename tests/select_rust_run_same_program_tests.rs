@@ -65,6 +65,17 @@ fn only_what_the_linker_makes_new_each_time_does_not_count() {
 }
 
 #[test]
+fn a_program_that_was_read_ahead_is_read_again_when_it_changed() {
+    let unit = Unit::new();
+    let pass = unit.pass(&[]).unwrap();
+    assert!(unit.is_same_after(&pass, || {}));
+    let other = windows_program(1, 8, &[]);
+    assert!(!unit.is_same_after(&pass, || unit.set_program(&other)));
+    // It was read ahead with the change already in it.
+    assert!(!unit.is_same_after(&pass, || {}));
+}
+
+#[test]
 fn the_libraries_that_the_system_loads_with_the_program_count() {
     let unit = Unit::new();
     let library = |link: u8, code: u8, needs: &[&str]| windows_program(link, code, needs);

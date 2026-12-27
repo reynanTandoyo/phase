@@ -151,6 +151,8 @@ pub struct ParsedTrace {
     pub children: Vec<ProcessLine>,
     /// Processes (`J`) observed entering the launcher's Job object.
     pub job: Vec<ProcessLine>,
+    /// Exit codes of ended children (`X`), from the process that started each.
+    pub exits: Vec<(ProcessId, u32)>,
     /// Detours helper processes (`H`).
     pub helpers: Vec<ProcessId>,
     /// The part of `log` that belongs to no traced process, such as the
@@ -198,16 +200,20 @@ impl ParsedTrace {
     /// that cannot be written, so a program with the DLL has done nothing yet
     /// when its log is missing.
     ///
-    /// The launcher must have seen it end: a program that still runs can do
-    /// more. And its exit code must not be an error of Windows (`0xCxxxxxxx`):
+    /// The launcher or the process that started it must have seen it end: a
+    /// program that still runs can do more. Only the second one sees a child
+    /// that is gone before the launcher opens it (T-413). And its exit code must
+    /// not be an error of Windows (`0xCxxxxxxx`):
     /// then Windows could not load the program, for example because one of its
     /// own DLLs is missing, and no log names the files that this depends on.
     fn ended_before_it_began(&self, child: &ProcessLine) -> bool {
-        child.ready
-            && child.id.created.is_some()
-            && self.job.iter().any(|line| {
-                line.id == child.id && line.exit_code.is_some_and(|code| code >> 28 != 0xC)
-            })
+        let seen = self.job.iter().filter(|line| line.id == child.id);
+        let started = self.exits.iter().filter(|(id, _)| *id == child.id);
+        let code = seen
+            .filter_map(|line| line.exit_code)
+            .chain(started.map(|(_, code)| *code))
+            .next();
+        child.ready && child.id.created.is_some() && code.is_some_and(|code| code >> 28 != 0xC)
     }
 
     /// Marks the trace incomplete for each process without a log of its own,
@@ -228,7 +234,18 @@ impl ParsedTrace {
         for child in children {
             match &child.image {
                 Some(image) if self.ended_before_it_began(&child) => {
-                    in_job.retain(|line| line.id != child.id);
+                    // Each process has one line. The launcher knows only the
+                    // number of one that it could not open.
+                    let of_child = in_job.iter().position(|line| line.id == child.id);
+                    let of_child = of_child.or_else(|| {
+                        in_job.iter().position(|line| {
+                            let is_unknown = line.id.created.is_none() && line.image.is_none();
+                            line.id.pid == child.id.pid && is_unknown
+                        })
+                    });
+                    if let Some(index) = of_child {
+                        in_job.remove(index);
+                    }
                     self.record(child.writer, |log| {
                         log.opened.insert(image.clone());
                     });
@@ -875,6 +892,12 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                 }
             } else if let Some(rest) = line.strip_prefix("J ") {
                 parsed.job.extend(parse_process_and_image(rest, owner));
+            } else if let Some(rest) = line.strip_prefix("X ") {
+                if let Some((id, code)) = rest.split_once(' ')
+                    && let (Some(id), Ok(code)) = (ProcessId::parse(id), code.parse())
+                {
+                    parsed.exits.push((id, code));
+                }
             } else if let Some(rest) = line.strip_prefix("H ") {
                 // What follows is not from the process above it any more.
                 owner = None;

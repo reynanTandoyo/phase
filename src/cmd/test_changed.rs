@@ -2989,6 +2989,9 @@ impl TracedRuns<'_> {
         jobs: impl Iterator<Item = &'j TracedJob<'j>>,
     ) -> Result<BTreeMap<String, String>, PhaseError> {
         let plan = self.plan;
+        let jobs: Vec<&TracedJob<'_>> = jobs.collect();
+        let programs = jobs.iter().filter_map(|job| job.inputs.executable.as_ref());
+        self.outputs.read_ahead(programs);
         // The passes without what only the build read, for the usual selection.
         let mut passes = PassStore::empty(plan.store.path());
         let mut projects: BTreeMap<usize, Project> = BTreeMap::new();

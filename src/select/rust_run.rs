@@ -61,6 +61,7 @@ use std::ops::Range;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -3264,6 +3265,12 @@ impl<'a> WindowsProgram<'a> {
     }
 }
 
+/// When `path` was last written and how long it is.
+fn file_state(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// What a file holds, for the comparison with a later build of it.
 #[derive(Debug)]
 struct FileContent {
@@ -3486,10 +3493,51 @@ impl CargoOutputs<'_> {
         Some(sha256(json!(digests).to_string().as_bytes()))
     }
 
+    /// Reads the files `programs` on several threads (at most the number of cores
+    /// minus one), so that [`CargoOutputs::still_same`] answers from memory. Windows
+    /// scans a new program when it is first read, which takes much longer than the
+    /// reading itself (T-412). A file that is not read here is read when needed.
+    pub fn read_ahead<'p>(&self, programs: impl IntoIterator<Item = &'p PathBuf>) {
+        let programs: BTreeSet<&PathBuf> = programs.into_iter().collect();
+        let known = self
+            .contents
+            .borrow()
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let new: Vec<&PathBuf> = programs
+            .into_iter()
+            .filter(|path| !known.contains(*path))
+            .collect();
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        let threads = cores.saturating_sub(1).clamp(1, new.len().max(1));
+        let next = AtomicUsize::new(0);
+        let read = || {
+            let mut found = Vec::new();
+            while let Some(path) = new.get(next.fetch_add(1, Ordering::Relaxed)) {
+                // The state is taken first: a file that changes meanwhile is read again.
+                if let Some(state) = file_state(path) {
+                    found.push(((*path).clone(), state, FileContent::read(path)));
+                }
+            }
+            found
+        };
+        let found: Vec<_> = thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .filter_map(|_| thread::Builder::new().spawn_scoped(scope, read).ok())
+                .collect();
+            let results = handles.into_iter().filter_map(|handle| handle.join().ok());
+            results.flatten().collect()
+        });
+        let mut contents = self.contents.borrow_mut();
+        for (path, state, content) in found {
+            contents.insert(path, (state, content.map(Rc::new)));
+        }
+    }
+
     /// The content of the file `path`, read again only when it changed.
     fn content(&self, path: &Path) -> Option<Rc<FileContent>> {
-        let meta = fs::metadata(path).ok()?;
-        let state = (meta.modified().ok()?, meta.len());
+        let state = file_state(path)?;
         if let Some((known, content)) = self.contents.borrow().get(path)
             && *known == state
         {

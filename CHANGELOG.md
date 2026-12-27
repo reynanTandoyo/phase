@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1 (2026-12-27)
+
+- After a Rust build, tests start much sooner: phase reads the new test programs on several threads. Windows scans each new program when it is first read, so reading them one by one cost phase's own test run about 45 seconds (T-412).
+- A test that kills a program right after its start no longer runs again without a reason when the PC is busy: the process that started the program now reports its exit code itself (T-413, the rest of #63).
+
 ## 2.1.0 (2026-12-27)
 
 - `phase help tests` prints the rules for tests that fit phase: few of them run after a change, and they run side by side. They cover Rust, Python, JS/TS/Svelte and Dart/Flutter, and say how to refactor the tests of an existing project (T-411).

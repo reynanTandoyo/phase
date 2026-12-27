@@ -301,6 +301,11 @@ struct TracerState {
 
     std::string self_dll_ansi;
 
+    // Children that have the DLL and its settings, by a handle of their own and
+    // the name of their `C` line, until their exit code is logged (see
+    // log_ended_children_locked).
+    std::vector<std::pair<HANDLE, std::string>> children;
+
     volatile LONG detaching = 0;
 };
 
@@ -1886,6 +1891,8 @@ BOOL WINAPI create_helper_process_w(
     return ok;
 }
 
+void remember_child(TracerState* state, HANDLE process, const std::string& key);
+
 BOOL WINAPI Hook_CreateProcessInternalW(
     HANDLE hToken,
     LPCWSTR lpApplicationName,
@@ -1967,7 +1974,8 @@ BOOL WINAPI Hook_CreateProcessInternalW(
         // does; without a log it was ended before its first own instruction.
         // Else a reason with the same program says what it lacks.
         std::string image = process_image_utf8(pi->hProcess);
-        std::string lines = "C " + process_key(pi->dwProcessId, pi->hProcess);
+        std::string key = process_key(pi->dwProcessId, pi->hProcess);
+        std::string lines = "C " + key;
         if (ready) {
             lines += " ready";
         }
@@ -1989,6 +1997,9 @@ BOOL WINAPI Hook_CreateProcessInternalW(
             }
         }
         write_raw_line(lines);
+        if (ready) {
+            remember_child(state, pi->hProcess, key);
+        }
     }
 
     if ((dwCreationFlags & CREATE_SUSPENDED) == 0 && pi->hThread != nullptr) {
@@ -2276,6 +2287,46 @@ void write_test_file_line() {
     }
 }
 
+// Logs `X <process> <exit code>` for each child that has ended. The launcher
+// sees a process enter the job, but one that is killed at once can be gone before
+// the launcher opens it, and then nothing else tells that it ended (T-413).
+void log_ended_children_locked(TracerState* state) {
+    size_t kept = 0;
+    for (size_t i = 0; i < state->children.size(); ++i) {
+        DWORD exit_code = STILL_ACTIVE;
+        HANDLE child = state->children[i].first;
+        if (GetExitCodeProcess(child, &exit_code) && exit_code == STILL_ACTIVE) {
+            if (kept != i) {
+                state->children[kept] = std::move(state->children[i]);
+            }
+            ++kept;
+            continue;
+        }
+        if (exit_code != STILL_ACTIVE) {
+            std::string line =
+                "X " + state->children[i].second + ' ' + std::to_string(exit_code) + '\n';
+            write_log_line_locked(state, line.data(), line.size());
+        }
+        CloseHandle(child);
+    }
+    state->children.resize(kept);
+}
+
+// Keeps a handle of `process`, which its `C` line calls `key`, and logs the
+// children that have ended by now, so that their handles do not pile up.
+void remember_child(TracerState* state, HANDLE process, const std::string& key) {
+    HANDLE own = GetCurrentProcess();
+    HANDLE copy = nullptr;
+    if (!state->cs_initialized ||
+        !DuplicateHandle(own, process, own, &copy, PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0)) {
+        return;
+    }
+    EnterCriticalSection(&state->log_cs);
+    log_ended_children_locked(state);
+    state->children.emplace_back(copy, key);
+    LeaveCriticalSection(&state->log_cs);
+}
+
 // The `E` line is for information only: a killed process never writes it, and
 // its log is still complete (see write_log_line_locked).
 void write_end_marker(TracerState* state, bool use_try_lock) {
@@ -2289,6 +2340,7 @@ void write_end_marker(TracerState* state, bool use_try_lock) {
     }
     if (use_try_lock) {
         if (state->cs_initialized && TryEnterCriticalSection(&state->log_cs)) {
+            log_ended_children_locked(state);
             write_log_line_locked(state, end_line, static_cast<size_t>(len));
             LeaveCriticalSection(&state->log_cs);
         } else {
@@ -2297,6 +2349,7 @@ void write_end_marker(TracerState* state, bool use_try_lock) {
     } else {
         if (state->cs_initialized) {
             EnterCriticalSection(&state->log_cs);
+            log_ended_children_locked(state);
             write_log_line_locked(state, end_line, static_cast<size_t>(len));
             LeaveCriticalSection(&state->log_cs);
         } else {

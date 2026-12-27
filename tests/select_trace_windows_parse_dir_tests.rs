@@ -200,6 +200,28 @@ fn parse_log_dir_takes_a_ready_child_without_a_log_as_ended_before_it_began() {
 }
 
 #[test]
+fn parse_log_dir_believes_the_starter_that_a_child_ended() {
+    // It was gone before the launcher could open it (T-413).
+    for job in ["J 200", r"J 200@2 C:\a.exe"] {
+        let parsed = parse_without_log("C 200@2 ready C:\\a.exe\nX 200@2 1", job);
+        assert_eq!(parsed.log.untraceable, None, "{job}");
+        assert!(parsed.log.opened.contains(r"C:\a.exe"));
+    }
+    for (child, job) in [
+        // Windows could not load it, or the line is about another process.
+        ("C 200@2 ready C:\\a.exe\nX 200@2 3221225781", "J 200"),
+        ("C 200@2 ready C:\\a.exe\nX 200@1 1", "J 200"),
+        // It did not get the tracer DLL.
+        ("C 200@2 C:\\a.exe\nX 200@2 1", "J 200"),
+        // A second process with this number that nobody knows.
+        ("C 200@2 ready C:\\a.exe\nX 200@2 1", "J 200\nJ 200"),
+    ] {
+        let parsed = parse_without_log(child, job);
+        assert!(parsed.log.untraceable.is_some(), "{child} / {job}");
+    }
+}
+
+#[test]
 fn parse_log_dir_keeps_every_other_child_without_a_log_untraceable() {
     let not_traced = r"child 200 (C:\a.exe) was not traced";
     let outside = r"process 200 (C:\a.exe) was started outside the traced path";
