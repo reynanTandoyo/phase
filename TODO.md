@@ -8614,6 +8614,7 @@
   5. Tests: same selection as before on the existing cases, one lookup per path (counted), a changed, a missing and a new file.
 - accept: With 300 units that share 6000 paths the selection takes less than 3 s and is the same as before.
 - verify: cargo test --test select_trace_tests --test select_engine_tests
+- verified: 2026-12-27
 - commit: b5ad80afe5bebac388e4e0a2c5e8c52bd5f0d087
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8641,6 +8642,7 @@
   6. Tests: old file read, both files, a cut last line, two writers, and one that writes 500 units with 6000 shared paths and limits the size and the number of full rewrites.
 - accept: 500 units with 6000 shared paths need less than 10 MB and at most three full rewrites in a run, and a stopped run keeps the passes it had.
 - verify: cargo test --test select_store_tests
+- verified: 2026-12-27
 - commit: 2c7bc6026597caaa89515e7fbc2565f3c52070c4
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8664,6 +8666,7 @@
   4. Tests: nothing stored for an ignored folder, entry removed, entry added, --explain.
 - accept: An ignored folder adds nothing to the store, and removing the entry runs the units that had left it out.
 - verify: cargo test --test select_store_tests --test test_changed_tests
+- verified: 2026-12-27
 - commit: edf7aa9e312f1598649816651c0555c5fca4dc55
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8685,6 +8688,7 @@
   3. README.md, Test selection: the two files of the pass store, that ignored files are not stored, and what removing an ignore entry does.
 - accept: The version is 1.13.0 and the README describes the store as it is.
 - verify: cargo test --test next_help_tests
+- verified: 2026-12-27
 - commit: 92f61742113dc0aa6b63b0c0780e1e3fd34cd792
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8915,6 +8919,7 @@
   5. Tests: the same digest with and without each name; HOME equal and not equal to USERPROFILE, also with other slashes and letters; a started test does not see the names; a changed PATH still selects.
 - accept: A dry run from a script in Git Bash selects nothing after a full run typed in Git Bash, and the only variable that differs between PowerShell and Git Bash is PATH.
 - verify: cargo test --test select_trace_tests --test test_changed_tests
+- verified: 2026-12-27
 - commit: 06e24d5db4c1f35538ba9c8611fd435cb39d071b
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added

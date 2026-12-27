@@ -2017,11 +2017,16 @@ mod tests {
             .unwrap()
             .set_modified(mtime + Duration::from_secs(2))
             .unwrap();
+        // The first context remembers what it looked up (T-381).
+        assert!(digest_matches(&recorded, "ignored.bin", &sel_ctx));
+        assert!(sel_ctx.content_hashes.borrow().is_empty());
+        let sel_ctx = DigestContext::new(tmp.path(), &uni);
         assert!(digest_matches(&recorded, "ignored.bin", &sel_ctx));
         assert_eq!(sel_ctx.content_hashes.borrow().len(), 1);
 
         // Changing the file on disk while reusing the same context still hits
-        // the cached hash (proving each path is hashed at most once per context).
+        // what it knows (proving each path is looked up and hashed at most once
+        // per context).
         fs::write(&file, "wxyz").unwrap();
         fs::OpenOptions::new()
             .write(true)
