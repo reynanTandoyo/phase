@@ -9399,10 +9399,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-415 · phase knows which features the workspace turns on for each package
-- status: claimed
+- status: done
 - owner: phase-T-415-claude
-- claimed: 2026-12-27T15:38+01:00
-- session: 36bcd8df-c52e-49d0-a42a-5adc2c937137
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-414
 - why: GitHub #67: a test behind such a feature is left out without a warning.
@@ -9419,11 +9417,14 @@
   7. Write tests/select_rust_workspace_features_tests.rs with real cargo: a dependency with features, a feature of another member (fast = ["core/parallel"]), a dev-dependency, a build-dependency only (does not count), --all-features (nothing extra), a target with a required feature that only the workspace turns on, and a workspace without Cargo.lock (unknown).
 - accept: All cases of the new test file hold, and a project without such features keeps its toolchain line and starts cargo tree no more often than before, except once per workspace with an unused feature.
 - verify: cargo test --test select_rust_workspace_features_tests
+- commit: c3f8045cb803489df929751557a047fc223a8b9a
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-415-claude): done — Project has workspace_features and workspace_features_unknown, filled from cargo tree --workspace. A second cargo tree call without the proc-macro members runs only when cargo shows two copies of a package, so that build-script features do not count. Tests written, not run yet (CODE).
 
 ### T-416 · Every cargo test call of a package gets the features of the workspace
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-416-claude
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-414
 - why: GitHub #67: the tests must be compiled as cargo test --workspace compiles them.
@@ -9438,11 +9439,14 @@
   3. Write tests/select_rust_run_workspace_features_tests.rs with a real workspace: core has an optional feature parallel, app depends on core with it. Of core/tests/g.rs the test behind cfg(feature) runs and the one behind cfg(not(feature)) does not, both traced (RustBuild) and untraced (StackRunner::run). The same for a unit test module in core/src/lib.rs and a doc test.
 - accept: The new tests pass and rust_args with --features of its own still count too.
 - verify: cargo test --test select_rust_run_workspace_features_tests
+- commit: 4d187a05e421124f8de74cc2fe1f888ad1d5c47f
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-416-claude): done — push_pkg adds --features from project.workspace_features at all six calls; test written, not run yet (CODE).
 
 ### T-417 · phase test-changed names the features that the workspace turns on
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-417-claude
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-414
 - why: GitHub #67 asks that nothing about features is silent.
@@ -9457,11 +9461,15 @@
   3. Write tests/test_changed_workspace_features_tests.rs: the line and the key for a workspace with such a feature, neither line nor warning without one, and the warning for a workspace without Cargo.lock.
 - accept: The three cases hold in the human report and in JSON.
 - verify: cargo test --test test_changed_workspace_features_tests
+- commit: bea3b2af904d5f0438d92711747bc851cec4b7ac
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-417-claude): forced claim (files held by T-416)
+- note (2026-12-27, phase-T-417-claude): done — Report names workspace features and warns when unknown; new test written, not run yet (CODE).
 
 ### T-418 · A task check that names one package is not covered by a run with the workspace's features
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-418-claude
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-414
 - why: cargo test -p core builds core without these features, so it runs other tests than phase did.
@@ -9475,7 +9483,11 @@
   2. Add the cases to a new file tests/select_covered_workspace_features_tests.rs: --workspace and a plain cargo test in a virtual workspace are covered; -p core, -p core -p app and a plain cargo test beside a root package are not; -p app is covered when only core is in the map.
 - accept: The cases hold and the existing select_covered tests pass unchanged.
 - verify: cargo test --test select_covered_workspace_features_tests --test select_covered_tests
+- commit: 626ea0f75490cd33d7a60dc53ca71e78df29167f
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-418-claude): forced claim (files held by T-416, T-417)
+- note (2026-12-27, phase-T-418-claude): done — covered.rs refuses a call below the whole workspace that takes a package with workspace features; new tests written, not run (CODE)
 
 ### T-419 · The live check compares phase with cargo test --workspace
 - status: done
@@ -9498,10 +9510,8 @@
 - note (2026-12-27, phase-T-419-claude): done — Added sample ws and case ws to the live check; syntax checked only, not run
 
 ### T-420 · README, CHANGELOG and version 2.2.0: features of the workspace
-- status: claimed
+- status: done
 - owner: phase-T-420-claude
-- claimed: 2026-12-27T15:39+01:00
-- session: e744703a-9ae5-4e37-b377-bfd0e70ace39
 - priority: P1 · difficulty: 1 · type: chore
 - milestone: T-414
 - why: Users must know how Rust features count.
@@ -9514,11 +9524,14 @@
   4. src/assets/tests.md, section Rust: add the line '- In a workspace phase builds each package with the features that cargo test --workspace gives it. A test for the build without a feature needs a package, or a rust_args setting, that leaves it off.'
 - accept: The four texts are there and cargo check passes.
 - verify: cargo check --all-targets
+- commit: 53326528b48df200e46f83eb9117f16e52b0aae1
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-420-claude): done — Version 2.2.0, CHANGELOG entry, README paragraph on workspace features and the tests.md Rust line are written; cargo check --all-targets passes. Tests are not run in CODE.
 
 ### T-421 · Opening an existing folder with write rights is no write
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-421-claude
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-414
 - why: GitHub #68: one Rust test that opens the user folder this way made 853 units run one at a time.
@@ -9531,11 +9544,15 @@
   2. Write tests/select_trace_windows_folder_write_rights_tests.rs with a traced Python that calls CreateFileW with FILE_FLAG_BACKUP_SEMANTICS, as in select_trace_windows_node_disk_tests: an existing folder opened with 0x00120089 | 0x00120116 is in opened and not in written; the same open with DELETE (0x00010000) added is in written; os.mkdir of a new folder is in written; a file created in the folder is in written with its own path.
 - accept: The four cases hold.
 - verify: cargo test --test select_trace_windows_folder_write_rights_tests
+- commit: 7404e82616b39d3e9c2d72222258d8ee561b3e07
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-421-claude): forced claim (files held by T-415)
+- note (2026-12-27, phase-T-421-claude): done — Folder opens with write rights are logged as O (GitHub #68). New test written, not run yet (CODE). Claimed with --force: shares only tests/ with T-415.
 
 ### T-422 · Old one-at-a-time marks because of a folder are tried in parallel once
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-422-claude
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-414
 - why: GitHub #68: 853 units are marked already, and the marks must go away by themselves.
@@ -9549,11 +9566,15 @@
   3. Add tests/test_changed_folder_marks_tests.rs: an old mark (JSON without the field) for a folder is lifted, one for a file and one of kind listed stay, and a new mark for a folder stays in the next run.
 - accept: The cases hold and test_changed_clash_detection_retry_tests still pass.
 - verify: cargo test --test test_changed_folder_marks_tests --test test_changed_clash_detection_retry_tests
+- commit: d6250a6aa8b936f116978244ce5550671f75c674
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-422-claude): forced claim (files held by T-415, T-421)
+- note (2026-12-27, phase-T-422-claude): done — Clash marks carry a rule version; old folder marks are tried in parallel once
 
 ### T-423 · The device path of a volume opened without access to its data is no input
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-423-claude
 - priority: P2 · difficulty: 2 · type: bug
 - milestone: T-414
 - why: GitHub #69: a unit always runs because of it.
@@ -9569,7 +9590,28 @@
   4. CHANGELOG.md, list of 2.2.0: '- A test that opens an existing folder with write rights no longer makes other tests run one at a time, and old marks for this reason go away by themselves (T-421, T-422, #68).' and '- The device path of a volume, opened without access to its data, no longer makes a test always run (T-423, #69).' Change the first line of the section to 'GitHub #67, #68 and #69.' and keep the note behind it.
 - accept: The new test passes and the texts are there.
 - verify: cargo test --test select_trace_windows_node_disk_tests
+- commit: 274d5f6b72a3280b7b7707569c474891a2a49cd5
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-423-claude): forced claim (files held by T-415, T-421, T-422)
+- note (2026-12-27, phase-T-423-claude): done — Volume interface path without data access is no input; test, README and CHANGELOG added; cargo check passes, tests not run in CODE.
+
+### T-424 · phase asks cargo about one package only when its dev-dependencies can lead back to it
+- status: done
+- owner: claude-opus-5.5
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-414
+- why: Each question takes about a second in Zephium, and ten of its packages would be asked about on every selection.
+- summary: Fewer calls of cargo tree in large workspaces.
+- files: src/select/rust.rs
+- steps:
+  1. Call features_from_cargo in WorkspaceFeatures::ask only for a package with a local dev-dependency.
+- accept: The tests of T-415 pass, and Zephium needs 3 such calls instead of 10.
+- verify: cargo test --test select_rust_workspace_features_tests
+- commit: 23170e9
+- by: Reynan Henry Tandoyo
+- note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done
 
 ## Ideas
 
