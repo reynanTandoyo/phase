@@ -15,9 +15,11 @@
 //!   and so is npm's log folder `_logs` with its files when `_cacache` (npm's
 //!   cache) lies next to it (FND-059); cargo's `.rustc_info.json` is dropped
 //!   too when its folder also holds `CACHEDIR.TAG`, as every cargo target
-//!   folder does (T-371), and a listed folder of that kind leaves the name out
-//!   as well; a `__pycache__` `.pyc` read becomes a read of its source (PEP
-//!   3147) and every other `__pycache__` path is dropped.
+//!   folder does (T-371), and Vitest's `_manifest-*.json` directly in a
+//!   `.vitest-cache` folder and its `results.json` in `.vite/vitest` or one
+//!   folder below it are dropped too (T-398); a listed folder of these kinds
+//!   leaves the names out as well; a `__pycache__` `.pyc` read becomes a read
+//!   of its source (PEP 3147) and every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
 //!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file, a
@@ -299,6 +301,25 @@ const CARGO_RUSTC_INFO: &str = ".rustc_info.json";
 /// holds it is a cargo target folder, and [`CARGO_RUSTC_INFO`] there is no
 /// input.
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
+
+/// Vitest 5's cache folder. Its module manifest `_manifest-<name>-<8 hex>.json`
+/// lies directly in it; Vitest writes it when a key changed and reads it only
+/// to write it again, so it is no input of a test (T-398).
+const VITEST_CACHE_DIR: &str = ".vitest-cache";
+
+/// The start of the name of that manifest (T-398).
+const VITEST_MANIFEST_START: &str = "_manifest-";
+
+/// Vite's folder, which holds [`VITEST_DIR`] (T-398).
+const VITE_DIR: &str = ".vite";
+
+/// Vitest's folder under [`VITE_DIR`] (T-398).
+const VITEST_DIR: &str = "vitest";
+
+/// Vitest's results file, in [`VITEST_DIR`] or one folder below it. It keeps
+/// the run times and failures of the last run, only to order the files, so it
+/// is no input of a test (T-398).
+const VITEST_RESULTS: &str = "results.json";
 
 /// Environment variables that would point git at another repository.
 const GIT_REDIRECT_ENV: [&str; 5] = [
@@ -816,7 +837,8 @@ enum Place {
     /// Outside the repository.
     Outside(AbsPath),
     /// Not an observation (temp, git, device, npm's log folder, cargo's
-    /// `.rustc_info.json` in a target folder, empty).
+    /// `.rustc_info.json` in a target folder, Vitest's manifest and results
+    /// file, empty).
     Dropped,
 }
 
@@ -994,7 +1016,10 @@ impl Normalizer {
                 return Err(format!("the trace has a path that is not absolute: {raw}"));
             }
         };
-        if self.is_npm_log_path(&abs) || self.is_cargo_rustc_info(&abs) {
+        if self.is_npm_log_path(&abs)
+            || self.is_cargo_rustc_info(&abs)
+            || self.is_vitest_cache_file(&abs)
+        {
             return Ok(Place::Dropped);
         }
         // The most specific root decides; on a tie the repository wins, so
@@ -1052,6 +1077,12 @@ impl Normalizer {
         };
         self.same_name(name, CARGO_RUSTC_INFO)
             && is_cargo_target_folder(Path::new(&self.render_abs(&abs.prefix, dir)))
+    }
+
+    /// True when `abs` is one of Vitest's cache files that no test reads
+    /// (T-398), see [`is_vitest_cache_path`].
+    fn is_vitest_cache_file(&self, abs: &AbsPath) -> bool {
+        is_vitest_cache_path(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
     }
 
     /// True when `path` is `root` or lies below it.
@@ -1470,7 +1501,8 @@ pub fn digest(observation: &Observation, ctx: &DigestContext<'_>) -> Result<Stri
 /// - a path that does not exist: [`ABSENT`]; a folder: [`DIR`];
 /// - a listed folder: SHA-256 over its sorted entry names, without
 ///   `__pycache__`, without cargo's `.rustc_info.json` in a cargo target
-///   folder (T-371) and, inside the repository, without the entries git
+///   folder (T-371), without Vitest's manifest and results file in their
+///   folders (T-398) and, inside the repository, without the entries git
 ///   ignores (inside a submodule every entry counts; [`ABSENT`] when the
 ///   folder does not exist);
 /// - a searched folder: the same over the names that its pattern finds now, by
@@ -1732,9 +1764,41 @@ fn is_cargo_target_folder(dir: &Path) -> bool {
     dir.join(CACHEDIR_TAG).is_file()
 }
 
-/// The entry names of folder `dir` without `__pycache__` and, when `dir` is a
-/// cargo target folder, without `.rustc_info.json` (T-371), each with whether
-/// it is a folder.
+/// True when `dir` is Vitest's cache folder, named `.vitest-cache` (T-398).
+fn is_vitest_cache_dir(dir: &Path) -> bool {
+    folded_name_at(dir, 0).as_deref() == Some(VITEST_CACHE_DIR)
+}
+
+/// True when `dir` is Vitest's results folder: `.vite/vitest`, or one folder
+/// below it (T-398).
+fn is_vitest_results_dir(dir: &Path) -> bool {
+    let is = |up: usize, name: &str| folded_name_at(dir, up).as_deref() == Some(name);
+    (is(0, VITEST_DIR) && is(1, VITE_DIR)) || (is(1, VITEST_DIR) && is(2, VITE_DIR))
+}
+
+/// True when `path` is a file that Vitest keeps and no test reads (T-398): the
+/// manifest directly in a `.vitest-cache` folder, or the results file in a
+/// results folder. Any kind of path counts, a folder too.
+fn is_vitest_cache_path(path: &Path) -> bool {
+    let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+        return false;
+    };
+    let name = fold(&name.to_string_lossy());
+    (name.starts_with(VITEST_MANIFEST_START) && name.ends_with(".json") && is_vitest_cache_dir(dir))
+        || (name == VITEST_RESULTS && is_vitest_results_dir(dir))
+}
+
+/// The folded name of the folder `up` levels above `dir` (0 is `dir` itself),
+/// when it has one.
+fn folded_name_at(dir: &Path, up: usize) -> Option<String> {
+    let name = dir.ancestors().nth(up)?.file_name()?;
+    Some(fold(&name.to_string_lossy()))
+}
+
+/// The entry names of folder `dir` without `__pycache__`, without
+/// `.rustc_info.json` when `dir` is a cargo target folder (T-371) and without
+/// Vitest's cache files in their folders (T-398), each with whether it is a
+/// folder.
 fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -1744,6 +1808,9 @@ fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
             continue;
         }
         if fold(&name) == CARGO_RUSTC_INFO && is_cargo_target_folder(dir) {
+            continue;
+        }
+        if is_vitest_cache_path(&dir.join(&name)) {
             continue;
         }
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());

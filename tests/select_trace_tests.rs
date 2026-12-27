@@ -1044,6 +1044,126 @@ fn rustc_info_in_a_folder_without_cachedir_tag_stays() {
     assert!(names(&lines, "listed", "/plain"), "{lines:?}");
 }
 
+// ---- Vitest's cache manifest and results file (T-398) ------------------
+
+#[test]
+fn vitest_manifest_is_dropped_whichever_way_it_is_touched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("node_modules").join(".vitest-cache");
+    fs::create_dir_all(&cache).unwrap();
+    let manifest = cache.join("_manifest-v5-30733348.json");
+    let module = cache.join("0f3a9c1e.js");
+    fs::write(&manifest, "[]").unwrap();
+    fs::write(&module, "export {}").unwrap();
+    let log = TraceLog {
+        opened: trace_set(&[manifest.clone(), module.clone()]),
+        written: trace_set(std::slice::from_ref(&manifest)),
+        listed: trace_set(&[manifest.clone(), cache.clone()]),
+        absent: trace_set(std::slice::from_ref(&manifest)),
+        ..TraceLog::default()
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    // The manifest is gone whichever way the run touched it; the cached module
+    // beside it and its folder stay.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        names(&lines, "read", "/.vitest-cache/0f3a9c1e.js"),
+        "{lines:?}"
+    );
+    assert!(
+        names(&lines, "listed", "/node_modules/.vitest-cache"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn vitest_results_file_is_dropped_in_its_folder_and_one_below() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vitest = tmp
+        .path()
+        .join("app")
+        .join("node_modules")
+        .join(".vite")
+        .join("vitest");
+    let hashed = vitest.join("4b2e9d01");
+    fs::create_dir_all(&hashed).unwrap();
+    let flat = vitest.join("results.json");
+    let nested = hashed.join("results.json");
+    fs::write(&flat, "{}").unwrap();
+    fs::write(&nested, "{}").unwrap();
+    let log = TraceLog {
+        opened: trace_set(&[flat.clone(), nested.clone()]),
+        written: trace_set(std::slice::from_ref(&nested)),
+        listed: trace_set(&[vitest.clone(), hashed.clone()]),
+        absent: trace_set(std::slice::from_ref(&flat)),
+        ..TraceLog::default()
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    // Both results files are gone; the two folders stay as listings.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(names(&lines, "listed", "/.vite/vitest"), "{lines:?}");
+    assert!(
+        names(&lines, "listed", "/.vite/vitest/4b2e9d01"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_manifest_or_results_file_outside_those_folders_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    let kept = [
+        // A manifest must lie directly in .vitest-cache, and only as .json.
+        app.join("other").join("_manifest-v5-30733348.json"),
+        app.join(".vitest-cache")
+            .join("sub")
+            .join("_manifest-v5-1.json"),
+        app.join(".vitest-cache").join("_manifest-v5-2.txt"),
+        // A results file must lie in .vite/vitest or one folder below it.
+        app.join("other").join(".vite").join("results.json"),
+        app.join(".vite").join("other").join("results.json"),
+        app.join("vitest").join("results.json"),
+        app.join(".vite")
+            .join("vitest")
+            .join("4b2e9d01")
+            .join("deep")
+            .join("results.json"),
+    ];
+    let log = TraceLog {
+        opened: trace_set(&kept),
+        ..TraceLog::default()
+    };
+    let observed = normalize(
+        &log,
+        &TraceRoots::new(tmp.path().join("repo")),
+        &win_universe(),
+    );
+    let lines = slashed_lines(&observed);
+    assert_eq!(lines.len(), kept.len(), "{lines:?}");
+    assert!(
+        names(&lines, "read", "/app/.vitest-cache/sub/_manifest-v5-1.json"),
+        "{lines:?}"
+    );
+    assert!(
+        names(
+            &lines,
+            "read",
+            "/app/.vite/vitest/4b2e9d01/deep/results.json"
+        ),
+        "{lines:?}"
+    );
+}
+
 // ---- digest ------------------------------------------------------------
 
 fn git_ok(dir: &Path, args: &[&str]) {
@@ -1412,6 +1532,40 @@ fn a_listed_cargo_target_folder_leaves_rustc_info_out_of_its_listing() {
     let plain_before = digest_of(root, &plain_dir);
     fs::write(plain.path().join(".rustc_info.json"), "{}").unwrap();
     assert_ne!(digest_of(root, &plain_dir), plain_before);
+}
+
+#[test]
+fn a_listed_vitest_folder_leaves_its_manifest_and_results_out_of_its_listing() {
+    let tmp = repo();
+    let root = tmp.path();
+    // Outside the repository: Vitest rewrites the manifest, the listing stays.
+    let outside = tempfile::tempdir().unwrap();
+    let cache = outside.path().join(".vitest-cache");
+    fs::create_dir_all(&cache).unwrap();
+    let cache_dir = listed(&format!("abs:{}", cache.display()));
+    let before = digest_of(root, &cache_dir);
+    fs::write(cache.join("_manifest-v5-30733348.json"), "[]").unwrap();
+    assert_eq!(digest_of(root, &cache_dir), before);
+    fs::write(cache.join("_manifest-v5-30733348.json"), r#"[["a",1]]"#).unwrap();
+    assert_eq!(digest_of(root, &cache_dir), before);
+    // Any other new entry, a cached module, still changes it.
+    fs::write(cache.join("0f3a9c1e.js"), "export {}").unwrap();
+    assert_ne!(digest_of(root, &cache_dir), before);
+
+    // The results folder and the folder below it leave results.json out too.
+    let results = outside.path().join(".vite").join("vitest");
+    let hashed = results.join("4b2e9d01");
+    fs::create_dir_all(&hashed).unwrap();
+    let results_dir = listed(&format!("abs:{}", results.display()));
+    let hashed_dir = listed(&format!("abs:{}", hashed.display()));
+    let results_before = digest_of(root, &results_dir);
+    let hashed_before = digest_of(root, &hashed_dir);
+    fs::write(results.join("results.json"), "{}").unwrap();
+    fs::write(hashed.join("results.json"), "{}").unwrap();
+    assert_eq!(digest_of(root, &results_dir), results_before);
+    assert_eq!(digest_of(root, &hashed_dir), hashed_before);
+    fs::write(hashed.join("output.txt"), "x").unwrap();
+    assert_ne!(digest_of(root, &hashed_dir), hashed_before);
 }
 
 #[test]
