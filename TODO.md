@@ -8299,6 +8299,7 @@
   6. Tests with a fake vitest and the fake tracer: split, a shared source file, a file only one test uses, a config change, threads, no reporter file, a failing file, a long list. One #[ignore] test with a real Vitest project (npm install): all files in one call, a change of one source selects only its tests, a second --dry-run selects nothing.
 - accept: With a real Vitest project all selected files run in one call, a changed source selects exactly the tests that use it, and whenever the call cannot be split each file runs alone as before.
 - verify: cargo test --test 'select_js_run_*' --test test_changed_vitest_batch_tests
+- verified: 2026-12-27
 - commit: b066117b5217173535e9022a6b02d2ea9c8665db
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8348,6 +8349,7 @@
   6. src/assets/orchestrator.md (the sentence about test_cmd and covered checks) and src/assets/worker.md (the line about PHASE_COVERED_CHECKS_PATH): phase test-changed reports covered checks itself, and a test that was skipped because nothing changed since its last pass counts (DEC-087). A script of a project may do the same.
 - accept: The version is 2.0.0, the README says when Vitest files share a call and explains each other point.
 - verify: cargo test --test next_help_tests
+- verified: 2026-12-27
 - commit: 565b66fef0bec2981110fb63f3858cd28474f6b4
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8550,6 +8552,7 @@
   5. The same for clashes: when a test creates a file or folder in a folder that only the pytest process of another unit listed, and that unit has no flag, the two do not disturb each other (detect_clashes, ClashKind::Listed). Seen on 2026-12-27: one test that makes the folder out/ in the project folder marked all 10 Python units to run one at a time. A unit with the flag, and a listing by a started program, still clash. Test both.
 - accept: A new test file selects itself and only the tests that could see it, and --audit misses none.
 - verify: cargo test --test 'select_python_*' --test test_changed_new_file_tests
+- verified: 2026-12-27
 - commit: 752d7be0adcd9c2b6ba1cfa5c842c60a6a1e0966
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8557,8 +8560,8 @@
 - note (2026-12-27, phase-T-375-claude): done — A folder on the way to a Python test file that only the pytest process listed is digested without the names of other test files (digest starts with without-tests:), unless the own code could look into a folder; the same listing is no clash. The pytest process is known from the raw tracer logs: it wrote the JUnit report. Beyond the brief: repository modules that only the trace shows (tests/helpers.py) are searched for the words too, the name of a test file that the code names still counts, a pattern search by another program (cmd looks for python.*) counts only for names it finds, and --explain leaves out what the digest leaves out. Known limit (DEC-085 word list): code that lists a folder without one of the nine words, such as shutil.copytree or py.path visit, is not seen; --audit would show it. Tests not run yet (CODE); one test uses real pytest and the real tracer.
 
 ### T-376 · A missing target folder does not select every Rust test
-- status: done
-- owner: phase-T-376-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #55: after cargo clean, after a phase finish that cleans, and in every new worktree all 203 Rust units run, because their test program and the programs they start are compared as files. The README promises that every worktree profits from a pass.
@@ -8576,11 +8579,12 @@
   6. Tests: all pass, target removed, nothing is selected; the source of a started program changed, the tests that start it are selected; a build script input changed; a test that reads its own file in target; a new worktree of the same commit selects nothing.
 - accept: A dry run without target/ selects what it selects with it, and a change in the source of a started program still selects its tests.
 - verify: cargo test --test 'select_rust_run_*' --test test_changed_no_target_tests
+- attempts: 1
 - commit: a33107648b9bfa29982c0764b23f2868d579e018
-- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-376-claude): forced claim (files held by T-364)
 - note (2026-12-27, phase-T-376-claude): done — Files that cargo reported in this run (programs, libraries, .d/.pdb, hard links, OUT_DIR) are recorded as outputs, and a test that opened one gets the inputs of its build (DEC-086); folders cargo made are no inputs, so a missing target folder or a new worktree selects nothing. A test's own data and programs cargo did not report still count by content. A unit of another stack that loads a Rust library gets its sources from cargo metadata and dep-info, unless the library is older than one of them or something is unknown: then by content as before. Old records keep the content of the programs, so after the update each Rust unit runs once more when target is missing. Tests written, not run yet (CODE); one uses the real tracer.
+- note (2026-12-27, phase): stuck — verify failed after done: a_test_program_finds_the_dll_of_a_workspace_library | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.13s | error: test failed, to rerun pass `--test select_rust_run_cargo_config_tests`
 
 ### T-377 · [test_select] shared_files names files that tests may write at the same time
 - status: done
@@ -8789,6 +8793,7 @@
   5. Tests: every form, every refused form, a failed unit, a skipped unit, a unit that does not exist.
 - accept: A check that names whole test files which passed is reported, and every check with anything else in it still runs.
 - verify: cargo test --test select_covered_tests --test test_changed_covered_tests
+- verified: 2026-12-27
 - commit: e23513eacd09c5c6a5989e1d0bb5839d03f78c2d
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8811,6 +8816,7 @@
   4. Tests: discovery, a passing and a failing file with the real node (skipped without node), a mixed project, a runner that is missing.
 - accept: A repository with Vitest files and node:test files runs both without js_runner, and a missing runner gives one clear error.
 - verify: cargo test --test 'select_js_*'
+- verified: 2026-12-27
 - commit: 18362f3e7fec28cb3a9d9aade95c4d17f8a15441
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8818,8 +8824,8 @@
 - note (2026-12-27, phase-T-387-claude): done — node:test files run alone with node --test; a missing Vitest or Jest is one error that names the runner, the project and js_runner
 
 ### T-388 · Runner and variables from the cargo config are used under the tracer
-- status: done
-- owner: phase-T-388-claude
+- status: blocked
+- owner: —
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-362
 - why: GitHub #54: cargo test starts test programs through target.<triple>.runner. The traced run starts them directly, so the same test runs differently with and without the tracer.
@@ -8836,10 +8842,11 @@
   6. Tests: each source, order, both forms, a real run with a small runner program, a cfg key; [env] plain, forced, relative and one that is set already; a test that loads a DLL of a workspace cdylib.
 - accept: A test that only passes with the runner, a variable of [env] or a DLL that cargo test finds passes traced and untraced, and a runner phase cannot judge gives a warning.
 - verify: cargo test --test 'select_rust_run_*'
+- attempts: 1
 - commit: 43191588c11f3a8ac2053ba12b5febb56d188a04
-- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-388-claude): done — Traced Rust units start as under cargo test: with cargo's runner, the [env] variables and the library folders of the build in front of PATH. As in cargo, --config wins over the runner variable, build.target counts, and [env] never replaces a variable cargo sets. A runner under a cfg key, unreadable settings or several targets: one warning per project, and the units run through cargo test. Checked with cargo check and clippy only; the new tests run in TEST. Not covered: rustc-env variables of the package's own build script, which cargo test also gives to test programs.
+- note (2026-12-27, phase): stuck — verify failed after done: a_test_program_finds_the_dll_of_a_workspace_library | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.21s | error: test failed, to rerun pass `--test select_rust_run_cargo_config_tests`
 
 ### T-389 · The skill file is written with one kind of line ending
 - status: done
@@ -8855,6 +8862,7 @@
   3. Tests: the installed file and the text of phase help have no carriage return.
 - accept: Both installed files have only LF.
 - verify: cargo test --test skill_tests
+- verified: 2026-12-27
 - commit: ba1033d5b813979f77c20de270e8845e5131f31b
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -9140,8 +9148,8 @@
 - note (2026-12-27, claude-opus-5.5): Removed tests and why: tests/prereq_tests.rs: todo_1_8_0_passes_the_version_check, todo_without_running_version_is_refused, both_uninitialized_list_both_fixes_in_order, both_missing_from_path_give_both_install_hints, exit_zero_with_ok_false_is_not_ready: the same answer is checked by the unit tests of src/prereq.rs; each one compiled two programs  src/cmd/hooks.rs: install_twice_changes_nothing_the_second_time, install_keeps_existing_hooks_and_other_keys, user_level_group_install_keeps_other_groups_and_is_idempotent: the same check runs through the command in hooks_install_status_tests  tests/skill_tests.rs: skill_text_describes_the_machine_queue, skill_text_mentions_phase_history, skill_text_describes_plain_runs_and_probes, skill_text_states_the_single_test_selection_rule: the skill holds both playbooks word for word (first test there), and next_help_tests checks their text  tests/todo_cli_verify_wave_tests.rs: verify_wave_only_parses_failing_envelope_on_exit_one, retry_given_back_only_parses_passed_and_failed_envelope: the same parser as without --only; the arguments of --only have a test of their own  tests/accepted_select_loosens_tests.rs: test_select_separate_addition_refuses_start_until_owner_accepts, test_select_ignore_addition_refuses_start_until_owner_accepts, test_select_stricter_and_neutral_changes_are_accepted_at_start, probe_limit_raise_refuses_start_and_lower_is_accepted_automatically: phase start handles every key with the same code (loosening_change_refuses_start...); the kind of each key has a classify test  tests/accepted_start_automatically_tests.rs: turning_retry_failed_alone_on_needs_the_owner_and_off_does_not, clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts, max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically, test_scope_all_refuses_start_and_changed_is_accepted_automatically, max_test_minutes_changes_are_accepted_automatically: as above  tests/config_stage_change_tests.rs: a_test_stages_change_refuses_phase_start_until_the_owner_accepts, unchanged_test_stages_are_no_change: as above; unchanged stages are in the one test for unchanged configs  tests/accepted_classify_loosening_tests.rs: classify_max_build_cache_gb_unchanged_reports_nothing, classify_deferred_checks_unchanged_reports_nothing, classify_test_scope_unchanged_reports_nothing: one test compares a config with every key set with itself  tests/accepted_select_loosens_tests.rs: classify_test_select_unchanged_reports_nothing: as above  tests/accepted_start_automatically_tests.rs: classify_max_test_minutes_unchanged_reports_nothing: as above  tests/config_live_ignore_tests.rs: accessors_report_the_defaults, default_config_is_the_same_as_an_empty_file_plus_live_check: minimal_config_gets_every_default checks the same values  tests/git_paths_stamp_tests.rs: main_and_linked_worktree_share_one_common_dir, head_sha_is_the_full_sha_and_follows_commits, current_branch_follows_checkouts_and_detached_head, clean_ignore_is_exact_not_a_substring: git_files_tests compares the same answers with git; the exact match of clean_ignore has a unit test in src/git.rs  tests/guard_cmd_denies_allows_tests.rs: build_denies_a_release_build_after_a_failed_test_run, live_test_still_allows_todo_md_with_the_default_allowlist: the rule is checked in guard_rules_paths_live_tests, the way through the command by the test next to it  tests/guard_parse_shell_tools_tests.rs: claude_bash_is_shell_command, claude_powershell_is_shell_command: hook_compat_* parses recorded payloads of the same tools  tests/queue_compute_lane_tests.rs: probe_waits_in_compute_lane_behind_a_test: targets_choose_their_lane says that a probe is in the compute lane; probe_compute_queue_exe_tests waits in it with the real program  tests/load_tests.rs: non_windows_calls_return_none: never runs: phase is for Windows only (DEC-046)  tests/runner_command_keep_tests.rs: multi_line_command_runs_every_line_on_unix: never runs: phase is for Windows only (DEC-046)
 
 ### T-403 · A Rust test whose built program is the same is skipped
-- status: done
-- owner: phase-T-403-claude
+- status: blocked
+- owner: —
 - priority: P0 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: DEC-090. A change in test_changed.rs left 11 of 12 test programs byte for byte the same, but all of them ran.
@@ -9154,11 +9162,12 @@
   2. --audit checks these units like every skipped one.
 - accept: A change that leaves a test program the same runs none of its tests, and --audit misses none.
 - verify: cargo test --test 'select_rust_run_*' --test test_changed_same_program_tests
+- attempts: 1
 - commit: 1b4c3cb477f3968bcdc5cc7343384808e4b5a8ed
-- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): Approved: claim with --force if T-364 still holds src/cmd/test_changed.rs; no need to ask. Keep the edits there small, whoever lands second rebases.
 - note (2026-12-27, phase-T-403-claude): done — After the builds, a Rust unit selected because of a change is skipped when its program (without time stamps and .pdb entry), how it starts and all it observed while running are as at its last pass; its record gets the new build inputs, so the next selection needs no build. --audit runs it and reports MISSED; --all runs it. Also compared, since no trace shows them: DLLs a program is linked with, names git ignores in searched or cargo folders, and for a listed repo folder whether a build script ran again. Report key same_program. Old records run once more at the next change. Tests written, not run yet (CODE). 3 of 5 probes used: a changed function body leaves other programs the same, a new module can change them. phase guard blocks test-changed --explain in CODE although the playbook allows it.
+- note (2026-12-27, phase): stuck — verify failed after done: a_test_program_finds_the_dll_of_a_workspace_library | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.07s | error: test failed, to rerun pass `--test select_rust_run_cargo_config_tests`
 
 ### T-404 · The live checks with real projects are part of the repository
 - status: open
@@ -9208,6 +9217,7 @@
   3. In the same file: a test that runs phase's JsRunner on a real [bad].test.mjs with one failing test and expects a failed result.
 - accept: A failing test in [bad].test.mjs fails its unit, and plain names still run with node --test.
 - verify: cargo test --test select_js_node_runner_tests
+- verified: 2026-12-27
 - commit: 7537d0801d1e94c141150853f15bf5ac2036cacb
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -9230,6 +9240,7 @@
   4. Tests in the new file tests/select_rust_run_script_env_tests.rs (at most 500 lines): read_script_runs with env, without env and with a broken pair; a real small package whose build.rs prints cargo::rustc-env=DEMO_SCRIPT=a b, with a lib test and an integration test that read it with std::env::var, passing under cargo test and through RustBuild (copy the small helpers from the config test file); a package that depends on another one with a build script does not get that one's variable.
 - accept: A test that reads a rustc-env variable of its own build script at run time passes traced and untraced, and the variable of a dependency's script is not set.
 - verify: cargo test --test select_rust_run_script_env_tests
+- verified: 2026-12-27
 - commit: d94b8ec731eda1d1ac7ed3ae15c7c09a7b3babec
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -9257,6 +9268,7 @@
   7. Tests: tests/select_covered_tests.rs has 499 lines and 500 is the limit, so move its struct Run and helpers to tests/support/covered.rs and put the new cases into tests/select_covered_projects_tests.rs, with one test per step, each with accepted and refused commands. Change the old tests that expect the stricter rules. In tests/test_changed_covered_tests.rs one run with rust_args set and a check that does not repeat them.
 - accept: With the settings of Zephium, MusicDownloader, todo, dossier and phase, their plain checks on whole targets or files are covered after a green run, and a check with an option, a filter or a target that phase did not run still runs.
 - verify: cargo test --test select_covered_tests --test select_covered_projects_tests --test test_changed_covered_tests
+- verified: 2026-12-27
 - commit: fe730141142b18225144777779f12403557c3e87
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -9277,6 +9289,7 @@
   3. tests/guard_rules_todo_changed_tests.rs: a config with test_cmd = "phase test-changed". Allowed in CODE: phase test-changed --explain src/lib.rs, the same with 2>&1 or with | head -5 behind it, --dry-run, --help, phase --json test-changed --dry-run. Still blocked: phase test-changed, phase test-changed --all, phase test-changed --dry-run && phase test-changed, phase test-changed --explain a.rs; cargo test.
 - accept: With test_cmd = "phase test-changed" the guard allows --explain, --dry-run and --help in CODE and blocks every call that runs tests.
 - verify: cargo test --test guard_rules_todo_changed_tests
+- verified: 2026-12-27
 - commit: 5b10d9a07148d40a7e2de0a293db4fac30a3d2bc
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
