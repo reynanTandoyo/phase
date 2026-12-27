@@ -8066,8 +8066,8 @@
 - note (2026-12-27, phase-T-355-antigravity): done — landed by phase land
 
 ### T-356 · README, CHANGELOG and version 1.11.0: no test is left out
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-356-claude
 - priority: P0 · difficulty: 2 · type: docs
 - milestone: T-351
 - why: Release of the milestone.
@@ -8082,7 +8082,10 @@
   3. README.md, section Test selection: the unit table (rest unit of a library, bin, example, bench), required-features, how Vitest, Jest and pytest are asked and when, the two messages (tests outside known modules, runner cannot list). In 'Moving an existing project' add the step: compare the number of tests that ran with the old way.
 - accept: The version is 1.11.0 and the README names every kind of unit and both messages.
 - verify: cargo test --test next_help_tests
+- commit: 35f3e9c5970de64b3cedf0d2ac0ff1ddd0053776
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-356-claude): done — README, CHANGELOG and version 1.11.0 documented; verify deferred to TEST
 
 ### T-357 · Rust doc tests: a crate without doc tests does not run them every time
 - status: open
