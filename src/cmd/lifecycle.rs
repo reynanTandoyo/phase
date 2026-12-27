@@ -978,12 +978,16 @@ where
                 .with_fix(owner_command),
         );
     }
-    let Some(reason) = clean_reason(args.reason.as_deref()) else {
+    let reason = clean_reason(args.reason.as_deref());
+    // A worker is refused first; a missing reason is refused below, at a
+    // terminal too.
+    let given = reason.as_deref().unwrap_or("none");
+    let permit = owner::authorize("set", &owner_command, repo.root(), Some(given))?;
+    let Some(reason) = reason else {
         return Err(
             PhaseError::invalid_args("phase set needs --reason <why>").with_fix(owner_command)
         );
     };
-    let permit = owner::authorize("set", &owner_command, repo.root(), Some(&reason))?;
 
     apply_set(
         phase_kind(args.phase),

@@ -2,6 +2,8 @@
 //! a terminal when it has a reason, is refused without one, and is refused in
 //! the worktree of a dispatched task.
 
+#[path = "support/hooks.rs"]
+mod hooks;
 #[path = "support/new_repo.rs"]
 mod new_repo;
 use new_repo::new_repo;
@@ -79,13 +81,15 @@ fn fixture() -> Fixture {
     Fixture { tmp, root }
 }
 
-/// Runs the binary with no terminal on stdin, stdout or stderr.
+/// Runs the binary with no terminal on stdin, stdout or stderr, and with a
+/// `todo` and a `dossier` that are ready.
 fn phase(fx: &Fixture, dir: &Path, args: &[&str]) -> (Output, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_phase"))
         .arg("--json")
         .arg("--dir")
         .arg(dir)
         .args(args)
+        .env("PATH", hooks::path_with_fakes())
         .env("PHASE_QUEUE_DIR", fx.tmp.path().join("queue"))
         .env(
             "PHASE_ANTIGRAVITY_USER_HOOKS",

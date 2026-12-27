@@ -424,7 +424,7 @@ fn help_lists_every_visible_command() {
             overview
                 .human
                 .lines()
-                .any(|line| line.trim_start().starts_with(name) && line.contains("(owner only)")),
+                .any(|line| line.trim_start().starts_with(name) && line.contains("(needs --reason")),
             "{name}"
         );
     }
