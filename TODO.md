@@ -8414,6 +8414,7 @@
   6. Tests: made-up logs with an id used by two testers, by a tester and a tool, by a tool of two testers, and a parent id used twice; a real traced program that starts many short processes.
 - accept: A log in which an id is used twice is split per test file with the right files for each, and only a truly unclear process is shared.
 - verify: cargo test --test select_trace_windows_tests
+- verified: 2026-12-27
 - commit: 2978d6007b3f98afce21b52a18633843add53483
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8432,6 +8433,7 @@
   2. Tests: the file in a target folder is dropped, a file of the same name in a folder without CACHEDIR.TAG stays.
 - accept: A changed target/.rustc_info.json selects no unit.
 - verify: cargo test --test select_trace_tests
+- verified: 2026-12-27
 - commit: 902762254dc9357c42978d15409f4a7b05e4e582
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8454,6 +8456,7 @@
   3. Tests with the fake tracer: not split, a source of one test selects only that test, a data file selects all.
 - accept: After a call that was not split a changed test file selects only itself.
 - verify: cargo test --test test_changed_tests
+- verified: 2026-12-27
 - commit: 9f960e8e1999513e87700e0bde23be3c46f61c25
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8477,6 +8480,7 @@
   5. Tests: a traced python process that starts a program suspended and ends it, and one with timeout=0.001 in a loop; a child whose log cannot be written; a child without the DLL (Git Bash case) stays untraceable.
 - accept: A test that starts a program and ends it at once is traceable, and a program that really ran without the tracer is not.
 - verify: cargo test --test select_trace_windows_tests
+- verified: 2026-12-27
 - commit: 209be712bba5e9843e1e222a2c7a1a77b895bb15
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8499,6 +8503,7 @@
   4. Tests: the command, the environment a test sees, and one with a real pytest: next to the named file a second one and a README, both not in the trace; a conftest.py that is; a test that opens its neighbour still has it as input.
 - accept: With a flat tests folder a change in one test file selects it and the tests that really read it, and a change in README.md or TODO.md selects no Python test that does not read it.
 - verify: cargo test --test select_python_run_tests
+- verified: 2026-12-27
 - commit: 1ea9fb7bf79fbf4c13e55dbb654155045c0a1ba6
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8562,6 +8567,7 @@
   4. Tests next to those of ignore.
 - accept: The key is read, checked and classified, and phase init shows it.
 - verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- verified: 2026-12-27
 - commit: 7b7e03c392a7815f81340e6600bb8f3d4b20a7fa
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8586,6 +8592,7 @@
   5. Tests: each left-out kind, two units that really write one file are still marked and named, an old mark, a mark whose path is now in shared_files.
 - accept: A uv project and a browser test project run side by side after the first run, two units that write the same file are still kept apart, and the run names the file.
 - verify: cargo test --test test_changed_tests
+- verified: 2026-12-27
 - commit: d32c6790b92836c765c60d950ef4beff88116933
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8609,6 +8616,7 @@
   5. CHANGELOG.md and README.md also name T-399: a file or folder that a local build script names with rerun-if-changed (every file of the package when it names none) is an input of the Rust tests built with it. Before, such a change selected no test. Rust units with a build script run once after the update.
 - accept: The version is 1.14.0 and the README explains each new rule.
 - verify: cargo test --test next_help_tests
+- verified: 2026-12-27
 - commit: 562f32b9deefff5bfb8deb8c6429b1e105f62d35
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8911,6 +8919,7 @@
   6. Tests: a traced cmd that starts a program found through the second of two PATH folders; an unrelated file added to the first one selects nothing; a program with the same name added there selects the unit; dir *.txt in a folder of the repository; each special sign.
 - accept: Adding phase.old.exe to a PATH folder selects no test, and adding pnpm.cmd to an earlier PATH folder selects those that start pnpm.
 - verify: cargo test --test select_trace_tests --test select_trace_windows_tests
+- verified: 2026-12-27
 - commit: 87a7545c5029f52a4c64cee3693b3b10273ddd1c
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8935,6 +8944,7 @@
   5. Tests with the test tracer: one unit that cannot be started between others that pass and one that fails and is tried again; a shared call; another error in the middle of a run.
 - accept: With one unit that cannot be started all others get a result and the summary names it.
 - verify: cargo test --test test_changed_tests
+- verified: 2026-12-27
 - commit: 758fc08f79b6f56a33339fff0995437e63a0acda
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -8983,6 +8993,7 @@
   5. Tests with the fake tracer: not split, one test reads lib/b.dart while it runs without importing it, and a change of lib/b.dart selects it (and the others); None leaves nothing out; the case of T-372 still selects only the importing test. One test of the Windows log reader: a call with two testers for one file, and one with a reused id.
 - accept: After a call that was not split, a Dart file that any test read while it ran selects every test of the call when it changes, and a Dart file that was only compiled selects the tests that import it.
 - verify: cargo test --test test_changed_tests --test select_trace_windows_tests
+- verified: 2026-12-27
 - commit: 5acaad1303a703eceee28f04c0768bd3875a52f9
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -9028,6 +9039,7 @@
   8. Tests, with real cargo builds as the others in select_rust_run_tests: a named file, a named folder with a new and a removed file, a script without lines, a missing named path that appears, both forms of the output file, a dependency (path) with the script, an unreadable output, a script that names its own output. In test_changed_tests: gen.txt changed selects the lib unit and the integration test and nothing in another package; an old record runs once and then not again.
 - accept: After a full run, a change of a file that a local build script names selects every Rust unit built with that package, phase test-changed --audit misses none, and a second run without a change selects nothing.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- verified: 2026-12-27
 - commit: 57d0ed17b8419df82020987f87df59d4187db496
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added

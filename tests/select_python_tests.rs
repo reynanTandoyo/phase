@@ -1035,9 +1035,14 @@ impl PyListFixture {
         fs::write(self.tools.path().join("code.txt"), exit_code.to_string()).unwrap();
     }
 
+    /// How often pytest was asked for its test files. The short call that asks
+    /// whether it can load phase's plugin does not count.
     fn asked(&self) -> usize {
         let calls = fs::read_to_string(self.tools.path().join("calls.txt")).unwrap_or_default();
-        calls.lines().count()
+        calls
+            .lines()
+            .filter(|line| line.contains("--collect-only"))
+            .count()
     }
 
     fn run(&self, all: bool) -> Report {
