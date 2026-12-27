@@ -103,7 +103,16 @@ fn an_old_mark_without_other_paths_still_works() {
     run_both_writing(&project, &[], &[]);
     let old = r#"{"clash":{"path":"shared/a.txt","kind":"wrote","rule":1}}"#;
     let cause: SerialCause = serde_json::from_str(old).expect("a cause");
-    assert_eq!(cause, wrote("shared/a.txt"));
+    let SerialCause::Clash {
+        rule,
+        own_call,
+        more,
+        ..
+    } = &cause
+    else {
+        panic!("{cause:?}");
+    };
+    assert_eq!((*rule, *own_call, more.len()), (1, false, 0));
     let mut store = project.store();
     store.mark_serial_because(PY_A, cause);
     store.save().expect("save");

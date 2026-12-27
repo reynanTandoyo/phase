@@ -853,8 +853,9 @@ impl Tables {
 }
 
 /// The version of the rules that find a clash (1: opening an existing folder
-/// with write rights is no write, GitHub #68).
-pub const CLASH_RULE: u8 = 1;
+/// with write rights is no write, GitHub #68; 2: a mark says whether the unit had
+/// a call of its own, GitHub #71).
+pub const CLASH_RULE: u8 = 2;
 
 /// Why a unit is marked serial. A mark of phase 1.13 or older has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -870,6 +871,10 @@ pub enum SerialCause {
         /// The [`CLASH_RULE`] that found the clash; 0 in an older mark.
         #[serde(default)]
         rule: u8,
+        /// The clash was found while the unit ran in a call of its own. A mark
+        /// of a rule before 2 does not know.
+        #[serde(default)]
+        own_call: bool,
         /// The other paths the unit clashed on in the same run.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         more: Vec<OtherClash>,

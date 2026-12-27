@@ -182,11 +182,13 @@ pub fn all_args() -> TestChangedArgs {
     }
 }
 
+/// The mark of a unit that wrote `path` in a call of its own.
 pub fn wrote(path: &str) -> SerialCause {
     SerialCause::Clash {
         path: path.to_string(),
         kind: ClashKind::Wrote,
         rule: CLASH_RULE,
+        own_call: true,
         more: Vec::new(),
     }
 }

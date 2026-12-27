@@ -46,6 +46,10 @@
 //! results of Vitest and [`HARMLESS_FILES`] are no clash. A mark
 //! whose path is no clash any more is lifted when its unit runs next, and so is
 //! a mark of an older phase, which has no path ([`Plan::serial_cause`]).
+//! Separate Vitest calls of a project all write the files of Vitest itself, which
+//! says nothing about their tests. So a Vitest file whose clash was found in a call
+//! of its own is offered to the shared call again ([`Plan::is_offered`]), and it
+//! loses the mark when its own processes use no path of the mark there (GitHub #71).
 //!
 //! Folders that pytest lists (T-375, DEC-085): pytest and the import system list
 //! the folders above a test file at every start, which says nothing about the
@@ -183,6 +187,8 @@ use crate::select::covered::{CheckFiles, Proof, passed_units};
 use crate::select::engine::{
     NoHistoryBase, TraceContext, changed_paths, select_since, select_traced_since, traced_inputs,
 };
+use crate::select::js::NODE_KIND;
+use crate::select::js_run::{JsRunner, JsRunnerKind};
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::python::{PytestListings, WITHOUT_TESTS, folders_to_test};
 use crate::select::rule;
@@ -759,6 +765,8 @@ struct Plan {
     js_runner: Option<String>,
     /// The exceptions whose stacks are not searched and not run.
     left_out: Vec<TestSelectException>,
+    /// Whether the Vitest files of a project share a call.
+    shares_vitest: bool,
     /// What the projects' own runners say about their test files.
     listed: Vec<ListedTests>,
     store: PassStore,
@@ -877,6 +885,7 @@ impl Plan {
             rust_args: config.rust_args().to_vec(),
             python_runner: config.raw.test_select.python_runner.clone(),
             js_runner: config.raw.test_select.js_runner.clone(),
+            shares_vitest: config.vitest_batch(),
             left_out,
             listed,
             store,
@@ -933,8 +942,8 @@ impl Plan {
     /// Why unit `id` runs one at a time according to `store`. `None` when it
     /// may run beside others: it is not marked, its mark has no cause (an older
     /// phase set it, so it is tried in parallel once), or no path of its mark
-    /// is a clash any more. A path is none when it is harmless now, or an older
-    /// [`CLASH_RULE`] found it on a folder that no unit listed. Without a
+    /// is a clash any more. A path is none when it is harmless now, or a rule
+    /// before [`FOLDER_CLASH_RULE`] found it on a folder that no unit listed. Without a
     /// tracer the marks have no effect.
     fn serial_cause<'s>(&self, store: &'s PassStore, id: &str) -> Option<OneAtATime<'s>> {
         if !self.tracing.traced() {
@@ -946,16 +955,52 @@ impl Plan {
                 kind,
                 rule,
                 more,
+                ..
             } => std::iter::once((path, *kind))
                 .chain(more.iter().map(|other| (&other.path, other.kind)))
                 .find(|&(path, kind)| {
-                    let is_old_folder_mark =
-                        *rule < CLASH_RULE && kind != ClashKind::Listed && self.is_folder(path);
+                    let is_old_folder_mark = *rule < FOLDER_CLASH_RULE
+                        && kind != ClashKind::Listed
+                        && self.is_folder(path);
                     !self.is_harmless(path) && !is_old_folder_mark
                 })
                 .map(|(path, kind)| OneAtATime::Clash { path, kind }),
             SerialCause::FailedBesideOthers => Some(OneAtATime::FailedBesideOthers),
         }
+    }
+
+    /// True when the marked `unit` of `project` is offered to a shared Vitest
+    /// call all the same: its clash was found in a call of its own, or by a rule
+    /// that did not note this. When no shared call takes it, it runs one at a time.
+    fn is_offered(&self, store: &PassStore, project: &Project, unit: &TestUnit) -> bool {
+        let may_be_of_own_call = matches!(
+            store.serial_cause(&unit.id),
+            Some(SerialCause::Clash { rule, own_call, .. }) if *own_call || *rule < CLASH_RULE
+        );
+        if !may_be_of_own_call || !self.shares_vitest || project.stack != Stack::Js {
+            return false;
+        }
+        let configured = self.js_runner.as_deref().unwrap_or_default().trim();
+        if configured.is_empty() && unit.run.kind == NODE_KIND {
+            return false;
+        }
+        let runner = JsRunner::new(self.js_runner.clone());
+        let resolved = runner.resolve_runner(&self.root, &self.root.join(&project.dir));
+        resolved.kind == JsRunnerKind::Vitest
+    }
+
+    /// Why the unit of `choice` is shown as one that runs one at a time: like
+    /// [`Plan::serial_cause`], but `None` for a unit that [`Plan::is_offered`].
+    fn shown_cause<'s>(&self, store: &'s PassStore, choice: &Choice) -> Option<OneAtATime<'s>> {
+        let cause = self.serial_cause(store, &choice.id)?;
+        let is_offered = self
+            .projects
+            .iter()
+            .filter(|project| project.stack == choice.stack && project.dir == choice.project_dir)
+            .flat_map(|project| project.units.iter().map(move |unit| (project, unit)))
+            .find(|(_, unit)| unit.id == choice.id)
+            .is_some_and(|(project, unit)| self.is_offered(store, project, unit));
+        (!is_offered).then_some(cause)
     }
 
     fn unit_count(&self) -> usize {
@@ -1517,6 +1562,10 @@ fn no_history_json(plan: &Plan) -> Value {
     })
 }
 
+/// The first [`CLASH_RULE`] for which opening an existing folder with write rights
+/// is no write (GitHub #68).
+const FOLDER_CLASH_RULE: u8 = 1;
+
 /// Why a unit runs one at a time now, see [`Plan::serial_cause`].
 enum OneAtATime<'s> {
     /// The first path of its mark that still counts.
@@ -1543,7 +1592,7 @@ fn selection_text(plan: &Plan, selection: &Selection) -> String {
     ));
     for choice in &selection.selected {
         text.push_str(&format!("\n  run {}  ({})", choice.id, choice.reason));
-        match plan.serial_cause(&plan.store, &choice.id) {
+        match plan.shown_cause(&plan.store, choice) {
             Some(OneAtATime::Clash { path, .. }) => {
                 text.push_str(&format!("  [one at a time: {}]", shown_path(path)));
             }
@@ -1568,7 +1617,7 @@ fn choices_json(plan: &Plan, store: &PassStore, choices: &[Choice]) -> Value {
                     "stack": choice.stack,
                     "project": choice.project_dir,
                     "reason": choice.reason.to_string(),
-                    "one_at_a_time": plan.serial_cause(store, &choice.id).map(|cause| match cause {
+                    "one_at_a_time": plan.shown_cause(store, choice).map(|cause| match cause {
                         OneAtATime::Clash { path, kind } => {
                             json!({ "path": shown_path(path), "kind": kind })
                         }
@@ -2444,6 +2493,8 @@ struct TracedJob<'a> {
     /// The unit is known to fail only under the tracer, so it runs without it,
     /// see [`skips_tracer`].
     untraced: bool,
+    /// The unit is marked to run one at a time, but see [`Plan::is_offered`].
+    offered: bool,
 }
 
 /// Several units of one project that run in one traced call (DEC-078).
@@ -2625,10 +2676,16 @@ fn run_traced(
                 dir,
                 inputs,
                 untraced: false,
+                offered: false,
             };
             job.untraced = skips_tracer(plan, &normalizer, &job);
             if plan.serial_cause(&recorder.store, &unit.id).is_some() {
-                serial.push(job);
+                job.offered = !job.untraced && plan.is_offered(&recorder.store, project, unit);
+                if job.offered {
+                    parallel.push(job);
+                } else {
+                    serial.push(job);
+                }
             } else {
                 recorder.store.clear_serial(&unit.id);
                 parallel.push(job);
@@ -2659,7 +2716,10 @@ fn run_traced(
                 files,
             });
         }
-        alone.extend(parallel);
+        // An offered unit that no shared call took keeps its mark.
+        let (offered, rest): (Vec<_>, Vec<_>) = parallel.into_iter().partition(|job| job.offered);
+        serial.extend(offered);
+        alone.extend(rest);
     }
     for result in build_failures {
         echo_line(ctx, &format_step_line(&result));
@@ -2694,14 +2754,19 @@ fn run_traced(
     }
     let unshared = runs.run_batch(&batch, workers, tracers, recorder)?;
     runs.warn_unshared(&unshared, recorder);
+    // The call said nothing about these, so a mark still counts.
+    let (marked, unshared): (Vec<_>, Vec<_>) = unshared
+        .into_iter()
+        .map(|(job, _)| job)
+        .partition(|job| job.offered);
     let workers = jobs.clamp(1, unshared.len().max(1));
-    let unshared = unshared.into_iter().map(|(job, _)| job);
     if workers > 1 {
-        let batch: Vec<BatchJob<'_>> = unshared.map(BatchJob::Alone).collect();
+        let batch: Vec<BatchJob<'_>> = unshared.into_iter().map(BatchJob::Alone).collect();
         runs.run_batch(&batch, workers, tracers, recorder)?;
     } else {
         one_by_one.extend(unshared);
     }
+    one_by_one.extend(marked);
 
     // Serial units run after the batch, one at a time. So do the units that
     // run alone when there is only one worker: nothing runs beside them.
@@ -3327,6 +3392,13 @@ impl TracedRuns<'_> {
             warn_line(self.ctx, &warning);
             recorder.warnings.push(warning);
         }
+        let own_calls: BTreeSet<&str> = batch
+            .iter()
+            .filter_map(|job| match job {
+                BatchJob::Alone(job) => Some(job.unit.id.as_str()),
+                BatchJob::Shared(_) => None,
+            })
+            .collect();
         for (id, paths) in clashes {
             for clash in &paths {
                 let units = recorder.clashes.entry(clash.path.clone()).or_default();
@@ -3342,6 +3414,7 @@ impl TracedRuns<'_> {
                     path,
                     kind,
                     rule: CLASH_RULE,
+                    own_call: own_calls.contains(id.as_str()),
                     more: paths.collect(),
                 },
             );
@@ -3572,6 +3645,9 @@ impl TracedRuns<'_> {
     /// runner loaded for it, and what the shared processes observed. Only the
     /// files of the repository that the runner loaded for other units alone are
     /// left out.
+    ///
+    /// A unit that was offered to the call ([`Plan::is_offered`]) and passed loses
+    /// its mark, unless its own processes used a path of the mark.
     fn finish_split_call<'j>(
         &self,
         call: &'j SharedCall<'j>,
@@ -3609,6 +3685,8 @@ impl TracedRuns<'_> {
 
         let mut passes: Vec<(&TracedJob<'_>, trace::Observed)> = Vec::new();
         let mut results: Vec<UnitResult> = Vec::new();
+        // The offered units that passed, each with the mark that stays.
+        let mut offered: Vec<(&str, Option<SerialCause>)> = Vec::new();
         for job in &call.jobs {
             let id = job.unit.id.as_str();
             if let Some(PassedUnit { result, own, used }) = split.passed.remove(id) {
@@ -3628,6 +3706,11 @@ impl TracedRuns<'_> {
                 });
                 keep_own_inputs(normalizer, &mut observed, job);
                 passes.push((job, observed));
+                if job.offered {
+                    let mark = recorder.store.serial_cause(id);
+                    let mark = mark.filter(|cause| still_uses(&own, cause));
+                    offered.push((id, mark.cloned().map(found_in_shared_call)));
+                }
                 traces.push((id, own));
                 results.push(result);
             } else if let Some(own) = split.failed.remove(id) {
@@ -3643,6 +3726,12 @@ impl TracedRuns<'_> {
             }
         }
         self.record_passes(&passes, recorder);
+        for (id, mark) in offered {
+            match mark {
+                Some(cause) => recorder.store.mark_serial_because(id, cause),
+                None => recorder.store.clear_serial(id),
+            }
+        }
         for result in results {
             echo_line(self.ctx, &format_step_line(&result));
             recorder.results.push(result);
@@ -3674,7 +3763,13 @@ impl TracedRuns<'_> {
         // The path that clashed in the batch, when there is one, says more.
         let cause = mark_serial_on_pass.then(|| {
             let known = recorder.store.serial_cause(&job.unit.id).cloned();
-            known.unwrap_or(SerialCause::FailedBesideOthers)
+            let known = known.unwrap_or(SerialCause::FailedBesideOthers);
+            // An offered unit that failed did so in the shared call.
+            if job.offered {
+                found_in_shared_call(known)
+            } else {
+                known
+            }
         });
         if job.untraced {
             let passed = self.run_without_tracer(job, recorder)?;
@@ -4015,6 +4110,16 @@ fn still_uses(observed: &trace::Observed, cause: &SerialCause) -> bool {
                 seen == path || (lists && Some(&seen) == folder.as_ref())
             })
         })
+}
+
+/// The mark `cause` of a unit that a shared call did not clear: the unit is not
+/// offered to one again.
+fn found_in_shared_call(mut cause: SerialCause) -> SerialCause {
+    if let SerialCause::Clash { rule, own_call, .. } = &mut cause {
+        *rule = CLASH_RULE;
+        *own_call = false;
+    }
+    cause
 }
 
 fn is_dart_source(path: &str) -> bool {
@@ -4999,6 +5104,7 @@ mod tests {
                     dir: root.to_path_buf(),
                     inputs: UnitInputs::default(),
                     untraced: false,
+                    offered: false,
                 })
                 .collect();
             let call = if alone { &jobs[1..] } else { &jobs[..] };

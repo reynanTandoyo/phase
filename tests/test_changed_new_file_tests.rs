@@ -364,6 +364,7 @@ fn clash(path: &str, kind: ClashKind) -> Option<SerialCause> {
         path,
         kind,
         rule: CLASH_RULE,
+        own_call: true,
         more: Vec::new(),
     })
 }
