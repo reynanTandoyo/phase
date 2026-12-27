@@ -2,11 +2,13 @@
 
 ## 2.2.0 (2026-12-27)
 
-GitHub #67. **Note:** in a workspace where this applies, every Rust unit runs once more after the update.
+GitHub #67, #68 and #69. **Note:** in a workspace where this applies, every Rust unit runs once more after the update.
 
 - Rust tests are built with the features that `cargo test --workspace` gives each package. Before, a test behind a feature that only another member turns on was left out without a word (T-415, T-416).
 - `phase test-changed` names these features, and warns when cargo does not tell them (T-417).
 - A task check such as `cargo test -p core` is no longer counted as covered when phase built `core` with features of the workspace (T-418).
+- A test that opens an existing folder with write rights no longer makes other tests run one at a time, and old marks for this reason go away by themselves (T-421, T-422, #68).
+- The device path of a volume, opened without access to its data, no longer makes a test always run (T-423, #69).
 
 ## 2.1.1 (2026-12-27)
 

@@ -1088,6 +1088,8 @@ std::wstring object_attributes_raw_name(POBJECT_ATTRIBUTES oa) {
 // the control device of the DFS client (`net use` opens it) and a whole disk
 // opened without access to its data (the linker asks a disk for its name).
 // Only these exact names, so a path below them is not one of them.
+// The same holds for the interface path of a volume opened without access to
+// its data (GitHub #69): `STORAGE#Volume#...#{GUID_DEVINTERFACE_VOLUME}`.
 bool is_known_device_name(const std::wstring& name, ACCESS_MASK desired_access) {
     const wchar_t* text = name.c_str();
     if (_wcsicmp(text, L"\\Device\\DfsClient") == 0 ||
@@ -1096,6 +1098,25 @@ bool is_known_device_name(const std::wstring& name, ACCESS_MASK desired_access) 
         return true;
     }
     constexpr size_t kPrefixLen = 4;
+    // A raw read of the disk or volume could read any file on it.
+    constexpr ACCESS_MASK kDataAccessMask =
+        kWriteAccessMask | GENERIC_READ | FILE_READ_DATA | MAXIMUM_ALLOWED;
+    const bool no_data_access = (desired_access & kDataAccessMask) == 0;
+
+    constexpr wchar_t kVolume[] = L"STORAGE#Volume#";
+    constexpr size_t kVolumeLen = std::size(kVolume) - 1;
+    constexpr wchar_t kVolumeEnd[] = L"#{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}";
+    constexpr size_t kVolumeEndLen = std::size(kVolumeEnd) - 1;
+    if (name.size() >= kPrefixLen + kVolumeLen + kVolumeEndLen &&
+        (wcsncmp(text, L"\\??\\", kPrefixLen) == 0 ||
+         wcsncmp(text, L"\\\\?\\", kPrefixLen) == 0 ||
+         wcsncmp(text, L"\\\\.\\", kPrefixLen) == 0) &&
+        _wcsnicmp(text + kPrefixLen, kVolume, kVolumeLen) == 0 &&
+        _wcsicmp(text + name.size() - kVolumeEndLen, kVolumeEnd) == 0 &&
+        name.find(L'\\', kPrefixLen) == std::wstring::npos) {
+        return no_data_access;
+    }
+
     constexpr size_t kDriveLen = 13;  // "PhysicalDrive"
     if (name.size() <= kPrefixLen + kDriveLen ||
         (wcsncmp(text, L"\\??\\", kPrefixLen) != 0 &&
@@ -1108,10 +1129,7 @@ bool is_known_device_name(const std::wstring& name, ACCESS_MASK desired_access) 
             return false;
         }
     }
-    // A raw read of the disk could read any file on it.
-    constexpr ACCESS_MASK kDataAccessMask =
-        kWriteAccessMask | GENERIC_READ | FILE_READ_DATA | MAXIMUM_ALLOWED;
-    return (desired_access & kDataAccessMask) == 0;
+    return no_data_access;
 }
 
 void record_open_paths(

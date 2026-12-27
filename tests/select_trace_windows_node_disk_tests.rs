@@ -117,12 +117,9 @@ fn opened_texts(log: &TraceLog) -> BTreeSet<&'static str> {
 /// Opens `\\.\PhysicalDrive0` in a traced Python with `access`. Returns what
 /// the script printed (`opened` or `refused`) and the trace.
 fn traced_open_of_the_first_disk(python: &str, access: &str) -> (String, TraceLog) {
-    let work = TempDir::new().unwrap();
-    let phase_dir = TempDir::new().unwrap();
-    let log_dir = TempDir::new().unwrap();
-    fs::write(
-        work.path().join("disk.py"),
-        format!(
+    traced_python(
+        python,
+        &format!(
             "import ctypes\n\
              create = ctypes.WinDLL('kernel32').CreateFileW\n\
              create.restype = ctypes.c_void_p\n\
@@ -132,14 +129,43 @@ fn traced_open_of_the_first_disk(python: &str, access: &str) -> (String, TraceLo
              print('refused' if handle == ctypes.c_void_p(-1).value else 'opened')\n"
         ),
     )
-    .unwrap();
+}
+
+/// Opens the first volume interface path `\\?\STORAGE#Volume#...` in a traced
+/// Python without access to its data. Prints `none` when there is no such path.
+const OPEN_VOLUME_INTERFACE: &str = r"
+import ctypes, uuid
+cfg = ctypes.WinDLL('cfgmgr32')
+guid = (ctypes.c_ubyte * 16)(*uuid.UUID('53f5630d-b6bf-11d0-94f2-00a0c91efb8b').bytes_le)
+length = ctypes.c_uint32()
+assert cfg.CM_Get_Device_Interface_List_SizeW(ctypes.byref(length), guid, None, 0) == 0
+names = ctypes.create_unicode_buffer(length.value)
+assert cfg.CM_Get_Device_Interface_ListW(guid, None, names, length, 0) == 0
+paths = [p for p in names[:].split('\0') if p[4:].upper().startswith('STORAGE#VOLUME#')]
+if not paths:
+    print('none')
+else:
+    create = ctypes.WinDLL('kernel32').CreateFileW
+    create.restype = ctypes.c_void_p
+    create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    handle = create(paths[0], 0, 3, None, 3, 0, None)
+    print('refused' if handle == ctypes.c_void_p(-1).value else 'opened')
+";
+
+/// Runs `script` in a traced Python. Returns what it printed and the trace.
+fn traced_python(python: &str, script: &str) -> (String, TraceLog) {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+    fs::write(work.path().join("device.py"), script).unwrap();
 
     let tracer = WindowsTracer::in_dir(phase_dir.path());
     tracer.check().expect("tracer binaries should extract");
 
     let (outcome, trace_log) = tracer
         .run(
-            &format!("{python} disk.py"),
+            &format!("{python} device.py"),
             &RunOptions::new().cwd(work.path()),
             log_dir.path(),
         )
@@ -280,4 +306,18 @@ fn traced_open_of_a_disk_for_reading_is_untraceable_or_refused() {
             trace_log.untraceable
         );
     }
+}
+
+#[test]
+fn traced_open_of_a_volume_interface_without_data_access_is_traceable() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+    let (printed, trace_log) = traced_python(python, OPEN_VOLUME_INTERFACE);
+    if printed == "none" {
+        eprintln!("skipped: there is no volume interface path");
+        return;
+    }
+    assert_eq!(printed, "opened");
+    assert_eq!(trace_log.untraceable, None);
 }
