@@ -34,6 +34,10 @@ const TRACE32_DLL: &[u8] = &[];
 /// Subdirectory under `<phase_dir>` where tracer binaries are unpacked.
 const TRACER_DIR_NAME: &str = "tracer";
 
+/// The exit code of the launcher when a line is missing from its own log
+/// (`kTraceLostExitCode` in `launch.cpp`).
+const TRACE_LOST_EXIT_CODE: i32 = 0x5048_5452;
+
 /// The program `flutter test` starts once per test file.
 const FLUTTER_TESTER_EXE: &str = "flutter_tester.exe";
 
@@ -110,13 +114,19 @@ pub struct TracedProcess {
     pub parents: BTreeSet<Option<usize>>,
 }
 
-/// A line that names a process and its program: `C <process> [<image path>]`
-/// for a child that was started, `J <process> [<image path>]` for a process
-/// that entered the launcher's Job object.
+/// A line that names a process and its program: `C <process> [ready]
+/// [<image path>]` for a child that was started, `J <process> [exit:<code>]
+/// [<image path>]` for a process that entered the launcher's Job object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessLine {
     /// The process the line names.
     pub id: ProcessId,
+    /// `C` lines: the tracer DLL and its settings were in the child before it
+    /// ran.
+    pub ready: bool,
+    /// `J` lines: the exit code; `None` when the process still ran at the end
+    /// or the launcher could not read the code.
+    pub exit_code: Option<u32>,
     /// Image path of its program, when it could be read.
     pub image: Option<String>,
     /// Index in [`ParsedTrace::processes`] of the process that wrote the line;
@@ -177,17 +187,51 @@ impl ParsedTrace {
         }
     }
 
+    /// True when `child`, which has no log, was ended before its first own
+    /// instruction, for example by a test of a time limit (GitHub #63). The
+    /// tracer DLL runs before the program does, and the launcher reports a log
+    /// that cannot be written, so a program with the DLL has done nothing yet
+    /// when its log is missing.
+    ///
+    /// The launcher must have seen it end: a program that still runs can do
+    /// more. And its exit code must not be an error of Windows (`0xCxxxxxxx`):
+    /// then Windows could not load the program, for example because one of its
+    /// own DLLs is missing, and no log names the files that this depends on.
+    fn ended_before_it_began(&self, child: &ProcessLine) -> bool {
+        child.ready
+            && child.id.created.is_some()
+            && self.job.iter().any(|line| {
+                line.id == child.id && line.exit_code.is_some_and(|code| code >> 28 != 0xC)
+            })
+    }
+
     /// Marks the trace incomplete for each process without a log of its own,
-    /// in the log of the process that started it. Returns all such processes.
+    /// in the log of the process that started it. One that was ended before it
+    /// began only observed its program file. Returns all processes without a
+    /// log.
     fn mark_untraced(&mut self) -> Vec<ProcessId> {
         let mut known: Vec<ProcessId> = self.processes.iter().map(|process| process.id).collect();
         // A helper process has no `C` line.
         let children = without_match(&self.children, &known, &mut self.reused_pids);
         known.extend(&self.helpers);
-        let in_job = without_match(&self.job, &known, &mut self.reused_pids);
+        let mut in_job = without_match(&self.job, &known, &mut self.reused_pids);
 
         let mut untraced = self.helpers.clone();
         untraced.extend(children.iter().chain(&in_job).map(|line| line.id));
+
+        let mut lost = Vec::new();
+        for child in children {
+            match &child.image {
+                Some(image) if self.ended_before_it_began(&child) => {
+                    in_job.retain(|line| line.id != child.id);
+                    self.record(child.writer, |log| {
+                        log.opened.insert(image.clone());
+                    });
+                }
+                _ => lost.push(child),
+            }
+        }
+        let children = lost;
 
         let mut reasons: Vec<(Option<usize>, String)> = Vec::new();
         for child in &children {
@@ -589,7 +633,12 @@ impl WindowsTracer {
         let outcome = runner::run_shell(&wrapped, options);
         let _ = fs::remove_file(&command_file);
         let outcome = outcome?;
-        let parsed = parse_log_dir(log_dir)?;
+        let mut parsed = parse_log_dir(log_dir)?;
+        if outcome.exit_code == TRACE_LOST_EXIT_CODE {
+            parsed.record(None, |log| {
+                log.mark_untraceable("the launcher of the tracer could not write its log");
+            });
+        }
         Ok((outcome, parsed))
     }
 }
@@ -767,19 +816,31 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
     Ok(parsed)
 }
 
-/// Parses the rest of a `J <process> [<image path>]` or
-/// `C <process> [<image path>]` line, written by the process `writer`.
+/// Parses the rest of a `C` or `J` line (see [`ProcessLine`]), written by the
+/// process `writer`.
 fn parse_process_and_image(rest: &str, writer: Option<usize>) -> Option<ProcessLine> {
-    let rest = rest.trim();
-    let (id, image) = match rest.split_once(char::is_whitespace) {
-        Some((id, image)) => (id, image.trim()),
-        None => (rest, ""),
-    };
+    let (id, mut image) = split_word(rest.trim());
+    let (word, after) = split_word(image);
+    let ready = word == "ready";
+    let exit_code = word
+        .strip_prefix("exit:")
+        .and_then(|code| code.parse().ok());
+    if ready || exit_code.is_some() {
+        image = after;
+    }
     Some(ProcessLine {
         id: ProcessId::parse(id)?,
+        ready,
+        exit_code,
         image: (!image.is_empty()).then(|| image.to_string()),
         writer,
     })
+}
+
+/// The first word of `text` and what follows it.
+fn split_word(text: &str) -> (&str, &str) {
+    text.split_once(char::is_whitespace)
+        .map_or((text, ""), |(word, rest)| (word, rest.trim_start()))
 }
 
 /// `%SystemRoot%\System32\conhost.exe`, when `SystemRoot` is known.

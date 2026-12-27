@@ -121,35 +121,49 @@ typedef NTSTATUS(NTAPI* PFN_NtQueryInformationProcess)(
     ULONG ProcessInformationLength,
     PULONG ReturnLength);
 
-// {9A3E5F12-7C4B-4D8E-B2A1-6F0C8E3D5A91}
+// {E2D25976-E522-4BEF-9000-8D3D47C44802}
+// Each layout of the settings has a GUID of its own: a process can also hold
+// those of another phase version, when a traced test runs phase itself.
 constexpr GUID kPhaseTracePayloadGuid = {
-    0x9a3e5f12,
-    0x7c4b,
-    0x4d8e,
-    {0xb2, 0xa1, 0x6f, 0x0c, 0x8e, 0x3d, 0x5a, 0x91},
+    0xe2d25976,
+    0xe522,
+    0x4bef,
+    {0x90, 0x00, 0x8d, 0x3d, 0x47, 0xc4, 0x48, 0x02},
 };
 
-constexpr DWORD kPhaseTracePayloadVersion = 1;
-
 struct PhaseTracePayloadHeader {
-    DWORD version;
+    // TraceSettings::lost_log_event. A handle has 32 bits in every process.
+    DWORD lost_log_event;
     DWORD log_dir_chars;
     DWORD dll64_chars;
     DWORD dll32_chars;
 };
 
 struct TraceSettings {
+    // An event of the launcher, set by a process whose log misses something.
+    // The launcher then marks the run as untraceable. This must not depend on
+    // the disk, which may be full, or on the rights of the process, which may
+    // run in a sandbox that can open neither its log nor a named event: so the
+    // one that starts a process puts an open handle into it.
+    HANDLE lost_log_event = nullptr;
     std::wstring log_dir;
     std::wstring dll64;
     std::wstring dll32;
 };
 
+void report_lost_log(HANDLE lost_log_event) {
+    if (lost_log_event != nullptr) {
+        SetEvent(lost_log_event);
+    }
+}
+
 std::vector<BYTE> encode_trace_payload(
+    HANDLE lost_log_event,
     const std::wstring& log_dir,
     const std::wstring& dll64,
     const std::wstring& dll32) {
     PhaseTracePayloadHeader hdr = {};
-    hdr.version = kPhaseTracePayloadVersion;
+    hdr.lost_log_event = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(lost_log_event));
     hdr.log_dir_chars = static_cast<DWORD>(log_dir.size());
     hdr.dll64_chars = static_cast<DWORD>(dll64.size());
     hdr.dll32_chars = static_cast<DWORD>(dll32.size());
@@ -183,9 +197,6 @@ bool decode_trace_payload(const void* data, DWORD size, TraceSettings& out) {
     }
     PhaseTracePayloadHeader hdr = {};
     std::memcpy(&hdr, data, sizeof(hdr));
-    if (hdr.version != kPhaseTracePayloadVersion) {
-        return false;
-    }
     size_t remaining = static_cast<size_t>(size) - sizeof(hdr);
     if (remaining % sizeof(wchar_t) != 0) {
         return false;
@@ -200,6 +211,7 @@ bool decode_trace_payload(const void* data, DWORD size, TraceSettings& out) {
     }
     const auto* chars =
         reinterpret_cast<const wchar_t*>(static_cast<const BYTE*>(data) + sizeof(hdr));
+    out.lost_log_event = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(hdr.lost_log_event));
     out.log_dir.assign(chars, log_chars);
     chars += log_chars;
     out.dll64.assign(chars, dll64_chars);
@@ -218,10 +230,28 @@ std::wstring read_env_var(const wchar_t* name) {
     return std::wstring(buf, len);
 }
 
+// Reads the settings that were put into this process, or those in its
+// environment. A program of a traced test that runs the tracer itself has the
+// settings of two launchers. It logs for the first one only, so the other one
+// is told that this process is missing.
 bool load_trace_settings(TraceSettings& out) {
-    DWORD cb_data = 0;
-    PVOID pv_data = DetourFindPayloadEx(kPhaseTracePayloadGuid, &cb_data);
-    if (pv_data != nullptr && decode_trace_payload(pv_data, cb_data, out)) {
+    bool found = false;
+    HMODULE module = nullptr;
+    while ((module = DetourEnumerateModules(module)) != nullptr) {
+        DWORD cb_data = 0;
+        PVOID pv_data = DetourFindPayload(module, kPhaseTracePayloadGuid, &cb_data);
+        TraceSettings settings;
+        if (pv_data == nullptr || !decode_trace_payload(pv_data, cb_data, settings)) {
+            continue;
+        }
+        if (!found) {
+            found = true;
+            out = std::move(settings);
+        } else if (settings.log_dir != out.log_dir) {
+            report_lost_log(settings.lost_log_event);
+        }
+    }
+    if (found) {
         return true;
     }
 
@@ -242,8 +272,9 @@ struct TracerState {
     CRITICAL_SECTION log_cs = {};
     bool cs_initialized = false;
 
+    // See TraceSettings.
+    HANDLE lost_log_event = nullptr;
     bool write_failed = false;
-    bool write_failed_logged = false;
 
     // Lower-cased raw names already logged as unresolved (see record_unresolved_path).
     std::unordered_set<std::string> unresolved_names;
@@ -257,7 +288,6 @@ struct TracerState {
     std::wstring log_dir;
     std::wstring dll64;
     std::wstring dll32;
-    std::vector<BYTE> payload_bytes;
 
     std::string self_dll_ansi;
 
@@ -422,22 +452,11 @@ bool write_all_to_handle(HANDLE file, const char* ptr, size_t remaining) {
     return true;
 }
 
-// Marks this process's log for deletion when its last handle closes. The pid
-// then has a `J` line from the launcher but no `P` line, which the parser
-// reports as untraceable. Deleting needs no disk space, so it works when the
-// write failed because the disk is full. Returns false if the mark failed.
-bool delete_log_on_close(HANDLE file) {
-    FILE_DISPOSITION_INFO disposition = {TRUE};
-    return SetFileInformationByHandle(
-               file, FileDispositionInfo, &disposition, sizeof(disposition)) != FALSE;
-}
-
 // Every hook writes its log line here, synchronously and before it returns to
 // its caller. The parser relies on this: a process killed at any moment (for
 // example by TerminateProcess or taskkill /f) never used a file whose line is
 // missing from its log, so a missing `E` line does not make a trace
-// untraceable. Only a failed write loses lines, and a failed write deletes the
-// whole log (see delete_log_on_close).
+// untraceable. Only a failed write loses lines, and the launcher is told so.
 void write_log_line_locked(TracerState* state, const char* data, size_t size) {
     if (state == nullptr || state->log_file == INVALID_HANDLE_VALUE || size == 0) {
         return;
@@ -445,17 +464,9 @@ void write_log_line_locked(TracerState* state, const char* data, size_t size) {
     if (state->write_failed) {
         return;
     }
-    if (write_all_to_handle(state->log_file, data, size)) {
-        return;
-    }
-    state->write_failed = true;
-    if (!delete_log_on_close(state->log_file) && !state->write_failed_logged) {
-        // The log stays: say so in it, if anything can still be written.
-        static const char kWriteFailedLine[] = "\nU log write failed\n";
-        state->write_failed_logged = write_all_to_handle(
-            state->log_file,
-            kWriteFailedLine,
-            sizeof(kWriteFailedLine) - 1);
+    if (!write_all_to_handle(state->log_file, data, size)) {
+        state->write_failed = true;
+        report_lost_log(state->lost_log_event);
     }
 }
 
@@ -1764,6 +1775,39 @@ bool add_tracer_dll(HANDLE process, LPCSTR dll, DWORD& error) {
     return false;
 }
 
+// Puts the tracer settings into a suspended process that has the tracer DLL.
+// Returns false, with the Windows error code in `error`, when the process lacks
+// them or could not tell the launcher that its log was lost.
+bool copy_trace_settings(const TracerState& state, HANDLE process, DWORD& error) {
+    HANDLE lost_log_event = nullptr;
+    bool complete = false;
+    if (state.lost_log_event == nullptr) {
+        error = ERROR_INVALID_HANDLE;
+    } else if (DuplicateHandle(
+                   GetCurrentProcess(),
+                   state.lost_log_event,
+                   process,
+                   &lost_log_event,
+                   EVENT_MODIFY_STATE,
+                   FALSE,
+                   0)) {
+        complete = true;
+    } else {
+        error = GetLastError();
+    }
+    std::vector<BYTE> payload =
+        encode_trace_payload(lost_log_event, state.log_dir, state.dll64, state.dll32);
+    if (!DetourCopyPayloadToProcess(
+            process,
+            kPhaseTracePayloadGuid,
+            payload.data(),
+            static_cast<DWORD>(payload.size()))) {
+        error = GetLastError();
+        complete = false;
+    }
+    return complete;
+}
+
 BOOL WINAPI create_helper_process_w(
     LPCWSTR lpApplicationName,
     LPWSTR lpCommandLine,
@@ -1788,12 +1832,16 @@ BOOL WINAPI create_helper_process_w(
         lpProcessInformation);
     if (ok && lpProcessInformation != nullptr && lpProcessInformation->hProcess != nullptr) {
         TracerState* state = g_state;
-        if (state != nullptr && !state->payload_bytes.empty()) {
+        if (state != nullptr) {
+            // Without the event: the launcher lists a helper that cannot write
+            // its line as an unknown process.
+            std::vector<BYTE> payload =
+                encode_trace_payload(nullptr, state->log_dir, state->dll64, state->dll32);
             DetourCopyPayloadToProcess(
                 lpProcessInformation->hProcess,
                 kPhaseTracePayloadGuid,
-                state->payload_bytes.data(),
-                static_cast<DWORD>(state->payload_bytes.size()));
+                payload.data(),
+                static_cast<DWORD>(payload.size()));
         }
     }
     return ok;
@@ -1854,18 +1902,6 @@ BOOL WINAPI Hook_CreateProcessInternalW(
 
     TracerState* state = g_state;
     if (state != nullptr) {
-        // `C <process> <image path>`, and the same program in both reasons
-        // below, so that a reason says which one was lost.
-        std::string child = process_key(pi->dwProcessId, pi->hProcess);
-        std::string image = process_image_utf8(pi->hProcess);
-        std::string reason = "U child " + std::to_string(pi->dwProcessId);
-        if (image.empty()) {
-            write_raw_line("C " + child + '\n');
-        } else {
-            write_raw_line("C " + child + ' ' + image + '\n');
-            reason += " (" + image + ')';
-        }
-
         bool injected = false;
         DWORD inject_err = ERROR_INVALID_PARAMETER;
         DWORD helper_err = NO_ERROR;
@@ -1884,29 +1920,36 @@ BOOL WINAPI Hook_CreateProcessInternalW(
                 helper_err = GetLastError();
             }
         }
-        if (!injected) {
-            write_raw_line(
-                reason + " could not get tracer DLL (error " + std::to_string(inject_err) +
-                ", helper error " + std::to_string(helper_err) + ")\n");
-        } else {
-            BOOL copied = FALSE;
-            DWORD payload_err = ERROR_INVALID_PARAMETER;
-            if (!state->payload_bytes.empty()) {
-                copied = DetourCopyPayloadToProcess(
-                    pi->hProcess,
-                    kPhaseTracePayloadGuid,
-                    state->payload_bytes.data(),
-                    static_cast<DWORD>(state->payload_bytes.size()));
-                if (!copied) {
-                    payload_err = GetLastError();
-                }
+        DWORD settings_err = NO_ERROR;
+        bool ready = injected && copy_trace_settings(*state, pi->hProcess, settings_err);
+
+        // `C <process> [ready] <image path>`, written before the child runs.
+        // `ready`: the child has the DLL and its settings, so it logs all it
+        // does; without a log it was ended before its first own instruction.
+        // Else a reason with the same program says what it lacks.
+        std::string image = process_image_utf8(pi->hProcess);
+        std::string lines = "C " + process_key(pi->dwProcessId, pi->hProcess);
+        if (ready) {
+            lines += " ready";
+        }
+        if (!image.empty()) {
+            lines += ' ' + image;
+        }
+        lines += '\n';
+        if (!ready) {
+            lines += "U child " + std::to_string(pi->dwProcessId);
+            if (!image.empty()) {
+                lines += " (" + image + ')';
             }
-            if (!copied) {
-                write_raw_line(
-                    reason + " could not get the tracer settings (error " +
-                    std::to_string(payload_err) + ")\n");
+            if (!injected) {
+                lines += " could not get tracer DLL (error " + std::to_string(inject_err) +
+                    ", helper error " + std::to_string(helper_err) + ")\n";
+            } else {
+                lines += " could not get the tracer settings (error " +
+                    std::to_string(settings_err) + ")\n";
             }
         }
+        write_raw_line(lines);
     }
 
     if ((dwCreationFlags & CREATE_SUSPENDED) == 0 && pi->hThread != nullptr) {
@@ -1941,11 +1984,9 @@ HANDLE open_pid_log_handle(const std::wstring& log_dir) {
     }
     log_path.append(file_name);
 
-    // DELETE lets a failed write mark the log for deletion
-    // (delete_log_on_close).
     return CreateFileW(
         log_path.c_str(),
-        FILE_APPEND_DATA | DELETE,
+        FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_ALWAYS,
@@ -2359,19 +2400,21 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
             g_tls_index = TlsAlloc();
             set_in_hook(true);
 
+            TraceSettings settings;
+            bool has_settings = load_trace_settings(settings);
+            bool has_log = false;
+
             TracerState* state = new (std::nothrow) TracerState();
             if (state != nullptr) {
                 InitializeCriticalSection(&state->log_cs);
                 state->cs_initialized = true;
                 g_state = state;
 
-                TraceSettings settings;
-                if (load_trace_settings(settings)) {
+                if (has_settings) {
+                    state->lost_log_event = settings.lost_log_event;
                     state->log_dir = settings.log_dir;
                     state->dll64 = settings.dll64;
                     state->dll32 = settings.dll32;
-                    state->payload_bytes =
-                        encode_trace_payload(state->log_dir, state->dll64, state->dll32);
 #ifdef _WIN64
                     const std::wstring& configured_dll = state->dll64;
 #else
@@ -2381,12 +2424,16 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
                         !configured_dll.empty() ? configured_dll : get_module_path(hinstDLL);
                     state->self_dll_ansi = wide_to_ansi_path_preserving_filename(self_dll);
 
-                    if (open_process_log(state)) {
+                    has_log = open_process_log(state);
+                    if (has_log) {
                         write_process_header();
                         write_test_file_line();
                         attach_hooks();
                     }
                 }
+            }
+            if (has_settings && !has_log) {
+                report_lost_log(settings.lost_log_event);
             }
 
             set_in_hook(false);

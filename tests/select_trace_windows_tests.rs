@@ -593,34 +593,113 @@ fn parse_log_dir_keeps_process_without_end_marker() {
     assert_eq!(ended_pids(&parsed, false), BTreeSet::from([100]));
 }
 
-#[test]
-fn parse_log_dir_marks_deleted_log_untraceable() {
-    // A failed log write deletes the process's log: the launcher's J line
-    // stays, the P line is gone.
-    let log_dir = TempDir::new().unwrap();
-    fs::write(
-        log_dir.path().join("launch.log"),
-        "C 100\nJ 100\nJ 200 C:\\tools\\dart.exe\n",
-    )
-    .unwrap();
-    fs::write(
-        log_dir.path().join("100.log"),
-        "P 100 1 C:\\Windows\\System32\\cmd.exe\nE 100\n",
-    )
-    .unwrap();
+/// Parses a run in which cmd 100 has the line `child` for one more program,
+/// which has no log, and the launcher the line `job`.
+fn parse_without_log(child: &str, job: &str) -> ParsedTrace {
+    let cmd = r"C:\Windows\System32\cmd.exe";
+    let launch = format!("C 100@1 ready {cmd}\nJ 100@1 exit:0 {cmd}\n{job}\n");
+    let first = format!("P 100@1 1 {cmd}\n{child}\nE 100\n");
+    let logs = [("launch.log", launch.as_str()), ("100.log", first.as_str())];
+    parse_log_dir(write_logs(&logs).path()).unwrap()
+}
 
-    let parsed = parse_log_dir(log_dir.path()).unwrap();
-    assert!(
-        parsed
-            .log
-            .untraceable
-            .as_deref()
-            .is_some_and(|reason| reason
-                .contains("process 200 (C:\\tools\\dart.exe) was started outside the traced path")),
-        "unexpected untraceable: {:?}",
-        parsed.log.untraceable
+#[test]
+fn parse_log_dir_takes_a_ready_child_without_a_log_as_ended_before_it_began() {
+    let tool = r"C:\my tools\ffmpeg.exe";
+    // Python and Rust end a program with 1, .NET with -1, a closed job with 0.
+    for code in ["1", "4294967295", "0"] {
+        let parsed = parse_without_log(
+            &format!("C 200@2 ready {tool}"),
+            &format!("J 200@2 exit:{code} {tool}"),
+        );
+        assert_eq!(parsed.log.untraceable, None, "{code}");
+        assert_eq!(image_of(&parsed.children, 200), Some(tool));
+        assert_eq!(image_of(&parsed.job, 200), Some(tool));
+        // All it observed is its program file, for the process that started it.
+        assert_eq!(parsed.processes.len(), 1);
+        assert_eq!(
+            parsed.processes[0].log.opened,
+            paths(&[r"C:\Windows\System32\cmd.exe", tool])
+        );
+    }
+}
+
+#[test]
+fn parse_log_dir_keeps_every_other_child_without_a_log_untraceable() {
+    let not_traced = r"child 200 (C:\a.exe) was not traced";
+    let outside = r"process 200 (C:\a.exe) was started outside the traced path";
+    for (child, job, reason) in [
+        // It did not get the tracer DLL or its settings.
+        (r"C 200@2 C:\a.exe", r"J 200@2 exit:1 C:\a.exe", not_traced),
+        // It still ran at the end, or the launcher could not read the code.
+        (r"C 200@2 ready C:\a.exe", r"J 200@2 C:\a.exe", not_traced),
+        // Windows could not load it: STATUS_DLL_NOT_FOUND.
+        (
+            r"C 200@2 ready C:\a.exe",
+            r"J 200@2 exit:3221225781 C:\a.exe",
+            not_traced,
+        ),
+        // The launcher did not see it, or only a process that may be another.
+        (r"C 200@2 ready C:\a.exe", "", not_traced),
+        (r"C 200@2 ready C:\a.exe", "J 200 exit:1", not_traced),
+        (r"C 200 ready C:\a.exe", "J 200 exit:1", not_traced),
+        // Nothing names the program file it depends on.
+        (
+            "C 200@2 ready",
+            "J 200@2 exit:1",
+            "child 200 was not traced",
+        ),
+        // Windows started it another way.
+        ("", r"J 200@2 exit:1 C:\a.exe", outside),
+    ] {
+        let parsed = parse_without_log(child, job);
+        let reasons = parsed.log.untraceable.unwrap_or_default();
+        assert!(reasons.contains(reason), "{child} / {job}: {reasons:?}");
+    }
+}
+
+#[test]
+fn parse_log_dir_tells_an_ended_child_from_a_traced_one_with_the_same_id() {
+    let logs = [
+        (
+            "launch.log",
+            "C 100@1 ready C:\\cmd.exe\nJ 100@1 exit:0 C:\\cmd.exe\n\
+             J 200@10 exit:1 C:\\a.exe\nJ 200@20 exit:0 C:\\b.exe\n",
+        ),
+        (
+            "100.log",
+            "P 100@1 1 C:\\cmd.exe\nC 200@10 ready C:\\a.exe\nC 200@20 ready C:\\b.exe\nE 100\n",
+        ),
+        ("200.log", "P 200@20 100@1 C:\\b.exe\nE 200\n"),
+    ];
+    let parsed = parse_log_dir(write_logs(&logs).path()).unwrap();
+    assert_eq!(parsed.log.untraceable, None);
+    assert!(parsed.reused_pids.is_empty());
+    let opened: Vec<&BTreeSet<String>> = parsed
+        .processes
+        .iter()
+        .map(|process| &process.log.opened)
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            &paths(&[r"C:\cmd.exe", r"C:\a.exe"]),
+            &paths(&[r"C:\b.exe"])
+        ]
     );
-    assert!(ended_pids(&parsed, false).is_empty());
+}
+
+#[test]
+fn parse_log_dir_keeps_the_launchers_reason_for_a_lost_log() {
+    let parsed = parse_without_log(
+        r"C 200@2 ready C:\a.exe",
+        "J 200@2 exit:0 C:\\a.exe\nU a traced process could not write its log",
+    );
+    assert_eq!(
+        parsed.log.untraceable.as_deref(),
+        Some("a traced process could not write its log")
+    );
+    assert_eq!(parsed.unplaced.untraceable, parsed.log.untraceable);
 }
 
 #[test]
@@ -1561,6 +1640,27 @@ fn split_gives_an_unclear_process_only_to_the_test_files_it_can_belong_to() {
 }
 
 #[test]
+fn split_gives_a_program_that_was_ended_at_once_to_its_test_file() {
+    let parsed = parse_reused(&[
+        (
+            "launch.log",
+            "C 100@1\nJ 100@1\nJ 110@2\nJ 210@11 exit:1 C:\\repo\\tool.exe\n".to_string(),
+        ),
+        (
+            "200.log",
+            tester("200@10", "a", "C 210@11 ready C:\\repo\\tool.exe\n"),
+        ),
+        ("300.log", tester("300@20", "b", "")),
+    ]);
+    assert_eq!(parsed.log.untraceable, None);
+    assert_split(
+        &parsed,
+        &[("a", &["a.json", "tool.exe"]), ("b", &["b.json"])],
+        &["pubspec.yaml"],
+    );
+}
+
+#[test]
 fn split_blames_the_tester_that_lost_a_child_whose_id_was_used_twice() {
     let reasons = |a_child: &str, b_child: &str, traced: &str, job: &str| {
         let parsed = parse_reused(&[
@@ -2250,35 +2350,205 @@ fn traced_git_commit_reports_the_file_its_hook_reads() {
     );
 }
 
+/// True when Detours gives up on this program, see
+/// `reserve_block_detours_stops_at` in `hook.cpp`.
+fn detours_gives_up_on(exe: &Path) -> bool {
+    let bytes = fs::read(exe).unwrap();
+    let number = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let optional_header = number(0x3c) as usize + 24;
+    // The sizes of code, initialized and uninitialized data, and the code base.
+    let end = [4, 8, 12, 20]
+        .map(|field| number(optional_header + field))
+        .into_iter()
+        .fold(0, u32::wrapping_add);
+    (1..0x1000).contains(&(end % 0x1_0000))
+}
+
 #[test]
 fn traced_run_names_the_program_it_lost() {
+    // The 64-bit tracer DLL knows how to enter bash.exe, the 32-bit one does
+    // not. So a bash.exe that a 32-bit program starts runs without the DLL.
+    let Some(bash) = find_git_bash().filter(|bash| detours_gives_up_on(bash)) else {
+        eprintln!("skipped: no bash.exe of Git for Windows that Detours gives up on");
+        return;
+    };
+    let phase_dir = TempDir::new().unwrap();
+    let bins = WindowsTracer::in_dir(phase_dir.path())
+        .ensure_extracted()
+        .unwrap();
+    if bins.dll32.is_none() {
+        eprintln!("skipped: this phase has no 32-bit tracer DLL");
+        return;
+    }
+    let work = TempDir::new().unwrap();
+    let root = std::env::var("SystemRoot").unwrap();
+    let (stdout, parsed) = run_traced(
+        work.path(),
+        &format!(
+            "{root}\\SysWOW64\\cmd.exe /d /s /c \"\"{}\" -c \"echo it ran\"\"",
+            bash.display()
+        ),
+    );
+    assert_eq!(stdout.trim(), "it ran");
+
+    let is_bash = |line: &&ProcessLine| {
+        let image = line.image.as_deref().unwrap_or_default();
+        image.to_lowercase().ends_with("\\bash.exe")
+    };
+    let lost = parsed.children.iter().find(is_bash).unwrap();
+    assert!(!lost.ready, "{lost:?}");
+    let reasons = parsed.log.untraceable.clone().unwrap_or_default();
+    let name = format!("{} ({})", lost.id.pid, lost.image.as_deref().unwrap());
+    for reason in [
+        format!("child {name} could not get tracer DLL"),
+        format!("child {name} was not traced"),
+        format!("process {name} was started outside the traced path"),
+    ] {
+        assert!(reasons.contains(&reason), "{reason}: {reasons}");
+    }
+}
+
+// ---- programs without a log (GitHub #63) ---------------------------------
+
+/// Runs a Python `script` traced in a folder of its own, see [`run_traced`].
+fn run_traced_script(python: &str, script: &str, args: &str) -> (String, ParsedTrace) {
+    let work = TempDir::new().unwrap();
+    fs::write(work.path().join("script.py"), script).unwrap();
+    run_traced(work.path(), &format!("{python} script.py {args}"))
+}
+
+#[test]
+fn traced_programs_that_are_ended_at_once_leave_the_trace_complete() {
     let Some(python) = find_working_python() else {
         return;
     };
-    // Killed before its first instruction, so the tracer DLL never runs in it:
-    // phase cannot tell what such a program did.
-    let work = TempDir::new().unwrap();
-    fs::write(
-        work.path().join("lose.py"),
-        "import os, subprocess\n\
-         where = os.path.join(os.environ['SystemRoot'], 'System32', 'where.exe')\n\
-         CREATE_SUSPENDED = 4\n\
-         child = subprocess.Popen([where, 'cmd'], creationflags=CREATE_SUSPENDED)\n\
-         child.kill()\n\
-         child.wait()\n\
-         print(child.pid)\n",
-    )
-    .unwrap();
+    let (_, parsed) = run_traced_script(
+        python,
+        r"
+import os, subprocess
 
-    let (stdout, parsed) = run_traced(work.path(), &format!("{python} lose.py"));
-    let pid: u32 = stdout.trim().parse().unwrap();
-    let reasons = parsed.log.untraceable.clone().unwrap_or_default();
-    let named = format!("child {pid} (").to_lowercase();
-    let program = "\\system32\\where.exe) was not traced";
-    let reasons = reasons.to_lowercase();
+system = os.path.join(os.environ['SystemRoot'], 'System32')
+CREATE_SUSPENDED = 4
+child = subprocess.Popen([os.path.join(system, 'where.exe'), 'cmd'], creationflags=CREATE_SUSPENDED)
+child.kill()
+child.wait()
+
+ping = [os.path.join(system, 'ping.exe'), '-n', '30', '127.0.0.1']
+for _ in range(20):
+    try:
+        subprocess.run(ping, timeout=0.001, stdout=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        pass
+",
+        "",
+    );
+    assert_eq!(parsed.log.untraceable, None);
+    for program in ["where.exe", "ping.exe"] {
+        assert!(
+            contains_path_ending_with(&parsed.log.opened, program),
+            "expected {program} in opened, got: {:?}",
+            parsed.log.opened
+        );
+    }
+    // The suspended program never ran, so only its program file is known.
+    let ran = parsed.processes.iter().find(|p| is_program(p, "where.exe"));
+    assert_eq!(ran, None);
+}
+
+#[test]
+fn traced_child_whose_log_cannot_be_written_is_untraceable() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+    // The child runs to its end with exit code 0, but its log cannot be opened
+    // (a folder has its name) or not be written (another handle has locked it).
+    let script = r"
+import ctypes, os, subprocess, sys
+from ctypes import wintypes
+
+CREATE_SUSPENDED = 4
+child = subprocess.Popen(['cmd', '/d', '/c', 'exit 0'], creationflags=CREATE_SUSPENDED)
+log = os.path.join(os.environ['PHASE_TRACE_DIR'], f'{child.pid}.log')
+if sys.argv[1] == 'open':
+    os.mkdir(log)
+else:
+    kernel32 = ctypes.WinDLL('kernel32')
+    create, lock = kernel32.CreateFileW, kernel32.LockFile
+    create.restype = wintypes.HANDLE
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    lock.argtypes = [wintypes.HANDLE] + 4 * [wintypes.DWORD]
+    GENERIC_READ_WRITE, SHARE_ALL, OPEN_ALWAYS = 0xC0000000, 7, 4
+    file = create(log, GENERIC_READ_WRITE, SHARE_ALL, None, OPEN_ALWAYS, 0, None)
+    if not lock(file, 0, 0, 0xFFFFFFFF, 0x7FFFFFFF):
+        sys.exit('cannot lock the log')
+ctypes.WinDLL('ntdll').NtResumeProcess(wintypes.HANDLE(int(child._handle)))
+sys.exit(child.wait())
+";
+    for what in ["open", "write"] {
+        let (_, parsed) = run_traced_script(python, script, what);
+        assert_eq!(
+            parsed.log.untraceable.as_deref(),
+            Some("a traced process could not write its log"),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn traced_program_that_windows_cannot_load_is_untraceable() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+    // Windows looks for all DLLs of a program before it runs the first one, so
+    // the tracer DLL does not run and no log names the missing DLL.
+    let (stdout, parsed) = run_traced_script(
+        python,
+        r"
+import ctypes, os, shutil, subprocess, sys
+
+NO_MESSAGE_BOXES = 0x8003
+ctypes.WinDLL('kernel32').SetErrorMode(NO_MESSAGE_BOXES)
+lonely = os.path.abspath(shutil.copy(sys._base_executable, 'lonely.exe'))
+env = {'SystemRoot': os.environ['SystemRoot'], 'PATH': ''}
+print(hex(subprocess.call([lonely, '-c', 'pass'], env=env) & 0xFFFFFFFF))
+",
+        "",
+    );
+    assert_eq!(stdout.trim(), "0xc0000135", "STATUS_DLL_NOT_FOUND");
+    let reasons = parsed.log.untraceable.unwrap_or_default();
     assert!(
-        reasons.contains(&named) && reasons.contains(program),
+        reasons.contains("\\lonely.exe) was not traced"),
         "{reasons}"
+    );
+}
+
+#[test]
+fn traced_run_fails_when_the_launcher_cannot_write_its_log() {
+    let work = TempDir::new().unwrap();
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+    fs::create_dir(log_dir.path().join("launch.log")).unwrap();
+
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+    let (outcome, trace_log) = tracer
+        .run(
+            "exit 0",
+            &RunOptions::new().cwd(work.path()),
+            log_dir.path(),
+        )
+        .expect("traced run should complete");
+
+    assert!(!outcome.success());
+    assert!(
+        outcome.stderr.contains("cannot write launch.log"),
+        "stderr={}",
+        outcome.stderr
+    );
+    assert_eq!(
+        trace_log.untraceable.as_deref(),
+        Some("the launcher of the tracer could not write its log")
     );
 }
 

@@ -9,29 +9,30 @@
 
 namespace {
 
-// {9A3E5F12-7C4B-4D8E-B2A1-6F0C8E3D5A91}
+// The settings of the tracer DLL, laid out as in hook.cpp.
+// {E2D25976-E522-4BEF-9000-8D3D47C44802}
 constexpr GUID kPhaseTracePayloadGuid = {
-    0x9a3e5f12,
-    0x7c4b,
-    0x4d8e,
-    {0xb2, 0xa1, 0x6f, 0x0c, 0x8e, 0x3d, 0x5a, 0x91},
+    0xe2d25976,
+    0xe522,
+    0x4bef,
+    {0x90, 0x00, 0x8d, 0x3d, 0x47, 0xc4, 0x48, 0x02},
 };
 
-constexpr DWORD kPhaseTracePayloadVersion = 1;
-
 struct PhaseTracePayloadHeader {
-    DWORD version;
+    // A handle that the traced process has of the launcher's event.
+    DWORD lost_log_event;
     DWORD log_dir_chars;
     DWORD dll64_chars;
     DWORD dll32_chars;
 };
 
 std::vector<BYTE> encode_trace_payload(
+    HANDLE lost_log_event,
     const std::wstring& log_dir,
     const std::wstring& dll64,
     const std::wstring& dll32) {
     PhaseTracePayloadHeader hdr = {};
-    hdr.version = kPhaseTracePayloadVersion;
+    hdr.lost_log_event = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(lost_log_event));
     hdr.log_dir_chars = static_cast<DWORD>(log_dir.size());
     hdr.dll64_chars = static_cast<DWORD>(dll64.size());
     hdr.dll32_chars = static_cast<DWORD>(dll32.size());
@@ -171,6 +172,13 @@ std::string wide_to_ansi_path(const std::wstring& wide) {
     return out;
 }
 
+// The launcher ends with this code ("PHTR") instead of that of the command when
+// launch.log misses a line, for example because the disk is full. phase knows
+// it (TRACE_LOST_EXIT_CODE in trace_windows.rs).
+constexpr int kTraceLostExitCode = 0x50485452;
+
+bool g_launch_log_incomplete = false;
+
 void append_launch_log(const std::wstring& log_dir, const std::string& line) {
     std::wstring path = log_dir;
     if (!path.empty() && path.back() != L'\\' && path.back() != L'/') {
@@ -187,11 +195,27 @@ void append_launch_log(const std::wstring& log_dir, const std::string& line) {
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
     if (file == INVALID_HANDLE_VALUE) {
+        g_launch_log_incomplete = true;
         return;
     }
     DWORD written = 0;
-    WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+    if (!WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr) ||
+        written != line.size()) {
+        g_launch_log_incomplete = true;
+    }
     CloseHandle(file);
+}
+
+// The exit code of the launcher for a command that ended with `exit_code`.
+int launcher_exit_code(int exit_code) {
+    if (!g_launch_log_incomplete) {
+        return exit_code;
+    }
+    fprintf(
+        stderr,
+        "phase_trace_launch: cannot write launch.log (the command ended with exit code %d)\n",
+        exit_code);
+    return kTraceLostExitCode;
 }
 
 constexpr DWORD kJobDrainTimeoutMs = 500;
@@ -203,6 +227,11 @@ struct JobProcess {
     // 0 when it could not be read.
     ULONGLONG created = 0;
     std::wstring image;
+    // Open until the process has ended, because Windows forgets the exit code
+    // with the last handle.
+    HANDLE process = nullptr;
+    // STILL_ACTIVE while the process runs or when the code could not be read.
+    DWORD exit_code = STILL_ACTIVE;
 };
 
 struct JobTracker {
@@ -252,8 +281,9 @@ std::wstring query_image_path(HANDLE process) {
     return image;
 }
 
-// Reads what Windows tells about the process of `job` with this ID. A process
-// that is not in the job got the ID after the one that entered it had ended.
+// Opens the process of `job` with this ID and reads what Windows tells about it.
+// A process that is not in the job got the ID after the one that entered it had
+// ended.
 JobProcess query_job_process(DWORD pid, HANDLE job) {
     JobProcess found;
     found.pid = pid;
@@ -265,9 +295,29 @@ JobProcess query_job_process(DWORD pid, HANDLE job) {
     if (IsProcessInJob(process, job, &in_job) && in_job) {
         found.created = query_creation_time(process);
         found.image = query_image_path(process);
+        found.process = process;
+    } else {
+        CloseHandle(process);
     }
-    CloseHandle(process);
     return found;
+}
+
+void close_job_process(JobProcess& process) {
+    if (process.process != nullptr) {
+        CloseHandle(process.process);
+        process.process = nullptr;
+    }
+}
+
+// Reads the exit code once the process has ended and then closes its handle, so
+// that Windows can give its ID away again.
+void read_exit_code(JobProcess& process) {
+    DWORD exit_code = STILL_ACTIVE;
+    if (process.process != nullptr && GetExitCodeProcess(process.process, &exit_code) &&
+        exit_code != STILL_ACTIVE) {
+        process.exit_code = exit_code;
+        close_job_process(process);
+    }
 }
 
 std::string wide_to_utf8(const std::wstring& wide) {
@@ -302,8 +352,8 @@ std::string wide_to_utf8(const std::wstring& wide) {
 // Handles one completion packet. A new process is opened right away: a short
 // lived process (the conhost.exe of a console child) is gone a moment later.
 void handle_job_message(JobTracker& tracker, DWORD msg_id, LPOVERLAPPED overlapped) {
+    DWORD pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(overlapped));
     if (msg_id == JOB_OBJECT_MSG_NEW_PROCESS) {
-        DWORD pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(overlapped));
         if (pid != 0) {
             JobProcess process = query_job_process(pid, tracker.job);
             auto last = tracker.last.find(pid);
@@ -313,12 +363,19 @@ void handle_job_message(JobTracker& tracker, DWORD msg_id, LPOVERLAPPED overlapp
                 // that this one was read in its place.
                 JobProcess& earlier = tracker.processes[last->second];
                 if (earlier.created == process.created) {
-                    earlier.created = 0;
-                    earlier.image.clear();
+                    close_job_process(earlier);
+                    earlier = JobProcess();
+                    earlier.pid = pid;
                 }
             }
             tracker.last[pid] = tracker.processes.size();
             tracker.processes.push_back(process);
+        }
+    } else if (
+        msg_id == JOB_OBJECT_MSG_EXIT_PROCESS || msg_id == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS) {
+        auto last = tracker.last.find(pid);
+        if (last != tracker.last.end()) {
+            read_exit_code(tracker.processes[last->second]);
         }
     } else if (msg_id == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) {
         tracker.active_zero = true;
@@ -354,6 +411,9 @@ int wait_and_close(
     return static_cast<int>(exit_code);
 }
 
+// Reads the last messages of the job and writes a line for each process that
+// entered it: `J <process> [exit:<code>] <image path>`. There is no exit code
+// when the process still runs or when it was gone before it could be opened.
 void drain_job_pids(HANDLE iocp, const std::wstring& log_dir, JobTracker& tracker) {
     if (iocp == nullptr) {
         return;
@@ -385,8 +445,13 @@ void drain_job_pids(HANDLE iocp, const std::wstring& log_dir, JobTracker& tracke
 
     if (!tracker.processes.empty()) {
         std::string lines;
-        for (const JobProcess& process : tracker.processes) {
+        for (JobProcess& process : tracker.processes) {
+            read_exit_code(process);
+            close_job_process(process);
             lines.append("J " + process_key(process.pid, process.created));
+            if (process.exit_code != STILL_ACTIVE) {
+                lines.append(" exit:" + std::to_string(process.exit_code));
+            }
             std::string image = wide_to_utf8(process.image);
             if (!image.empty()) {
                 lines.push_back(' ');
@@ -575,28 +640,51 @@ int wmain() {
             append_launch_log(log_dir, reason);
         }
 
-        // As in the hook: `C <process> <image path>`, and the program in the
-        // reason.
-        std::string child = process_key(pi.dwProcessId, query_creation_time(pi.hProcess));
-        std::string image = wide_to_utf8(query_image_path(pi.hProcess));
-        append_launch_log(
-            log_dir, image.empty() ? "C " + child + '\n' : "C " + child + ' ' + image + '\n');
-
+        // A process sets this event when its log misses something. That needs
+        // neither the disk nor any right, because each process gets a handle.
+        HANDLE lost_log_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE child_event = nullptr;
+        DWORD settings_err = NO_ERROR;
+        bool ready = lost_log_event != nullptr &&
+            DuplicateHandle(
+                GetCurrentProcess(),
+                lost_log_event,
+                pi.hProcess,
+                &child_event,
+                EVENT_MODIFY_STATE,
+                FALSE,
+                0);
+        if (!ready) {
+            settings_err = GetLastError();
+        }
         std::wstring payload_dll32 = (dll32 == L"-") ? std::wstring() : dll32;
-        std::vector<BYTE> payload = encode_trace_payload(log_dir, dll64, payload_dll32);
+        std::vector<BYTE> payload = encode_trace_payload(child_event, log_dir, dll64, payload_dll32);
         if (!DetourCopyPayloadToProcess(
                 pi.hProcess,
                 kPhaseTracePayloadGuid,
                 payload.data(),
                 static_cast<DWORD>(payload.size()))) {
-            DWORD payload_err = GetLastError();
-            append_launch_log(
-                log_dir,
-                "U child " + std::to_string(pi.dwProcessId) +
-                    (image.empty() ? "" : " (" + image + ')') +
-                    " could not get the tracer settings (error " + std::to_string(payload_err) +
-                    ")\n");
+            settings_err = GetLastError();
+            ready = false;
         }
+
+        // As in the hook: `C <process> [ready] <image path>`, and a reason with
+        // the same program when it lacks something.
+        std::string image = wide_to_utf8(query_image_path(pi.hProcess));
+        std::string lines = "C " + process_key(pi.dwProcessId, query_creation_time(pi.hProcess));
+        if (ready) {
+            lines += " ready";
+        }
+        if (!image.empty()) {
+            lines += ' ' + image;
+        }
+        lines += '\n';
+        if (!ready) {
+            lines += "U child " + std::to_string(pi.dwProcessId) +
+                (image.empty() ? "" : " (" + image + ')') +
+                " could not get the tracer settings (error " + std::to_string(settings_err) + ")\n";
+        }
+        append_launch_log(log_dir, lines);
 
         ResumeThread(pi.hThread);
         JobTracker tracker;
@@ -605,13 +693,19 @@ int wmain() {
         if (job_active) {
             drain_job_pids(iocp, log_dir, tracker);
         }
+        if (lost_log_event != nullptr) {
+            if (WaitForSingleObject(lost_log_event, 0) == WAIT_OBJECT_0) {
+                append_launch_log(log_dir, "U a traced process could not write its log\n");
+            }
+            CloseHandle(lost_log_event);
+        }
         if (iocp != nullptr) {
             CloseHandle(iocp);
         }
         if (job != nullptr) {
             CloseHandle(job);
         }
-        return exit_code;
+        return launcher_exit_code(exit_code);
     }
 
     DWORD inject_err = GetLastError();
@@ -650,5 +744,5 @@ int wmain() {
             static_cast<unsigned long>(run_err));
         return 1;
     }
-    return wait_and_close(pi);
+    return launcher_exit_code(wait_and_close(pi));
 }
