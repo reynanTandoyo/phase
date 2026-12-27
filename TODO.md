@@ -8589,12 +8589,15 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-380 · [M53] GitHub #51 and #62: choosing the tests takes seconds, also with a long history
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: In a project of about 300 test units with full history and nothing changed, phase test-changed --dry-run takes less than 5 seconds (43 to 55 before), and the pass store stays small: each path is stored once, and finished tests are added without writing the whole file again. Starting phase from a script or by hand in the same shell makes no difference. Apart from that the selection is the same as before. Released as v1.13.0, after M49.
 - summary: phase itself no longer costs a minute per test run.
+- commit: 01ca8e8
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — GitHub #51 and #62 fixed, released as v1.13.0. The pass history stores each path once and finished tests are added without writing the whole file again; paths that ignore matches are not stored; every path is looked up once per run. Starting phase from a script or by hand in the same shell makes no difference any more.
 
 ### T-381 · The state of each file is looked up once per run
 - status: done
