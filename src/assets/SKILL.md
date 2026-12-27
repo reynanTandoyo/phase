@@ -43,8 +43,8 @@ names an example or a bench is allowed, such as
 ## The machine queue
 
 Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through
-a machine-wide queue (DEC-074): up to two projects share the compute lane when the PC
-has room, while `LIVE_TEST` stays one project at a time. Start compute runs
+a machine-wide queue (DEC-083): up to four projects share the compute lane when CPU
+and memory allow it, while `LIVE_TEST` stays one project at a time. Start compute runs
 (`phase run`, `phase baseline`, `phase test-changed`) and `phase advance` from `BUILD`
 in the background, because waiting for another project's live test can take hours and
 outlast a tool call. A `Waiting for ...` line is normal: never kill or restart a
