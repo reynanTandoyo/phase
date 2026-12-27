@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.0 (2026-12-27)
+
+GitHub #67. **Note:** in a workspace where this applies, every Rust unit runs once more after the update.
+
+- Rust tests are built with the features that `cargo test --workspace` gives each package. Before, a test behind a feature that only another member turns on was left out without a word (T-415, T-416).
+- `phase test-changed` names these features, and warns when cargo does not tell them (T-417).
+- A task check such as `cargo test -p core` is no longer counted as covered when phase built `core` with features of the workspace (T-418).
+
 ## 2.1.1 (2026-12-27)
 
 - After a Rust build, tests start much sooner: phase reads the new test programs on several threads. Windows scans each new program when it is first read, so reading them one by one cost phase's own test run about 45 seconds (T-412).
