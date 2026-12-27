@@ -10085,13 +10085,16 @@
 - note (2026-12-27, claude-opus-5.5): done — The script passes with 2.3.1, and 2.3.0 fails it with the files named in the report.
 
 ### T-445 · [M59] GitHub #73: a task waits when a milestone above it waits, and the release build uses more cores
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · type: milestone
 - goal: phase offers and dispatches a task only when neither the task nor a milestone above it waits for something unfinished. The release build uses several cores. Released as 2.3.2.
 - why: An orchestrator that follows phase started a worker for code that builds on files which did not exist yet, and each release costs 5 minutes on one core.
 - summary: Workers no longer start too early, and a new version of phase is built faster.
+- commit: 1ea5d71
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — Released and installed as 2.3.2: a task waits for what its milestones wait for, and the release build takes about a minute.
 
 ### T-446 · A task waits for what the milestones above it wait for
 - status: done
