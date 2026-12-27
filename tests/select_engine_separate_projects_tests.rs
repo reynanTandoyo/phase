@@ -48,6 +48,8 @@ fn dart_project(dir: &str, units: Vec<TestUnit>) -> Project {
         global_files: [format!("{dir}/pubspec.yaml")].into_iter().collect(),
         toolchain: "Dart SDK 3.9.0".to_string(),
         left_out_targets: Vec::new(),
+        workspace_features: Default::default(),
+        workspace_features_unknown: None,
     }
 }
 

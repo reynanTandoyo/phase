@@ -218,6 +218,8 @@ impl StackGraph for PythonGraph {
                 global_files,
                 toolchain,
                 left_out_targets: Vec::new(),
+                workspace_features: Default::default(),
+                workspace_features_unknown: None,
             });
         }
 

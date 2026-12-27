@@ -804,6 +804,174 @@ fn features_from_cargo<'a>(
         .collect()
 }
 
+/// What `cargo test --workspace` turns on in the members of a workspace.
+#[derive(Debug, Default)]
+struct WorkspaceFeatures<'a> {
+    /// Package name -> [`Project::workspace_features`] of the package.
+    by_package: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    /// Package name -> what [`features_from_cargo`] said, where it was asked.
+    own: BTreeMap<&'a str, BTreeSet<&'a str>>,
+}
+
+impl<'a> WorkspaceFeatures<'a> {
+    /// Asks cargo for the features of `members`. Asks nothing when no other
+    /// package can turn on more: one member, or every feature is on already.
+    /// The error is the reason why cargo does not tell.
+    fn ask(
+        ws_root: &Path,
+        members: &[&'a MetaPackage],
+        cli: &CargoFeatures,
+        rust_args: &[String],
+    ) -> Result<Self, String> {
+        let mut found = Self::default();
+        let is_all_on = |pkg: &&MetaPackage| enabled_features(pkg, cli).len() == pkg.features.len();
+        if members.len() < 2 || members.iter().all(is_all_on) {
+            return Ok(found);
+        }
+        let built = workspace_tree(ws_root, members, &[], rust_args)?;
+        // A package that proc macros use too has a line for each of its two
+        // copies. Only the tests' copy counts, but the lines do not say which
+        // one that is.
+        let without_macros = if built.values().any(|copies| copies.len() > 1) {
+            let macros: Vec<&str> = members
+                .iter()
+                .filter(|pkg| {
+                    pkg.targets
+                        .iter()
+                        .any(|target| target.kind.iter().any(|kind| kind == "proc-macro"))
+                })
+                .map(|pkg| pkg.name.as_str())
+                .collect();
+            workspace_tree(ws_root, members, &macros, rust_args).ok()
+        } else {
+            None
+        };
+        for pkg in members {
+            let name = pkg.name.as_str();
+            let Some(copies) = built.get(name) else {
+                continue;
+            };
+            let certain = without_macros
+                .as_ref()
+                .and_then(|tree| tree.get(name))
+                .and_then(|copies| copies.first());
+            let mut more = tests_copy(copies, certain);
+            for feature in enabled_features(pkg, cli) {
+                more.remove(feature);
+            }
+            if more.is_empty() {
+                continue;
+            }
+            // A dev-dependency of the package on itself is no work of the
+            // workspace: `cargo test -p` turns its features on too.
+            let own = features_from_cargo(ws_root, pkg, rust_args);
+            more.retain(|feature| !own.contains(feature));
+            found.own.insert(name, own);
+            if !more.is_empty() {
+                found.by_package.insert(name, more);
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The features of the copy of a package that its tests use. `certain` holds the
+/// features the tests' copy has without the proc macros of the workspace.
+///
+/// A proc macro turns on its features in both copies. So the other copy either
+/// lacks one of `certain`, or it has all features of the tests' copy and those of
+/// build scripts on top. Without `certain` every feature counts: a test too many
+/// is better than one left out.
+fn tests_copy<'a>(
+    copies: &[BTreeSet<&'a str>],
+    certain: Option<&BTreeSet<&'a str>>,
+) -> BTreeSet<&'a str> {
+    certain
+        .and_then(|certain| {
+            copies
+                .iter()
+                .filter(|copy| certain.is_subset(copy))
+                .min_by_key(|copy| copy.len())
+        })
+        .cloned()
+        .unwrap_or_else(|| copies.iter().flatten().copied().collect())
+}
+
+/// Package name -> the features of each copy of the package that cargo builds
+/// for the tests of the workspace without the members `excluded`. The error is
+/// the first line of cargo's error.
+fn workspace_tree<'a>(
+    ws_root: &Path,
+    members: &[&'a MetaPackage],
+    excluded: &[&str],
+    rust_args: &[String],
+) -> Result<BTreeMap<&'a str, Vec<BTreeSet<&'a str>>>, String> {
+    let output = new_command("cargo", ws_root)
+        .args(["tree", "--workspace", "--depth", "0", "--prefix", "none"])
+        .args(["--format", "{p}|{f}", "--edges", "no-build,no-proc-macro"])
+        .args(["--locked", "--offline"])
+        .args(excluded.iter().flat_map(|name| ["--exclude", *name]))
+        .args(tree_args(rust_args))
+        .output()
+        .map_err(|err| format!("could not start `cargo tree`: {err}"))?;
+    if !output.status.success() {
+        return Err(first_error_line(&String::from_utf8_lossy(&output.stderr)));
+    }
+    let mut tree: BTreeMap<&str, Vec<BTreeSet<&str>>> = BTreeMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        // A folder may have a `|` in its name, a feature may not.
+        let Some((package, features)) = line.rsplit_once('|') else {
+            continue;
+        };
+        let name = package.split_whitespace().next().unwrap_or_default();
+        let Some(pkg) = members.iter().find(|pkg| pkg.name == name) else {
+            continue;
+        };
+        // Cargo marks a package it has shown before with ` (*)`.
+        let features = features.trim().trim_end_matches("(*)");
+        let copy = features
+            .split(',')
+            .filter_map(|feature| pkg.features.get_key_value(feature.trim()))
+            .map(|(feature, _)| feature.as_str())
+            .collect();
+        let copies = tree.entry(pkg.name.as_str()).or_default();
+        if !copies.contains(&copy) {
+            copies.push(copy);
+        }
+    }
+    Ok(tree)
+}
+
+/// The first line of cargo's error output that is an error. Warnings and lines
+/// about waiting for a lock may come before it.
+fn first_error_line(stderr: &str) -> String {
+    let mut lines = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    lines
+        .clone()
+        .find(|line| line.starts_with("error"))
+        .or_else(|| lines.next())
+        .unwrap_or("`cargo tree` failed without a message")
+        .to_string()
+}
+
+/// True when a member depends on another member by path.
+fn has_member_dependency(
+    root: &Path,
+    members: &[&MetaPackage],
+    dir_to_idx: &BTreeMap<String, usize>,
+) -> bool {
+    members.iter().enumerate().any(|(idx, pkg)| {
+        pkg.dependencies
+            .iter()
+            .filter_map(|dep| relativize(root, Path::new(dep.path.as_deref()?)))
+            .filter_map(|dir| dir_to_idx.get(&normalize_dir(&dir)))
+            .any(|&target| target != idx)
+    })
+}
+
 /// True when every feature in `target.required_features` is in `enabled`. A
 /// feature written as `dep/feature` cannot be judged from the package's own
 /// feature table, so it counts as switched on: the target gets a unit and cargo
@@ -874,6 +1042,16 @@ fn analyze_workspace(
         })
         .collect();
 
+    let ws_root = Path::new(&metadata.workspace_root);
+    let (from_workspace, workspace_features_unknown) =
+        match WorkspaceFeatures::ask(ws_root, &member_pkgs, &features, rust_args) {
+            Ok(found) => (found, None),
+            Err(reason) => (
+                WorkspaceFeatures::default(),
+                has_member_dependency(root, &member_pkgs, &dir_to_idx).then_some(reason),
+            ),
+        };
+
     // Build PackageGraph for each member.
     let mut pkg_graphs: Vec<PackageGraph> = Vec::with_capacity(member_pkgs.len());
     let mut left_out_targets: Vec<LeftOutTarget> = Vec::new();
@@ -911,6 +1089,9 @@ fn analyze_workspace(
         let mut build_script: Option<TargetGraph> = None;
 
         let mut enabled = enabled_features(pkg, &features);
+        if let Some(more) = from_workspace.by_package.get(pkg.name.as_str()) {
+            enabled.extend(more);
+        }
         // Another package in reach may turn on more features. Only cargo knows
         // those rules, and only a target that would be left out needs them. A
         // bin without tests of its own counts too: other tests may start it.
@@ -918,11 +1099,10 @@ fn analyze_workspace(
             (target.test || target.kind.iter().any(|k| k == "bin"))
                 && !has_required_features(target, &enabled)
         }) {
-            enabled.extend(features_from_cargo(
-                Path::new(&metadata.workspace_root),
-                pkg,
-                rust_args,
-            ));
+            match from_workspace.own.get(pkg.name.as_str()) {
+                Some(own) => enabled.extend(own),
+                None => enabled.extend(features_from_cargo(ws_root, pkg, rust_args)),
+            }
         }
         for target in &pkg.targets {
             let Some(src_rel) = relativize(root, Path::new(&target.src_path)) else {
@@ -1150,13 +1330,34 @@ fn analyze_workspace(
     units.sort_by(|a, b| a.id.cmp(&b.id));
     left_out_targets.sort_by(|a, b| (&a.package, &a.target).cmp(&(&b.package, &b.target)));
 
+    let workspace_features: BTreeMap<String, Vec<String>> = from_workspace
+        .by_package
+        .iter()
+        .map(|(name, more)| {
+            let more = more.iter().map(ToString::to_string).collect();
+            (name.to_string(), more)
+        })
+        .collect();
+    // Other features build other tests: they make every old pass record of the
+    // project invalid. Without such features the line is unchanged.
+    let mut toolchain = toolchain.to_string();
+    if !workspace_features.is_empty() {
+        let named: Vec<String> = workspace_features
+            .iter()
+            .map(|(name, more)| format!("{name} ({})", more.join(", ")))
+            .collect();
+        toolchain.push_str(&format!(" workspace features {}", named.join(", ")));
+    }
+
     Ok(Project {
         dir: ws_dir.to_string(),
         stack: Stack::Rust,
         units,
         global_files,
-        toolchain: toolchain.to_string(),
+        toolchain,
         left_out_targets,
+        workspace_features,
+        workspace_features_unknown,
     })
 }
 

@@ -46,6 +46,8 @@ pub fn project(dir: &str, units: Vec<TestUnit>, global: &[&str]) -> Project {
         global_files: global.iter().map(|p| (*p).to_string()).collect(),
         toolchain: "rustc 1.89.0 (29483883e 2025-08-04)".to_string(),
         left_out_targets: Vec::new(),
+        workspace_features: Default::default(),
+        workspace_features_unknown: None,
     }
 }
 
@@ -171,6 +173,8 @@ pub fn py_project(dir: &str, units: Vec<TestUnit>, global: &[&str]) -> Project {
         global_files: global.iter().map(|p| (*p).to_string()).collect(),
         toolchain: "Python 3.13.0".to_string(),
         left_out_targets: Vec::new(),
+        workspace_features: Default::default(),
+        workspace_features_unknown: None,
     }
 }
 

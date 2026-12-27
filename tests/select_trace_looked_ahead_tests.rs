@@ -215,6 +215,8 @@ fn a_new_program_in_a_path_folder_selects_only_a_unit_that_looked_for_its_name()
         global_files: BTreeSet::new(),
         toolchain: "node v24".to_string(),
         left_out_targets: Vec::new(),
+        workspace_features: Default::default(),
+        workspace_features_unknown: None,
     };
     let env = env_digest([("MODE", "test")]);
     let universe = FileUniverse::from_git(root).unwrap();

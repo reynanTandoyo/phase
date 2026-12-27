@@ -160,6 +160,8 @@ impl Run {
             global_files: BTreeSet::new(),
             toolchain: String::new(),
             left_out_targets: Vec::new(),
+            workspace_features: Default::default(),
+            workspace_features_unknown: None,
         });
         self
     }

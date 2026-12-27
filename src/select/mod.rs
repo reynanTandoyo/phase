@@ -199,6 +199,13 @@ pub struct Project {
     /// The targets with `test = true` that get no unit because a required
     /// feature is off. Only Rust fills it.
     pub left_out_targets: Vec<LeftOutTarget>,
+    /// Package name -> its features that `cargo test --workspace` turns on and
+    /// that the package has not on by itself, sorted. Packages without one are
+    /// left out. Only Rust fills it.
+    pub workspace_features: BTreeMap<String, Vec<String>>,
+    /// Why `workspace_features` are not known; `None` when they are known or
+    /// when no member of the workspace depends on another one.
+    pub workspace_features_unknown: Option<String>,
 }
 
 /// A test target that gets no unit because a required feature is off.
