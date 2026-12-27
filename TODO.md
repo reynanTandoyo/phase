@@ -8248,12 +8248,15 @@
 - note (2026-12-27, phase-T-361-claude): done — Playbooks, skill and both installed copies say up to four projects (DEC-083); next_help_tests checks the new text; tests not run (CODE)
 
 ### T-362 · [M51] GitHub #47, #50, #53, #54, #55, #57, #59: shared Vitest call, runners, new worktrees and task checks
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file.  It also has the tasks of M54: a new Python test file runs only itself (#59), a missing target folder or a new worktree selects no Rust test by itself (#55), tests for node:test and cargo's runner work (#53, #54), covered task checks do not run twice (#50), the skill file has one kind of line ending (#57). A Rust test whose built program is the same is skipped (T-403). Released as v2.0.0.
 - summary: Projects with many Vitest files test them in seconds instead of minutes.
+- commit: 29372ee
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — GitHub #47, #50, #53, #54, #55, #57 and #59 fixed and T-403 done, released as v2.0.0. The selected Vitest files of a project run in one call, each with its own record. A new Python test file, a missing target folder and a new worktree no longer select tests that did not change. Tests for Node's own runner and for cargo's runner settings run as they do without phase, and task checks that a run covered do not run a second time.
 
 ### T-363 · The tracer tells the processes of a shared Vitest call apart
 - status: done
