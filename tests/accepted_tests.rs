@@ -957,6 +957,26 @@ fn classify_test_select_dart_batch_is_neutral_both_ways() {
 }
 
 #[test]
+fn classify_test_select_vitest_batch_is_neutral_every_way() {
+    let unset = base_config();
+    let mut on = unset.clone();
+    on.test_select.vitest_batch = Some(true);
+    let mut off = unset.clone();
+    off.test_select.vitest_batch = Some(false);
+    for (old, new, summary) in [
+        (&unset, &off, "unset -> false"),
+        (&off, &on, "false -> true"),
+        (&on, &unset, "true -> unset"),
+    ] {
+        let changes = classify(old, new);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].key, "test_select.vitest_batch");
+        assert_eq!(changes[0].kind, ChangeKind::Neutral);
+        assert_eq!(changes[0].summary, summary);
+    }
+}
+
+#[test]
 fn classify_test_select_separate_added_loosens_and_removed_tightens() {
     let old = base_config();
 

@@ -639,6 +639,20 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         });
     }
 
+    // Shared Vitest calls, as shared Flutter calls (Neutral).
+    if old.test_select.vitest_batch != new.test_select.vitest_batch {
+        let value = |set: Option<bool>| set.map_or("unset".to_string(), |on| on.to_string());
+        changes.push(Change {
+            key: "test_select.vitest_batch".to_string(),
+            kind: ChangeKind::Neutral,
+            summary: format!(
+                "{} -> {}",
+                value(old.test_select.vitest_batch),
+                value(new.test_select.vitest_batch)
+            ),
+        });
+    }
+
     // The tracer: "off" runs every unit (Stricter); back to "auto" selects by
     // the trace again (Loosening). The job count only changes speed (Neutral).
     if old.test_select.tracer != new.test_select.tracer {

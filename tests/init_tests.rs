@@ -419,6 +419,7 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
         .replace("# js_runner = ", "js_runner = ")
         .replace("# dart_integration_tests = ", "dart_integration_tests = ")
         .replace("# dart_batch = ", "dart_batch = ")
+        .replace("# vitest_batch = ", "vitest_batch = ")
         .replace("# python_roots = ", "python_roots = ")
         .replace("# separate = ", "separate = ")
         .replace("# tracer = ", "tracer = ")
@@ -443,6 +444,8 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
     assert!(!config.test_select.dart_integration_tests);
     assert!(uncommented.contains("\ndart_batch = true  #"));
     assert!(config.test_select.dart_batch);
+    assert!(uncommented.contains("\nvitest_batch = true  #"));
+    assert_eq!(config.test_select.vitest_batch, Some(true));
     assert_eq!(config.test_select.python_roots, vec!["src".to_string()]);
     assert_eq!(config.test_select.separate, vec!["mobile/".to_string()]);
     assert_eq!(config.test_select.tracer, TracerMode::Auto);

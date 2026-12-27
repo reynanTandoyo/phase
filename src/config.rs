@@ -314,6 +314,10 @@ pub struct TestSelectConfig {
     /// Whether the selected test files of a Flutter package run in one traced
     /// `flutter test` call (DEC-078); `false` traces every file in its own call.
     pub dart_batch: bool,
+    /// Whether the selected Vitest files of a project run in one traced call.
+    /// Unset is on, but off when `js_runner` is set
+    /// ([`PhaseConfig::vitest_batch`]).
+    pub vitest_batch: Option<bool>,
     /// Extra Python import roots, as repository-relative folders.
     pub python_roots: Vec<String>,
     /// Repository-relative folders (`"mobile/"`) kept apart: a project inside
@@ -341,6 +345,7 @@ impl Default for TestSelectConfig {
             js_runner: None,
             dart_integration_tests: false,
             dart_batch: true,
+            vitest_batch: None,
             python_roots: Vec::new(),
             separate: Vec::new(),
             tracer: TracerMode::default(),
@@ -1342,6 +1347,17 @@ impl CompiledConfig {
     /// Whether the selected test files of a Flutter package share one traced call.
     pub fn dart_batch(&self) -> bool {
         self.raw.test_select.dart_batch
+    }
+
+    /// Whether the selected Vitest files of a project share one traced call. An
+    /// explicit `[test_select] vitest_batch` always counts; without it, a
+    /// configured `js_runner` turns the shared call off, because a script of
+    /// the project may expect exactly one file per call.
+    pub fn vitest_batch(&self) -> bool {
+        self.raw
+            .test_select
+            .vitest_batch
+            .unwrap_or_else(|| self.js_runner().is_none())
     }
 
     /// The `[test_select] tracer` mode.

@@ -1550,6 +1550,7 @@ fn test_select_defaults_when_the_table_is_missing() {
     assert_eq!(config.js_runner(), None);
     assert!(!config.dart_integration_tests());
     assert!(config.dart_batch());
+    assert!(config.vitest_batch());
     assert!(config.python_roots().is_empty());
     assert!(config.test_select_separate().is_empty());
     let expected_jobs = std::thread::available_parallelism()
@@ -1743,6 +1744,7 @@ fn test_select_table_is_read_field_by_field() {
          js_runner = \"npm test --\"\n\
          dart_integration_tests = true\n\
          dart_batch = false\n\
+         vitest_batch = true\n\
          python_roots = [\"backend/src\"]\n\
          separate = [\"mobile/\", \"native/ffi\"]\n"
     );
@@ -1761,11 +1763,24 @@ fn test_select_table_is_read_field_by_field() {
     assert_eq!(config.js_runner(), Some("npm test --"));
     assert!(config.dart_integration_tests());
     assert!(!config.dart_batch());
+    assert!(config.vitest_batch());
     assert_eq!(config.python_roots(), strings(&["backend/src"]));
     assert_eq!(
         config.test_select_separate(),
         strings(&["mobile/", "native/ffi"])
     );
+}
+
+#[test]
+fn vitest_batch_is_off_with_js_runner_unless_set() {
+    let read = |keys: &str| ok(&format!("{MINIMAL}[test_select]\n{keys}")).vitest_batch();
+    assert!(read(""));
+    assert!(!read("vitest_batch = false\n"));
+    assert!(!read("js_runner = \"npm test\"\n"));
+    assert!(read("js_runner = \"npm test\"\nvitest_batch = true\n"));
+    assert!(!read("js_runner = \"npm test\"\nvitest_batch = false\n"));
+    // A blank js_runner counts as not set.
+    assert!(read("js_runner = \"  \"\n"));
 }
 
 #[test]
