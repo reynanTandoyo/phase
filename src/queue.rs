@@ -1,18 +1,26 @@
-//! Machine-wide queue for the heavy commands of all repositories (DEC-074).
+//! Machine-wide queue for the heavy commands of all repositories (DEC-083).
 //!
 //! Two independent lanes, [`Lane::Compute`] and [`Lane::Live`], are first come
-//! first served. Compute has two seats and Live has one. A seat is one OS file
+//! first served. Compute has four seats and Live has one. A seat is one OS file
 //! lock held for the whole run, so a killed run frees it at once. Every waiter
 //! keeps a locked ticket file whose name sorts by arrival.
 //!
 //! Only the first in line may start, and it keeps its ticket until its data is
-//! written. So no two runs start at the same moment. The second Compute seat is
-//! given only when the PC has room for both runs, see [`WaitReason`].
+//! written. So no two runs start at the same moment. Beside running commands a
+//! Compute seat is given only when the PC has room for all of them, see
+//! [`WaitReason`].
+//!
+//! An older phase knows only the first two Compute seats. It would not see a
+//! run in the third or fourth and start where this version refuses. But it
+//! waits for every earlier ticket, so a run in one of these seats keeps its
+//! ticket until it ends. Once all its data is written, it marks the ticket as
+//! running, and from then on this version ignores the ticket: for the order,
+//! for the number of runs ahead and in the list of waiters.
 //!
 //! Files in the queue folder, per lane:
 //! - `<lane>.lock`: held by the running command, with its data in `<lane>.json`.
-//!   The second seat has `compute.2.lock` and `compute.2.json`. An older phase
-//!   knows only the first one.
+//!   The other Compute seats have the same files under the names `compute.2` to
+//!   `compute.4`.
 //! - `<lane>.gate`: held only while a ticket is created. A ticket is therefore
 //!   always locked before a later one exists, so a waiter that finds an earlier
 //!   ticket unlocked knows that its process is gone.
@@ -65,12 +73,15 @@ const TICKET_SUFFIX: &str = ".ticket";
 const TOKEN_SEPARATOR: char = ',';
 
 const GIB: u64 = 1 << 30;
-/// Highest average CPU use, from 0 to 1, at which a second run may start.
+/// Highest average CPU use, from 0 to 1, at which a further run may start.
 const MAX_CPU_USE: f64 = 0.5;
-/// Memory that must stay free on top of what both runs may still take.
+/// Memory that must stay free on top of what all the runs may still take.
 const SPARE_MEMORY_BYTES: u64 = 2 * GIB;
 /// Counts as the usual peak of a run whose usual peak is not known.
 const UNKNOWN_PEAK_BYTES: u64 = 4 * GIB;
+/// The seats of a lane that an older phase looks at. A run in a later seat
+/// keeps its ticket, see the module documentation.
+const SEATS_OF_AN_OLDER_PHASE: usize = 2;
 
 /// One of the two independent queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +103,7 @@ impl Lane {
     /// The names of the seats' lock and data files, first seat first.
     fn seat_names(self) -> &'static [&'static str] {
         match self {
-            Self::Compute => &["compute", "compute.2"],
+            Self::Compute => &["compute", "compute.2", "compute.3", "compute.4"],
             Self::Live => &["live"],
         }
     }
@@ -193,6 +204,11 @@ impl Entry {
     pub fn elapsed_ms(&self, now: DateTime<Utc>) -> u64 {
         ms_since(&self.since, now)
     }
+
+    /// `since` differs between two attempts to start the same run.
+    fn is_same_run(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.repo_root == other.repo_root
+    }
 }
 
 /// The stored form of an [`Entry`]. The token stays out of `Entry` so that no
@@ -214,6 +230,10 @@ struct Record {
     /// Compute lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<WaitReason>,
+    /// For a ticket: true once its run has a seat and all data is written. Only
+    /// a run in a seat that an older phase does not know keeps such a ticket.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_running: bool,
 }
 
 /// The stored screen claim.
@@ -346,19 +366,19 @@ impl Meter for PcMeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WaitReason {
-    /// Both seats are taken.
+    /// All seats are taken.
     NoFreeSeat,
-    /// The running command or the waiting one must run alone.
+    /// One of the running commands or the waiting one must run alone.
     Alone,
-    /// The running command is of the same repository.
+    /// One of the running commands is of the same repository.
     SameRepository,
-    /// Too little memory is free for both.
+    /// Too little memory is free for all of them together.
     LowMemory,
-    /// The CPU use of the last 15 seconds is not known yet, or the running
-    /// command started within them, so that they do not show its load.
+    /// The CPU use of the last 15 seconds is not known yet, or one of the
+    /// running commands started within them, so that they do not show its load.
     Measuring,
     BusyCpu,
-    /// The running command, its repository or the free memory cannot be read.
+    /// A running command, its repository or the free memory cannot be read.
     Unknown,
 }
 
@@ -366,9 +386,9 @@ impl WaitReason {
     /// The reason in words, to follow "waits because".
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::NoFreeSeat => "two runs are already active",
-            Self::Alone => "one of the two must run alone",
-            Self::SameRepository => "the active run is of the same repository",
+            Self::NoFreeSeat => "four runs are already active",
+            Self::Alone => "one of the runs must run alone",
+            Self::SameRepository => "an active run is of the same repository",
             Self::LowMemory => "too little memory is free",
             Self::Measuring => "the CPU use is still being measured",
             Self::BusyCpu => "the CPU is busy",
@@ -461,7 +481,7 @@ pub struct LaneSnapshot {
     /// The first of `holders`.
     pub holder: Option<Entry>,
     /// The running commands in the order of their seats. Only the Compute lane
-    /// can have two.
+    /// can have more than one.
     pub holders: Vec<Entry>,
     /// The project that has the screen, since the start of its claim. Only the
     /// Live lane has one.
@@ -511,10 +531,8 @@ impl QueueGuard {
     /// empty.
     pub fn shared_with(&self) -> Vec<Entry> {
         self.held.as_ref().map_or_else(Vec::new, |held| {
-            read_record::<Record>(&held.record_path).map_or_else(
-                || held.neighbour.iter().cloned().collect(),
-                |record| record.shared_with,
-            )
+            read_record::<Record>(&held.record_path)
+                .map_or_else(|| held.neighbours.clone(), |record| record.shared_with)
         })
     }
 
@@ -589,12 +607,15 @@ struct HeldLane {
     /// The queue folder.
     dir: PathBuf,
     entry: Entry,
-    /// The run that was active when this one started.
-    neighbour: Option<Entry>,
+    /// The runs that were active when this one started.
+    neighbours: Vec<Entry>,
     record_path: PathBuf,
     token: String,
     /// Released after [`Drop::drop`] removed the record.
     _lock: FileLock,
+    /// The marked ticket of a run in a seat that an older phase does not know.
+    /// Dropped last: an older phase may go on only when the seat is free.
+    _ticket: Option<Ticket>,
 }
 
 impl Drop for HeldLane {
@@ -722,12 +743,13 @@ impl Queue {
         start: Instant,
         on_event: &mut dyn FnMut(QueueEvent),
     ) -> Result<QueueGuard, PhaseError> {
-        let mut record = Record {
+        let record = Record {
             entry: Entry::new(request),
             token: new_token(),
             shared_with: Vec::new(),
             free_memory_at_start: None,
             reason: None,
+            is_running: false,
         };
         let asker = Asker::new(&request.repo_root);
         let mut measure = self.meter.start();
@@ -761,7 +783,9 @@ impl Queue {
             // time this run is the first in line.
             let load = measure();
             let own_name = ticket.as_ref().map(|t| t.name.as_str());
-            let mut earlier = files.line().earlier_tickets(own_name)?;
+            let mut earlier: Vec<Option<Record>> = files.line().earlier_tickets(own_name)?;
+            // These have a seat, and the seats are looked at separately.
+            earlier.retain(|ticket| !ticket.as_ref().is_some_and(|ticket| ticket.is_running));
             let mut screen = files.screen();
             let is_next = |screen: &Screen| match files.access(screen, &asker) {
                 Access::InLine => earlier.is_empty(),
@@ -771,7 +795,14 @@ impl Queue {
             let mut reason = None;
             if is_next(&screen) {
                 let still_next = || is_next(&files.screen());
-                match files.try_start(&mut record, &asker, load, &mut *measure, still_next) {
+                match files.try_start(
+                    &record,
+                    &mut ticket,
+                    &asker,
+                    load,
+                    &mut *measure,
+                    still_next,
+                ) {
                     Ok(held) => {
                         return Ok(QueueGuard {
                             waited_ms,
@@ -832,9 +863,9 @@ impl Queue {
     /// The inherited tokens that belong to a current holder, and whether they
     /// let this process run without waiting for the lane of `files`.
     ///
-    /// A compute run, in either seat, covers both lanes and a live run only its
+    /// A compute run, in any seat, covers both lanes and a live run only its
     /// own. This cannot deadlock, because a compute run never waits for the
-    /// live lane, nor for the other compute run.
+    /// live lane, nor for another compute run.
     fn surrounding(&self, files: &LaneFiles<'_>) -> (Vec<String>, bool) {
         if self.tokens.is_empty() {
             return (Vec::new(), false);
@@ -917,7 +948,7 @@ pub fn remove_screen_claim() -> Result<Option<Entry>, PhaseError> {
 }
 
 /// The files of one line of waiters: a lane, or the lands of a repository. The
-/// second seat of a lane has only the lock and the data of its holder.
+/// further seats of a lane have only the lock and the data of their holder.
 struct Line<'a> {
     dir: &'a Path,
     name: &'a str,
@@ -1111,13 +1142,16 @@ impl<'a> LaneFiles<'a> {
             .collect()
     }
 
-    /// Takes a seat for the first in line and writes `record` as its data.
+    /// Takes a seat for the first in line, which `waiter` describes, and writes
+    /// its data. A run in a seat that an older phase does not know also takes
+    /// over `ticket`.
     ///
     /// `still_next` tells whether the run is still the next one, which another
     /// project ends by claiming the screen.
     fn try_start(
         &self,
-        record: &mut Record,
+        waiter: &Record,
+        ticket: &mut Option<Ticket>,
         asker: &Asker<'_>,
         load: Load,
         measure: &mut dyn FnMut() -> Load,
@@ -1127,7 +1161,7 @@ impl<'a> LaneFiles<'a> {
         for seat in &files {
             seat.prepare_lock_file().map_err(PhaseError::from)?;
         }
-        let (own, _) = self.find_seat(None, &record.entry, asker, load)?;
+        let (own, _) = self.find_seat(None, &waiter.entry, asker, load)?;
         let lock = match FileLock::try_acquire(files[own].lock_path()) {
             Err(PhaseError::LockBusy { .. }) => return Err(WaitReason::NoFreeSeat.into()),
             other => other?,
@@ -1139,54 +1173,80 @@ impl<'a> LaneFiles<'a> {
             return Err(NotStarted::Wait(None));
         }
         let load = measure();
-        let (_, neighbour) = self.find_seat(Some(own), &record.entry, asker, load)?;
-        record.free_memory_at_start = load.free_memory;
+        let (_, running) = self.find_seat(Some(own), &waiter.entry, asker, load)?;
 
+        // A copy, so that the waiter keeps its arrival when the start fails.
+        let mut record = waiter.clone();
         record.entry.since = Utc::now().to_rfc3339();
-        let other = neighbour.as_ref().map(|(_, other)| other.entry.clone());
-        record.shared_with = other.iter().cloned().collect();
-        let held = HeldLane {
+        record.free_memory_at_start = load.free_memory;
+        record.shared_with = running
+            .iter()
+            .map(|(_, other)| other.entry.clone())
+            .collect();
+        let mut held = HeldLane {
             dir: self.dir.to_path_buf(),
             entry: record.entry.clone(),
-            neighbour: other,
+            neighbours: record.shared_with.clone(),
             record_path: files[own].record_path(),
             token: record.token.clone(),
             _lock: lock,
+            _ticket: None,
         };
         // Without the record, nested runs would wait forever, so a failure here
         // gives the lane back.
-        write_record(&held.record_path, record)?;
-        if let Some((seat, other)) = neighbour
-            && !tell_neighbour(&files[seat], &other.token, &record.entry)
+        write_record(&held.record_path, &record)?;
+        for (seat, other) in &running {
+            if !tell_neighbour(&files[*seat], &other.token, &record.entry) {
+                return Err(WaitReason::Unknown.into());
+            }
+        }
+        if own >= SEATS_OF_AN_OLDER_PHASE
+            && let Some(kept) = ticket.as_ref()
         {
-            return Err(WaitReason::Unknown.into());
+            // Last, because the next one in line may start from here on.
+            // Without the mark it would wait until this run ends, so a failed
+            // write gives the seat back and is tried again.
+            let marked = Record {
+                is_running: true,
+                ..waiter.clone()
+            };
+            if write_record(&sibling(&kept.path, ".json"), &marked).is_err() {
+                return Err(WaitReason::Unknown.into());
+            }
+            held._ticket = ticket.take();
         }
         Ok(held)
     }
 
-    /// The seat that `entry` may take now, and the run in the other seat with
-    /// the number of that seat. `own` is the seat it has locked already.
+    /// The seat that `entry` may take now, and the runs in the other seats with
+    /// the numbers of their seats. `own` is the seat it has locked already.
     fn find_seat(
         &self,
         own: Option<usize>,
         entry: &Entry,
         asker: &Asker<'_>,
         load: Load,
-    ) -> Result<(usize, Option<(usize, Record)>), WaitReason> {
+    ) -> Result<(usize, Vec<(usize, Record)>), WaitReason> {
         let seats = self.seats();
         let own = own
             .or_else(|| seats.iter().position(|seat| !seat.is_taken))
             .ok_or(WaitReason::NoFreeSeat)?;
-        let other = seats
-            .into_iter()
-            .enumerate()
-            .find(|(index, seat)| *index != own && seat.is_taken);
-        let Some((index, seat)) = other else {
-            return Ok((own, None));
-        };
-        let other = seat.record.ok_or(WaitReason::Unknown)?;
-        check_room(entry, &other, asker, load)?;
-        Ok((own, Some((index, other))))
+        let mut running = Vec::new();
+        let mut all_readable = true;
+        for (index, seat) in seats.into_iter().enumerate() {
+            if index == own || !seat.is_taken {
+                continue;
+            }
+            match seat.record {
+                Some(record) => running.push((index, record)),
+                None => all_readable = false,
+            }
+        }
+        if !(running.is_empty() && all_readable) {
+            let records: Vec<&Record> = running.iter().map(|(_, record)| record).collect();
+            check_room(entry, &records, all_readable, asker, load)?;
+        }
+        Ok((own, running))
     }
 
     /// The screen, which only the Live lane has.
@@ -1235,7 +1295,7 @@ impl<'a> LaneFiles<'a> {
     fn snapshot(&self) -> LaneSnapshot {
         let seats = self.seats();
         let mut waiters = self.line().waiting::<Record>();
-        waiters.retain(|ticket| !has_seat(Some(ticket), &seats));
+        waiters.retain(|ticket| !ticket.is_running && !has_seat(Some(ticket), &seats));
         let reason = waiters.first().and_then(|record| record.reason);
         let waiting = waiters.into_iter().map(|record| record.entry).collect();
         let screen = self.screen();
@@ -1252,35 +1312,45 @@ impl<'a> LaneFiles<'a> {
     }
 }
 
-/// Decides whether `entry` may start beside the `running` command. What lasts as
-/// long as that one runs is checked first, so that the reason is the one that
-/// really keeps the run waiting.
+/// Decides whether `entry` may start beside all `running` commands. What lasts
+/// as long as one of them runs is checked first, so that the reason is the one
+/// that really keeps the run waiting. `all_readable` is false when there are
+/// more running commands, whose data cannot be read.
 ///
-/// The free memory must cover the usual peak of `entry`, what `running` still
-/// needs (see [`memory_still_needed`]) and [`SPARE_MEMORY_BYTES`].
+/// The free memory must cover the usual peak of `entry`, what the `running`
+/// ones still need (see [`memory_still_needed`]) and [`SPARE_MEMORY_BYTES`].
 fn check_room(
     entry: &Entry,
-    running: &Record,
+    running: &[&Record],
+    all_readable: bool,
     asker: &Asker<'_>,
     load: Load,
 ) -> Result<(), WaitReason> {
-    let other = &running.entry;
-    if entry.alone || other.alone {
+    if entry.alone || running.iter().any(|run| run.entry.alone) {
         return Err(WaitReason::Alone);
     }
-    if asker.shares_repo_with(other).ok_or(WaitReason::Unknown)? {
+    let same_repo: Vec<Option<bool>> = running
+        .iter()
+        .map(|run| asker.shares_repo_with(&run.entry))
+        .collect();
+    if same_repo.contains(&Some(true)) {
         return Err(WaitReason::SameRepository);
     }
+    if !all_readable || same_repo.contains(&None) {
+        return Err(WaitReason::Unknown);
+    }
+    let now = Utc::now();
     let free = load.free_memory.ok_or(WaitReason::Unknown)?;
     let needed = usual_peak(entry)
-        .saturating_add(memory_still_needed(running, free))
+        .saturating_add(memory_still_needed(running, free, now))
         .saturating_add(SPARE_MEMORY_BYTES);
     if free < needed {
         return Err(WaitReason::LowMemory);
     }
-    // The average must describe `other`, not the run that was there before it.
-    let running_for = Duration::from_millis(other.elapsed_ms(Utc::now()));
-    if running_for < DEFAULT_WINDOW {
+    // The average must describe all of them, not what ran before the last one
+    // started. So two waiters never start on the same reading either.
+    let is_new = |run: &&Record| Duration::from_millis(run.entry.elapsed_ms(now)) < DEFAULT_WINDOW;
+    if running.iter().any(is_new) {
         return Err(WaitReason::Measuring);
     }
     if load.cpu_use.ok_or(WaitReason::Measuring)? <= MAX_CPU_USE {
@@ -1294,18 +1364,31 @@ fn usual_peak(entry: &Entry) -> u64 {
     entry.expected_peak_bytes.unwrap_or(UNKNOWN_PEAK_BYTES)
 }
 
-/// What the `running` command may still take when `free` bytes are free now: its
-/// usual peak minus the free memory that is gone since it started. That is
-/// never more than the peak, and the whole peak when the start is not known.
-fn memory_still_needed(running: &Record, free: u64) -> u64 {
+/// What the `running` commands together may still take when `free` bytes are
+/// free now: the sum of their usual peaks minus the free memory that is gone
+/// since the earliest of them started. That is never more than the sum, and the
+/// whole sum when the start of one of them is not known.
+///
+/// Counted for each command by itself it would be too little: memory that a
+/// later one took would count for the earlier ones as well.
+fn memory_still_needed(running: &[&Record], free: u64, now: DateTime<Utc>) -> u64 {
+    let peaks = running
+        .iter()
+        .map(|run| usual_peak(&run.entry))
+        .fold(0, u64::saturating_add);
+    let is_known = running.iter().all(|run| run.free_memory_at_start.is_some());
     let gone = running
-        .free_memory_at_start
+        .iter()
+        .max_by_key(|run| run.entry.elapsed_ms(now))
+        .filter(|_| is_known)
+        .and_then(|earliest| earliest.free_memory_at_start)
         .map_or(0, |at_start| at_start.saturating_sub(free));
-    usual_peak(&running.entry).saturating_sub(gone)
+    peaks.saturating_sub(gone)
 }
 
 /// Adds `entry` to the runs that were beside the holder of `seat`, which has
-/// `token`. Returns false when that fails although the holder still runs.
+/// `token`. An entry from an earlier attempt to start is replaced. Returns
+/// false when that fails although the holder still runs.
 ///
 /// Nobody else writes that record: the holder wrote it once, and only the first
 /// in line, which `entry` is, starts and gets here.
@@ -1314,7 +1397,11 @@ fn tell_neighbour(seat: &Line<'_>, token: &str, entry: &Entry) -> bool {
     let is_told = read_record::<Record>(&path)
         .filter(|holder| holder.token == token)
         .is_some_and(|mut holder| {
-            holder.shared_with.push(entry.clone());
+            let known = &mut holder.shared_with;
+            match known.iter_mut().find(|run| run.is_same_run(entry)) {
+                Some(attempt) => attempt.clone_from(entry),
+                None => known.push(entry.clone()),
+            }
             write_record(&path, &holder).is_ok()
         });
     is_told || !seems_locked(&seat.lock_path())
