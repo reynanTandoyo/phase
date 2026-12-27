@@ -68,7 +68,9 @@
 //! so the files its dep-info lists (with its executable and the manifests,
 //! [`RustBuild::unit_inputs`]) are added to its trace as read, and so are what
 //! the build scripts read and cargo's settings files (T-399). A record without
-//! these is of an older phase, and its unit runs once. A failed build
+//! these is of an older phase, and its unit runs once. What cargo made in the
+//! target folder counts by these inputs and not by content ([`CargoOutputs`],
+//! T-376), so no unit runs only because the folder is missing. A failed build
 //! fails every selected unit of its package. Doc tests run untraced; a doc unit
 //! that ran none is recorded with the files of its workspace as its inputs, and
 //! any other one always runs ([`doc_inputs`], T-357). Every
@@ -176,7 +178,8 @@ use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::python::{PytestListings, WITHOUT_TESTS, folders_to_test};
 use crate::select::rule;
 use crate::select::rust_run::{
-    RunFindings, RustBuild, RustRunner, UnitInputs, doc_inputs, format_step_line,
+    CargoOutputs, JudgedOutputs, RunFindings, RustBuild, RustRunner, UnitInputs, doc_inputs,
+    format_step_line,
 };
 pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
@@ -2437,6 +2440,7 @@ fn run_traced(
     let mut serial: Vec<TracedJob<'_>> = Vec::new();
     let mut untraced: Vec<(usize, Vec<&TestUnit>)> = Vec::new();
     let mut build_failures: Vec<UnitResult> = Vec::new();
+    let mut outputs = CargoOutputs::new(root, &plan.projects, &plan.universe, &plan.rust_args);
     for (index, units) in selected_by_project(plan) {
         let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
             continue;
@@ -2446,6 +2450,7 @@ fn run_traced(
             let build =
                 RustBuild::build(root, project, &units, &plan.universe, &plan.rust_args, echo)?;
             recorder.findings.extend(build.lib_findings(&units));
+            outputs.add(&normalizer, project, &build);
             Some(build)
         } else {
             None
@@ -2530,6 +2535,7 @@ fn run_traced(
         plan,
         normalizer,
         listings: PytestListings::new(root, &plan.universe, &plan.projects),
+        outputs,
         untraced: untraced_runner,
     };
     let mut one_by_one: Vec<&TracedJob<'_>> = Vec::new();
@@ -2923,6 +2929,8 @@ struct TracedRuns<'a> {
     plan: &'a Plan,
     normalizer: Normalizer,
     listings: PytestListings<'a>,
+    /// What cargo made in this run (T-376).
+    outputs: CargoOutputs<'a>,
     /// Runs a unit without the tracer: one that just failed under it, or one
     /// that is known to ([`TracedJob::untraced`]).
     untraced: &'a UntracedRunner,
@@ -3542,7 +3550,8 @@ impl TracedRuns<'_> {
     }
 
     /// Records passing traced units with their normalized, digested
-    /// observations. What several units of a call observed is digested once.
+    /// observations. What several units of a call observed is digested once. What
+    /// cargo made is not digested, see [`CargoOutputs::judge`].
     fn record_passes(&self, passes: &[(&TracedJob<'_>, trace::Observed)], recorder: &mut Recorder) {
         let plan = self.plan;
         // A listing hides that another program searched the same folder with a
@@ -3551,15 +3560,23 @@ impl TracedRuns<'_> {
             .iter()
             .filter_map(|(job, _)| recorder.pytest_folders.get(&job.unit.id))
             .flat_map(|folders| &folders.searched);
+        let judged: Vec<JudgedOutputs> = passes
+            .iter()
+            .map(|(job, observed)| {
+                let observations = &observed.observations;
+                self.outputs.judge(&self.normalizer, job.unit, observations)
+            })
+            .collect();
         let digests = observation_digests(
             self.repo,
             plan,
             passes
                 .iter()
-                .flat_map(|(_, observed)| &observed.observations)
+                .zip(&judged)
+                .flat_map(|((_, observed), judged)| judged.inputs(&observed.observations))
                 .chain(searched),
         );
-        for (job, observed) in passes {
+        for ((job, observed), judged) in passes.iter().zip(&judged) {
             let Some(project) = plan.projects.get(job.project) else {
                 continue;
             };
@@ -3571,7 +3588,7 @@ impl TracedRuns<'_> {
             let missing = missing_for_build(&self.normalizer, job);
             let folders = recorder.pytest_folders.get(&job.unit.id);
             let is_of_unit = |observation: &Observation| {
-                observed.observations.contains(observation)
+                judged.is_input(observation, &observed.observations)
                     || folders.is_some_and(|folders| folders.searched.contains(observation))
             };
             let (mut observations, digest_error) = match &digests {
@@ -3581,7 +3598,9 @@ impl TracedRuns<'_> {
                         .filter(|(observation, _)| is_of_unit(observation))
                         .map(|(observation, digest)| {
                             // Also when a test created it since the build.
-                            let digest = if missing.contains(observation) {
+                            let is_missing = missing.contains(observation)
+                                || judged.missing.contains(observation);
+                            let digest = if is_missing {
                                 trace::ABSENT.to_string()
                             } else {
                                 digest.clone()
@@ -3596,6 +3615,9 @@ impl TracedRuns<'_> {
                     Some(format!("its observations could not be digested: {error}")),
                 ),
             };
+            if digest_error.is_none() {
+                self.outputs.settle(judged, &mut observations);
+            }
             if let Some(folders) = folders {
                 self.leave_out_tests(job.unit, folders, &mut observations);
             }

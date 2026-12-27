@@ -26,6 +26,14 @@
 //! change that alters the test programs would select no test, because the
 //! programs on disk are still the old ones when the tests are chosen.
 //!
+//! What cargo builds is judged by its sources, never by its content (T-376,
+//! DEC-086): after `cargo clean` and in a new worktree it is missing, although a
+//! build of the same sources would make the same files. [`CargoOutputs`] knows
+//! what cargo reported in the builds of a run. A test that opened one of these
+//! files gets the inputs of its build instead, and the folders that cargo made
+//! are no inputs. Everything else in a target folder counts by content, such as a
+//! test's own data and a program that cargo did not report.
+//!
 //! A test program that phase starts itself runs as under `cargo test` (T-388):
 //! through the runner of cargo's settings, with the variables of their `[env]`
 //! table ([`CargoSettings`]) and with the folders of the build in front of the
@@ -36,6 +44,7 @@
 //! [`doc_inputs`] gives the inputs of a doc unit that ran none, or says why it
 //! has to run every time.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -44,8 +53,9 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use serde_json::Value;
 
@@ -53,9 +63,9 @@ use crate::error::PhaseError;
 use crate::git;
 use crate::runner::Echo;
 use crate::select::rust::{cargo_options, metadata_args};
-use crate::select::trace;
+use crate::select::trace::{self, Normalizer, Observation, TraceLog};
 use crate::select::{
-    Deps, FileUniverse, Project, StackRunner, TestUnit, UnitCommand, UnitResult, in_dir,
+    Deps, FileUniverse, Project, Stack, StackRunner, TestUnit, UnitCommand, UnitResult, in_dir,
 };
 
 /// The longest list of exact lib test names (in bytes, with separators) a
@@ -233,6 +243,61 @@ pub struct BuildInputs {
     pub untraceable: Option<String>,
 }
 
+impl BuildInputs {
+    fn add(&mut self, other: &BuildInputs) {
+        self.files.extend(other.files.iter().cloned());
+        self.folders.extend(other.folders.iter().cloned());
+        self.absent.extend(other.absent.iter().cloned());
+        self.untraceable = join_reasons(self.untraceable.take(), other.untraceable.clone());
+    }
+
+    /// These inputs as a trace would have observed them; `None` when more may
+    /// exist.
+    fn observed(&self, normalizer: &Normalizer) -> Option<ObservedInputs> {
+        let raw = |paths: &BTreeSet<PathBuf>| -> BTreeSet<String> {
+            let paths = paths.iter();
+            paths
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        };
+        let missing = TraceLog {
+            absent: raw(&self.absent),
+            ..TraceLog::default()
+        };
+        let all = TraceLog {
+            opened: raw(&self.files),
+            listed: raw(&self.folders),
+            untraceable: self.untraceable.clone(),
+            ..missing.clone()
+        };
+        let all = normalizer.normalize(&all);
+        all.untraceable.is_none().then(|| ObservedInputs {
+            missing: normalizer.normalize(&missing).observations,
+            all: all.observations,
+        })
+    }
+}
+
+/// [`BuildInputs`] as observations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ObservedInputs {
+    all: BTreeSet<Observation>,
+    /// Those of `all` that say that a path did not exist for the build.
+    missing: BTreeSet<Observation>,
+}
+
+/// What the compiler made of one crate in a build.
+#[derive(Debug, Clone)]
+struct CrateOutput {
+    /// The files cargo reported, and the compiler's dep-info file.
+    files: Vec<PathBuf>,
+    /// The sources of a test program. Those of every other crate are in
+    /// [`PackageBuild::shared`].
+    sources: BTreeSet<PathBuf>,
+    /// False when `sources` is incomplete.
+    is_known: bool,
+}
+
 /// One test executable from the build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestBinary {
@@ -280,6 +345,10 @@ struct PackageBuild {
     /// The folders of the build that `cargo test` puts in front of the library
     /// search path, see [`library_dirs`].
     library_dirs: Vec<PathBuf>,
+    /// Every crate cargo reported, also those of a registry.
+    outputs: Vec<CrateOutput>,
+    /// The folders the build scripts write to (`OUT_DIR`).
+    out_dirs: BTreeSet<PathBuf>,
 }
 
 /// The test executables of the selected units of one project, built once,
@@ -298,6 +367,11 @@ pub struct RustBuild {
     config_env: Vec<(OsString, OsString)>,
     /// The library folder of the toolchain for the target of the build.
     toolchain_libs: Option<PathBuf>,
+    /// The folders cargo builds in: the target folder, and the build folder when
+    /// the settings name another one.
+    target_dirs: BTreeSet<PathBuf>,
+    /// The files that say which toolchain built, see [`toolchain_inputs`].
+    toolchain: BuildInputs,
 }
 
 impl Default for RustBuild {
@@ -309,6 +383,8 @@ impl Default for RustBuild {
             runner: Ok(Vec::new()),
             config_env: Vec::new(),
             toolchain_libs: None,
+            target_dirs: BTreeSet::new(),
+            toolchain: BuildInputs::default(),
         }
     }
 }
@@ -357,6 +433,7 @@ impl RustBuild {
             build.scripts = script_inputs(root, universe, &artifacts, &scripts);
             build.library_dirs = library_dirs(&artifacts, &linked_paths(&outcome.stdout));
             build.script_env = script_env(&scripts);
+            build.out_dirs = scripts.iter().map(|run| run.out_dir.clone()).collect();
             if targets.lib {
                 libs.push(pkg.clone());
             }
@@ -393,7 +470,9 @@ impl RustBuild {
         let sysroot = rustc_output(cwd, &["--print", "sysroot"])
             .map(|output| PathBuf::from(output.trim()))
             .filter(|path| path.is_dir());
-        self.env = package_env(cwd, rust_args, &cargo_path(sysroot.as_deref()))?;
+        let cargo = cargo_path(sysroot.as_deref());
+        (self.env, self.target_dirs) = package_env(cwd, rust_args, &cargo)?;
+        self.toolchain = toolchain_inputs(cwd, sysroot.as_deref());
 
         let settings = CargoSettings::read(cwd, rust_args);
         // The build and the test programs do not see the session variables.
@@ -665,6 +744,11 @@ impl PackageBuild {
                         (None, BTreeSet::new(), Some(reason))
                     }
                 };
+                self.outputs.push(CrateOutput {
+                    files: artifact.files().cloned().chain(dep_info.clone()).collect(),
+                    sources: sources.clone(),
+                    is_known: untraceable.is_none(),
+                });
                 self.binaries.entry(key).or_insert(TestBinary {
                     executable: executable.clone(),
                     package_dir,
@@ -684,7 +768,9 @@ impl PackageBuild {
                         .insert(artifact.name.clone(), executable.clone());
                 }
                 self.shared.insert(artifact.manifest_path.clone());
-                let found = find_dep_info(artifact)
+                let dep_info = find_dep_info(artifact);
+                self.add_output(artifact, dep_info.clone());
+                let found = dep_info
                     .ok_or_else(|| "no dep-info file was found".to_string())
                     .and_then(|path| {
                         read_dep_info(&path, &[cwd, &package_dir]).map_err(|e| e.to_string())
@@ -700,8 +786,20 @@ impl PackageBuild {
                         self.untraceable = join_reasons(self.untraceable.take(), Some(reason));
                     }
                 }
+            } else {
+                self.add_output(artifact, None);
             }
         }
+    }
+
+    /// Notes the files of a crate that is no test program. Its sources are in
+    /// `shared`, or fixed by `Cargo.lock`.
+    fn add_output(&mut self, artifact: &Artifact, dep_info: Option<PathBuf>) {
+        self.outputs.push(CrateOutput {
+            files: artifact.files().cloned().chain(dep_info).collect(),
+            sources: BTreeSet::new(),
+            is_known: true,
+        });
     }
 }
 
@@ -1016,72 +1114,110 @@ fn local_manifests(
     package: &str,
     rust_args: &[String],
 ) -> Result<Vec<PathBuf>, String> {
+    let unknown = |why: String| format!("the packages it uses are not known: {why}");
+    let metadata = cargo_metadata(cwd, rust_args).map_err(unknown)?;
+    let own = items(&metadata, "packages")
+        .filter(|found| text(found, "name") == Some(package))
+        .filter_map(|found| text(found, "id"))
+        .find(|id| items(&metadata, "workspace_members").any(|member| member == id))
+        .ok_or_else(|| unknown(format!("`cargo metadata` does not list `{package}`")))?;
+    let packages = local_packages(&metadata, own, true).map_err(unknown)?;
+    if let Some(builds) = packages.iter().find(|package| package.has_script) {
+        return Err(format!(
+            "the build script of `{}` may change its docs",
+            builds.name
+        ));
+    }
+    Ok(packages.into_iter().map(|found| found.manifest).collect())
+}
+
+/// What `cargo metadata` prints about the workspace of `cwd` and every package it
+/// uses.
+fn cargo_metadata(cwd: &Path, rust_args: &[String]) -> Result<Value, String> {
     let mut args = ["metadata", "--format-version", "1"]
         .map(str::to_string)
         .to_vec();
     args.extend(metadata_args(rust_args));
-    let unknown = |why: &str| format!("the packages it uses are not known: {why}");
     let outcome = run_program(Path::new("cargo"), cwd, &args, Sink::None, Sink::None)
-        .map_err(|error| unknown(&error.to_string()))?;
+        .map_err(|error| error.to_string())?;
     if !outcome.success {
         let why = outcome.stderr.trim().lines().next().unwrap_or_default();
-        return Err(unknown(&format!("`cargo metadata` failed: {why}")));
+        return Err(format!("`cargo metadata` failed: {why}"));
     }
-    let metadata: Value = serde_json::from_str(&outcome.stdout)
-        .map_err(|error| unknown(&format!("`cargo metadata` printed no JSON: {error}")))?;
+    serde_json::from_str(&outcome.stdout)
+        .map_err(|error| format!("`cargo metadata` printed no JSON: {error}"))
+}
 
-    fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-        value
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-    }
-    fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-        value.get(key).and_then(Value::as_str)
-    }
-    let packages: BTreeMap<&str, &Value> = items(&metadata, "packages")
-        .filter_map(|package| Some((text(package, "id")?, package)))
+/// A local (path) package, as `cargo metadata` describes it.
+#[derive(Debug, Clone)]
+struct LocalPackage {
+    name: String,
+    manifest: PathBuf,
+    /// The crate name of its library.
+    library: Option<String>,
+    has_script: bool,
+}
+
+/// The package with the id `own`, then every local package it uses, directly or
+/// not. Without `with_dev` those that only a test, an example or a bench of a
+/// package uses are left out.
+fn local_packages(
+    metadata: &Value,
+    own: &str,
+    with_dev: bool,
+) -> Result<Vec<LocalPackage>, String> {
+    let by_id = |found: &'_ Value| text(found, "id").map(str::to_string);
+    let packages: BTreeMap<String, &Value> = items(metadata, "packages")
+        .filter_map(|package| Some((by_id(package)?, package)))
         .collect();
-    let nodes: BTreeMap<&str, &Value> = metadata
+    let nodes: BTreeMap<String, &Value> = metadata
         .get("resolve")
         .into_iter()
         .flat_map(|resolve| items(resolve, "nodes"))
-        .filter_map(|node| Some((text(node, "id")?, node)))
+        .filter_map(|node| Some((by_id(node)?, node)))
         .collect();
-    let own = items(&metadata, "workspace_members")
-        .filter_map(Value::as_str)
-        .find(|id| packages.get(id).and_then(|found| text(found, "name")) == Some(package))
-        .ok_or_else(|| unknown(&format!("`cargo metadata` does not list `{package}`")))?;
 
-    let mut manifests = Vec::new();
+    let mut local = Vec::new();
     let mut seen = BTreeSet::from([own]);
     let mut queue = VecDeque::from([own]);
     while let Some(id) = queue.pop_front() {
         let (Some(found), Some(node)) = (packages.get(id), nodes.get(id)) else {
-            return Err(unknown(&format!("`cargo metadata` does not describe {id}")));
+            return Err(format!("`cargo metadata` does not describe {id}"));
         };
         // A package from a registry or a git repository has a source.
         if text(found, "source").is_none() {
-            let builds = items(found, "targets")
-                .any(|target| items(target, "kind").any(|kind| kind == "custom-build"));
-            if builds {
-                return Err(format!(
-                    "the build script of `{}` may change its docs",
-                    text(found, "name").unwrap_or(id)
-                ));
-            }
-            let manifest = text(found, "manifest_path")
-                .ok_or_else(|| unknown(&format!("{id} has no manifest path")))?;
-            manifests.push(PathBuf::from(manifest));
+            let manifest =
+                text(found, "manifest_path").ok_or_else(|| format!("{id} has no manifest path"))?;
+            let is_kind = |target: &Value, kinds: &[&str]| {
+                items(target, "kind")
+                    .filter_map(Value::as_str)
+                    .any(|kind| kinds.contains(&kind))
+            };
+            let others = ["bin", "test", "example", "bench", "custom-build"];
+            local.push(LocalPackage {
+                name: text(found, "name").unwrap_or(id).to_string(),
+                manifest: PathBuf::from(manifest),
+                library: items(found, "targets")
+                    .find(|target| !is_kind(target, &others))
+                    .and_then(|target| text(target, "name"))
+                    .map(|name| name.replace('-', "_")),
+                has_script: items(found, "targets")
+                    .any(|target| is_kind(target, &["custom-build"])),
+            });
         }
-        for next in items(node, "dependencies").filter_map(Value::as_str) {
+        let is_used = |dep: &&Value| {
+            with_dev || items(dep, "dep_kinds").any(|kind| text(kind, "kind") != Some("dev"))
+        };
+        for next in items(node, "deps")
+            .filter(is_used)
+            .filter_map(|dep| text(dep, "pkg"))
+        {
             if seen.insert(next) {
                 queue.push_back(next);
             }
         }
     }
-    Ok(manifests)
+    Ok(local)
 }
 
 /// The test names in the output of `--list --format terse`. A benchmark counts
@@ -1107,14 +1243,17 @@ fn direct_command(runner: &[String], binary: &TestBinary, args: &[String]) -> St
     parts.join(" ")
 }
 
+/// The run-time variables of each package, by its `Cargo.toml`.
+type PackageVars = BTreeMap<PathBuf, Vec<(OsString, OsString)>>;
+
 /// The variables `cargo test` sets for the test programs of every workspace
 /// package of `cwd`, by its `Cargo.toml`: `CARGO` (the program `cargo`),
-/// `CARGO_MANIFEST_PATH` and `CARGO_PKG_*`.
+/// `CARGO_MANIFEST_PATH` and `CARGO_PKG_*`. Then the folders cargo builds in.
 fn package_env(
     cwd: &Path,
     rust_args: &[String],
     cargo: &OsString,
-) -> Result<BTreeMap<PathBuf, Vec<(OsString, OsString)>>, PhaseError> {
+) -> Result<(PackageVars, BTreeSet<PathBuf>), PhaseError> {
     let mut args = ["metadata", "--format-version", "1", "--no-deps"]
         .map(str::to_string)
         .to_vec();
@@ -1129,12 +1268,9 @@ fn package_env(
     let metadata: Value = serde_json::from_str(&outcome.stdout).map_err(|error| {
         PhaseError::command_failed(format!("`cargo metadata` printed no JSON: {error}"))
     })?;
-    let packages = metadata.get("packages").and_then(Value::as_array);
-    Ok(packages
-        .into_iter()
-        .flatten()
+    let vars = items(&metadata, "packages")
         .filter_map(|package| {
-            let manifest = PathBuf::from(package.get("manifest_path")?.as_str()?);
+            let manifest = PathBuf::from(text(package, "manifest_path")?);
             let mut env = pkg_vars(package);
             env.push(("CARGO".into(), cargo.clone()));
             env.push((
@@ -1143,7 +1279,24 @@ fn package_env(
             ));
             Some((manifest, env))
         })
-        .collect())
+        .collect();
+    let folders = ["target_directory", "build_directory"];
+    let folders = folders.iter().filter_map(|key| text(&metadata, key));
+    Ok((vars, folders.map(PathBuf::from).collect()))
+}
+
+/// The entries of the array `key` of `value`; none when there is no such array.
+fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// The string `key` of `value`.
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
 }
 
 /// The `CARGO_PKG_*` variables of one `cargo metadata` package; a field the
@@ -1258,6 +1411,11 @@ impl Artifact {
     /// not one from a registry or git.
     pub fn is_local(&self) -> bool {
         self.package_id.contains("path+file://")
+    }
+
+    /// Every file the compiler produced, with the executable.
+    fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.filenames.iter().chain(&self.executable)
     }
 
     /// The [`PackageBuild`] key of a test artifact: `test`, `bin`, `example`
@@ -2230,31 +2388,36 @@ fn compiled_programs(artifact: &Artifact) -> Vec<PathBuf> {
     let Some(program) = artifact.executable.as_deref() else {
         return Vec::new();
     };
-    let (Some(profile), Ok(meta)) = (program.parent(), fs::metadata(program)) else {
+    compiled_files(package_name(&artifact.package_id), program)
+}
+
+/// [`compiled_programs`] for `file`, a program or a library of `package` in the
+/// profile folder.
+fn compiled_files(package: Option<&str>, file: &Path) -> Vec<PathBuf> {
+    let (Some(profile), Ok(meta)) = (file.parent(), fs::metadata(file)) else {
         return Vec::new();
     };
     let mut dirs = vec![profile.join("deps")];
-    if let Some(package) = package_name(&artifact.package_id)
-        && let Ok(builds) = fs::read_dir(profile.join("build").join(package))
-    {
-        dirs.extend(
-            builds
-                .filter_map(Result::ok)
-                .map(|entry| entry.path().join("out")),
-        );
+    if let Some(package) = package {
+        let builds = entries(&profile.join("build").join(package));
+        dirs.extend(builds.iter().map(|build| build.join("out")));
     }
+    let ending = |path: &Path| path.extension().map(|end| one_case(&end.to_string_lossy()));
     dirs.iter()
-        .filter_map(|dir| fs::read_dir(dir).ok())
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
+        .flat_map(|dir| entries(dir))
         .filter(|path| {
             // The `.pdb` and `.d` files are no programs.
-            path.extension() == program.extension()
+            ending(path) == ending(file)
                 && fs::metadata(path)
                     .is_ok_and(|other| other.is_file() && other.len() == meta.len())
         })
         .collect()
+}
+
+/// The paths of the entries of `dir`; none when it cannot be read.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let found = fs::read_dir(dir).into_iter().flatten().flatten();
+    found.map(|entry| entry.path()).collect()
 }
 
 /// The dep-info file beside one of `programs`; `None` when there is none, one
@@ -2262,7 +2425,11 @@ fn compiled_programs(artifact: &Artifact) -> Vec<PathBuf> {
 fn common_dep_info(programs: &[&PathBuf]) -> Option<PathBuf> {
     let mut found: Option<(PathBuf, Vec<String>)> = None;
     for path in programs {
-        let dep_info = path.with_extension("d");
+        // Outside Windows a library has `lib` in front, its dep-info file does not.
+        let stem = path
+            .file_name()
+            .and_then(|name| crate_stem(name.to_str()?))?;
+        let dep_info = path.with_file_name(format!("{stem}.d"));
         let files = parse_dep_info(&fs::read_to_string(&dep_info).ok()?);
         match &found {
             Some((_, first)) if *first != files => return None,
@@ -2391,6 +2558,802 @@ fn split_escaped(text: &str) -> Vec<String> {
         words.push(word);
     }
     words
+}
+
+/// The endings of the files that the compiler makes for one crate, each with
+/// whether `lib` stands in front of the crate's name. A longer one comes first.
+const CRATE_ENDINGS: [(&str, bool); 16] = [
+    (".dll.lib", false),
+    (".dll.exp", false),
+    (".dll.a", true),
+    (".exe", false),
+    (".dll", false),
+    (".pdb", false),
+    (".lib", false),
+    (".exp", false),
+    (".dwp", false),
+    (".wasm", false),
+    (".d", false),
+    (".rlib", true),
+    (".rmeta", true),
+    (".dylib", true),
+    (".so", true),
+    (".a", true),
+];
+
+/// The part of a file name that all files of one compiled crate share, such as
+/// `demo-0a1b` of `libdemo-0a1b.rlib`, `demo-0a1b.d` and `demo-0a1b.exe`. `None`
+/// for a file the compiler does not make.
+fn crate_stem(name: &str) -> Option<&str> {
+    let known = CRATE_ENDINGS
+        .iter()
+        .find_map(|(ending, is_library)| Some((name.strip_suffix(ending)?, *is_library)));
+    match known {
+        Some((stem, true)) => stem.strip_prefix("lib"),
+        Some((stem, false)) => Some(stem),
+        // Outside Windows a program has no ending.
+        None => (!cfg!(windows)).then_some(name),
+    }
+}
+
+/// The folders cargo makes in a profile folder such as `<target>/debug`.
+const PROFILE_FOLDERS: [&str; 5] = ["build", "deps", "examples", "incremental", ".fingerprint"];
+
+/// The files cargo keeps for itself in a profile folder.
+const PROFILE_FILES: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
+/// What separates the names in the path of an observation.
+const SEPARATORS: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+
+/// The path of an observation as [`CargoOutputs`] compares it: on Windows letter
+/// case does not count.
+fn one_case(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    }
+}
+
+/// The entry `name` of the folder `folder`, both as in [`one_case`].
+fn entry_key(folder: &str, name: &str) -> String {
+    let is_outside = folder.starts_with(trace::ABS_PREFIX);
+    let separator = if cfg!(windows) && is_outside {
+        '\\'
+    } else {
+        '/'
+    };
+    format!("{folder}{separator}{name}")
+}
+
+/// `path` as in [`one_case`]; `None` when no observation has it, such as a path in
+/// the temp folder.
+fn path_key(normalizer: &Normalizer, path: &Path) -> Option<String> {
+    let log = TraceLog {
+        opened: BTreeSet::from([path.to_string_lossy().into_owned()]),
+        ..TraceLog::default()
+    };
+    let observed = normalizer.normalize(&log).observations;
+    observed.first().map(|found| one_case(found.path()))
+}
+
+/// One package that was built in this run.
+#[derive(Debug)]
+struct BuiltPackage {
+    /// The folder of its project, as in [`TestUnit::project_dir`].
+    project_dir: String,
+    package: String,
+    /// What the crates of the build were made from, without the sources of the
+    /// test programs; `None` when not all of it is known.
+    inputs: Option<ObservedInputs>,
+    /// The files that say which toolchain built. The units of the same project
+    /// have the toolchain in their record.
+    toolchain: Option<ObservedInputs>,
+}
+
+/// One crate or one build script that made files in this run.
+#[derive(Debug)]
+struct Maker {
+    /// A file that only this crate has, or the folder of the build script.
+    id: String,
+    /// The builds that reported it, as indices of [`CargoOutputs::builds`].
+    builds: BTreeSet<usize>,
+    /// The sources of a test program.
+    sources: BTreeSet<Observation>,
+    /// False when more sources may exist.
+    is_known: bool,
+}
+
+/// Adds `maker` to those of one path; the same crate stands there once, however
+/// many builds reported it.
+fn add_maker(makers: &mut Vec<Maker>, maker: Maker) {
+    match makers.iter_mut().find(|known| known.id == maker.id) {
+        Some(known) => {
+            known.builds.extend(maker.builds);
+            known.sources.extend(maker.sources);
+            known.is_known &= maker.is_known;
+        }
+        None => makers.push(maker),
+    }
+}
+
+/// What cargo made in the builds of one run, and from what (T-376, DEC-086). It
+/// decides which observations of a unit are replaced by the inputs of a build,
+/// see [`CargoOutputs::judge`].
+///
+/// Known are the files of every crate that cargo reported (the program or library
+/// with its `.d` and `.pdb` file and its hard links), the output folders of the
+/// build scripts, and the folders above them up to the target folder. Every other
+/// path in a target folder counts by content.
+///
+/// A unit of another stack can load a Rust library that no build of this run
+/// made, such as a Flutter test with FFI. Then `cargo metadata` and the dep-info
+/// files in the target folder tell what it was built from
+/// ([`Workspace::inputs_of`]).
+#[derive(Debug)]
+pub struct CargoOutputs<'a> {
+    root: &'a Path,
+    universe: &'a FileUniverse,
+    rust_args: &'a [String],
+    /// The folders of the cargo workspaces in the repository.
+    workspace_dirs: Vec<PathBuf>,
+    /// The same workspaces, read when the first unit needs them.
+    workspaces: OnceCell<Vec<Workspace>>,
+    /// What each program or library that [`CargoOutputs::workspaces`] was asked
+    /// about was built from.
+    libraries: RefCell<BTreeMap<String, Option<Rc<ObservedInputs>>>>,
+    builds: Vec<BuiltPackage>,
+    /// The folders cargo built in.
+    targets: BTreeSet<String>,
+    /// Folder -> [`crate_stem`] of a file in it -> the crates that have such
+    /// files. All paths here are as in [`one_case`].
+    files: BTreeMap<String, BTreeMap<String, Vec<Maker>>>,
+    /// The output folders of build scripts.
+    out_dirs: BTreeMap<String, Vec<Maker>>,
+    /// The folders that cargo made.
+    folders: BTreeSet<String>,
+    /// The files that cargo keeps for itself.
+    own_files: BTreeSet<String>,
+}
+
+/// What the observations of one unit say about the outputs of cargo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JudgedOutputs {
+    /// The observations of files and folders that cargo made.
+    pub made: BTreeSet<Observation>,
+    /// What the opened ones were built from, as far as another package of this
+    /// run or an earlier build made them. The unit's own inputs
+    /// ([`RustBuild::unit_inputs`]) hold what its package was built from.
+    pub built_from: BTreeSet<Observation>,
+    /// Those of `built_from` that say that a path did not exist for the build.
+    pub missing: BTreeSet<Observation>,
+    /// The listings of folders that cargo made. Their digest tells whether they
+    /// show anything else, see [`CargoOutputs::settle`].
+    pub listed: BTreeSet<Observation>,
+}
+
+impl JudgedOutputs {
+    /// The observations that count by content, of a unit that observed `observed`.
+    pub fn inputs<'j>(
+        &'j self,
+        observed: &'j BTreeSet<Observation>,
+    ) -> impl Iterator<Item = &'j Observation> {
+        let all = observed.iter().chain(&self.built_from);
+        all.filter(|observation| !self.made.contains(observation))
+    }
+
+    /// True when `observation` is one of [`JudgedOutputs::inputs`].
+    pub fn is_input(&self, observation: &Observation, observed: &BTreeSet<Observation>) -> bool {
+        (observed.contains(observation) || self.built_from.contains(observation))
+            && !self.made.contains(observation)
+    }
+
+    fn add(&mut self, inputs: &ObservedInputs) {
+        self.built_from.extend(inputs.all.iter().cloned());
+        self.missing.extend(inputs.missing.iter().cloned());
+    }
+}
+
+impl<'a> CargoOutputs<'a> {
+    /// For a run in the repository at `root` with `projects`, before any build.
+    /// `universe` holds the files git lists, `rust_args` are the cargo options of
+    /// `[test_select] rust_args`.
+    pub fn new(
+        root: &'a Path,
+        projects: &[Project],
+        universe: &'a FileUniverse,
+        rust_args: &'a [String],
+    ) -> Self {
+        let rust = projects
+            .iter()
+            .filter(|project| project.stack == Stack::Rust);
+        Self {
+            root,
+            universe,
+            rust_args,
+            workspace_dirs: rust.map(|project| project_cwd(root, project)).collect(),
+            workspaces: OnceCell::new(),
+            libraries: RefCell::default(),
+            builds: Vec::new(),
+            targets: BTreeSet::new(),
+            files: BTreeMap::new(),
+            out_dirs: BTreeMap::new(),
+            folders: BTreeSet::new(),
+            own_files: BTreeSet::new(),
+        }
+    }
+
+    /// Adds what cargo reported in `build`, a build of `project`.
+    pub fn add(&mut self, normalizer: &Normalizer, project: &Project, build: &RustBuild) {
+        let targets: BTreeSet<String> = build
+            .target_dirs
+            .iter()
+            .filter_map(|dir| path_key(normalizer, dir))
+            .collect();
+        self.targets.extend(targets.iter().cloned());
+        for (name, package) in &build.packages {
+            if package.failed.is_some() {
+                continue;
+            }
+            let mut inputs = BuildInputs {
+                files: package.shared.clone(),
+                untraceable: package.untraceable.clone(),
+                ..BuildInputs::default()
+            };
+            inputs.add(&package.scripts);
+            inputs.add(&build.config);
+            let manifests = package.binaries.values().map(|binary| &binary.manifest);
+            inputs.files.extend(manifests.cloned());
+            let index = self.builds.len();
+            self.builds.push(BuiltPackage {
+                project_dir: project.dir.clone(),
+                package: name.clone(),
+                inputs: inputs.observed(normalizer),
+                toolchain: build.toolchain.observed(normalizer),
+            });
+            for output in &package.outputs {
+                self.add_crate(normalizer, &targets, index, output);
+            }
+            let out_dirs = package.out_dirs.iter();
+            for dir in out_dirs.filter_map(|dir| path_key(normalizer, dir)) {
+                if self.add_folders(&targets, &dir) {
+                    let maker = Maker {
+                        id: dir.clone(),
+                        builds: BTreeSet::from([index]),
+                        sources: BTreeSet::new(),
+                        is_known: true,
+                    };
+                    add_maker(self.out_dirs.entry(dir).or_default(), maker);
+                }
+            }
+        }
+    }
+
+    /// Adds the files of one crate that the build `index` reported.
+    fn add_crate(
+        &mut self,
+        normalizer: &Normalizer,
+        targets: &BTreeSet<String>,
+        index: usize,
+        output: &CrateOutput,
+    ) {
+        let files: Vec<String> = output
+            .files
+            .iter()
+            .filter_map(|file| path_key(normalizer, file))
+            .collect();
+        // The dep-info file comes last. Only one crate has it, while two builds
+        // can put their program at the same place.
+        let Some(id) = files.last() else {
+            return;
+        };
+        let sources = BuildInputs {
+            files: output.sources.clone(),
+            ..BuildInputs::default()
+        };
+        let sources = sources.observed(normalizer);
+        for file in &files {
+            let Some((folder, name)) = file.rsplit_once(SEPARATORS) else {
+                continue;
+            };
+            let Some(stem) = crate_stem(name) else {
+                continue;
+            };
+            if !self.add_folders(targets, folder) {
+                continue;
+            }
+            let maker = Maker {
+                id: id.clone(),
+                builds: BTreeSet::from([index]),
+                sources: sources.clone().unwrap_or_default().all,
+                is_known: output.is_known && sources.is_some(),
+            };
+            let in_folder = self.files.entry(folder.to_string()).or_default();
+            add_maker(in_folder.entry(stem.to_string()).or_default(), maker);
+        }
+    }
+
+    /// Notes that cargo made `folder` and those above it up to the one of
+    /// `targets` that holds it, with the folders and files cargo always puts
+    /// there. False when it lies in none of them.
+    fn add_folders(&mut self, targets: &BTreeSet<String>, folder: &str) -> bool {
+        let found = targets.iter().find_map(|target| {
+            let below = folder.strip_prefix(target.as_str())?;
+            (below.is_empty() || below.starts_with(SEPARATORS)).then_some((target, below))
+        });
+        let Some((target, below)) = found else {
+            return false;
+        };
+        self.folders.insert(target.clone());
+        // `CARGO_TARGET_TMPDIR`.
+        self.folders.insert(entry_key(target, "tmp"));
+        for name in [CACHEDIR_TAG, ".rustc_info.json"] {
+            self.own_files.insert(entry_key(target, &one_case(name)));
+        }
+        // `<profile>` or `<triple>/<profile>`, then a folder of cargo or nothing.
+        let names = below.split(SEPARATORS).filter(|name| !name.is_empty());
+        let names: Vec<&str> = names.collect();
+        let is_known = |name: &&str| PROFILE_FOLDERS.contains(name);
+        let profile = names.iter().position(is_known).unwrap_or(names.len());
+        let mut folder = target.clone();
+        for (above, name) in names.iter().enumerate() {
+            folder = entry_key(&folder, name);
+            self.folders.insert(folder.clone());
+            if above + 1 == profile {
+                let folders = PROFILE_FOLDERS.map(|name| entry_key(&folder, name));
+                self.folders.extend(folders);
+                let files = PROFILE_FILES.map(|name| entry_key(&folder, name));
+                self.own_files.extend(files);
+            }
+        }
+        true
+    }
+
+    /// Who made the path `key`: crates or build scripts, or nobody in particular
+    /// for a folder and a file that cargo keeps for itself. `None` when no build
+    /// of this run made it.
+    fn makers(&self, key: &str) -> Option<&[Maker]> {
+        if !self.targets.iter().any(|target| key.starts_with(target)) {
+            return None;
+        }
+        if let Some((folder, name)) = key.rsplit_once(SEPARATORS)
+            && let Some(stem) = crate_stem(name)
+            && let Some(makers) = self.files.get(folder).and_then(|stems| stems.get(stem))
+        {
+            return Some(makers);
+        }
+        let mut dir = key;
+        loop {
+            if let Some(makers) = self.out_dirs.get(dir) {
+                return Some(makers);
+            }
+            match dir.rsplit_once(SEPARATORS) {
+                Some((above, _)) => dir = above,
+                None => break,
+            }
+        }
+        (self.folders.contains(key) || self.own_files.contains(key)).then_some(&[])
+    }
+
+    /// Finds the outputs of cargo among `observations`, what `unit` observed with
+    /// its own inputs, and what they were built from.
+    ///
+    /// An output whose inputs are not all known is not judged, so it counts by
+    /// content. A path that the unit wrote or did not find is left as it is.
+    pub fn judge(
+        &self,
+        normalizer: &Normalizer,
+        unit: &TestUnit,
+        observations: &BTreeSet<Observation>,
+    ) -> JudgedOutputs {
+        let mut judged = JudgedOutputs::default();
+        if self.workspace_dirs.is_empty() {
+            return judged;
+        }
+        let mut added: BTreeSet<usize> = BTreeSet::new();
+        // What a build read can be the output of another one, such as a source that
+        // a build script writes.
+        let mut queue: Vec<&Observation> = observations.iter().collect();
+        while let Some(observation) = queue.pop() {
+            let is_listing = observation.pattern().is_some();
+            if !is_listing && !matches!(observation, Observation::Read(_)) {
+                continue;
+            }
+            let Some(makers) = self.makers(&one_case(observation.path())) else {
+                if !is_listing
+                    && unit.stack != Stack::Rust
+                    && let Some(inputs) = self.inputs_of_library(normalizer, observation.path())
+                {
+                    judged.made.insert(observation.clone());
+                    judged.add(&inputs);
+                }
+                continue;
+            };
+            if is_listing && makers.is_empty() {
+                judged.listed.insert(observation.clone());
+                continue;
+            }
+            let Some(builds) = self.builds_behind(makers, unit) else {
+                continue;
+            };
+            judged.made.insert(observation.clone());
+            let sources = makers.iter().flat_map(|maker| &maker.sources);
+            for source in sources {
+                if judged.built_from.insert(source.clone()) {
+                    queue.push(source);
+                }
+            }
+            for (index, inputs) in builds {
+                if added.insert(index) {
+                    for inputs in inputs {
+                        judged.add(inputs);
+                        queue.extend(&inputs.all);
+                    }
+                }
+            }
+        }
+        judged
+    }
+
+    /// The builds whose inputs `unit` needs besides its own when it opened what
+    /// `makers` made, by index: for each maker the one with the fewest inputs, and
+    /// none for a maker that the unit's own package was built with. `None` when the
+    /// inputs of a maker are not all known.
+    fn builds_behind(
+        &self,
+        makers: &[Maker],
+        unit: &TestUnit,
+    ) -> Option<Vec<(usize, Vec<&ObservedInputs>)>> {
+        let is_same_project = |build: &BuiltPackage| {
+            unit.stack == Stack::Rust && build.project_dir == unit.project_dir
+        };
+        let mut behind = Vec::new();
+        for maker in makers {
+            if !maker.is_known {
+                return None;
+            }
+            let builds = maker
+                .builds
+                .iter()
+                .filter_map(|index| Some((*index, self.builds.get(*index)?)));
+            let is_own = |(_, build): (usize, &BuiltPackage)| {
+                is_same_project(build) && build.package == unit.run.package
+            };
+            if builds.clone().any(is_own) {
+                continue;
+            }
+            let known = builds.filter_map(|(index, build)| {
+                let mut inputs = vec![build.inputs.as_ref()?];
+                if !is_same_project(build) {
+                    inputs.push(build.toolchain.as_ref()?);
+                }
+                Some((index, inputs))
+            });
+            let len = |inputs: &[&ObservedInputs]| -> usize {
+                inputs.iter().map(|inputs| inputs.all.len()).sum()
+            };
+            behind.push(known.min_by_key(|(_, inputs)| len(inputs))?);
+        }
+        Some(behind)
+    }
+
+    /// Completes the digests of a unit: `observations` holds what
+    /// [`JudgedOutputs::inputs`] gives. What cargo made is recorded as
+    /// [`trace::OUTPUT`], so the record still names it, and a listing that shows
+    /// nothing but outputs of cargo is left out: the folder is missing after
+    /// `cargo clean`.
+    pub fn settle(&self, judged: &JudgedOutputs, observations: &mut BTreeMap<Observation, String>) {
+        observations.retain(|observation, digest| {
+            !judged.listed.contains(observation) || !self.shows_only_outputs(observation, digest)
+        });
+        let made = judged.made.iter();
+        observations.extend(
+            made.filter(|observation| observation.pattern().is_none())
+                .map(|observation| (observation.clone(), trace::OUTPUT.to_string())),
+        );
+    }
+
+    /// True when the listing `listed` with the digest `digest` found only what
+    /// cargo made, or nothing that counts, such as what git ignores.
+    fn shows_only_outputs(&self, listed: &Observation, digest: &str) -> bool {
+        if trace::is_empty_listing(digest) {
+            return true;
+        }
+        let Some(pattern) = listed.pattern() else {
+            return false;
+        };
+        let Ok(mut entries) = fs::read_dir(self.on_disk(listed.path())) else {
+            return false;
+        };
+        let folder = one_case(listed.path());
+        entries.all(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = one_case(&entry.file_name().to_string_lossy());
+                !trace::search_finds(pattern, &entry.path())
+                    || self.makers(&entry_key(&folder, &name)).is_some()
+            })
+        })
+    }
+
+    /// The path of an observation on disk.
+    fn on_disk(&self, path: &str) -> PathBuf {
+        match path.strip_prefix(trace::ABS_PREFIX) {
+            Some(outside) => PathBuf::from(outside),
+            None => self.root.join(path),
+        }
+    }
+
+    /// What the program or library `path`, which no build of this run made, was
+    /// built from, when it is one of a workspace in the repository and the target
+    /// folder still tells.
+    fn inputs_of_library(&self, normalizer: &Normalizer, path: &str) -> Option<Rc<ObservedInputs>> {
+        let file = self.on_disk(path);
+        let name = one_case(&file.file_name()?.to_string_lossy());
+        let endings = [env::consts::DLL_SUFFIX, env::consts::EXE_SUFFIX];
+        if !endings.iter().any(|ending| name.ends_with(ending)) {
+            return None;
+        }
+        if let Some(known) = self.libraries.borrow().get(path) {
+            return known.clone();
+        }
+        // Cargo is asked only about a file in what looks like a profile folder.
+        let is_built = |folder: &Path| {
+            let mut made = ["build", "deps"].iter();
+            made.any(|name| folder.join(name).is_dir())
+        };
+        let inputs = file
+            .parent()
+            .filter(|folder| is_built(folder))
+            .and_then(|_| {
+                let workspaces = self.workspaces.get_or_init(|| {
+                    let dirs = self.workspace_dirs.iter();
+                    dirs.filter_map(|dir| Workspace::read(dir, self.rust_args))
+                        .collect()
+                });
+                workspaces.iter().find_map(|workspace| {
+                    workspace.inputs_of(&file, self.root, self.universe, self.rust_args)
+                })
+            });
+        let inputs = inputs
+            .and_then(|inputs| inputs.observed(normalizer))
+            .map(Rc::new);
+        let mut libraries = self.libraries.borrow_mut();
+        libraries.insert(path.to_string(), inputs.clone());
+        inputs
+    }
+}
+
+/// A cargo workspace of the repository, for the programs and libraries that no
+/// build of this run made.
+#[derive(Debug)]
+struct Workspace {
+    /// The folder of its `Cargo.toml`.
+    dir: PathBuf,
+    /// Its target folder, as by [`place_of`].
+    target: PathBuf,
+    /// What `cargo metadata` says.
+    metadata: Value,
+}
+
+impl Workspace {
+    /// The workspace in `dir`; `None` when `cargo metadata` fails.
+    fn read(dir: &Path, rust_args: &[String]) -> Option<Self> {
+        let metadata = cargo_metadata(dir, rust_args).ok()?;
+        let target = place_of(Path::new(text(&metadata, "target_directory")?));
+        Some(Self {
+            dir: dir.to_path_buf(),
+            target,
+            metadata,
+        })
+    }
+
+    /// What `file` was built from, when it is the program or the dynamic library of
+    /// a package of this workspace and lies in a profile folder of its target
+    /// folder: the sources in the dep-info files of its crate and of the libraries
+    /// of the local packages it uses, what their build scripts read, the manifests,
+    /// `Cargo.lock`, cargo's settings and the toolchain.
+    ///
+    /// `None` when one of these is not known, and when one of the files is newer
+    /// than the build: then `file` is not what cargo would build from them now.
+    fn inputs_of(
+        &self,
+        file: &Path,
+        root: &Path,
+        universe: &FileUniverse,
+        rust_args: &[String],
+    ) -> Option<BuildInputs> {
+        let profile = file.parent()?;
+        if !place_of(profile).starts_with(&self.target) {
+            return None;
+        }
+        let own = self.package_of(file)?;
+        let packages = local_packages(&self.metadata, own, false).ok()?;
+        let package = packages.first()?;
+        let dep_info = compiled_dep_info(&package.name, file)?;
+        // The compiler writes it before it makes the program.
+        let built = modified(file)?.min(modified(&dep_info)?);
+
+        let mut inputs = cargo_config(&self.dir, rust_args);
+        let sysroot = rustc_output(&self.dir, &["--print", "sysroot"])?;
+        let sysroot = Path::new(sysroot.trim());
+        inputs.add(&toolchain_inputs(&self.dir, Some(sysroot)));
+        inputs.files.insert(self.dir.join("Cargo.toml"));
+        inputs.files.insert(self.dir.join("Cargo.lock"));
+        let mut out_dirs = Vec::new();
+        let mut dep_infos = vec![(package.manifest.parent()?, dep_info)];
+        for package in &packages {
+            let dir = package.manifest.parent()?;
+            inputs.files.insert(package.manifest.clone());
+            let found = BuiltFiles::of(profile, &package.name);
+            if let Some(library) = &package.library {
+                dep_infos.extend(found.dep_infos_of(library)?.map(|path| (dir, path)));
+            }
+            if package.has_script {
+                // Cargo names it `build-script-<file>`.
+                let script = found.dep_infos_of("build_script")?;
+                dep_infos.extend(script.map(|path| (dir, path)));
+                if found.out_dirs.is_empty() {
+                    return None;
+                }
+                for out_dir in found.out_dirs {
+                    let named = rerun_paths(&script_output(&out_dir).ok()?);
+                    let mut finder = InputFinder::new(root, dir, &out_dir, &mut inputs);
+                    match named {
+                        Some(paths) => paths.iter().for_each(|path| finder.add(&dir.join(path))),
+                        None => finder.add_package(universe, dir),
+                    }
+                    out_dirs.push(place_of(&out_dir));
+                }
+            }
+        }
+        for (dir, path) in dep_infos {
+            inputs
+                .files
+                .extend(read_dep_info(&path, &[&self.dir, dir]).ok()?);
+        }
+        // What a build script wrote is known by what the script reads.
+        inputs.files.retain(|file| {
+            let place = place_of(file);
+            !out_dirs.iter().any(|dir| place.starts_with(dir))
+        });
+        let is_newer = |file: &PathBuf| modified(file).is_some_and(|time| time > built);
+        (!inputs.files.iter().any(is_newer)).then_some(inputs)
+    }
+
+    /// The id of the only package of the workspace with a program or a dynamic
+    /// library that cargo gives the name of `file`.
+    fn package_of(&self, file: &Path) -> Option<&str> {
+        let name = one_case(&file.file_name()?.to_string_lossy());
+        let is_library = name.ends_with(env::consts::DLL_SUFFIX);
+        let stem = crate_stem(&name)?;
+        let makes_file = |target: &Value| {
+            let made = text(target, "name").unwrap_or_default();
+            let mut kinds = items(target, "kind").filter_map(Value::as_str);
+            if is_library {
+                kinds.any(|kind| matches!(kind, "cdylib" | "dylib"))
+                    && one_case(&made.replace('-', "_")) == stem
+            } else {
+                kinds.any(|kind| kind == "bin") && one_case(made) == stem
+            }
+        };
+        let members: Vec<&Value> = items(&self.metadata, "workspace_members").collect();
+        let mut found = items(&self.metadata, "packages")
+            .filter(|package| items(package, "targets").any(makes_file))
+            .filter_map(|package| text(package, "id"))
+            .filter(|id| members.iter().any(|member| *member == id));
+        let only = found.next()?;
+        found.next().is_none().then_some(only)
+    }
+}
+
+/// What the builds of one package left in a profile folder.
+struct BuiltFiles {
+    /// The dep-info files in the folders of the package and in `deps`, where all
+    /// packages have theirs.
+    dep_infos: Vec<PathBuf>,
+    /// The output folders of its build script, with what the script printed.
+    out_dirs: Vec<PathBuf>,
+}
+
+impl BuiltFiles {
+    fn of(profile: &Path, package: &str) -> Self {
+        let build = profile.join("build");
+        // `<package>/<hash>` since cargo 1.100, `<package>-<hash>` before.
+        let mut folders = entries(&build.join(package));
+        folders.extend(entries(&build).into_iter().filter(|folder| {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let hash = name
+                .strip_prefix(package)
+                .and_then(|rest| rest.strip_prefix('-'));
+            hash.is_some_and(|hash| !hash.contains('-'))
+        }));
+        let out_dirs: Vec<PathBuf> = folders.iter().map(|folder| folder.join("out")).collect();
+        let dirs = folders.iter().chain(&out_dirs);
+        let dep_infos = dirs
+            .chain([&profile.join("deps")])
+            .flat_map(|dir| entries(dir))
+            .filter(|path| path.extension().is_some_and(|ending| ending == "d"))
+            .collect();
+        Self {
+            dep_infos,
+            out_dirs: out_dirs
+                .into_iter()
+                .filter(|dir| script_output(dir).is_ok())
+                .collect(),
+        }
+    }
+
+    /// The dep-info files of every build of the crate `name`; `None` when there is
+    /// none. Which build a program was linked with is not known, so all count.
+    fn dep_infos_of(&self, name: &str) -> Option<impl Iterator<Item = PathBuf>> {
+        let found: Vec<PathBuf> = self
+            .dep_infos
+            .iter()
+            .filter(|path| {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                stem.strip_prefix(name).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('-') || name == "build_script"
+                })
+            })
+            .cloned()
+            .collect();
+        (!found.is_empty()).then(|| found.into_iter())
+    }
+}
+
+/// The compiler's own dep-info file of `file`, a program or a dynamic library of
+/// `package` in a profile folder: the one beside the file it is a hard link of,
+/// else beside one with the same content.
+fn compiled_dep_info(package: &str, file: &Path) -> Option<PathBuf> {
+    let compiled = compiled_files(Some(package), file);
+    let linked: Vec<&PathBuf> = compiled
+        .iter()
+        .filter(|path| is_same_file(file, path).unwrap_or(false))
+        .collect();
+    if !linked.is_empty() {
+        return common_dep_info(&linked);
+    }
+    let content = fs::read(file).ok()?;
+    let copies: Vec<&PathBuf> = compiled
+        .iter()
+        .filter(|path| fs::read(path).is_ok_and(|other| other == content))
+        .collect();
+    common_dep_info(&copies)
+}
+
+/// When `path` was last changed.
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|meta| meta.modified()).ok()
+}
+
+/// The files that say which toolchain builds in `cwd`: `rust-toolchain.toml` and
+/// `rust-toolchain` there and in every folder above, the settings of rustup, and
+/// the compiler of the toolchain in `sysroot`. A unit of the same project has the
+/// toolchain in its record; for any other one a new compiler is a changed file.
+fn toolchain_inputs(cwd: &Path, sysroot: Option<&Path>) -> BuildInputs {
+    let rustup = env::var_os("RUSTUP_HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| cwd.join(home))
+        .or_else(|| env::home_dir().map(|home| home.join(".rustup")));
+    let files = ["rust-toolchain.toml", "rust-toolchain"];
+    let (files, absent) = cwd
+        .ancestors()
+        .flat_map(|dir| files.map(|name| dir.join(name)))
+        .chain(rustup.map(|home| home.join("settings.toml")))
+        .partition(|path| path.is_file());
+    let mut inputs = BuildInputs {
+        files,
+        absent,
+        ..BuildInputs::default()
+    };
+    let compiler = format!("rustc{}", env::consts::EXE_SUFFIX);
+    match sysroot.map(|dir| dir.join("bin").join(compiler)) {
+        Some(compiler) if compiler.is_file() => {
+            inputs.files.insert(compiler);
+        }
+        _ => inputs.untraceable = Some("the compiler of the toolchain is not known".to_string()),
+    }
+    inputs
 }
 
 /// Formats one `PHASE-STEP` line in the T-162 format.

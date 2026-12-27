@@ -207,7 +207,8 @@ pub const UNREADABLE: &str = "unreadable";
 /// The recorded digest of a path the unit wrote during its run (T-228). A
 /// written path is an output of the unit, not an input: [`digest_matches`]
 /// accepts whatever the path holds later, so a log, lock or cache file that
-/// every run rewrites never makes the unit "changed".
+/// every run rewrites never makes the unit "changed". A path that cargo made has
+/// it too: the unit has what it was built from as its inputs (T-376).
 pub const OUTPUT: &str = "output";
 
 /// Maximum file size (64 MiB) for which a content SHA-256 hash is computed for
@@ -2114,6 +2115,12 @@ fn check_path(dir: &str, name: &str, is_dir: bool) -> String {
         path.push('/');
     }
     path
+}
+
+/// True when `digest` is that of a listed folder in which no entry counts
+/// ([`digest_all`]): it is empty, or git ignores everything in it.
+pub fn is_empty_listing(digest: &str) -> bool {
+    digest == names_digest([])
 }
 
 /// SHA-256 (lower-case hex) over the sorted `names`, each ended by NUL.
