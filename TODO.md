@@ -9393,12 +9393,15 @@
 - note (2026-12-27, claude-opus-5.5): done — 24 tests with 20 kills each under load: 2.1.0 selected 4 again, 2.1.1 none (one run of each, 480 kills). Live check green. Released in 2.1.1.
 
 ### T-414 · [M56] GitHub #67: Rust tests behind a feature that the workspace turns on really run
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · type: milestone
 - goal: phase test-changed builds each package of a Cargo workspace with the features that cargo test --workspace gives it, and says so. No Rust test is left out without a word. Released as 2.2.0.
 - summary: phase builds every Rust package with the same features as a test run of the whole workspace, so no test is left out.
+- commit: 70234f3
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — Released and installed as 2.2.0: phase runs the same Rust tests as a test run of the whole workspace, and two reasons for needless reruns and waiting are gone.
 
 ### T-415 · phase knows which features the workspace turns on for each package
 - status: done
