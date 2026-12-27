@@ -1517,6 +1517,59 @@ fn a_dev_dependency_on_itself_turns_on_required_features() {
 }
 
 #[test]
+fn a_program_without_tests_whose_feature_a_dependency_turns_on_counts_for_its_tests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let manifest = format!(
+        r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+outer = []
+
+[[bin]]
+name = "tool"
+test = false
+required-features = ["outer"]
+
+{SELF_DEPENDENCY}"#
+    );
+    let universe = write_crate(
+        root,
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", "pub fn ok() {}\n"),
+            ("src/bin/tool.rs", "fn main() {}\n"),
+            (
+                "tests/start.rs",
+                "#[test]\nfn t() { let _ = env!(\"CARGO_BIN_EXE_tool\"); }\n",
+            ),
+        ],
+    );
+    let output = std::process::Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let projects = RustGraph::new(Vec::new())
+        .discover(&universe, root)
+        .unwrap();
+    let unit = projects
+        .iter()
+        .flat_map(|project| &project.units)
+        .find(|unit| unit.id == "rust:app:test:start")
+        .unwrap();
+    match &unit.deps {
+        Deps::Files(files) => assert!(files.contains("src/bin/tool.rs"), "{files:?}"),
+        Deps::Global => {}
+    }
+}
+
+#[test]
 fn a_helper_crate_turns_on_required_features() {
     let manifest = gated_app("2", "[dev-dependencies]\nhelper = { path = \"helper\" }\n");
     let direct = format!(

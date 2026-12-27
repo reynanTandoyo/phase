@@ -900,12 +900,12 @@ fn analyze_workspace(
 
         let mut enabled = enabled_features(pkg, &features);
         // Another package in reach may turn on more features. Only cargo knows
-        // those rules, and only a target that would be left out needs them.
-        if pkg
-            .targets
-            .iter()
-            .any(|target| target.test && !has_required_features(target, &enabled))
-        {
+        // those rules, and only a target that would be left out needs them. A
+        // bin without tests of its own counts too: other tests may start it.
+        if pkg.targets.iter().any(|target| {
+            (target.test || target.kind.iter().any(|k| k == "bin"))
+                && !has_required_features(target, &enabled)
+        }) {
             enabled.extend(features_from_cargo(
                 Path::new(&metadata.workspace_root),
                 pkg,
