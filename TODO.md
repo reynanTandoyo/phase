@@ -9153,6 +9153,7 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): Full run with build 3 min 37 s (about 8 min before), 278 of 278 passed. git starts per run 24245 -> about 9000. 43 tests removed. Not reached: a third per slow file; e2e_lifecycle_delivery_full still 83 s in a full run. The test-picker tests were not searched for duplicates.
 - note (2026-12-27, claude-opus-5.5): Removed tests and why: tests/prereq_tests.rs: todo_1_8_0_passes_the_version_check, todo_without_running_version_is_refused, both_uninitialized_list_both_fixes_in_order, both_missing_from_path_give_both_install_hints, exit_zero_with_ok_false_is_not_ready: the same answer is checked by the unit tests of src/prereq.rs; each one compiled two programs  src/cmd/hooks.rs: install_twice_changes_nothing_the_second_time, install_keeps_existing_hooks_and_other_keys, user_level_group_install_keeps_other_groups_and_is_idempotent: the same check runs through the command in hooks_install_status_tests  tests/skill_tests.rs: skill_text_describes_the_machine_queue, skill_text_mentions_phase_history, skill_text_describes_plain_runs_and_probes, skill_text_states_the_single_test_selection_rule: the skill holds both playbooks word for word (first test there), and next_help_tests checks their text  tests/todo_cli_verify_wave_tests.rs: verify_wave_only_parses_failing_envelope_on_exit_one, retry_given_back_only_parses_passed_and_failed_envelope: the same parser as without --only; the arguments of --only have a test of their own  tests/accepted_select_loosens_tests.rs: test_select_separate_addition_refuses_start_until_owner_accepts, test_select_ignore_addition_refuses_start_until_owner_accepts, test_select_stricter_and_neutral_changes_are_accepted_at_start, probe_limit_raise_refuses_start_and_lower_is_accepted_automatically: phase start handles every key with the same code (loosening_change_refuses_start...); the kind of each key has a classify test  tests/accepted_start_automatically_tests.rs: turning_retry_failed_alone_on_needs_the_owner_and_off_does_not, clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts, max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically, test_scope_all_refuses_start_and_changed_is_accepted_automatically, max_test_minutes_changes_are_accepted_automatically: as above  tests/config_stage_change_tests.rs: a_test_stages_change_refuses_phase_start_until_the_owner_accepts, unchanged_test_stages_are_no_change: as above; unchanged stages are in the one test for unchanged configs  tests/accepted_classify_loosening_tests.rs: classify_max_build_cache_gb_unchanged_reports_nothing, classify_deferred_checks_unchanged_reports_nothing, classify_test_scope_unchanged_reports_nothing: one test compares a config with every key set with itself  tests/accepted_select_loosens_tests.rs: classify_test_select_unchanged_reports_nothing: as above  tests/accepted_start_automatically_tests.rs: classify_max_test_minutes_unchanged_reports_nothing: as above  tests/config_live_ignore_tests.rs: accessors_report_the_defaults, default_config_is_the_same_as_an_empty_file_plus_live_check: minimal_config_gets_every_default checks the same values  tests/git_paths_stamp_tests.rs: main_and_linked_worktree_share_one_common_dir, head_sha_is_the_full_sha_and_follows_commits, current_branch_follows_checkouts_and_detached_head, clean_ignore_is_exact_not_a_substring: git_files_tests compares the same answers with git; the exact match of clean_ignore has a unit test in src/git.rs  tests/guard_cmd_denies_allows_tests.rs: build_denies_a_release_build_after_a_failed_test_run, live_test_still_allows_todo_md_with_the_default_allowlist: the rule is checked in guard_rules_paths_live_tests, the way through the command by the test next to it  tests/guard_parse_shell_tools_tests.rs: claude_bash_is_shell_command, claude_powershell_is_shell_command: hook_compat_* parses recorded payloads of the same tools  tests/queue_compute_lane_tests.rs: probe_waits_in_compute_lane_behind_a_test: targets_choose_their_lane says that a probe is in the compute lane; probe_compute_queue_exe_tests waits in it with the real program  tests/load_tests.rs: non_windows_calls_return_none: never runs: phase is for Windows only (DEC-046)  tests/runner_command_keep_tests.rs: multi_line_command_runs_every_line_on_unix: never runs: phase is for Windows only (DEC-046)
+- note (2026-12-27, claude-opus-5.5): Second round, 2026-12-27: fake programs are compiled once and shared (tests/support/fake_program.rs), the test build of phase is optimized (rebuild 30 s, was 42 s), test_changed_covered and test_changed_clash_detection_retry are split; no test removed. Full run with a changed program: 274 passed, 21 skipped as the same program, 0 failed, 310 s. The 3 min 37 s from before was one run of 278 files under other conditions, so no gain is proven. Goal of 3 minutes not reached.
 
 ### T-403 · A Rust test whose built program is the same is skipped
 - status: done
@@ -9192,6 +9193,7 @@
 - verify: python -m compileall -q live
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): live/ passes 5 of 5 with the new build, but takes 5 min 35 s instead of about two minutes.
+- note (2026-12-27, claude-opus-5.5): The live check takes one turn in the queue and runs its samples side by side: 97 s and 100 s instead of 5 min 35 s. First run green, second run (phase run live-check) red in one check: a killed child was not traced under load, filed as a task of its own. Stays open until that is fixed.
 
 ### T-405 · A test file with more than 500 lines is refused
 - status: done
@@ -9344,6 +9346,38 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): files added: Cargo.toml, Cargo.lock, src/cmd/agents.rs — The release needs the version, and the AGENTS.md block names the rules too
 - note (2026-12-27, claude-opus-5.5): done — Released in v2.1.0: phase help tests; both playbooks and the AGENTS.md block name it. Affected tests run (93 passed), no full run.
+
+### T-412 · After the build a full run waits about 45 seconds with an almost idle CPU
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-400
+- why: Every TEST after a change of a Rust source file loses this time, probably in other Rust projects too.
+- summary: phase tests start right after the build.
+- files: src/cmd/test_changed.rs, src/select/rust_run.rs, src/select/trace.rs
+- problem: Full run of phase on 2026-12-27 with phase 2.1.0: the test build was finished after 34 s, then the CPU was at 8 to 12 percent for about 45 s before the tests started. In this time phase checks which test programs are still the same (T-403). That check is the suspected cause, not a proven one.
+- steps:
+  1. Measure the time between the build and the first test.
+  2. Run the check of the programs on several threads or look up each file only once.
+- accept: The tests start at most 5 seconds after the build in a full run of phase.
+- verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-413 · A child process that is killed at once can still make its test always run when the PC is busy
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: bug
+- milestone: T-400
+- why: The rest of GitHub #63: such a test runs again although nothing changed, and the live check is red now and then.
+- summary: A killed child process never makes a test run again without a reason.
+- files: src/select/trace.rs, src/select/trace_windows.rs, tests/, live/projects.py
+- problem: phase run live-check on 2026-12-27 (all samples side by side, CPU about 90 percent): projects.py py9, tests/test_kill.py was selected in the second run with 'child 18068 was not traced; process 18068 was started outside the traced path'. The run before it, with the same scripts, passed. The test kills ten children after 1 ms. No test is missed by this, it only runs once too often.
+- steps:
+  1. Repeat the kill test under full CPU load until it shows.
+  2. Treat a child that was killed before it could write its log as ended without reading anything, only when that is certain.
+- accept: The kill test passes 50 times in a row under full CPU load, and a child that really was not traced is still reported.
+- verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
 
