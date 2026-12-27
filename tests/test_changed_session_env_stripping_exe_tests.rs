@@ -24,9 +24,13 @@ fn subprocess_rust_builds_and_tests_do_not_see_session_vars_and_keep_phase_vars(
 
     let dir = TempDir::new().expect("project tempdir");
     let root = dir.path();
-    git(root, &["init", "-b", "main"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test User"]);
+    new_repo(
+        root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
 
     write(
         root,
@@ -330,9 +334,13 @@ fn main() {
     // when this host has a working tracer.
     let py_dir = TempDir::new().expect("py tempdir");
     let py_root = py_dir.path();
-    git(py_root, &["init", "-b", "main"]);
-    git(py_root, &["config", "user.email", "test@example.com"]);
-    git(py_root, &["config", "user.name", "Test User"]);
+    new_repo(
+        py_root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
     write(
         py_root,
         "pyproject.toml",
@@ -350,9 +358,13 @@ fn main() {
 
     let js_dir = TempDir::new().expect("js tempdir");
     let js_root = js_dir.path();
-    git(js_root, &["init", "-b", "main"]);
-    git(js_root, &["config", "user.email", "test@example.com"]);
-    git(js_root, &["config", "user.name", "Test User"]);
+    new_repo(
+        js_root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
     write(
         js_root,
         "package.json",

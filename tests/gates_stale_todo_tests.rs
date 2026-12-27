@@ -1,5 +1,9 @@
 //! Integration tests for deterministic transition gate validators in
 
+#[path = "support/new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 #[path = "support/gates.rs"]
 mod support;
 
@@ -23,7 +27,7 @@ impl RealGitFixture {
         let tmp = TempDir::new().unwrap();
         let main = tmp.path().join("main");
         fs::create_dir_all(&main).unwrap();
-        run_git(&main, &["init", "-q", "-b", "main"]);
+        new_repo(&main, &[]);
         write_file(&main, "README.md", "readme\n");
         write_file(&main, "TODO.md", "- [ ] T-001 initial\n");
         write_file(&main, "src/lib.rs", "pub fn a() {}\n");

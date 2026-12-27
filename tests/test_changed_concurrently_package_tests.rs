@@ -56,9 +56,13 @@ fn dart_units_of_one_package_never_overlap_while_python_runs_concurrently() {
     // here with a call for each file.
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
-    git(root, &["init", "-b", "main"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test User"]);
+    new_repo(
+        root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
     write(
         root,
         "pubspec.yaml",

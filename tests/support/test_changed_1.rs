@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+pub use new_repo::new_repo;
+
 use phase::cli::TestChangedArgs;
 use phase::cmd::test_changed::run_with_tracer;
 use phase::cmd::{Ctx, Report};
@@ -71,9 +75,13 @@ impl Project {
     pub fn new() -> Self {
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path();
-        git(root, &["init", "-b", "main"]);
-        git(root, &["config", "user.email", "test@example.com"]);
-        git(root, &["config", "user.name", "Test User"]);
+        new_repo(
+            root,
+            &[
+                ("user.email", "test@example.com"),
+                ("user.name", "Test User"),
+            ],
+        );
 
         write(
             root,

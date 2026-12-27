@@ -6,6 +6,10 @@
 //! Every test uses a temporary repository on `main` with one linked worktree on
 //! the branch `t-001`, which is merged into `main` the way a land merges it.
 
+#[path = "support/new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,11 +30,15 @@ impl TestRepo {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("repo");
         fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-b", "main"]);
-        git(&root, &["config", "user.name", "Test User"]);
-        git(&root, &["config", "user.email", "test@example.com"]);
         // A global core.autocrlf=true would change the checked-out files.
-        git(&root, &["config", "core.autocrlf", "false"]);
+        new_repo(
+            &root,
+            &[
+                ("user.name", "Test User"),
+                ("user.email", "test@example.com"),
+                ("core.autocrlf", "false"),
+            ],
+        );
         fs::write(root.join("app.txt"), "initial\n").unwrap();
         git(&root, &["add", "app.txt"]);
         git(&root, &["commit", "-m", "initial commit"]);

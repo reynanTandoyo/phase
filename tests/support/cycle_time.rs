@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::cmd::Report;
 use phase::error::PhaseError;
 use phase::gates::{DossierInspector, TodoInspector};
@@ -34,7 +38,7 @@ impl Fixture {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("repo");
         fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
+        new_repo(&root, &[]);
         write_file(&root, "phase.toml", PHASE_TOML);
         write_file(&root, ".claude/settings.json", CLAUDE_HOOK);
         write_file(&root, "TODO.md", "# tasks\n");

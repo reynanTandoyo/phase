@@ -22,9 +22,13 @@ impl ListProject {
         let dir = TempDir::new().expect("tempdir");
         let tools = TempDir::new().expect("tools dir");
         let root = dir.path();
-        git(root, &["init", "-b", "main"]);
-        git(root, &["config", "user.email", "test@example.com"]);
-        git(root, &["config", "user.name", "Test User"]);
+        new_repo(
+            root,
+            &[
+                ("user.email", "test@example.com"),
+                ("user.name", "Test User"),
+            ],
+        );
         write(
             root,
             "package.json",
@@ -205,9 +209,13 @@ impl FlutterProject {
     pub fn with_pubspec(names: &[&str], select: &str, dependencies: &str) -> Self {
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path();
-        git(root, &["init", "-b", "main"]);
-        git(root, &["config", "user.email", "test@example.com"]);
-        git(root, &["config", "user.name", "Test User"]);
+        new_repo(
+            root,
+            &[
+                ("user.email", "test@example.com"),
+                ("user.name", "Test User"),
+            ],
+        );
         write(
             root,
             "phase.toml",

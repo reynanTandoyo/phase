@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::select::trace::tracer;
 use serde_json::Value;
 use std::fs;
@@ -89,9 +93,13 @@ impl Repo {
     pub fn new(files: &[(&str, &str)]) -> Self {
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path();
-        git(root, &["init", "-b", "main"]);
-        git(root, &["config", "user.email", "test@example.com"]);
-        git(root, &["config", "user.name", "Test User"]);
+        new_repo(
+            root,
+            &[
+                ("user.email", "test@example.com"),
+                ("user.name", "Test User"),
+            ],
+        );
         init_tool(root, "todo", &["init"]);
         init_tool(root, "dossier", &["init", "--code", "CMP"]);
         write(
@@ -183,6 +191,8 @@ impl Repo {
             .args(args)
             // The nested cargo of a Rust case builds in the repository.
             .env_remove("CARGO_TARGET_DIR")
+            // Not the queue of this PC: other tests and projects are in it.
+            .env("PHASE_QUEUE_DIR", self.root().join(".git/queue"))
             .stdin(Stdio::null());
         for (name, value) in env {
             command.env(name, value);

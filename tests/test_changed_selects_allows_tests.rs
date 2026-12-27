@@ -265,9 +265,13 @@ fn code_phase_refuses_to_run_tests_but_allows_dry_run_and_explain() {
 fn a_repository_without_test_units_runs_nothing_and_passes() {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
-    git(root, &["init", "-b", "main"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test User"]);
+    new_repo(
+        root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
     write(root, "notes.txt", "nothing to test\n");
     git(root, &["add", "."]);
     git(root, &["commit", "-m", "initial commit"]);

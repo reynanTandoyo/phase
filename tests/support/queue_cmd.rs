@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use chrono::{DateTime, Utc};
 use phase::git::Repo;
 use phase::queue::{Entry, LaneSnapshot, Target};
@@ -54,9 +58,13 @@ pub fn temp_repo() -> Result<(TempDir, Repo), Box<dyn Error>> {
     let dir = TempDir::new()?;
     let root = dir.path().join("my-app");
     fs::create_dir(&root)?;
-    git(&root, &["init", "-b", "main"])?;
-    git(&root, &["config", "user.email", "test@example.com"])?;
-    git(&root, &["config", "user.name", "Test User"])?;
+    new_repo(
+        &root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
     fs::write(root.join("README.md"), "hello\n")?;
     git(&root, &["add", "."])?;
     git(&root, &["commit", "-m", "init"])?;

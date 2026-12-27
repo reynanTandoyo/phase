@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::accepted;
 use phase::cli::{LandArgs, LeaveArgs};
 use phase::cmd::land::{
@@ -47,12 +51,16 @@ impl TestRepo {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("repo");
         fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-b", "main"]);
-        git(&root, &["config", "user.name", "Test User"]);
-        git(&root, &["config", "user.email", "test@example.com"]);
         // A global core.autocrlf=true would check files out with CRLF and
         // break the byte-for-byte content assertions.
-        git(&root, &["config", "core.autocrlf", "false"]);
+        new_repo(
+            &root,
+            &[
+                ("user.name", "Test User"),
+                ("user.email", "test@example.com"),
+                ("core.autocrlf", "false"),
+            ],
+        );
         fs::write(root.join("app.txt"), "initial\n").unwrap();
         git(&root, &["add", "app.txt"]);
         git(&root, &["commit", "-m", "initial commit"]);

@@ -1,3 +1,7 @@
+#[path = "support/new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::state::{CycleState, PhaseKind};
 use serde_json::{Value, json};
 use std::fs;
@@ -34,7 +38,7 @@ test_cmd = "cargo test"
 build_cmd = "cargo build --release"
 live_check_cmd = "cargo run -- --help"
 "#;
-    git_in(dir.path(), &["init", "-q", "-b", "main"]);
+    new_repo(dir.path(), &[]);
     fs::write(dir.path().join("phase.toml"), rust_toml).expect("write phase.toml");
     git_in(dir.path(), &["add", "-A"]);
     git_in(dir.path(), &["commit", "-q", "-m", "init"]);

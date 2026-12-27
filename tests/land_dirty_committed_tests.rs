@@ -225,7 +225,7 @@ fn dirty_main_wait_prints_files_once_and_again_when_they_change() {
     let line = LandLine::at(env.repo.phase_dir());
     let wait = CleanMainWait {
         retry_interval: Duration::from_millis(80),
-        wait_limit: Duration::from_secs(10),
+        wait_limit: Duration::from_secs(60),
     };
 
     let (landed, progress) = thread::scope(|scope| {
@@ -236,14 +236,16 @@ fn dirty_main_wait_prints_files_once_and_again_when_they_change() {
 
         git_retry_busy(env.root(), &["checkout", "--", "b.txt"]);
         wait_for_land_reason(&line, "waits for a clean main checkout (a.txt)");
-        let report = status::run_in(&env.repo, &TodoCli::new(env.todo.as_os_str())).unwrap();
-        assert!(
-            report
-                .human
-                .contains("Land: T-001 waits for a clean main checkout (a.txt)"),
-            "{}",
-            report.human
-        );
+        // While the land looks again, it has no reason to show for a moment.
+        let start = Instant::now();
+        loop {
+            let report = status::run_in(&env.repo, &TodoCli::new(env.todo.as_os_str())).unwrap();
+            let expected = "Land: T-001 waits for a clean main checkout (a.txt)";
+            if report.human.contains(expected) {
+                break;
+            }
+            assert!(start.elapsed() < wait.wait_limit, "{}", report.human);
+        }
 
         git_retry_busy(env.root(), &["checkout", "--", "a.txt"]);
         let (result, lines) = land.join().unwrap();

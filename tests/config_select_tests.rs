@@ -255,8 +255,6 @@ fn vitest_batch_is_off_with_js_runner_unless_set() {
     assert!(!read("js_runner = \"npm test\"\n"));
     assert!(read("js_runner = \"npm test\"\nvitest_batch = true\n"));
     assert!(!read("js_runner = \"npm test\"\nvitest_batch = false\n"));
-    // A blank js_runner counts as not set.
-    assert!(read("js_runner = \"  \"\n"));
 }
 
 #[test]

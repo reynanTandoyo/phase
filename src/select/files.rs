@@ -1,9 +1,10 @@
 //! The file universe of a checkout and the ignore list (T-178).
 //!
-//! The universe is every file `git ls-files -co --exclude-standard` lists,
+//! The universe is every tracked and every untracked, not ignored file that
+//! one call of `git ls-files` lists (each start of git costs 15 to 40 ms),
 //! minus the deleted ones and the `__pycache__` ones (PEP 3147: compiled
 //! output, never an input), each with its git blob id. A clean tracked file
-//! takes its id from the index (`git ls-files -s`); a modified, conflicted or
+//! takes its id from the index; a modified, conflicted or
 //! untracked file is hashed with `git hash-object --stdin-paths`, which
 //! applies the same clean filters (such as line-ending conversion) that `git
 //! add` would. Git is the only source of truth: no file is read directly.
@@ -61,21 +62,19 @@ impl FileUniverse {
 
     /// Builds the universe of the work tree at `root` from git.
     pub fn from_git(root: &Path) -> Result<Self, PhaseError> {
-        let listed = split_nul(&git(
+        let Listing {
+            staged,
+            untracked,
+            modified,
+            deleted,
+        } = parse_listing(&git(
             root,
-            &["ls-files", "-co", "--exclude-standard", "-z"],
+            &["ls-files", "-t", "-sdmo", "--exclude-standard", "-z"],
         )?);
-        let deleted: BTreeSet<String> = split_nul(&git(root, &["ls-files", "-d", "-z"])?)
-            .into_iter()
-            .collect();
-        let modified: BTreeSet<String> = split_nul(&git(root, &["ls-files", "-m", "-z"])?)
-            .into_iter()
-            .collect();
-        let staged = parse_stage_z(&git(root, &["ls-files", "-s", "-z"])?);
 
         let mut files = BTreeMap::new();
         let mut to_hash = Vec::new();
-        for path in listed {
+        for path in staged.keys().chain(&untracked).cloned() {
             // A nested repository shows up as `dir/`; it is not a file.
             if path.ends_with('/') || deleted.contains(&path) {
                 continue;
@@ -241,22 +240,50 @@ struct StageEntry {
     conflicted: bool,
 }
 
-/// Parses `git ls-files -s -z` (`<mode> <id> <stage>\t<path>`). A path with
-/// several stages is a merge conflict.
-fn parse_stage_z(raw: &[u8]) -> BTreeMap<String, StageEntry> {
+/// What one `git ls-files -t -sdmo -z` says.
+#[derive(Debug, Default)]
+struct Listing {
+    staged: BTreeMap<String, StageEntry>,
+    untracked: BTreeSet<String>,
+    modified: BTreeSet<String>,
+    deleted: BTreeSet<String>,
+}
+
+/// Parses `git ls-files -t -sdmo -z`: `? <path>` for an untracked file and
+/// `<tag> <mode> <id> <stage>\t<path>` for a tracked one, once for the index
+/// and once more with the tag `C` when it is changed and `R` when it is
+/// removed. A path with several stages is a merge conflict.
+fn parse_listing(raw: &[u8]) -> Listing {
     let text = String::from_utf8_lossy(raw);
-    let mut entries: BTreeMap<String, StageEntry> = BTreeMap::new();
+    let mut listing = Listing::default();
     for record in text.split('\0') {
+        if let Some(path) = record.strip_prefix("? ") {
+            listing.untracked.insert(path.to_string());
+            continue;
+        }
         let Some((meta, path)) = record.split_once('\t') else {
             continue;
         };
         let mut fields = meta.split_whitespace();
-        let (Some(mode), Some(id), Some(stage)) = (fields.next(), fields.next(), fields.next())
+        let (Some(tag), Some(mode), Some(id), Some(stage)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
         else {
             continue;
         };
+        match tag {
+            "C" => {
+                listing.modified.insert(path.to_string());
+                continue;
+            }
+            "R" => {
+                listing.deleted.insert(path.to_string());
+                continue;
+            }
+            _ => {}
+        }
         let conflicted = stage != "0";
-        entries
+        listing
+            .staged
             .entry(path.to_string())
             .and_modify(|entry| entry.conflicted = true)
             .or_insert_with(|| StageEntry {
@@ -265,7 +292,7 @@ fn parse_stage_z(raw: &[u8]) -> BTreeMap<String, StageEntry> {
                 conflicted,
             });
     }
-    entries
+    listing
 }
 
 /// Hashes the work tree files `paths` (relative to `root`) as git blobs.
@@ -309,14 +336,6 @@ fn hash_paths(root: &Path, paths: &[String]) -> Result<Vec<(String, String)>, Ph
 /// path segment equal to `__pycache__`, not a name that merely contains it.
 fn is_pycache(path: &str) -> bool {
     path.split('/').any(|segment| segment == "__pycache__")
-}
-
-fn split_nul(raw: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(raw)
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 fn git_command(root: &Path, args: &[&str]) -> Command {
@@ -411,14 +430,16 @@ mod tests {
     }
 
     #[test]
-    fn stage_parse_marks_conflicts_and_keeps_modes() {
-        let raw =
-            b"100644 aaaa 0\tsrc/a.rs\x00100644 b1 1\tc.rs\x00100644 b2 2\tc.rs\x00160000 cccc 0\tsub\x00";
-        let entries = parse_stage_z(raw);
-        assert_eq!(entries["src/a.rs"].id, "aaaa");
-        assert!(!entries["src/a.rs"].conflicted);
-        assert!(entries["c.rs"].conflicted);
-        assert_eq!(entries["sub"].mode, GITLINK_MODE);
+    fn listing_parse_marks_conflicts_and_keeps_modes() {
+        let raw = b"? new file.txt\x00H 100644 aaaa 0\tsrc/a.rs\x00C 100644 aaaa 0\tsrc/a.rs\x00M 100644 b1 1\tc.rs\x00M 100644 b2 2\tc.rs\x00H 160000 cccc 0\tsub\x00H 100644 dd 0\tgone\x00R 100644 dd 0\tgone\x00";
+        let listing = parse_listing(raw);
+        assert_eq!(listing.staged["src/a.rs"].id, "aaaa");
+        assert!(!listing.staged["src/a.rs"].conflicted);
+        assert!(listing.staged["c.rs"].conflicted);
+        assert_eq!(listing.staged["sub"].mode, GITLINK_MODE);
+        assert!(listing.modified.iter().eq(["src/a.rs"]));
+        assert!(listing.deleted.iter().eq(["gone"]));
+        assert!(listing.untracked.iter().eq(["new file.txt"]));
     }
 
     #[test]

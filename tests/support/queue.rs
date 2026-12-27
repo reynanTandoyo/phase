@@ -17,6 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+#[path = "queue_helpers.rs"]
+mod helpers;
+
 pub const ROLE_ENV: &str = "PHASE_QUEUE_TEST_ROLE";
 
 pub const PATH_ENV: &str = "PHASE_QUEUE_TEST_PATH";
@@ -61,7 +64,8 @@ pub fn wait_until(queue: &Queue, what: &str, done: impl Fn(&Snapshot) -> bool) {
 pub fn helper(role: &str, path: &Path) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", "helper_process", "--nocapture"])
+        .args(["--exact", &helpers::helper_name("helper_process")])
+        .args(["--ignored", "--nocapture"])
         .env(ROLE_ENV, role)
         .env(PATH_ENV, path)
         .stdin(Stdio::null())

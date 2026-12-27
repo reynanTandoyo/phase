@@ -136,9 +136,13 @@ fn a_unit_keeps_its_own_test_file_as_a_read_even_when_the_run_writes_it() {
 fn a_project_in_an_ignored_folder_is_not_discovered() {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
-    git(root, &["init", "-b", "main"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test User"]);
+    new_repo(
+        root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
     for project in ["app", "vendor/lib"] {
         write(
             root,

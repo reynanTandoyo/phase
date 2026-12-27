@@ -8,6 +8,10 @@
 //! (without `--json`), so `list --json` reads `list.json` and `show T-001 --json`
 //! reads `show_T-001.json`. A missing fixture is a NOT_FOUND answer.
 
+#[path = "support/new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use std::env;
 use std::error::Error;
 use std::fs;
@@ -96,7 +100,7 @@ impl Sandbox {
         sandbox.install_fake_tools()?;
         sandbox.fixture("where", WHERE_READY)?;
 
-        git(&sandbox.repo, &["init", "-q", "-b", "main"])?;
+        new_repo(&sandbox.repo, &[]);
         write_file(&sandbox.repo, "phase.toml", PHASE_TOML)?;
         write_file(&sandbox.repo, ".claude/settings.json", CLAUDE_HOOK)?;
         git(&sandbox.repo, &["add", "-A"])?;

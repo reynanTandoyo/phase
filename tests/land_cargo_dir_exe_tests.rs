@@ -56,8 +56,9 @@ fn land_check_runs_at_below_normal_priority_outside_the_machine_queue() {
     let env = TestRepo::new();
     let exe = std::env::current_exe().unwrap();
     let cmd = format!(
-        "\\\"{}\\\" --exact land_priority_helper --nocapture",
-        toml_cmd_path(&exe)
+        "\\\"{}\\\" --exact {} --ignored --nocapture",
+        toml_cmd_path(&exe),
+        helpers::helper_name("land_priority_helper")
     );
     env.set_land_check(&cmd);
 

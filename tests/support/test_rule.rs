@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::accepted;
 use phase::cli::{RunArgs, RunTarget, RunTestArgs, StartArgs, StatusArgs};
 use phase::cmd::lifecycle::{Lifecycle, run_in};
@@ -147,9 +151,13 @@ impl Fixture {
     pub fn new(files: &[Files], toml: &str) -> Self {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        git(root, &["init", "-q", "-b", "main"]);
-        git(root, &["config", "user.name", "Test User"]);
-        git(root, &["config", "user.email", "test@example.com"]);
+        new_repo(
+            root,
+            &[
+                ("user.name", "Test User"),
+                ("user.email", "test@example.com"),
+            ],
+        );
         let repo = Repo::discover(root).unwrap();
         let fx = Self {
             store: StateStore::from_repo(&repo),

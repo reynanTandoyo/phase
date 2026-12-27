@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use super::support2::*;
 use phase::accepted;
 use phase::cli::{RunArgs, RunTarget, RunTestArgs};
@@ -227,9 +231,13 @@ impl TestRepo {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
 
-        git(root, &["init", "-b", "main"]);
-        git(root, &["config", "user.name", "Test User"]);
-        git(root, &["config", "user.email", "test@example.com"]);
+        new_repo(
+            root,
+            &[
+                ("user.name", "Test User"),
+                ("user.email", "test@example.com"),
+            ],
+        );
 
         fs::write(root.join("app.txt"), "initial\n").unwrap();
         git(root, &["add", "app.txt"]);

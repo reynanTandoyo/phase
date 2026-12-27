@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use super::support1::*;
 use assert_cmd::Command as AssertCommand;
 use phase::error::EXIT_OK;
@@ -34,7 +38,7 @@ impl E2eEnv {
         install_binary(&bin_dir, "orca", &fakes.orca)?;
         install_binary(&bin_dir, "gate-script", &fakes.gate_script)?;
 
-        git(&root, &["init", "-q", "-b", "main"]);
+        new_repo(&root, &[]);
         write_repo_file(
             &root,
             "Cargo.toml",
@@ -135,6 +139,8 @@ impl E2eEnv {
             .env("FAKE_ORCA_LOG", &self.orca_log)
             .env("FAKE_ORCA_WORKTREE_DIR", &self.worktrees_dir)
             .env("FAKE_SCRIPT_DIR", &self.state_dir)
+            // Not the queue of this PC: other tests and projects are in it.
+            .env("PHASE_QUEUE_DIR", self.state_dir.join("queue"))
             .arg("--dir")
             .arg(dir);
         Ok(cmd)

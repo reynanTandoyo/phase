@@ -1,5 +1,9 @@
 //! Integration tests for `phase baseline` (T-172, GitHub #5).
 
+#[path = "support/new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -34,9 +38,13 @@ fn init_repo(test_cmd: &str) -> (TempDir, Repo, String) {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
 
-    git(root, &["init", "-b", "main"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test User"]);
+    new_repo(
+        root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
 
     let phase_toml = format!(
         "target_branch = \"main\"\ntest_cmd = {test_cmd:?}\nbuild_cmd = \"echo ok\"\nlive_check_cmd = \"echo ok\"\n"

@@ -1,5 +1,9 @@
 //! Integration tests for shared `CycleState` persistence and append-only audit
 
+#[path = "support/new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 #[path = "support/state.rs"]
 mod support;
 
@@ -38,9 +42,13 @@ fn git(dir: &Path, args: &[&str]) {
 
 fn init_temp_repo() -> TempDir {
     let dir = TempDir::new().expect("temp dir should be created");
-    git(dir.path(), &["init", "-b", "main"]);
-    git(dir.path(), &["config", "user.name", "Phase Test"]);
-    git(dir.path(), &["config", "user.email", "phase@example.com"]);
+    new_repo(
+        dir.path(),
+        &[
+            ("user.name", "Phase Test"),
+            ("user.email", "phase@example.com"),
+        ],
+    );
     fs::write(dir.path().join("README.md"), "# test\n").expect("write README");
     git(dir.path(), &["add", "README.md"]);
     git(dir.path(), &["commit", "-m", "initial commit"]);

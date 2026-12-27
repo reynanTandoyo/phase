@@ -10,6 +10,10 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use tempfile::TempDir;
 
+#[path = "land_helpers.rs"]
+pub mod helpers;
+use helpers::helper_name;
+
 /// Writes a check script that appends one line to `log` on every run and exits 0.
 pub fn install_count_script(dir: &Path, log: &Path) -> String {
     #[cfg(windows)]
@@ -168,8 +172,9 @@ pub fn install_fake_cargo(dir: &Path) -> PathBuf {
     {
         let script = bin_dir.join("cargo.cmd");
         let content = format!(
-            "@echo off\r\n\"{}\" --exact fake_cargo_helper --nocapture\r\nexit /b %errorlevel%\r\n",
-            exe.display()
+            "@echo off\r\n\"{}\" --exact {} --ignored --nocapture\r\nexit /b %errorlevel%\r\n",
+            exe.display(),
+            helper_name("fake_cargo_helper")
         );
         fs::write(&script, content).unwrap();
     }
@@ -178,8 +183,9 @@ pub fn install_fake_cargo(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let script = bin_dir.join("cargo");
         let content = format!(
-            "#!/bin/sh\nexec \"{}\" --exact fake_cargo_helper --nocapture\n",
-            exe.display()
+            "#!/bin/sh\nexec \"{}\" --exact {} --ignored --nocapture\n",
+            exe.display(),
+            helper_name("fake_cargo_helper")
         );
         fs::write(&script, content).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();

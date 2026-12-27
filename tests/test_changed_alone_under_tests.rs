@@ -20,9 +20,13 @@ use tempfile::TempDir;
 fn js_units_run_alone_under_the_tracer() {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
-    git(root, &["init", "-b", "main"]);
-    git(root, &["config", "user.email", "test@example.com"]);
-    git(root, &["config", "user.name", "Test User"]);
+    new_repo(
+        root,
+        &[
+            ("user.email", "test@example.com"),
+            ("user.name", "Test User"),
+        ],
+    );
     write(
         root,
         "package.json",

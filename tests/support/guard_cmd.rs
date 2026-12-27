@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::state::{CycleState, PhaseKind};
 use serde_json::{Value, json};
 use std::fs;
@@ -48,7 +52,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 /// `src/main.rs`. Nothing under `.git/phase/` exists yet.
 pub fn repo(working_toml: &str) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
-    git(dir.path(), &["init", "-q", "-b", "main"]);
+    new_repo(dir.path(), &[]);
     fs::write(dir.path().join("phase.toml"), working_toml).unwrap();
     fs::write(dir.path().join("README.md"), "readme\n").unwrap();
     fs::create_dir_all(dir.path().join("src")).unwrap();

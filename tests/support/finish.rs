@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::accepted;
 use phase::cli::FinishArgs;
 use phase::cmd::finish::run_in;
@@ -49,9 +53,13 @@ impl TestRepo {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("repo");
         fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-b", "main"]);
-        git(&root, &["config", "user.name", "Test User"]);
-        git(&root, &["config", "user.email", "test@example.com"]);
+        new_repo(
+            &root,
+            &[
+                ("user.name", "Test User"),
+                ("user.email", "test@example.com"),
+            ],
+        );
         fs::write(root.join("app.txt"), "initial\n").unwrap();
         fs::write(root.join(".gitignore"), "target/\ncleaned.txt\n").unwrap();
         git(&root, &["add", "app.txt", ".gitignore"]);

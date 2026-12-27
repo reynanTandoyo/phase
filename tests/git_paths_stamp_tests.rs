@@ -94,7 +94,7 @@ fn head_sha_of_a_repository_without_commits_is_an_error() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("empty");
     fs::create_dir_all(&dir).unwrap();
-    git(&dir, &["init", "-q", "-b", "main"]);
+    new_repo(&dir, &[]);
     let repo = Repo::discover(&dir).unwrap();
     assert_eq!(repo.head_sha().unwrap_err().code(), "git_error");
 }

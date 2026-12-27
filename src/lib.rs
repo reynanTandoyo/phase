@@ -12,6 +12,7 @@ pub mod dossier_cli;
 pub mod error;
 pub mod gates;
 pub mod git;
+mod git_files;
 pub mod guard;
 pub mod history;
 pub mod hookcheck;

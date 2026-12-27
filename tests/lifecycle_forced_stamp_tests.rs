@@ -277,7 +277,7 @@ fn forced_live_test_claims_free_screen_and_notes_busy_screen() {
     let other_dir = TempDir::new().unwrap();
     let other_root = other_dir.path().join("Zephium");
     fs::create_dir_all(&other_root).unwrap();
-    git(&other_root, &["init", "-q", "-b", "main"]);
+    new_repo(&other_root, &[]);
     write_file(&other_root, "phase.toml", PHASE_TOML);
     commit_all(&other_root, "initial");
     let other_repo = Repo::discover(&other_root).unwrap();

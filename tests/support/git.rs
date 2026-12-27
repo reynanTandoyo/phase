@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+pub use new_repo::new_repo;
+
 use phase::git::Repo;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,13 +71,17 @@ impl Fixture {
         let tmp = TempDir::new().unwrap();
         let main = tmp.path().join("main");
         fs::create_dir_all(&main).unwrap();
-        git(&main, &["init", "-q", "-b", "main"]);
         // Rebases create commits, and `git()` passes its identity only to its
         // own calls, so the fixture carries one of its own and no machine settings.
-        git(&main, &["config", "user.name", "Phase Test"]);
-        git(&main, &["config", "user.email", "phase@example.invalid"]);
-        git(&main, &["config", "commit.gpgsign", "false"]);
-        git(&main, &["config", "core.autocrlf", "false"]);
+        new_repo(
+            &main,
+            &[
+                ("user.name", "Phase Test"),
+                ("user.email", "phase@example.invalid"),
+                ("commit.gpgsign", "false"),
+                ("core.autocrlf", "false"),
+            ],
+        );
         write(&main, "README.md", "readme\n");
         write(&main, "TODO.md", "todo\n");
         write(&main, "DOSSIER/decisions/DEC-001.md", "decision\n");

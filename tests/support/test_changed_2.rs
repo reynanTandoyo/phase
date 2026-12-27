@@ -345,9 +345,13 @@ impl PyProject {
     pub fn new(extra: &[&str], phase_toml: Option<&str>) -> Self {
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path();
-        git(root, &["init", "-b", "main"]);
-        git(root, &["config", "user.email", "test@example.com"]);
-        git(root, &["config", "user.name", "Test User"]);
+        new_repo(
+            root,
+            &[
+                ("user.email", "test@example.com"),
+                ("user.name", "Test User"),
+            ],
+        );
         write(
             root,
             "pyproject.toml",

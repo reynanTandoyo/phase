@@ -2,7 +2,9 @@
 //! directory, HEAD SHA, dirty and changed paths, stamp freshness and the
 //! audit of linked worktrees (DEC-003, DEC-019).
 //!
-//! Every query shells out to the `git` binary. On Windows the child process
+//! The root, the common directory and HEAD are read from the files of git
+//! ([`crate::git_files`]); every other query, and every checkout those files
+//! cannot explain, goes to the `git` binary. On Windows the child process
 //! is started with `CREATE_NO_WINDOW` so no console window flashes up, and
 //! all returned paths are normalized so that the main checkout and every
 //! linked worktree resolve the exact same `<git-common-dir>/phase/` directory.
@@ -14,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::error::PhaseError;
+use crate::git_files;
 
 /// Windows process creation flag that stops a console window from opening.
 #[cfg(windows)]
@@ -112,6 +115,12 @@ impl Repo {
     /// Fails with a `git_error` when `dir` is not inside a work tree, and with
     /// `prereq_missing` when the `git` binary cannot be started.
     pub fn discover(dir: &Path) -> Result<Self, PhaseError> {
+        if let Some((root, common_dir)) = git_files::find_checkout(&normalize_path(dir)) {
+            return Ok(Self {
+                root: normalize_path(&root),
+                common_dir: normalize_path(&common_dir),
+            });
+        }
         let top =
             run_text(dir, &["rev-parse", "--show-toplevel"]).map_err(|error| match error {
                 PhaseError::PrereqMissing { .. } => error,
@@ -147,6 +156,9 @@ impl Repo {
 
     /// The full SHA of HEAD. Fails when the repository has no commit yet.
     pub fn head_sha(&self) -> Result<String, PhaseError> {
+        if let Some(sha) = git_files::head_sha(&self.root, &self.common_dir) {
+            return Ok(sha);
+        }
         let sha = run_text(&self.root, &["rev-parse", "--verify", "HEAD"]).map_err(|error| {
             PhaseError::git_error(format!("cannot resolve HEAD ({error})"))
                 .with_hint("make at least one commit first")
@@ -157,6 +169,9 @@ impl Repo {
 
     /// The checked-out branch name, or `None` when HEAD is detached.
     pub fn current_branch(&self) -> Result<Option<String>, PhaseError> {
+        if let Some(branch) = git_files::current_branch(&self.root) {
+            return Ok(branch);
+        }
         let name = run_text(&self.root, &["branch", "--show-current"])?;
         Ok(if name.is_empty() { None } else { Some(name) })
     }

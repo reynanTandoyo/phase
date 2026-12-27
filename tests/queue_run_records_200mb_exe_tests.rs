@@ -260,15 +260,17 @@ fn shared_failure_prints_hint_records_both_sides_and_alone_blocks_sharing() {
     gamma.fail_on_release();
 
     // 1. Alpha starts a build in seat 1; beta (failing test) starts beside it
-    // after the 15-second CPU measurement window.
+    // once the CPU use is known.
     let alpha_run = alpha.spawn_live(queue.path(), &["run", "build", "--json"]);
     alpha.wait_for_start();
 
+    fs::remove_file(beta.free_pc()).unwrap();
     let beta_run = beta.spawn_live(queue.path(), &["run", "test"]);
     beta_run.wait_for_stdout("beta measuring wait reason", |line| {
         line.contains("Waiting for alpha (build, running ")
             && line.contains("Waiting because the CPU use is still being measured.")
     });
+    fs::write(beta.free_pc(), "").unwrap();
     beta_run.wait_for_stdout("beta running beside alpha", |line| {
         line == "Running beside alpha (build)."
     });

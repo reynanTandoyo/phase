@@ -6,6 +6,10 @@
 //! pipe, so the result does not depend on whether `cargo test` itself was
 //! started from a terminal. The child only runs when `CHILD_ENV` is set.
 
+#[path = "support/new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -61,9 +65,13 @@ fn git(dir: &Path, args: &[&str]) {
 fn setup_repo(phase: PhaseKind, test_cmd: &str) -> TempDir {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
-    git(root, &["init", "-q", "-b", "main"]);
-    git(root, &["config", "user.name", "Test User"]);
-    git(root, &["config", "user.email", "test@example.com"]);
+    new_repo(
+        root,
+        &[
+            ("user.name", "Test User"),
+            ("user.email", "test@example.com"),
+        ],
+    );
     let toml = format!("test_cmd = {test_cmd:?}\nlive_check_cmd = \"exit 0\"\n");
     fs::write(root.join("phase.toml"), &toml).unwrap();
     git(root, &["add", "."]);

@@ -64,6 +64,13 @@ use crate::timing::format_duration;
 
 /// Overrides the queue folder.
 pub const QUEUE_DIR_ENV: &str = "PHASE_QUEUE_DIR";
+
+/// Only for the tests of phase, and only in debug builds: while the file it
+/// names exists, the PC counts as free. Without it a test with two runs waits
+/// until the CPU use of the whole PC was low for 15 seconds, so until all other
+/// tests are done.
+#[cfg(debug_assertions)]
+const TEST_FREE_PC_ENV: &str = "PHASE_QUEUE_TEST_FREE_PC";
 /// Carries the tokens of the surrounding runs to child processes.
 pub const QUEUE_TOKEN_ENV: &str = "PHASE_QUEUE_TOKEN";
 
@@ -1338,6 +1345,10 @@ fn check_room(
     }
     if !all_readable || same_repo.contains(&None) {
         return Err(WaitReason::Unknown);
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var_os(TEST_FREE_PC_ENV).is_some_and(|file| Path::new(&file).exists()) {
+        return Ok(());
     }
     let now = Utc::now();
     let free = load.free_memory.ok_or(WaitReason::Unknown)?;

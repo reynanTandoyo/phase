@@ -22,6 +22,8 @@ fn tests_of_two_repositories_do_not_overlap() {
     let queue = TempDir::new().unwrap();
     let first = Project::new(PhaseKind::Test);
     let second = Project::new(PhaseKind::Test);
+    // The CPU use is not known yet, so the second run has to wait.
+    std::fs::remove_file(second.free_pc()).unwrap();
 
     let first_run = first.spawn(queue.path(), &["run", "test"]);
     first.wait_for_start();
@@ -146,6 +148,7 @@ fn no_wait_exits_with_3_when_the_lane_is_taken() {
         (PhaseKind::Done, &["run", "live-check", "--no-wait"]),
     ] {
         let late = Project::new(phase);
+        std::fs::remove_file(late.free_pc()).unwrap();
         let text = late.spawn(queue.path(), args).fail_with(EXIT_LOCK_BUSY);
         assert!(text.contains("is taken by project"), "{args:?}: {text}");
         assert!(!late.has("start"), "{args:?}");

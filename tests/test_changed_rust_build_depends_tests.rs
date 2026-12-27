@@ -81,9 +81,13 @@ impl BuildProject {
         ] {
             write(&root, path, content);
         }
-        git(&root, &["init", "-b", "main"]);
-        git(&root, &["config", "user.email", "test@example.com"]);
-        git(&root, &["config", "user.name", "Test User"]);
+        new_repo(
+            &root,
+            &[
+                ("user.email", "test@example.com"),
+                ("user.name", "Test User"),
+            ],
+        );
         let lock = Command::new("cargo")
             .args(["generate-lockfile", "--offline"])
             .current_dir(&root)

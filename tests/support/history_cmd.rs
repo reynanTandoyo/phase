@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use chrono::{DateTime, Utc};
 use phase::cli::HistoryArgs;
 use phase::cmd::Report;
@@ -99,7 +103,7 @@ pub fn git(dir: &Path, args: &[&str]) {
 
 pub fn temp_repo() -> (TempDir, Repo) {
     let dir = TempDir::new().unwrap();
-    git(dir.path(), &["init", "-b", "main"]);
+    new_repo(dir.path(), &[]);
     let repo = Repo::discover(dir.path()).unwrap();
     (dir, repo)
 }

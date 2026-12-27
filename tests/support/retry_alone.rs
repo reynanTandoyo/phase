@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use phase::accepted;
 use phase::cli::{RunArgs, RunTarget, RunTestArgs};
 use phase::cmd::run::{WaveVerifier, run_with_verifier};
@@ -17,6 +21,19 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
+
+#[path = "retry_alone_helpers.rs"]
+mod helpers;
+
+/// The variables that must be the same in both runs.
+pub const SAME_VARS: [&str; 6] = [
+    "PHASE_CHANGED_SINCE",
+    "PHASE_CHANGED_FILES",
+    "PHASE_CHANGED_FILES_PATH",
+    "PHASE_CHANGED_SINCE_LAST_RUN",
+    "PHASE_CHANGED_SINCE_LAST_RUN_PATH",
+    "PHASE_COVERED_CHECKS_PATH",
+];
 
 /// The folder with the plans, seen from the root of the test repository.
 pub const PLANS: &str = ".git/retry-test";
@@ -124,9 +141,13 @@ impl Env {
     pub fn new(keys: &str, plans: &[&str]) -> Self {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        git(root, &["init", "-q", "-b", "main"]);
-        git(root, &["config", "user.name", "Test User"]);
-        git(root, &["config", "user.email", "test@example.com"]);
+        new_repo(
+            root,
+            &[
+                ("user.name", "Test User"),
+                ("user.email", "test@example.com"),
+            ],
+        );
         fs::write(root.join("app.txt"), "initial\n").unwrap();
         fs::write(root.join("TODO.md"), "# Tasks\n").unwrap();
         git(root, &["add", "."]);
@@ -139,8 +160,9 @@ impl Env {
         let repo = Repo::discover(root).unwrap();
         let exe = std::env::current_exe().unwrap();
         let cmd = format!(
-            "\"{}\" --exact helper_process --nocapture",
-            exe.to_str().unwrap()
+            "\"{}\" --exact {} --ignored --nocapture",
+            exe.to_str().unwrap(),
+            helpers::helper_name("helper_process")
         );
         let toml = format!(
             "{keys}test_cmd = {cmd:?}\nbuild_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\n"

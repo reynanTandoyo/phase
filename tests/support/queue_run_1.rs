@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[path = "new_repo.rs"]
+mod new_repo;
+use new_repo::new_repo;
+
 use super::support2::*;
 use phase::accepted;
 use phase::config::AgentSpec;
@@ -17,6 +21,9 @@ use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+
+#[path = "queue_run_helpers.rs"]
+mod helpers;
 
 /// The folder where `helper_process` puts its marks.
 pub const MARKS_ENV: &str = "PHASE_QUEUE_RUN_TEST_MARKS";
@@ -72,7 +79,8 @@ fn main() {
         Some("verify") if args.iter().any(|arg| arg == "--wave") => {
             if let Some(exe) = std::env::var_os("PHASE_QUEUE_RUN_CHECK_EXE") {
                 let status = std::process::Command::new(exe)
-                    .args(["--exact", "busy_mem_check_helper", "--nocapture"])
+                    .args(["--exact", "support1::helpers::busy_mem_check_helper"])
+                    .args(["--ignored", "--nocapture"])
                     .env("PHASE_QUEUE_RUN_BUSY_MEM", "1")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
@@ -141,8 +149,9 @@ pub fn wait_until(what: &str, done: impl Fn() -> bool) {
 pub fn helper_cmd() -> String {
     let exe = std::env::current_exe().unwrap();
     format!(
-        "\"{}\" --exact helper_process --nocapture",
-        exe.to_str().unwrap()
+        "\"{}\" --exact {} --ignored --nocapture",
+        exe.to_str().unwrap(),
+        helpers::helper_name("helper_process")
     )
 }
 
@@ -183,9 +192,14 @@ impl Project {
         let root = dir.path().join(name);
         fs::create_dir(&root).unwrap();
         fs::create_dir(dir.path().join("marks")).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "user.email", "test@example.com"]);
-        git(&root, &["config", "user.name", "Test User"]);
+        fs::write(dir.path().join("free_pc"), "").unwrap();
+        new_repo(
+            &root,
+            &[
+                ("user.email", "test@example.com"),
+                ("user.name", "Test User"),
+            ],
+        );
         fs::create_dir_all(root.join(".claude")).unwrap();
         fs::write(root.join(".claude").join("settings.json"), CLAUDE_HOOK).unwrap();
         fs::write(
@@ -330,6 +344,12 @@ impl Project {
         }
     }
 
+    /// While this file exists, the PC counts as free for the runs of this
+    /// project. A new project has it.
+    pub fn free_pc(&self) -> PathBuf {
+        self.dir.path().join("free_pc")
+    }
+
     pub fn release(&self) {
         fs::write(self.mark("release"), "").unwrap();
     }
@@ -365,6 +385,7 @@ impl Project {
             .env_remove(CHECK_EXE_ENV)
             .env_remove(BUSY_MEM_ENV)
             .env(MARKS_ENV, self.dir.path().join("marks"))
+            .env("PHASE_QUEUE_TEST_FREE_PC", self.free_pc())
             .env(MAX_TASK_ID_ENV, self.dir.path().join("max_task_id"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
