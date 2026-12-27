@@ -9811,8 +9811,8 @@
 - note (2026-12-27, phase-T-432-claude): done — Version 2.3.0 set in Cargo.toml and Cargo.lock; __pycache__/ added to .gitignore under a comment; cargo check --locked passes (exit 0).
 
 ### T-433 · No command needs the owner at a terminal: --reason is enough
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 2 · type: feature
 - milestone: T-425
 - why: The owner finds typing these commands in a terminal annoying and wants no owner-only rule any more.
@@ -9830,11 +9830,13 @@
 - accept: Each of the eight commands runs from an agent shell with --reason, and phase log shows it with its reason.
 - verify: cargo test --test owner_tests --test baseline_tests --test integrity_tests --test hooks_install_status_tests --test lifecycle_forced_stamp_tests --test accepted_start_automatically_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: c6f505e597df3fd5670a640d04ad95a479cac114
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-433-claude): files added: src/cmd/land.rs, tests/cli_parse_command_args_tests.rs, tests/plain_run_cycle_changed_tests.rs, tests/plain_run_exempts_report_tests.rs, tests/run_all_by_owner_tests.rs, tests/support/plain_run.rs, tests/e2e_lifecycle_refuses_advance_tests.rs — new --reason field breaks RunTestArgs literals; e2e test expects old refusal; reuse is_worktree_of_task
 - note (2026-12-27, phase-T-433-claude): done — A reason now lets every former owner-only command run without a terminal; dispatched task worktrees are refused; new tests not run yet (CODE)
 - note (2026-12-27, phase): stuck — verify failed after done: the_journal_of_config_accept_holds_the_reason_and_the_changes | test result: FAILED. 2 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s | error: test failed, to rerun pass `--test owner_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-434 · The guard no longer blocks the former owner-only commands
 - status: done
