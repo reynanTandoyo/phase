@@ -8592,8 +8592,8 @@
 - note (2026-12-27, phase-T-378-claude): done — Clashes leave out ignore, shared_files (repository and absolute patterns), the .lock of a Python environment and the named list HARMLESS_FILES. Serial marks keep path and kind (new field serial_causes in passes.json); one warning per path; --dry-run and --json (one_at_a_time) name it. Marks whose path is harmless now, and old marks without a path, are lifted when the unit next runs. A unit that failed beside others keeps its mark with its own cause, no path. Tests written, not run yet (TEST phase).
 
 ### T-379 · README, CHANGELOG and version 1.14.0: a change reruns only what it can affect
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-379-claude
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-369
 - why: Release of the milestone.
@@ -8609,7 +8609,10 @@
   5. CHANGELOG.md and README.md also name T-399: a file or folder that a local build script names with rerun-if-changed (every file of the package when it names none) is an input of the Rust tests built with it. Before, such a change selected no test. Rust units with a build script run once after the update.
 - accept: The version is 1.14.0 and the README explains each new rule.
 - verify: cargo test --test next_help_tests
+- commit: 562f32b9deefff5bfb8deb8c6429b1e105f62d35
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-379-claude): done — Version 1.14.0, CHANGELOG section and README Test selection updated; docs only, nothing built or tested
 
 ### T-380 · [M53] GitHub #51 and #62: choosing the tests takes seconds, also with a long history
 - status: done
@@ -8890,10 +8893,8 @@
 - note (2026-12-27, phase-T-393-claude): done — cargo tree decides the features of a package whose gated test targets would be left out; with --edges no-build,no-proc-macro, because plain cargo tree also prints the host copy's features
 
 ### T-394 · A search for a program through PATH depends only on the names it asked for
-- status: claimed
+- status: done
 - owner: phase-T-394-claude
-- claimed: 2026-12-27T07:03+01:00
-- session: acb4d54b-2bde-46af-a239-dc48c29e2aaa
 - priority: P1 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: GitHub #65: cmd looks for pnpm.* in every PATH folder. The tracer records the whole folder as listed, so installing any program there (phase.old.exe next to phase.exe) selected all 817 JS test files, 40 minutes.
@@ -8910,8 +8911,11 @@
   6. Tests: a traced cmd that starts a program found through the second of two PATH folders; an unrelated file added to the first one selects nothing; a program with the same name added there selects the unit; dir *.txt in a folder of the repository; each special sign.
 - accept: Adding phase.old.exe to a PATH folder selects no test, and adding pnpm.cmd to an earlier PATH folder selects those that start pnpm.
 - verify: cargo test --test select_trace_tests --test select_trace_windows_tests
+- commit: 87a7545c5029f52a4c64cee3693b3b10273ddd1c
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-394-claude): files added: src/select/engine.rs, src/select/store.rs, src/cmd/test_changed.rs — The new observation is a new kind of Observation, and these three files match on every kind: the reason (engine.rs), the stored form (store.rs), --explain and the clash check (test_changed.rs).
+- note (2026-12-27, phase-T-394-claude): done — A search with a pattern is a new observation (folder plus pattern as NT got it): its digest holds only the names that match now, 8.3 names included, so phase.old.exe in a PATH folder selects nothing and pnpm.cmd in an earlier one selects the units that start pnpm. Three files more than the brief (engine.rs, store.rs, test_changed.rs), because they match on every kind of observation; added with todo set. In the store a search is a listed row <folder>|<pattern>: an older phase cannot read that folder and runs the unit. Folders on the network count whole. The clash check still takes a search for a listing of the whole folder. Reasons print the folder as before, with backslashes: abs:C:\tools (pnpm.*). Probe 5 of 5 (none left): NT joins no letters that phase keeps apart, and a first version of the < rule was wrong (<< finds everything), now fixed; the script stopped before the part on restarted scans, so the hook logs both patterns there. The corrected rule and the new tests compile but have not run: they run in TEST, where a_search_finds_every_name_that_nt_finds compares it with NT. The first run after the update still selects by the old records of whole folders.
 
 ### T-395 · A unit that cannot be started fails alone, and an early end says what has no result
 - status: done
@@ -8985,7 +8989,7 @@
 - note (2026-12-27, phase-T-397-claude): forced claim (files held by T-373)
 - note (2026-12-27, phase-T-397-claude): done — A call that is not split now carries what its test programs observed together (SplitTrace.unusable is a NotSplit: reason plus testers, an Option). A Dart source any of them read stays for every unit of the call; with unknown testers no Dart source is left out and the warning has its old text. Windows: a process counts for the testers when any possible parent leads to one or its parent is unknown. Three commits of tests' worth: 2 with the fake tracer, 2 of the log reader; clippy and fmt clean, tests not run yet (TEST).
 
-### T-398 · Vitest's cache manifest is no input of a test
+### T-398 · Vitest's cache manifest and results file are no input of a test
 - status: open
 - owner: —
 - priority: P1 · difficulty: 1 · type: bug
@@ -8995,24 +8999,23 @@
 - files: src/select/trace.rs, tests/select_trace_tests.rs
 - steps:
   1. trace.rs: do the same as for CARGO_RUSTC_INFO (T-371, commit 9027622): a path of any kind whose file name starts with _manifest- and ends with .json, directly in a folder named .vitest-cache, is dropped, also when it is read, looked up or written, and also from the names of that folder when it is listed.
-  2. Every other file in .vitest-cache stays an input as today: the cached modules have names made of their content.
-  3. Update the comments that list what is dropped (the module header, Place::Dropped and the digest rule of a listed folder).
-  4. Tests next to those of T-371: the manifest is dropped for each kind, a cached module beside it stays, a _manifest-x.json in another folder stays, a listed .vitest-cache has the same digest with and without the manifest.
-- accept: A trace that names the manifest gives no observation of it, and every other file of the folder is kept.
+  2. The same for results.json in <any>/.vite/vitest/ or one folder below it (.vite/vitest/<hash>/results.json): Vitest keeps the run times and failures of its last run there, only to order the files. A run that could not write it beside another one has only read it and was selected again (seen on 2026-12-27).
+  3. Every other file in these folders stays an input as today: the cached modules have names made of their content.
+  4. Update the comments that list what is dropped (the module header, Place::Dropped and the digest rule of a listed folder).
+  5. Tests next to those of T-371: both files are dropped for each kind, a cached module beside the manifest stays, a _manifest-x.json and a results.json in another folder stay, a listed .vitest-cache has the same digest with and without the manifest.
+- accept: A trace that names the manifest or the results file gives no observation of it, and every other file of the folders is kept.
 - verify: cargo test --test select_trace_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-399 · A file that a build script reads selects the Rust tests built with it
-- status: claimed
+- status: done
 - owner: phase-T-399-claude
-- claimed: 2026-12-27T07:16+01:00
-- session: ce6edc4d-9e6e-4924-94bc-9fd7b85a2c6f
 - priority: P0 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: Found on 2026-12-27 with phase 1.13.0: a package whose build.rs reads gen.txt (cargo:rerun-if-changed=gen.txt) and whose lib includes the generated file. After a change of gen.txt phase test-changed says 'Nothing to run: all 2 test units are unchanged', --audit reports both as MISSED. The dep-info names only build.rs itself and the generated file, and that one is still the old one when the tests are chosen. This breaks DEC-081. phase itself (tracer/windows/*.cpp), Zephium and MusicDownloader have such build scripts.
 - summary: A changed file that is compiled in through a build script no longer leaves its Rust tests out.
 - final: Decides which tests are needed; a wrong rule leaves tests out
-- files: src/select/rust_run.rs, src/cmd/test_changed.rs, src/select/store.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- files: src/select/rust_run.rs, src/cmd/test_changed.rs, src/select/store.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs, tests/select_store_tests.rs
 - read: src/select/rust.rs, src/select/engine.rs, src/select/trace.rs
 - steps:
   1. rust_run.rs, RustBuild::build: read the build-script-executed messages too (package_id, out_dir; cargo sends them for a fresh build as well). The output of the script is <out_dir>/../run/stdout (cargo 1.100) or <out_dir>/../output (older); take cargo's own rules for its lines, cargo: and cargo::, rerun-if-changed and rerun-if-env-changed, relative paths from the package folder. An output that cannot be found or read makes the units of the package untraceable with a reason, as a missing dep-info does.
@@ -9025,8 +9028,12 @@
   8. Tests, with real cargo builds as the others in select_rust_run_tests: a named file, a named folder with a new and a removed file, a script without lines, a missing named path that appears, both forms of the output file, a dependency (path) with the script, an unreadable output, a script that names its own output. In test_changed_tests: gen.txt changed selects the lib unit and the integration test and nothing in another package; an old record runs once and then not again.
 - accept: After a full run, a change of a file that a local build script names selects every Rust unit built with that package, phase test-changed --audit misses none, and a second run without a change selects nothing.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- commit: 57d0ed17b8419df82020987f87df59d4187db496
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-399-claude): forced claim (files held by T-394)
+- note (2026-12-27, phase-T-399-claude): files added: tests/select_store_tests.rs — It builds a TracedPass field by field, and the record gets one new field (made with the build inputs).
+- note (2026-12-27, phase-T-399-claude): done — What build scripts read (rerun-if-changed, or the whole package without such lines) and cargo's settings files (.cargo/config.toml and config up to the root, CARGO_HOME, --config, include) are inputs of the Rust units; every Rust record of an older phase runs once. Checked with cargo check and clippy only; the new tests run in TEST.
 
 ## Ideas
 
