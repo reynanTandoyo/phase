@@ -1,6 +1,6 @@
 [package]
 name = "phase"
-version = "2.3.1"
+version = "2.3.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Deterministic CODE -> TEST -> BUILD -> LIVE_TEST -> DONE delivery cycle enforcer for AI coding agents"
@@ -57,7 +57,8 @@ opt-level = 1
 opt-level = 3
 
 [profile.release]
-lto = true
-codegen-units = 1
+# 8 parts: about 1 minute instead of 5, 7 % larger and as fast (DEC-096).
+lto = "thin"
+codegen-units = 8
 strip = true
 panic = "abort"

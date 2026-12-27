@@ -10094,8 +10094,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-446 · A task waits for what the milestones above it wait for
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-446-claude
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-445
 - why: todo shows such a task as not ready, but phase looks only at the depends of the task itself.
@@ -10111,6 +10111,24 @@
   5. Extend tests/todo_cli_task_open_tests.rs with its fake todo: a task two levels below a milestone with depends waits for it, in open_tasks and in task; a finished dependency does not count; the own dependencies come first and none is named twice; a milestone that depends on an ancestor of the task does not block it; a done ancestor is not asked. The existing tests there still pass.
 - accept: The cases hold, and phase dispatch refuses such a task with the name of what it waits for.
 - verify: cargo test --test todo_cli_task_open_tests --test dispatch_refused_task_tests --test gates_open_cmd_tests
+- commit: 084af4401e6ce2ad753e0728f724329112d43966
+- by: Reynan Henry Tandoyo
+- note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-446-claude): done — waiting_on includes the unfinished dependencies of the milestones above a task; check clippy clean, tests run in TEST
+
+### T-447 · The release build uses 8 parts; version 2.3.2
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: chore
+- milestone: T-445
+- why: The release build used one of 16 cores and took 5 minutes.
+- summary: A new version of phase is built in about a minute instead of five.
+- files: Cargo.toml, AGENTS.md, CHANGELOG.md
+- steps:
+  1. Cargo.toml: [profile.release] lto = "thin", codegen-units = 8, version 2.3.2; the same version in Cargo.lock.
+  2. AGENTS.md and CHANGELOG.md say so.
+- accept: The release build takes about a minute and phase is as fast as before.
+- verify: cargo check --locked
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas

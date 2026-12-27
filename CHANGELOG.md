@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.2 (2026-12-27)
+
+M59: GitHub #73.
+
+- A task also waits for what the milestones above it wait for. `phase status`, its `next` commands and the gates no longer offer such a task, and `phase dispatch` refuses it with the name of what it waits for (T-446, #73).
+- The release build of phase uses 8 parts instead of one, which takes about 1 minute instead of 5; the program is 7 % larger and as fast as before (T-447).
+
 ## 2.3.1 (2026-12-27)
 
 M58: GitHub #72: Flutter's own notes about build hooks select no test any more.

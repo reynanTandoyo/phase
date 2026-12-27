@@ -36,7 +36,7 @@ When a cycle runs in a repository with a `phase.toml`, run tests, builds and the
 - Every command prints a short human report, or one JSON envelope with `--json` (`ok`, `command`, `data`, `next`, `error`). Keep `next` filled with the exact commands to run next.
 - `phase guard` is the one command that does not follow the exit codes: it blocks in the harness-native way (exit 0 plus a deny JSON) and fails open on its own errors (DEC-009).
 - Write files through `src/atomic.rs` so a crash never leaves a half-written file.
-- Release profile: LTO, one codegen unit, stripped, `panic = "abort"`.
+- Release profile: thin LTO, 8 codegen units (DEC-096), stripped, `panic = "abort"`.
 
 ## Source layout
 
