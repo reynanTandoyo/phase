@@ -22,9 +22,12 @@ def run(*a):
     r = sh([EXE,'--json','test-changed',*a]); d = json.loads(r.stdout); return r.returncode, {u['id'].replace('rust:',''): u.get('reason') for u in (d.get('data') or {}).get('selected') or []}, d
 c,s,d = run('--all'); print('all', c, sorted(s)); c,s,d = run(); print('second', c, s); bad = 0
 A = {'app:lib','app:test:it'}; G = A | {'gen:lib'}; ALL = G | {'other:lib'}
+# What has to run, because the built program changes. Any other unit that got the change may be skipped after the build with the same program (T-403).
+RUNS = {'app/src/text.txt':A,'app/data/new.txt':A,'gen/number.txt':{'gen:lib'},'.cargo/config.toml':ALL}
+def got(s, d): return set(s) | {u.replace('rust:','') for u in (d.get('data') or {}).get('same_program') or []}
 steps = [('app/src/text.txt','y\n',A),('app/data/a.txt','2\n',A),('app/data/sub/b.txt','2\n',A),('app/data/new.txt','2\n',A),('app/later.txt','2\n',A),('app/build.rs','// c\n',A),('help/src/lib.rs','// c\n',A),('gen/number.txt','3\n',G),('gen/make.rs','// c\n',G),('gen/README.md','c\n',G),('.cargo/config.toml','[env]\nFOO = "1"\n',ALL),('Cargo.toml','# c\n',ALL),('other/src/lib.rs','// c\n',{'other:lib'})]
 for f,t,want in steps:
-    p = R/f; p.write_text((p.read_text() if p.exists() else '') + t, newline='\n'); c,s,d = run(); miss, extra = want - set(s), set(s) - want
-    bad += bool(miss) or c != 0; print('MISS' if miss else 'ok  ', f, 'exit', c, 'missing', sorted(miss), 'extra', sorted(extra), '|', next(iter(s.values()), ''))
+    p = R/f; p.write_text((p.read_text() if p.exists() else '') + t, newline='\n'); c,s,d = run(); miss, extra = (want - got(s, d)) | (RUNS.get(f, set()) - set(s)), got(s, d) - want
+    bad += bool(miss) or c != 0; print('MISS' if miss else 'ok  ', f, 'exit', c, 'missing', sorted(miss), 'extra', sorted(extra), 'ran', sorted(s), '|', next(iter(s.values()), ''))
 (R/'app/data/new.txt').unlink(); c,s,d = run(); bad += not A <= set(s); print('ok  ' if A <= set(s) else 'MISS', 'removed app/data/new.txt', sorted(s))
 c,s,d = run(); bad += bool(s); print('ok  ' if not s else 'FAIL', 'then nothing', s); c,s,d = run('--audit'); print('audit', c, (d.get('data') or {}).get('missed')); bad += c != 0; print('BAD' if bad else 'ALL OK', bad); sys.exit(bad > 0)

@@ -40,7 +40,9 @@ def case(n, own, new_file, new_text, new_tag, touch, touch_ids):
     sh(['git','add','-A'], LAB/n); c, d = phase(n); got = ran(n)
     ok('a new test is found and run', c == 0 and new_tag in got, (got, d))
     out.append((n, 'info: a new test runs', True, f'{got}'))
-    t = LAB/n/touch; s = t.read_text(encoding='utf-8'); t.write_text(s + ('\n// changed\n' if not touch.endswith('.py') else '\n# changed\n'), encoding='utf-8', newline='\n')
+    # A comment would leave a Rust test program as it is, and then it is skipped (T-403).
+    more = {'.rs':'\n#[test]\nfn changed() {}\n','.py':'\n# changed\n'}.get(pathlib.Path(touch).suffix, '\n// changed\n')
+    t = LAB/n/touch; s = t.read_text(encoding='utf-8'); t.write_text(s + more, encoding='utf-8', newline='\n')
     c, d = phase(n); sel = ids(d,'selected'); ran(n)
     ok('a change picks its unit', c == 0 and set(touch_ids) <= set(sel), (sel, d))
     out.append((n, 'info: picked after the change', True, f'{sel}'))

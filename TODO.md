@@ -9302,8 +9302,10 @@
 - note (2026-12-27, phase-T-409-claude): done — Guard leaves out phase test-changed starts that run no test in CODE; four test cases added for test_cmd = phase test-changed; cargo test not run in CODE (verify deferred to TEST)
 
 ### T-410 · The live checks know that a Rust test with the same program is skipped
-- status: open
-- owner: —
+- status: claimed
+- owner: claude-opus-5.5
+- claimed: 2026-12-27T12:53+01:00
+- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-400
 - why: Live check of v2.0.0: rust_inputs.py and same_tests.py expect every Rust test whose sources changed to run. Since T-403 one with the same built program is skipped after the build and stands under same_program in the report.
