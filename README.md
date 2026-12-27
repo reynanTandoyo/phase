@@ -464,32 +464,35 @@ A baseline belongs to one cycle (DEC-042). Recording again makes a new proposal,
 
 ## Machine queue
 
-Heavy commands and `LIVE_TEST` phases of all repositories on one PC coordinate through a machine-wide queue (DEC-074): the Compute lane lets up to two projects share the CPU when the PC has room, and the Live lane lets only one project at a time use the monitor, mouse and keyboard. There are two lanes:
+Heavy commands and `LIVE_TEST` phases of all repositories on one PC coordinate through a machine-wide queue (DEC-083): the Compute lane lets up to four projects share the CPU when the PC has room, and the Live lane lets only one project at a time use the monitor, mouse and keyboard. There are two lanes:
 
 | Lane | What takes turns |
 | --- | --- |
-| Compute | `phase run test`, `phase run build`, `phase run probe`, `phase baseline`, `phase test-changed` (up to two projects at once when the PC has room; `phase run test --alone` and `phase baseline` run without a neighbour) |
+| Compute | `phase run test`, `phase run build`, `phase run probe`, `phase baseline`, `phase test-changed` (up to four projects at once when the PC has room; `phase run test --alone` and `phase baseline` run without a neighbour) |
 | Live | The whole `LIVE_TEST` phase of one project: `phase advance` from `BUILD` into `LIVE_TEST`, `phase run live-check`, and hands-on testing (one project at a time) |
 
-The Compute lane has two seats. A second run starts beside a running one only when all of these hold:
+The Compute lane has four seats. A further run starts beside the running ones only when all of these hold:
 
 - it is first in line (nobody overtakes);
-- it belongs to another repository (a linked worktree of the same repository waits);
-- neither run asked to be alone (`phase run test --alone` and `phase baseline` always run without a neighbour);
+- it belongs to another repository than all of them (a linked worktree of the same repository waits);
+- neither it nor any of them asked to be alone (`phase run test --alone` and `phase baseline` always run without a neighbour);
+- each of them has run for at least 15 seconds, so that its load shows;
 - the average CPU use of the whole PC over the last 15 seconds is at most 50%; and
-- the free memory covers the usual peak of the waiting run, what the running one still needs up to its usual peak (its usual peak minus the free memory that is gone since it started), and 2 GB spare (4 GB count for a run without a known peak).
+- the free memory covers the usual peak of the waiting run, what all running ones together still need up to their usual peaks (the sum of their peaks minus the free memory that is gone since the earliest of them started), and 2 GB spare (4 GB count for a run without a known peak).
 
-Anything unknown means wait. When the PC is busy, the waiting run waits in line and prints why (`Waiting for ... Waiting because ...`); when it starts beside another run, it prints `Running beside <project> (<target>).`
+Anything unknown means wait. When the PC is busy, the waiting run waits in line and prints why (`Waiting for ... Waiting because ...`); when it starts beside another run, it prints `Running beside <project> (<target>).` with every neighbour.
+
+`phase test-changed` with nothing to run does not wait in the queue: when no unit is selected and every list of test files is current, it ends at once. `--all` and `--audit` always take their turn.
 
 A project takes the screen when `phase advance` enters `LIVE_TEST` and keeps it through `phase run live-check` and hands-on testing, until it reaches `DONE`, goes back to `CODE` (`phase back`) or is switched `OFF` (`phase off`). Waiting projects stay in `BUILD` and advance by themselves when the screen is free, first come, first served. The project that has the screen never waits behind others for its own `phase run live-check`.
 
-The lanes are independent: one project in `LIVE_TEST` may run beside up to two tests or builds of other projects. `CODE` work never waits. There is no background service and nothing to set in `phase.toml`.
+The lanes are independent: one project in `LIVE_TEST` may run beside up to four tests or builds of other projects. `CODE` work never waits. There is no background service and nothing to set in `phase.toml`.
 
 - **Order**: first come, first served in each lane; nobody overtakes. A waiting run or `phase advance` starts by itself and prints `Waiting for <project> ...; N ahead of you.`
-- **Priority**: both compute runs and their child processes keep the same below-normal Windows priority, so Windows shares the cores by itself and no idle core is reserved. Land checks of `phase land`, which are not queued, also run at below-normal priority so several can run at once.
-- **`--alone`**: `phase run test --alone` waits until no other compute run is active and keeps the second seat closed while the test runs. A shared run is recorded on both sides; a failed shared `phase run test` stays a failure, names its neighbour, and suggests `phase run test --alone` in case the failure looks like a timeout. Do not use `--alone` by default.
-- **No time limit**: holding the screen has no time limit. `phase queue` shows who has the screen, both active compute seats, and who waits in both lanes with the first compute waiter's reason (`--json` too; works in any folder). The owner can free the screen at any time with the owner-only command `phase queue free-screen`.
-- **Screen and neighbour in `phase status`**: `phase status` names the neighbour when this repository's compute run is shared. A project in `LIVE_TEST` that does not have the screen (for example after `phase queue free-screen`) is told so in the `Queue:` line, with who has it: do not test by hand; `phase run live-check` takes the screen when it is free. `data.queue.has_screen` says the same in JSON.
+- **Priority**: all compute runs and their child processes keep the same below-normal Windows priority, so Windows shares the cores by itself and no idle core is reserved. Land checks of `phase land`, which are not queued, also run at below-normal priority so several can run at once.
+- **`--alone`**: `phase run test --alone` waits until no other compute run is active and keeps the other seats closed while the test runs. A shared run is recorded on all sides; a failed shared `phase run test` stays a failure, names its neighbours, and suggests `phase run test --alone` in case the failure looks like a timeout. Do not use `--alone` by default.
+- **No time limit**: holding the screen has no time limit. `phase queue` shows who has the screen, all active compute seats, and who waits in both lanes with the first compute waiter's reason (`--json` too; works in any folder). The owner can free the screen at any time with the owner-only command `phase queue free-screen`.
+- **Screen and neighbour in `phase status`**: `phase status` names every neighbour when this repository's compute run is shared. A project in `LIVE_TEST` that does not have the screen (for example after `phase queue free-screen`) is told so in the `Queue:` line, with who has it: do not test by hand; `phase run live-check` takes the screen when it is free. `data.queue.has_screen` says the same in JSON.
 - **`--no-wait`**: on `advance`, `run`, `baseline` and `test-changed`, exit with code 3 (lock busy) instead of waiting (on `advance`, only `BUILD -> LIVE_TEST` waits).
 - **Where**: the queue folder is `%LOCALAPPDATA%\phase\queue`.
 - **Crashes**: running commands hold their seat by OS file lock, so a crashed or killed command frees it at once. The screen claim is a small record checked against the holder's own phase state, so it never stays stale after the holder reaches `DONE`, goes back to `CODE`, or switches `OFF`. If the queue folder cannot be used, the command runs without the queue and prints a warning.
@@ -501,6 +504,7 @@ Agents start compute runs and `phase advance` from `BUILD` in the background, be
 - Only commands started through phase are queued. A direct `cargo test` or `cargo build`, the `cargo check` that workers run in CODE, and any work outside a cycle that does not go through these commands are not queued.
 - The lower priority helps the CPU only. It does not reduce disk load.
 - Every project on the PC must use a phase 1.5.0 or newer binary to share the compute lane (1.1.0 or newer to share the screen, 1.0.0 or newer for the compute lane).
+- Every project on the PC needs phase 1.12.0 or newer to use the third and fourth compute seat. An older one knows only two seats and waits for the runs in seats 3 and 4.
 
 ## Test selection
 
@@ -558,7 +562,7 @@ Every test that the project's own runner would run belongs to a unit. When `phas
 | `rust:<pkg>:test:<name>` | An integration test target |
 | `rust:<pkg>:doc` | The doc tests of the library |
 
-As with `cargo test`, a target whose `required-features` are not all switched on by the default features and `[test_select] rust_args` gets no unit. A feature written as `dep/feature` counts as switched on. A source file of a member package that no target reaches (such as a module a macro declares) counts for every unit of the project that has no trace yet. When the names of the rest unit do not fit on one command line, it runs the whole test program, so a test may run twice but none is left out.
+As with `cargo test`, a target whose `required-features` are not all switched on gets no unit. Features count as cargo counts them: the default features, `[test_select] rust_args`, and features that a dependency turns on, such as a dev-dependency of a crate on itself. A feature written as `dep/feature` counts as switched on. `--all`, `--audit` and `--dry-run` print `Left out, because a required feature is off: ...` with the targets, and `--json` always lists them in `left_out_targets`. A source file of a member package that no target reaches (such as a module a macro declares) counts for every unit of the project that has no trace yet. When the names of the rest unit do not fit on one command line, it runs the whole test program, so a test may run twice but none is left out.
 
 **Asking the runner.** A config can make any file a test file, so `phase` asks the project's own runner:
 
@@ -606,13 +610,21 @@ With a working tracer, a unit's inputs are what its last passing run observed:
 6. **Static dependencies**: the files its language graph resolves for it (see [Per-language graphs](#per-language-graphs)).
 7. **Environment and toolchain**: see [The rule](#the-rule).
 
-Python's `.pyc` reads count as reads of their source files, and other `__pycache__` paths are dropped. Paths under the system temp folder and the git folder are dropped. A git-ignored or outside file is compared by size and modification time first and by a SHA-256 of its content when those differ, so a file rewritten with the same content does not count as changed (files above 64 MiB are compared by size and time only). A path that cannot be placed (named in the reason, such as `unresolved path: NtCreateFile \??\PhysicalDrive0`), or a child process the tracer could not follow, makes the trace untraceable, and the unit then always runs. Console host processes (`conhost.exe`) that Windows adds for console children are not followed and need not be. A process that is killed keeps what it logged, because every access is logged before the call returns to the program.
+Python's `.pyc` reads count as reads of their source files, and other `__pycache__` paths are dropped. Paths under the system temp folder and the git folder are dropped. A git-ignored or outside file is compared by size and modification time first and by a SHA-256 of its content when those differ, so a file rewritten with the same content does not count as changed (files above 64 MiB are compared by size and time only). A path that cannot be placed (named in the reason, such as `unresolved path: NtCreateFile ...`), or a child process the tracer could not follow (the reason names the program), makes the trace untraceable, and the unit then always runs.
+
+**Not inputs (DEC-082).** These say when something ran or name a device, and hold nothing a test depends on: phase's queue folder (`PHASE_QUEUE_DIR`, else `%LOCALAPPDATA%\phase\queue`), Dart's two telemetry files `dart-flutter-telemetry-session.json` and `dart-flutter-telemetry.log` in `%APPDATA%\.dart-tool`, npm's log folder `_logs` next to its cache `_cacache`, the Windows device `\Device\DfsClient`, and `PhysicalDrive<n>` opened without access to its data (a question for its properties). A path below the DFS device, a UNC path and a raw read of a disk still count.
+
+**Git Bash.** The tracer follows Git Bash and what it starts: subshells, pipelines, forks and git hooks. A 32-bit program that starts bash still loses it; the unit then always runs and the reason names the program.
+
+**Doc units.** A Rust doc unit that ran 0 doc tests is skipped until a file of its workspace or of a local package it uses, its environment or its toolchain changes. It runs every time when a doc test ran, the number of tests is unknown, its dependencies cannot be narrowed down, or a local package it uses has a build script.
+
+Console host processes (`conhost.exe`) that Windows adds for console children are not followed and need not be. A process that is killed keeps what it logged, because every access is logged before the call returns to the program.
 
 pytest runs with `-p no:cacheprovider`, so per-file runs do not read each other's `.pytest_cache`. Rust units get the same `CARGO_*` variables as under `cargo test`, `CARGO_BIN_EXE_<name>` included.
 
 **Shared Flutter calls (DEC-078).** Under the tracer, the selected test files of a Flutter package share one `flutter test` call (split into multiple calls only if the command line would be too long), so start and compile time are paid once while each file still gets its own result, trace and pass record. The tracer matches each `flutter_tester` process to the test file it runs (from the `listener.dart` beside its argument): what that process and its children observed belongs to that file, while what the shared tool and compiler processes observed belongs to every file of the call, except the repository's Dart sources, which belong to a file by its import graph. When a file cannot be matched to its process, every file of the call gets everything the call observed as a fallback, so no needed test is ever skipped. A file that fails in the shared call runs again alone; a file marked serial or an integration test under `integration_test/` never joins a shared call. Two calls of one package never run at the same time; units of other stacks and other packages still run in parallel. Plain `dart test` packages (without Flutter) run all files in one process, so they stay one traced run per file. Set `[test_select] dart_batch = false` to trace every Flutter test file in its own call instead.
 
-A unit that fails under the tracer is retried alone under the tracer, then alone without it. One that fails only under the tracer is recorded as `fails only under the tracer`, always runs and gets a warning. Two units whose traces clash (one wrote a path that the other opened, listed or looked up) are marked to run one at a time.
+A unit that fails under the tracer is retried alone under the tracer, then alone without it. One that fails only under the tracer is recorded as `fails only under the tracer` and always runs. Later runs start it once, untraced, beside the other units. It is tried under the tracer again with `--all` and `--audit`, after a phase update and when its own test file or test executable changed, and only then does the warning appear. Two units whose traces clash (one wrote a path that the other opened, listed or looked up) are marked to run one at a time.
 
 The `*.md` files and the `clean_ignore` paths (`TODO.md`, `TODO-archive.md`, `DOSSIER/`) are not excluded from observation: a unit that reads one reruns when it changes, like any other file.
 
