@@ -9258,8 +9258,8 @@
 - note (2026-12-27, phase-T-408-claude): done — Covered checks accept: a subset of rust_args, configured runners that name the program, vitest --project, pytest -q/-v/-x, uv run --extra, pnpm --dir/-C, cargo --manifest-path, quoted target patterns. Everything else still runs. Tests written, not run yet (CODE).
 
 ### T-409 · phase test-changed --explain and --dry-run work in CODE when test_cmd is phase test-changed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-409-claude
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-362
 - why: The configured test_cmd is blocked in CODE by its text. With test_cmd = "phase test-changed", as in most projects, the guard also blocks phase test-changed --explain, --dry-run and --help, which run no test and which the worker guide and the guard's own hint call allowed in every phase. Seen in this repository on 2026-12-27.
@@ -9272,7 +9272,10 @@
   3. tests/guard_rules_todo_changed_tests.rs: a config with test_cmd = "phase test-changed". Allowed in CODE: phase test-changed --explain src/lib.rs, the same with 2>&1 or with | head -5 behind it, --dry-run, --help, phase --json test-changed --dry-run. Still blocked: phase test-changed, phase test-changed --all, phase test-changed --dry-run && phase test-changed, phase test-changed --explain a.rs; cargo test.
 - accept: With test_cmd = "phase test-changed" the guard allows --explain, --dry-run and --help in CODE and blocks every call that runs tests.
 - verify: cargo test --test guard_rules_todo_changed_tests
+- commit: 5b10d9a07148d40a7e2de0a293db4fac30a3d2bc
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-409-claude): done — Guard leaves out phase test-changed starts that run no test in CODE; four test cases added for test_cmd = phase test-changed; cargo test not run in CODE (verify deferred to TEST)
 
 ## Ideas
 
