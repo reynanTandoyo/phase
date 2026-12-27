@@ -8386,11 +8386,11 @@
 - note (2026-12-27, phase): stuck — verify failed after done: a_run_with_nothing_to_run_does_not_queue_and_leaves_its_mark | test result: FAILED. 85 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.00s | error: test failed, to rerun pass `--test test_changed_tests`
 - note (2026-12-27, phase): done — verify passed again after give-back
 
-### T-369 · [M52] GitHub #52, #55, #59, #60, #61, #63, #65, #66: a change reruns only the tests it can affect
+### T-369 · [M52] GitHub #52, #59, #60, #61, #63, #65, #66: a change reruns only the tests it can affect
 - status: open
 - owner: —
 - type: milestone
-- goal: After one full run a small change selects only the tests that really use the changed file: one Flutter test file for a change in it, also in a call with a reused process id (#61); one pytest file and those that read it (#59); no Rust unit when target/ is missing (#55); a test that ends a program at once is skipped when nothing changed (#63). Tests are run one at a time only when they really disturb each other, and the run names the file (#52, #60). Installing a program into a PATH folder selects no test (#65), and one unit that cannot be started does not end the run (#66). phase test-changed --audit reports 0 missed. Released as v1.14.0, after M53.
+- goal: After one full run a small change selects only the tests that really use the changed file: one Flutter test file for a change in it, also in a call with a reused process id (#61); one pytest file and those that read it (#59); a test that ends a program at once is skipped when nothing changed (#63). Tests are run one at a time only when they really disturb each other, and the run names the file (#52, #60). Installing a program into a PATH folder selects no test (#65), and one unit that cannot be started does not end the run (#66). phase test-changed --audit reports 0 missed. Released as v1.14.0, after M53.
 - summary: Much fewer tests run after a small change, and they run side by side.
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8493,7 +8493,7 @@
 - status: open
 - owner: —
 - priority: P1 · difficulty: 4 · type: feature
-- milestone: T-369
+- milestone: T-385
 - why: GitHub #59, second part: pytest and the import system list the tests folder, so a new test file changes the list for every Python unit and all of them run.
 - summary: Adding a Python test file runs that file, not all of them.
 - final: Leaving a name out must not skip a needed test
@@ -8513,7 +8513,7 @@
 - status: open
 - owner: —
 - priority: P1 · difficulty: 4 · type: feature
-- milestone: T-369
+- milestone: T-385
 - why: GitHub #55: after cargo clean, after a phase finish that cleans, and in every new worktree all 203 Rust units run, because their test program and the programs they start are compared as files. The README promises that every worktree profits from a pass.
 - summary: After cleaning the build folder, or in a new worktree, only the tests of changed code run.
 - final: Wrong inputs here would skip needed tests
@@ -8557,7 +8557,7 @@
 - why: GitHub #52 and #60: uv writes .venv/.lock at every start and Chrome writes files outside the repository, so 106 Python and 9 of 10 browser units were run one at a time for good, without a word. Hours instead of minutes.
 - summary: Tests run side by side again, and when some cannot, phase names the file.
 - final: Clash rules protect results
-- depends: T-377,T-376
+- depends: T-377,T-372
 - files: src/cmd/test_changed.rs, src/select/store.rs, tests/test_changed_tests.rs
 - read: src/select/trace.rs, src/config.rs
 - steps:
@@ -8578,12 +8578,12 @@
 - why: Release of the milestone.
 - summary: The guides explain what counts as an input and how to share files.
 - final: A release needs four files, all of them small text changes
-- depends: T-370,T-371,T-372,T-373,T-374,T-375,T-376,T-378,T-394,T-395
+- depends: T-370,T-371,T-372,T-373,T-374,T-378,T-394,T-395
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.14.0.
-  2. CHANGELOG.md: a section ## 1.14.0 in the style of 1.13.0, one line per task, with GitHub #52, #55, #59, #60, #61, #63, #65, #66. First a note that every traced unit whose record has the old form runs once.
-  3. README.md, Test selection: build outputs of cargo, the pytest plugin and what a new test file selects, programs ended at once, reused process ids, shared_files with an example, the new message about units that run one at a time, a search through PATH counts only the names it asked for, a unit that cannot be started.
+  2. CHANGELOG.md: a section ## 1.14.0 in the style of 1.13.0, one line per task, with GitHub #52, #59, #60, #61, #63, #65, #66. First a note that every traced unit whose record has the old form runs once.
+  3. README.md, Test selection: the pytest plugin, programs ended at once, reused process ids, shared_files with an example, the new message about units that run one at a time, a search through PATH counts only the names it asked for, a unit that cannot be started.
 - accept: The version is 1.14.0 and the README explains each new rule.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
@@ -8697,11 +8697,11 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-384-claude): done — Version 1.13.0, CHANGELOG section for #51/#62/T-396, README pass store and ignore text; verify check deferred to TEST
 
-### T-385 · [M54] GitHub #50, #53, #54, #57: test runners and task checks
+### T-385 · [M54] GitHub #50, #53, #54, #55, #57, #59: test runners, task checks and new worktrees
 - status: open
 - owner: —
 - type: milestone
-- goal: Task checks whose tests just ran are not run again (#50). Test files for the test runner of Node run with it (#53). A runner set in the cargo config is used under the tracer as well (#54), and the skill file has one kind of line ending (#57). Released as v1.16.0, after M51.
+- goal: Task checks whose tests just ran are not run again (#50). Test files for the test runner of Node run with it (#53). A runner set in the cargo config is used under the tracer as well (#54), and the skill file has one kind of line ending (#57). A new Python test file selects itself and the tests that look through folders (#59), and no Rust unit runs only because target/ is missing (#55). Needs the yes of the owner to three choices before T-375, T-376 and T-386. Released as v1.16.0, after M51.
 - summary: Fewer double runs, and projects with unusual test runners work without scripts of their own.
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8810,12 +8810,12 @@
 - why: Release of the milestone.
 - summary: The guides explain covered checks and the runners.
 - final: A release needs five files, all of them small text changes
-- depends: T-387,T-388,T-389
+- depends: T-387,T-388,T-389,T-375,T-376
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.16.0.
-  2. CHANGELOG.md: a section ## 1.16.0 in the style of 1.15.0, one line per task, with GitHub #50, #53, #54 and #57.
-  3. README.md: covered checks without a script, node:test files, the cargo runner. orchestrator.md: the sentence about test_cmd and covered checks.
+  2. CHANGELOG.md: a section ## 1.16.0 in the style of 1.15.0, one line per task, with GitHub #50, #53, #55, #59, #54 and #57.
+  3. README.md: what a new Python test file selects, build outputs of cargo are judged by their sources, covered checks without a script, node:test files, the cargo runner. orchestrator.md: the sentence about test_cmd and covered checks.
 - accept: The version is 1.16.0 and the README explains each point.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
