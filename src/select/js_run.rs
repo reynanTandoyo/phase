@@ -382,8 +382,19 @@ fn node_result(unit: &TestUnit, outcome: &RunOutcome) -> UnitResult {
 }
 
 /// Builds the command that runs the test file of `unit` with Node's own runner.
+///
+/// `node --test` reads its file arguments as patterns, and `[ ] { } ( ) ! + @ * ?`
+/// are pattern syntax there. A file such as `tests/[id].test.mjs` matches
+/// nothing: Node 24 then runs 0 tests and exits 0, so phase counted the file as
+/// passed (T-406). For such a path `--test` is left out and the command is
+/// `node <file>`: Node runs the tests of the file itself and exits 1 when one
+/// of them fails.
 pub fn build_node_command(project_dir: &str, unit: &TestUnit) -> String {
-    let mut parts = vec!["node".to_string(), "--test".to_string()];
+    let rel = project_relative_path(project_dir, &unit.run.target);
+    let mut parts = vec!["node".to_string()];
+    if !rel.contains(['[', ']', '{', '}', '(', ')', '!', '+', '@', '*', '?']) {
+        parts.push("--test".to_string());
+    }
     push_unit_files(&mut parts, project_dir, &[unit]);
     parts.join(" ")
 }

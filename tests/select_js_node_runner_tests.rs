@@ -18,6 +18,9 @@ const PASSING: &str =
 const FAILING: &str =
     "const test = require('node:test');\ntest('fails', () => { throw new Error('no'); });\n";
 const VITEST: &str = "import { test } from 'vitest';\ntest('a', () => {});\n";
+const PASSING_MJS: &str = "import { test } from 'node:test';\ntest('adds', () => {});\n";
+const FAILING_MJS: &str =
+    "import { test } from 'node:test';\ntest('fails', () => { throw new Error('no'); });\n";
 
 /// The kind of the unit for the test file `test`.
 fn kind<'a>(projects: &'a [Project], test: &str) -> &'a str {
@@ -51,6 +54,27 @@ fn has_node(root: &Path) -> bool {
         eprintln!("skipped: node is not installed");
     }
     found
+}
+
+/// The command that runs the Node test file `test` of `files`, with no js_runner.
+fn node_command(files: &[(&str, &str)], test: &str) -> String {
+    let (dir, _) = repo(files);
+    let projects = discover(files);
+    let unit = unit(&projects, test);
+    let project = projects
+        .iter()
+        .find(|project| {
+            project
+                .units
+                .iter()
+                .any(|candidate| candidate.id == unit.id)
+        })
+        .unwrap();
+    JsRunner::new(None)
+        .unit_command(dir.path(), project, unit, dir.path())
+        .unwrap()
+        .unwrap()
+        .command
 }
 
 fn outcome(exit_code: i32, stdout: &str, stderr: &str) -> RunOutcome {
@@ -256,4 +280,50 @@ fn package_managers_say_that_a_runner_is_not_installed() {
     for message in ["SyntaxError: Unexpected token", "npm error code EJSONPARSE"] {
         assert!(!says_not_installed("jest", &outcome(1, "", message)));
     }
+}
+
+#[test]
+fn node_gets_no_test_flag_for_a_path_with_pattern_characters() {
+    // `node --test` reads its file arguments as patterns: with brackets it runs nothing.
+    let files = [
+        ("package.json", "{}"),
+        ("tests/[id].test.mjs", PASSING_MJS),
+        ("app/[id]/page.test.mjs", PASSING_MJS),
+        ("src/a.test.js", PASSING),
+    ];
+    for test in ["tests/[id].test.mjs", "app/[id]/page.test.mjs"] {
+        let command = node_command(&files, test);
+        assert!(command.starts_with("node "), "{command}");
+        assert!(!command.contains("--test"), "{command}");
+        assert!(command.contains(test), "{command}");
+    }
+    assert_eq!(
+        node_command(&files, "src/a.test.js"),
+        "node --test src/a.test.js"
+    );
+}
+
+#[test]
+fn a_failing_bracketed_node_file_fails_its_unit() {
+    let files = [
+        ("web/package.json", "{}"),
+        ("web/[bad].test.mjs", FAILING_MJS),
+    ];
+    let (dir, universe) = repo(&files);
+    if !has_node(dir.path()) {
+        return;
+    }
+    let projects = JsGraph::with_toolchain(NODE)
+        .discover(&universe, dir.path())
+        .unwrap();
+    let web = project(&projects, "web");
+    let units: Vec<&TestUnit> = web.units.iter().collect();
+    let results = JsRunner::new(None)
+        .run(dir.path(), web, &units, Echo::Silent)
+        .unwrap();
+    let passed: Vec<(&str, bool)> = results
+        .iter()
+        .map(|result| (result.id.as_str(), result.passed))
+        .collect();
+    assert_eq!(passed, [("js:web/[bad].test.mjs", false)]);
 }
