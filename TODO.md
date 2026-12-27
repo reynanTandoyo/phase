@@ -8525,6 +8525,7 @@
   2. test_changed.rs, when the trace of a Python unit without that flag is recorded: a folder on the way from the project folder to the test file that only the pytest process itself listed gets a digest without the names of other test files (files that have a unit of their own). A folder that a started program listed (ruff, for example) keeps every name.
   3. The digest says which kind it is, so a record of the old kind is not mixed up.
   4. Tests: a new test file selects itself only; a test that globs its folder, one whose conftest.py does, and one that starts a program that lists the folder run again; a new conftest.py or a new normal module still selects all.
+  5. The same for clashes: when a test creates a file or folder in a folder that only the pytest process of another unit listed, and that unit has no flag, the two do not disturb each other (detect_clashes, ClashKind::Listed). Seen on 2026-12-27: one test that makes the folder out/ in the project folder marked all 10 Python units to run one at a time. A unit with the flag, and a listing by a started program, still clash. Test both.
 - accept: A new test file selects itself and only the tests that could see it, and --audit misses none.
 - verify: cargo test --test select_python_tests --test test_changed_tests
 - note (2026-12-27, claude-opus-5.5): added
