@@ -7849,12 +7849,15 @@
 - note (2026-12-26, phase-T-343-antigravity): done — Added PROMPT to SESSION_ENV_RULES with comment, updated select_trace_tests, README.md, and CHANGELOG.md; cargo fmt --check and cargo check --all-targets pass, cargo test deferred to TEST.
 
 ### T-345 · [M49] GitHub #47, #48, #56, #64: runs after a small change are fast, free CPU is used, no Rust test is lost
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: phase test-changed runs a test again only when something it depends on changed: in this repository a run without changes picks at most 8 of the 89 test units of 1.10.0 (23 before), no unit runs twice, a Vitest project selects nothing in a second run (GitHub #47), and phase test-changed --audit reports 0 missed. Up to four projects share the PC when CPU and memory allow it (GitHub #48). Every Rust test target that cargo test builds has a unit, and targets left out because of a feature are named (GitHub #58, #64). Released as v1.12.0, after M50.
 - summary: Runs after a small change get shorter, and projects wait less for each other when the PC has room.
+- commit: 042d479
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — GitHub #48, #56 and #64 fixed, the largest causes of #47 fixed, released as v1.12.0. Up to four projects share the PC when CPU and memory allow it; a run with nothing to do does not wait; files that phase, Dart and npm keep about their own runs, two Windows devices and doc units without doc tests no longer make tests run again; Git Bash is traced; features that a dependency turns on count for required-features, and Rust targets left out are named.
 
 ### T-346 · Files that phase and Dart keep about their own runs are no inputs of a test
 - status: done
