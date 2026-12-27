@@ -7857,8 +7857,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-346 · Files that phase and Dart keep about their own runs are no inputs of a test
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-346-claude
+- claimed: 2026-12-27T02:23+01:00
+- session: 5c000983-3729-4fc1-bf87-0db7a181448a
 - priority: P1 · difficulty: 1 · type: perf
 - milestone: T-345
 - why: 9 of 89 test units of this repository run every time because %LOCALAPPDATA%\phase\queue changes with each phase run, and any Flutter run on the PC changes two telemetry files of Dart that other units opened. Together about 4 of the 10 minutes of test time of a run without changes.
