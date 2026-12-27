@@ -6,9 +6,11 @@
 //! test unit:
 //!
 //! - integration test targets: `rust:<pkg>:test:<name>`
-//! - binary targets with tests: `rust:<pkg>:bin:<name>`
+//! - binary targets with `test = true`: `rust:<pkg>:bin:<name>`
+//! - example targets with `test = true`: `rust:<pkg>:example:<name>`
+//! - bench targets with `test = true`: `rust:<pkg>:bench:<name>`
 //! - library doc tests: `rust:<pkg>:doc`
-//! - library unit test modules: `rust:<pkg>:lib:<module::path>`
+//! - library unit tests: `rust:<pkg>:lib` and `rust:<pkg>:lib:<module::path>`
 //!
 //! Any construct that can reach code without naming its file (inherent `impl`
 //! of a foreign type, trait `impl` where neither trait nor type is local,
@@ -47,10 +49,13 @@ impl RustGraph {
     pub fn new(rust_args: Vec<String>) -> Self {
         Self { rust_args }
     }
-}
 
-impl StackGraph for RustGraph {
-    fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> {
+    fn discover_projects(
+        &self,
+        universe: &FileUniverse,
+        root: &Path,
+        include_untested_bins: bool,
+    ) -> Result<Vec<Project>, PhaseError> {
         let mut manifests: Vec<String> = universe
             .iter()
             .map(|(path, _)| path)
@@ -76,6 +81,7 @@ impl StackGraph for RustGraph {
             toolchain.push_str(&format!(" rust_args {:?}", self.rust_args));
         }
         let metadata_options = metadata_args(&self.rust_args);
+        let features = CargoFeatures::of(&self.rust_args);
         let mut seen_manifests: BTreeSet<String> = BTreeSet::new();
         let mut seen_workspaces: BTreeSet<String> = BTreeSet::new();
         let mut excluded_dirs: Vec<String> = Vec::new();
@@ -143,12 +149,34 @@ impl StackGraph for RustGraph {
                 &ws_dir,
             ));
 
-            let project = analyze_workspace(root, &ws_dir, &metadata, universe, &toolchain)?;
+            let project = analyze_workspace(
+                root,
+                &ws_dir,
+                &metadata,
+                universe,
+                &toolchain,
+                &features,
+                include_untested_bins,
+            )?;
             projects.push(project);
         }
 
         projects.sort_by(|a, b| a.dir.cmp(&b.dir));
         Ok(projects)
+    }
+}
+
+impl StackGraph for RustGraph {
+    fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> {
+        self.discover_projects(universe, root, true)
+    }
+
+    fn discover_for_rule(
+        &self,
+        universe: &FileUniverse,
+        root: &Path,
+    ) -> Result<Vec<Project>, PhaseError> {
+        self.discover_projects(universe, root, false)
     }
 }
 
@@ -358,6 +386,8 @@ struct MetaPackage {
     manifest_path: String,
     targets: Vec<MetaTarget>,
     dependencies: Vec<MetaDependency>,
+    #[serde(default)]
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -369,6 +399,8 @@ struct MetaTarget {
     test: bool,
     #[serde(default)]
     doctest: bool,
+    #[serde(default, rename = "required-features")]
+    required_features: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -376,6 +408,8 @@ struct MetaDependency {
     name: String,
     rename: Option<String>,
     path: Option<String>,
+    #[serde(default)]
+    optional: bool,
 }
 
 fn new_command(program: &str, cwd: &Path) -> Command {
@@ -630,14 +664,90 @@ struct PackageGraph {
     lib_test: bool,
     /// Whether the lib target has doctests enabled.
     lib_doctest: bool,
-    /// Bin targets: (bin_name, has_test_flag, target_graph).
+    /// Bin targets (with satisfied required-features): (bin_name, has_test_flag, target_graph).
     bins: Vec<(String, bool, TargetGraph)>,
-    /// Integration test targets: (test_name, target_graph).
+    /// Example targets with `test = true` and satisfied required-features: (example_name, target_graph).
+    examples: Vec<(String, TargetGraph)>,
+    /// Bench targets with `test = true` and satisfied required-features: (bench_name, target_graph).
+    benches: Vec<(String, TargetGraph)>,
+    /// Integration test targets with `test = true` and satisfied required-features: (test_name, target_graph).
     tests: Vec<(String, TargetGraph)>,
     /// Build script target graph, if any.
     build_script: Option<TargetGraph>,
     /// Workspace path dependencies: imported crate name -> index in workspace packages.
     ws_deps: BTreeMap<String, usize>,
+}
+
+/// The features of `pkg` that default features and `cli` (`[test_select]
+/// rust_args`) switch on, expanded transitively through `pkg.features`.
+fn enabled_features<'a>(pkg: &'a MetaPackage, cli: &CargoFeatures) -> BTreeSet<&'a str> {
+    if cli.all {
+        return pkg.features.keys().map(String::as_str).collect();
+    }
+
+    let optional_deps: BTreeSet<&str> = pkg
+        .dependencies
+        .iter()
+        .filter(|dep| dep.optional)
+        .map(|dep| dep.rename.as_deref().unwrap_or(dep.name.as_str()))
+        .collect();
+
+    let mut active: BTreeSet<&'a str> = BTreeSet::new();
+    let mut queue: VecDeque<&'a str> = VecDeque::new();
+    let activate = |name: &str, active: &mut BTreeSet<&'a str>, queue: &mut VecDeque<&'a str>| {
+        if let Some((key, _)) = pkg.features.get_key_value(name)
+            && active.insert(key.as_str())
+        {
+            queue.push_back(key.as_str());
+        }
+    };
+
+    if !cli.no_default {
+        activate("default", &mut active, &mut queue);
+    }
+
+    for named in &cli.named {
+        if let Some((prefix, feat)) = named.split_once('/') {
+            if !prefix.ends_with('?') {
+                if prefix == pkg.name {
+                    activate(feat, &mut active, &mut queue);
+                }
+                if optional_deps.contains(prefix) {
+                    activate(prefix, &mut active, &mut queue);
+                }
+            }
+        } else {
+            activate(named, &mut active, &mut queue);
+        }
+    }
+
+    while let Some(feat) = queue.pop_front() {
+        let Some(enables) = pkg.features.get(feat) else {
+            continue;
+        };
+        for item in enables {
+            if item.starts_with("dep:") {
+                continue;
+            }
+            if let Some((prefix, _)) = item.split_once('/') {
+                if !prefix.ends_with('?') && optional_deps.contains(prefix) {
+                    activate(prefix, &mut active, &mut queue);
+                }
+            } else {
+                activate(item, &mut active, &mut queue);
+            }
+        }
+    }
+
+    active
+}
+
+/// True when every feature in `target.required_features` is in `enabled`.
+fn has_required_features(target: &MetaTarget, enabled: &BTreeSet<&str>) -> bool {
+    target
+        .required_features
+        .iter()
+        .all(|feat| enabled.contains(feat.as_str()))
 }
 
 fn analyze_workspace(
@@ -646,6 +756,8 @@ fn analyze_workspace(
     metadata: &CargoMetadata,
     universe: &FileUniverse,
     toolchain: &str,
+    features: &CargoFeatures,
+    include_untested_bins: bool,
 ) -> Result<Project, PhaseError> {
     let member_ids: BTreeSet<&str> = metadata
         .workspace_members
@@ -715,9 +827,12 @@ fn analyze_workspace(
         let mut lib_test = false;
         let mut lib_doctest = false;
         let mut bins: Vec<(String, bool, TargetGraph)> = Vec::new();
+        let mut examples: Vec<(String, TargetGraph)> = Vec::new();
+        let mut benches: Vec<(String, TargetGraph)> = Vec::new();
         let mut tests: Vec<(String, TargetGraph)> = Vec::new();
         let mut build_script: Option<TargetGraph> = None;
 
+        let enabled = enabled_features(pkg, features);
         for target in &pkg.targets {
             let Some(src_rel) = relativize(root, Path::new(&target.src_path)) else {
                 continue;
@@ -727,11 +842,25 @@ fn analyze_workspace(
                 lib_doctest = target.doctest;
                 lib = Some(walk_target(root, &src_rel, universe, true));
             } else if target.kind.iter().any(|k| k == "bin") {
-                let graph = walk_target(root, &src_rel, universe, false);
-                bins.push((target.name.clone(), target.test, graph));
+                if has_required_features(target, &enabled) {
+                    let graph = walk_target(root, &src_rel, universe, false);
+                    bins.push((target.name.clone(), target.test, graph));
+                }
+            } else if target.kind.iter().any(|k| k == "example") {
+                if target.test && has_required_features(target, &enabled) {
+                    let graph = walk_target(root, &src_rel, universe, false);
+                    examples.push((target.name.clone(), graph));
+                }
+            } else if target.kind.iter().any(|k| k == "bench") {
+                if target.test && has_required_features(target, &enabled) {
+                    let graph = walk_target(root, &src_rel, universe, false);
+                    benches.push((target.name.clone(), graph));
+                }
             } else if target.kind.iter().any(|k| k == "test") {
-                let graph = walk_target(root, &src_rel, universe, false);
-                tests.push((target.name.clone(), graph));
+                if target.test && has_required_features(target, &enabled) {
+                    let graph = walk_target(root, &src_rel, universe, false);
+                    tests.push((target.name.clone(), graph));
+                }
             } else if target.kind.iter().any(|k| k == "custom-build") {
                 build_script = Some(walk_target(root, &src_rel, universe, false));
             }
@@ -744,6 +873,8 @@ fn analyze_workspace(
             lib_test,
             lib_doctest,
             bins,
+            examples,
+            benches,
             tests,
             build_script,
             ws_deps,
@@ -783,9 +914,9 @@ fn analyze_workspace(
             });
         }
 
-        // 2. Bin targets with tests: `rust:<pkg>:bin:<name>`
+        // 2. Bin targets with test = true: `rust:<pkg>:bin:<name>`
         for (bin_idx, (bin_name, test_enabled, bin_graph)) in pkg.bins.iter().enumerate() {
-            if *test_enabled && bin_graph.has_tests {
+            if *test_enabled && (include_untested_bins || bin_graph.has_tests) {
                 let deps = bin_closures[pkg_idx][bin_idx].1.clone();
                 units.push(TestUnit {
                     id: format!("rust:{pkg_id}:bin:{}", id_path(bin_name)),
@@ -802,7 +933,41 @@ fn analyze_workspace(
             }
         }
 
-        // 3. Doc tests of a lib: `rust:<pkg>:doc`
+        // 3. Example targets with test = true: `rust:<pkg>:example:<name>`
+        for (example_name, example_graph) in &pkg.examples {
+            let deps = resolve_target_full_closure(&pkg_graphs, pkg_idx, example_graph);
+            units.push(TestUnit {
+                id: format!("rust:{pkg_id}:example:{}", id_path(example_name)),
+                stack: Stack::Rust,
+                project_dir: ws_dir.to_string(),
+                run: RunSpec {
+                    kind: "example".to_string(),
+                    package: pkg.name.clone(),
+                    target: example_name.clone(),
+                    args: Vec::new(),
+                },
+                deps,
+            });
+        }
+
+        // 4. Bench targets with test = true: `rust:<pkg>:bench:<name>`
+        for (bench_name, bench_graph) in &pkg.benches {
+            let deps = resolve_test_target(&pkg_graphs, &bin_closures, pkg_idx, bench_graph);
+            units.push(TestUnit {
+                id: format!("rust:{pkg_id}:bench:{}", id_path(bench_name)),
+                stack: Stack::Rust,
+                project_dir: ws_dir.to_string(),
+                run: RunSpec {
+                    kind: "bench".to_string(),
+                    package: pkg.name.clone(),
+                    target: bench_name.clone(),
+                    args: Vec::new(),
+                },
+                deps,
+            });
+        }
+
+        // 5. Doc tests of a lib: `rust:<pkg>:doc`
         if let Some(lib_graph) = &pkg.lib
             && pkg.lib_doctest
         {

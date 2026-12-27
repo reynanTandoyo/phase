@@ -193,8 +193,8 @@ pub struct TestBinary {
 struct PackageBuild {
     /// How long the build took when it failed; `None` when it succeeded.
     failed: Option<f64>,
-    /// The test executables by (`test` | `bin` | `lib`, target name; empty
-    /// for `lib`).
+    /// The test executables by (`test` | `bin` | `example` | `bench` | `lib`,
+    /// target name; empty for `lib`).
     binaries: BTreeMap<(String, String), TestBinary>,
     /// The inputs every test executable of the package shares: the files of
     /// the local non-test crates built with them and the manifests.
@@ -284,11 +284,11 @@ impl RustBuild {
     /// The command that runs `unit`'s test executable directly from its
     /// package folder. Its environment holds `CARGO`, `CARGO_MANIFEST_DIR`,
     /// `CARGO_MANIFEST_PATH` and the `CARGO_PKG_*` variables as `cargo test`
-    /// sets them, and for an integration test `CARGO_BIN_EXE_<name>` of every
-    /// program of the package. A lib unit runs only its own tests (see
-    /// [`LibTests::filter_args`]); the unit's own `args` follow. `None` for a doc
-    /// unit, a failed build, a missing executable or a lib executable whose
-    /// tests could not be listed: such a unit runs through
+    /// sets them, and for an integration test or bench `CARGO_BIN_EXE_<name>`
+    /// of every program of the package. A lib unit runs only its own tests
+    /// (see [`LibTests::filter_args`]); the unit's own `args` follow. `None`
+    /// for a doc unit, a failed build, a missing executable or a lib
+    /// executable whose tests could not be listed: such a unit runs through
     /// [`StackRunner::run`].
     pub fn unit_command(&self, unit: &TestUnit) -> Option<UnitCommand> {
         let package = self.packages.get(&unit.run.package)?;
@@ -309,7 +309,7 @@ impl RustBuild {
             "CARGO_MANIFEST_DIR".into(),
             binary.package_dir.clone().into_os_string(),
         ));
-        if unit.run.kind == "test" {
+        if matches!(unit.run.kind.as_str(), "test" | "bench") {
             for (name, program) in package.programs.get(&binary.manifest).into_iter().flatten() {
                 env.push((
                     format!("CARGO_BIN_EXE_{name}").into(),
@@ -468,7 +468,9 @@ impl PackageBuild {
 /// doc unit (or an unknown kind).
 fn unit_key(unit: &TestUnit) -> Option<(String, String)> {
     match unit.run.kind.as_str() {
-        "test" | "bin" => Some((unit.run.kind.clone(), unit.run.target.clone())),
+        "test" | "bin" | "example" | "bench" => {
+            Some((unit.run.kind.clone(), unit.run.target.clone()))
+        }
         "lib" => Some(("lib".to_string(), String::new())),
         _ => None,
     }
@@ -781,16 +783,20 @@ impl Artifact {
         self.package_id.contains("path+file://")
     }
 
-    /// The [`PackageBuild`] key of a test artifact: `test` and `bin`
-    /// targets by name, every library kind as `lib`; `None` for benches,
-    /// examples and build scripts.
+    /// The [`PackageBuild`] key of a test artifact: `test`, `bin`, `example`
+    /// and `bench` targets by name, every library kind as `lib`; `None` for
+    /// build scripts.
     fn test_key(&self) -> Option<(String, String)> {
         let has = |kind: &str| self.kinds.iter().any(|k| k == kind);
         if has("test") {
             Some(("test".to_string(), self.name.clone()))
         } else if has("bin") {
             Some(("bin".to_string(), self.name.clone()))
-        } else if has("bench") || has("example") || has("custom-build") {
+        } else if has("example") {
+            Some(("example".to_string(), self.name.clone()))
+        } else if has("bench") {
+            Some(("bench".to_string(), self.name.clone()))
+        } else if has("custom-build") {
             None
         } else {
             Some(("lib".to_string(), String::new()))
@@ -1129,11 +1135,17 @@ struct PackageTargets {
     lib: bool,
     tests: BTreeSet<String>,
     bins: BTreeSet<String>,
+    examples: BTreeSet<String>,
+    benches: BTreeSet<String>,
 }
 
 impl PackageTargets {
     fn is_empty(&self) -> bool {
-        !self.lib && self.tests.is_empty() && self.bins.is_empty()
+        !self.lib
+            && self.tests.is_empty()
+            && self.bins.is_empty()
+            && self.examples.is_empty()
+            && self.benches.is_empty()
     }
 
     /// The package and target flags of `cargo test --no-run` for `pkg`.
@@ -1150,6 +1162,14 @@ impl PackageTargets {
         for bin_name in &self.bins {
             args.push("--bin".to_string());
             args.push(bin_name.clone());
+        }
+        for example_name in &self.examples {
+            args.push("--example".to_string());
+            args.push(example_name.clone());
+        }
+        for bench_name in &self.benches {
+            args.push("--bench".to_string());
+            args.push(bench_name.clone());
         }
         args
     }
@@ -1168,6 +1188,12 @@ fn group_targets(units: &[&TestUnit]) -> BTreeMap<String, PackageTargets> {
             }
             "bin" if !unit.run.target.is_empty() => {
                 entry.bins.insert(unit.run.target.clone());
+            }
+            "example" if !unit.run.target.is_empty() => {
+                entry.examples.insert(unit.run.target.clone());
+            }
+            "bench" if !unit.run.target.is_empty() => {
+                entry.benches.insert(unit.run.target.clone());
             }
             // `--doc` cannot be combined with `--no-run` in Cargo; doc units
             // compile when `cargo test --doc` runs.
@@ -1215,18 +1241,10 @@ fn run_unit(
     let started = Instant::now();
 
     let passed = match unit.run.kind.as_str() {
-        "test" => {
+        kind @ ("test" | "bin" | "example" | "bench") => {
             let mut args = cargo_test(rust_args);
             push_pkg(&mut args, &unit.run.package);
-            args.push("--test".to_string());
-            args.push(unit.run.target.clone());
-            args.extend(unit.run.args.iter().cloned());
-            run_cargo(cwd, &args, echo)?.success
-        }
-        "bin" => {
-            let mut args = cargo_test(rust_args);
-            push_pkg(&mut args, &unit.run.package);
-            args.push("--bin".to_string());
+            args.push(format!("--{kind}"));
             args.push(unit.run.target.clone());
             args.extend(unit.run.args.iter().cloned());
             run_cargo(cwd, &args, echo)?.success

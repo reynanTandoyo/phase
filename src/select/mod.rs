@@ -135,9 +135,9 @@ pub enum Deps {
 }
 
 /// How a stack runner starts one unit. The meaning of the fields belongs to
-/// the stack: a Rust unit uses `package`, `kind` (`test`, `bin`, `doc`,
-/// `lib`) and `target`; a file-based stack sets `kind = "file"` and the test
-/// file in `target`.
+/// the stack: a Rust unit uses `package`, `kind` (`test`, `bin`, `example`,
+/// `bench`, `doc`, `lib`) and `target`; a file-based stack sets `kind = "file"`
+/// and the test file in `target`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
     /// The kind of target, as the stack defines it.
@@ -192,6 +192,18 @@ pub trait StackGraph {
     /// Every project of this stack in `universe`, with its units and their
     /// dependencies. `root` is the work tree root that `universe` is relative to.
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError>;
+
+    /// Every project of this stack in `universe` with only the test units that
+    /// count for the test-selection rule ([`rule::found_stacks`]). Defaults to
+    /// [`StackGraph::discover`]; Rust omits bin targets without a visible test
+    /// so a binary crate without tests does not become a stack with tests.
+    fn discover_for_rule(
+        &self,
+        universe: &FileUniverse,
+        root: &Path,
+    ) -> Result<Vec<Project>, PhaseError> {
+        self.discover(universe, root)
+    }
 
     /// The shortest import path from `unit` to `target` (repository-relative
     /// paths with `/`), or `None` when this stack does not compute import paths

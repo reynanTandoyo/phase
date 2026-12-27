@@ -422,6 +422,76 @@ fn a_repository_without_tests_starts_and_gets_its_stamp() {
     fx.assert_stamped();
 }
 
+#[test]
+fn start_accepts_a_rust_repo_with_only_bins_without_visible_tests() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let plain_bin: Files = &[("Cargo.toml", manifest), ("src/main.rs", "fn main() {}\n")];
+    let fx = Fixture::new(&[plain_bin], &toml("cargo test", ""));
+    fx.start().unwrap();
+
+    // A plain example (test = false by default) still does not make it a stack with tests.
+    let with_plain_example: Files = &[
+        ("Cargo.toml", manifest),
+        ("src/main.rs", "fn main() {}\n"),
+        ("examples/demo.rs", "fn main() {}\n"),
+    ];
+    let fx = Fixture::new(&[with_plain_example], &toml("cargo test", ""));
+    fx.start().unwrap();
+
+    // A bin with a visible test does count as a stack with tests.
+    let tested_bin: Files = &[
+        ("Cargo.toml", manifest),
+        ("src/main.rs", "fn main() {}\n#[test]\nfn ok() {}\n"),
+    ];
+    let fx = Fixture::new(&[tested_bin], &toml("cargo test", ""));
+    let err = fx.start().unwrap_err();
+    assert_contains(&err.to_string(), &["the tests of rust"]);
+
+    // An example with test = true counts as a stack with tests.
+    let tested_example_manifest =
+        format!("{manifest}\n[[example]]\nname = \"demo\"\ntest = true\n");
+    let tested_example: Files = &[
+        ("Cargo.toml", tested_example_manifest.as_str()),
+        ("src/main.rs", "fn main() {}\n"),
+        ("examples/demo.rs", "fn main() {}\n"),
+    ];
+    let fx = Fixture::new(&[tested_example], &toml("cargo test", ""));
+    let err = fx.start().unwrap_err();
+    assert_contains(&err.to_string(), &["the tests of rust"]);
+
+    // A bench with test = true (the default) counts as a stack with tests.
+    let with_bench: Files = &[
+        ("Cargo.toml", manifest),
+        ("src/main.rs", "fn main() {}\n"),
+        ("benches/perf.rs", "#[test]\nfn b() {}\n"),
+    ];
+    let fx = Fixture::new(&[with_bench], &toml("cargo test", ""));
+    let err = fx.start().unwrap_err();
+    assert_contains(&err.to_string(), &["the tests of rust"]);
+
+    // A tested bin whose required-features are off does not count until the feature is on.
+    let gated_manifest = format!(
+        "{manifest}\n[features]\nx = []\n\n[[bin]]\nname = \"gated\"\npath = \"src/bin/gated.rs\"\nrequired-features = [\"x\"]\n"
+    );
+    let gated_bin: Files = &[
+        ("Cargo.toml", gated_manifest.as_str()),
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/bin/gated.rs", "fn main() {}\n#[test]\nfn ok() {}\n"),
+    ];
+    let fx = Fixture::new(&[gated_bin], &toml("cargo test", ""));
+    fx.start().unwrap();
+
+    let fx = Fixture::new(
+        &[gated_bin],
+        &toml(
+            "cargo test",
+            "[test_select]\nrust_args = [\"--features\", \"x\"]\n",
+        ),
+    );
+    let err = fx.start().unwrap_err();
+    assert_contains(&err.to_string(), &["the tests of rust"]);
+}
+
 // ----------------------------------------------------------------- exceptions
 
 #[test]

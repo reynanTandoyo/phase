@@ -47,8 +47,9 @@ pub struct FoundStack {
 }
 
 /// The stacks accepted by `wanted` that have tests in the work tree at `root`:
-/// at least one test unit in a project that `[test_select] ignore` does not
-/// leave out. A stack whose search fails counts when it has source files.
+/// at least one test unit (from [`crate::select::StackGraph::discover_for_rule`])
+/// in a project that `[test_select] ignore` does not leave out. A stack whose
+/// search fails counts when it has source files.
 pub fn found_stacks(
     root: &Path,
     config: &CompiledConfig,
@@ -62,7 +63,7 @@ pub fn found_stacks(
         if !wanted(stack) {
             continue;
         }
-        let (has_tests, search_error) = match entry.graph.discover(&universe, root) {
+        let (has_tests, search_error) = match entry.graph.discover_for_rule(&universe, root) {
             Ok(projects) => {
                 let has_units = projects
                     .iter()
