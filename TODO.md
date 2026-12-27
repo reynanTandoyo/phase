@@ -8248,7 +8248,7 @@
 - status: open
 - owner: —
 - type: milestone
-- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file. Released as v1.15.0, after M53.
+- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file. Released as v1.15.0, after M52.
 - summary: Projects with many Vitest files test them in seconds instead of minutes.
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8589,7 +8589,7 @@
 - status: open
 - owner: —
 - type: milestone
-- goal: In a project of about 300 test units with full history and nothing changed, phase test-changed --dry-run takes less than 5 seconds (43 to 55 before), and the pass store stays small: each path is stored once, and finished tests are added without writing the whole file again. The selection is the same as before. Released as v1.13.0, after M49.
+- goal: In a project of about 300 test units with full history and nothing changed, phase test-changed --dry-run takes less than 5 seconds (43 to 55 before), and the pass store stays small: each path is stored once, and finished tests are added without writing the whole file again. Starting phase from a script or by hand in the same shell makes no difference. Apart from that the selection is the same as before. Released as v1.13.0, after M49.
 - summary: phase itself no longer costs a minute per test run.
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8662,11 +8662,11 @@
 - why: Release of the milestone.
 - summary: The guides describe the new history files.
 - final: A release needs four files, all of them small text changes
-- depends: T-383
+- depends: T-383,T-396
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.13.0.
-  2. CHANGELOG.md: a section ## 1.13.0 in the style of 1.12.0, with GitHub #51 and #62 and the measured times.
+  2. CHANGELOG.md: a section ## 1.13.0 in the style of 1.12.0, with GitHub #51 and #62 and the measured times, and one line for T-396 (the shell that starts phase).
   3. README.md, Test selection: the two files of the pass store, that ignored files are not stored, and what removing an ignore entry does.
 - accept: The version is 1.13.0 and the README describes the store as it is.
 - verify: cargo test --test next_help_tests
@@ -8877,6 +8877,26 @@
   5. Tests with the test tracer: one unit that cannot be started between others that pass and one that fails and is tried again; a shared call; another error in the middle of a run.
 - accept: With one unit that cannot be started all others get a result and the summary names it.
 - verify: cargo test --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-396 · The shell that starts phase does not make every test run again
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-380
+- why: Found in the live test of 1.12.0: a run from a script in Git Bash after one typed in Git Bash selects all 90 units with environment changed: SHELL (C:/Program Files/Git/bin/bash.exe and C:/Program Files/Git/usr/bin/bash.exe). From PowerShell EXEPATH, HOME, MSYSTEM, PLINK_PROTOCOL, TERM, GIT_ASKPASS, GCM_INTERACTIVE and GIT_TERMINAL_PROMPT differ as well.
+- summary: Starting phase from another shell no longer runs all tests again.
+- final: Small list, but a wrong entry would hide a real change
+- depends: T-383
+- files: src/select/trace.rs, tests/select_trace_tests.rs, tests/test_changed_tests.rs, README.md
+- steps:
+  1. SESSION_ENV_RULES gets SHELL, EXEPATH, MSYSTEM, PLINK_PROTOCOL, TERM, COLORTERM, GIT_ASKPASS, SSH_ASKPASS, GCM_INTERACTIVE, GIT_TERMINAL_PROMPT, the prefix POWERSHELL_ and !EXITCODE. Tests start without them, as without the others, so nothing can be missed (DEC-044).
+  2. HOME: Git Bash sets it to the user folder. Tests start without it, and the digest leaves it out, only when it is the same folder as USERPROFILE. Any other HOME stays an input.
+  3. PATH stays an input: Git Bash puts its own folders in front, and that decides which programs a test finds. The reason 'environment changed: PATH' stays.
+  4. README, Test selection: the new names, and that a project should start phase from one kind of shell because of PATH.
+  5. Tests: the same digest with and without each name; HOME equal and not equal to USERPROFILE, also with other slashes and letters; a started test does not see the names; a changed PATH still selects.
+- accept: A dry run from a script in Git Bash selects nothing after a full run typed in Git Bash, and the only variable that differs between PowerShell and Git Bash is PATH.
+- verify: cargo test --test select_trace_tests --test test_changed_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
