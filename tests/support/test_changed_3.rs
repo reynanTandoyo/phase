@@ -187,6 +187,7 @@ pub fn wrote(path: &str) -> SerialCause {
         path: path.to_string(),
         kind: ClashKind::Wrote,
         rule: CLASH_RULE,
+        more: Vec::new(),
     }
 }
 

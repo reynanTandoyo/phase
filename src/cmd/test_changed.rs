@@ -192,8 +192,8 @@ use crate::select::rust_run::{
 };
 pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
-    CLASH_RULE, ClashKind, PassRecord, PassStore, STORE_DIR, SerialCause, TestList, TracedPass,
-    TracedPassInput, timestamp_now,
+    CLASH_RULE, ClashKind, OtherClash, PassRecord, PassStore, STORE_DIR, SerialCause, TestList,
+    TracedPass, TracedPassInput, timestamp_now,
 };
 use crate::select::trace::{
     self, DigestContext, EnvSnapshot, Normalizer, Observation, SplitTrace, TraceLog, TraceRoots,
@@ -932,21 +932,30 @@ impl Plan {
 
     /// Why unit `id` runs one at a time according to `store`. `None` when it
     /// may run beside others: it is not marked, its mark has no cause (an older
-    /// phase set it, so it is tried in parallel once), or the path of its mark
-    /// is no clash any more, or an older [`CLASH_RULE`] found it on a folder
-    /// that no unit listed. Without a tracer the marks have no effect.
-    fn serial_cause<'s>(&self, store: &'s PassStore, id: &str) -> Option<&'s SerialCause> {
+    /// phase set it, so it is tried in parallel once), or no path of its mark
+    /// is a clash any more. A path is none when it is harmless now, or an older
+    /// [`CLASH_RULE`] found it on a folder that no unit listed. Without a
+    /// tracer the marks have no effect.
+    fn serial_cause<'s>(&self, store: &'s PassStore, id: &str) -> Option<OneAtATime<'s>> {
         if !self.tracing.traced() {
             return None;
         }
-        store.serial_cause(id).filter(|cause| match cause {
-            SerialCause::Clash { path, kind, rule } => {
-                let is_old_folder_mark =
-                    *rule < CLASH_RULE && *kind != ClashKind::Listed && self.is_folder(path);
-                !self.is_harmless(path) && !is_old_folder_mark
-            }
-            SerialCause::FailedBesideOthers => true,
-        })
+        match store.serial_cause(id)? {
+            SerialCause::Clash {
+                path,
+                kind,
+                rule,
+                more,
+            } => std::iter::once((path, *kind))
+                .chain(more.iter().map(|other| (&other.path, other.kind)))
+                .find(|&(path, kind)| {
+                    let is_old_folder_mark =
+                        *rule < CLASH_RULE && kind != ClashKind::Listed && self.is_folder(path);
+                    !self.is_harmless(path) && !is_old_folder_mark
+                })
+                .map(|(path, kind)| OneAtATime::Clash { path, kind }),
+            SerialCause::FailedBesideOthers => Some(OneAtATime::FailedBesideOthers),
+        }
     }
 
     fn unit_count(&self) -> usize {
@@ -1508,6 +1517,16 @@ fn no_history_json(plan: &Plan) -> Value {
     })
 }
 
+/// Why a unit runs one at a time now, see [`Plan::serial_cause`].
+enum OneAtATime<'s> {
+    /// The first path of its mark that still counts.
+    Clash {
+        path: &'s str,
+        kind: ClashKind,
+    },
+    FailedBesideOthers,
+}
+
 /// The selected units with their reasons and the count of skipped ones. A unit
 /// that runs one at a time is shown with the path that is to blame.
 fn selection_text(plan: &Plan, selection: &Selection) -> String {
@@ -1525,10 +1544,10 @@ fn selection_text(plan: &Plan, selection: &Selection) -> String {
     for choice in &selection.selected {
         text.push_str(&format!("\n  run {}  ({})", choice.id, choice.reason));
         match plan.serial_cause(&plan.store, &choice.id) {
-            Some(SerialCause::Clash { path, .. }) => {
+            Some(OneAtATime::Clash { path, .. }) => {
                 text.push_str(&format!("  [one at a time: {}]", shown_path(path)));
             }
-            Some(SerialCause::FailedBesideOthers) => {
+            Some(OneAtATime::FailedBesideOthers) => {
                 text.push_str("  [one at a time: it failed beside other units]");
             }
             None => {}
@@ -1550,10 +1569,10 @@ fn choices_json(plan: &Plan, store: &PassStore, choices: &[Choice]) -> Value {
                     "project": choice.project_dir,
                     "reason": choice.reason.to_string(),
                     "one_at_a_time": plan.serial_cause(store, &choice.id).map(|cause| match cause {
-                        SerialCause::Clash { path, kind, .. } => {
+                        OneAtATime::Clash { path, kind } => {
                             json!({ "path": shown_path(path), "kind": kind })
                         }
-                        SerialCause::FailedBesideOthers => {
+                        OneAtATime::FailedBesideOthers => {
                             json!({ "path": null, "kind": "failed_beside_others" })
                         }
                     }),
@@ -1912,6 +1931,7 @@ fn execute(
         failed_once: recorder.failed_once,
         same_programs: recorder.same_programs,
         warnings: recorder.warnings,
+        clashes: recorder.clashes,
         findings: recorder.findings,
         store: recorder.store,
         ended_by: outcome.and(saved).err(),
@@ -1927,6 +1947,8 @@ struct Executed {
     same_programs: BTreeMap<String, String>,
     /// The warnings of the run itself: clashes and the retry ladder.
     warnings: Vec<String>,
+    /// See [`Recorder::clashes`].
+    clashes: BTreeMap<String, BTreeSet<String>>,
     /// What the run learned about its Rust lib and doc units.
     findings: RunFindings,
     /// The pass store after the run.
@@ -2106,6 +2128,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
         "selected": choices_json(plan, &outcome.store, &chosen.selected),
         "skipped": choices_json(plan, &outcome.store, &chosen.skipped),
         "same_program": outcome.same_programs.keys().collect::<Vec<_>>(),
+        "clashes": clashes_json(&outcome.clashes),
         "results": results.iter().map(|result| json!({
             "id": result.id,
             "passed": result.passed,
@@ -2148,6 +2171,18 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
     }
 }
 
+/// The `clashes` list of the JSON of a run: every clashing path with the number
+/// of its units, most units first.
+fn clashes_json(clashes: &BTreeMap<String, BTreeSet<String>>) -> Value {
+    let paths = clashes
+        .iter()
+        .map(|(path, units)| (path.as_str(), units.len()));
+    most_shared(paths)
+        .into_iter()
+        .map(|(path, units)| json!({ "path": shown_path(path), "units": units }))
+        .collect()
+}
+
 /// The selected units of every project, with the project's index, in
 /// registry order; projects without a selected unit are left out.
 fn selected_by_project(plan: &Plan) -> Vec<(usize, Vec<&TestUnit>)> {
@@ -2181,6 +2216,8 @@ struct Recorder {
     /// See [`TracedRuns::same_programs`].
     same_programs: BTreeMap<String, String>,
     warnings: Vec<String>,
+    /// Every clashing path of the run and the units that clashed on it.
+    clashes: BTreeMap<String, BTreeSet<String>>,
     findings: RunFindings,
     /// Unit id -> the folders that only its pytest process listed, for the units
     /// to which such a listing means nothing.
@@ -2200,6 +2237,7 @@ impl Recorder {
             failed_once: BTreeSet::new(),
             same_programs: BTreeMap::new(),
             warnings: Vec::new(),
+            clashes: BTreeMap::new(),
             findings: RunFindings::default(),
             pytest_folders: BTreeMap::new(),
             sha: repo.head_sha().unwrap_or_default(),
@@ -3289,13 +3327,22 @@ impl TracedRuns<'_> {
             warn_line(self.ctx, &warning);
             recorder.warnings.push(warning);
         }
-        for (id, (path, kind)) in clashes {
+        for (id, paths) in clashes {
+            for clash in &paths {
+                let units = recorder.clashes.entry(clash.path.clone()).or_default();
+                units.insert(id.clone());
+            }
+            let mut paths = paths.into_iter();
+            let Some(OtherClash { path, kind }) = paths.next() else {
+                continue;
+            };
             recorder.store.mark_serial_because(
                 &id,
                 SerialCause::Clash {
                     path,
                     kind,
                     rule: CLASH_RULE,
+                    more: paths.collect(),
                 },
             );
         }
@@ -3948,22 +3995,26 @@ fn observed_besides_dart(store: &PassStore, id: &str) -> Option<BTreeSet<Observa
     )
 }
 
-/// True when `observed` has the path of the clash that is the `cause` of a mark,
+/// True when `observed` has a path of the clash that is the `cause` of a mark,
 /// or lists its folder.
 fn still_uses(observed: &trace::Observed, cause: &SerialCause) -> bool {
-    let SerialCause::Clash { path, .. } = cause else {
+    let SerialCause::Clash { path, more, .. } = cause else {
         return false;
     };
-    let folder = parent_dir(path).map(|folder| clash_key(&folder));
-    let path = clash_key(path);
-    observed.observations.iter().any(|observation| {
-        let seen = clash_key(observation.path());
-        let lists = matches!(
-            observation,
-            Observation::Listed(_) | Observation::Searched { .. }
-        );
-        seen == path || (lists && Some(&seen) == folder.as_ref())
-    })
+    std::iter::once(path)
+        .chain(more.iter().map(|other| &other.path))
+        .any(|path| {
+            let folder = parent_dir(path).map(|folder| clash_key(&folder));
+            let path = clash_key(path);
+            observed.observations.iter().any(|observation| {
+                let seen = clash_key(observation.path());
+                let lists = matches!(
+                    observation,
+                    Observation::Listed(_) | Observation::Searched { .. }
+                );
+                seen == path || (lists && Some(&seen) == folder.as_ref())
+            })
+        })
 }
 
 fn is_dart_source(path: &str) -> bool {
@@ -4288,14 +4339,14 @@ fn split_off_pytest(_job: &TracedJob<'_>) -> Option<(TraceLog, TraceLog)> {
 /// listed is no clash (T-375), and a search counts only when it finds the entry:
 /// cmd searches the project folder for the program of every run.
 ///
-/// Returns the path and what the unit did with it by unit id. Of several paths
-/// a unit gets the one that the most units share, so one line of the report
-/// covers as many units as possible.
+/// Returns by unit id every clashing path and what the unit did with it. The
+/// path that the most units share comes first, so one line of the report covers
+/// as many units as possible.
 fn detect_clashes(
     batch: &[(&str, trace::Observed)],
     pytest: &BTreeMap<String, PytestFolders>,
     is_harmless: impl Fn(&str) -> bool,
-) -> BTreeMap<String, (String, ClashKind)> {
+) -> BTreeMap<String, Vec<OtherClash>> {
     // Key -> the path as observed, and what each unit did with it.
     let mut written: BTreeMap<String, (&str, BTreeMap<usize, ClashKind>)> = BTreeMap::new();
     // Folder -> who listed it, with the pattern when only the names count that
@@ -4359,28 +4410,63 @@ fn detect_clashes(
         .collect();
     // Stable, so paths with as many units stay in alphabetical order.
     clashes.sort_by_key(|(_, units)| std::cmp::Reverse(units.len()));
-    let mut clashing = BTreeMap::new();
+    let mut clashing: BTreeMap<String, Vec<OtherClash>> = BTreeMap::new();
     for (path, units) in clashes {
         for (index, kind) in units {
             if let Some((id, _)) = batch.get(index) {
-                clashing
-                    .entry((*id).to_string())
-                    .or_insert_with(|| (path.to_string(), kind));
+                let path = path.to_string();
+                let paths = clashing.entry((*id).to_string()).or_default();
+                paths.push(OtherClash { path, kind });
             }
         }
     }
     clashing
 }
 
-/// One warning per path for the units that `clashes` marks serial.
-fn clash_warnings(clashes: &BTreeMap<String, (String, ClashKind)>) -> Vec<String> {
+/// The paths with the number of their units, most units first, else by name.
+fn most_shared<'a>(units: impl Iterator<Item = (&'a str, usize)>) -> Vec<(&'a str, usize)> {
+    let mut paths: Vec<_> = units.collect();
+    paths.sort_by_cached_key(|&(path, count)| (std::cmp::Reverse(count), clash_key(path)));
+    paths
+}
+
+/// One warning per first path for the units that `clashes` marks serial. It
+/// names the other paths of these units too.
+fn clash_warnings(clashes: &BTreeMap<String, Vec<OtherClash>>) -> Vec<String> {
     let mut by_path: BTreeMap<&str, Vec<ClashKind>> = BTreeMap::new();
-    for (path, kind) in clashes.values() {
-        by_path.entry(path).or_default().push(*kind);
+    let mut others: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut shared: BTreeMap<&str, usize> = BTreeMap::new();
+    for paths in clashes.values() {
+        for clash in paths {
+            *shared.entry(&clash.path).or_default() += 1;
+        }
+        if let Some((first, more)) = paths.split_first() {
+            by_path.entry(&first.path).or_default().push(first.kind);
+            let others = others.entry(&first.path).or_default();
+            others.extend(more.iter().map(|clash| clash.path.as_str()));
+        }
     }
     by_path
         .into_iter()
         .map(|(path, kinds)| {
+            let also = others.get(path).into_iter().flatten();
+            let also = most_shared(
+                also.map(|&other| (other, shared.get(other).copied().unwrap_or_default())),
+            );
+            let mut named = also
+                .iter()
+                .take(4)
+                .map(|(other, _)| shown_path(other).to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if also.len() > 4 {
+                named.push_str(&format!(" and {} more", also.len() - 4));
+            }
+            let (also, add) = if also.is_empty() {
+                (String::new(), "the file")
+            } else {
+                (format!(" (they also share: {named})"), "the files")
+            };
             let path = shown_path(path);
             let units = match kinds.len() {
                 1 => "1 unit runs".to_string(),
@@ -4395,7 +4481,7 @@ fn clash_warnings(clashes: &BTreeMap<String, (String, ClashKind)>) -> Vec<String
                 _ => format!("they all use {path}, and at least one unit writes it"),
             };
             format!(
-                "warning: {units} one at a time from now on: {why} (if that disturbs no test, add the file to [test_select] shared_files)"
+                "warning: {units} one at a time from now on: {why}{also} (if that disturbs no test, add {add} to [test_select] shared_files)"
             )
         })
         .collect()
@@ -4698,6 +4784,7 @@ fn early_end_report(
         "traced": plan.tracing.traced(),
         "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
         "warnings": warnings,
+        "clashes": clashes_json(&outcome.clashes),
         "units": plan.unit_count(),
         "selected": choices_json(plan, &outcome.store, &selection.selected),
         "skipped": choices_json(plan, &outcome.store, &selection.skipped),
@@ -4795,6 +4882,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
         "selected": choices_json(plan, &outcome.store, &selection.selected),
         "skipped": choices_json(plan, &outcome.store, &selection.skipped),
         "same_program": outcome.same_programs.keys().collect::<Vec<_>>(),
+        "clashes": clashes_json(&outcome.clashes),
         "results": results.iter().map(|result| json!({
             "id": result.id,
             "passed": result.passed,
@@ -4983,8 +5071,8 @@ mod tests {
         let clashes = detect_clashes(&batch, &BTreeMap::new(), |_| false);
         assert_eq!(clashes.len(), 2);
         assert!(matches!(
-            clashes.get("a"),
-            Some((path, ClashKind::Listed)) if path == "web/new.txt"
+            clashes.get("a").and_then(|paths| paths.first()),
+            Some(OtherClash { path, kind: ClashKind::Listed }) if path == "web/new.txt"
         ));
     }
 

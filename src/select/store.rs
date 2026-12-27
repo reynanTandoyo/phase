@@ -870,9 +870,19 @@ pub enum SerialCause {
         /// The [`CLASH_RULE`] that found the clash; 0 in an older mark.
         #[serde(default)]
         rule: u8,
+        /// The other paths the unit clashed on in the same run.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<OtherClash>,
     },
     /// The unit failed beside other units and passed alone.
     FailedBesideOthers,
+}
+
+/// One path of a [`SerialCause::Clash`]; its fields are those of the variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherClash {
+    pub path: String,
+    pub kind: ClashKind,
 }
 
 /// What a unit did with the path of a [`SerialCause::Clash`].
