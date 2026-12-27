@@ -1390,7 +1390,7 @@ fn the_first_cycle_after_init_gets_its_stamp_through_test_changed() -> TestResul
     assert_eq!(body["data"]["outcome"], "pass", "{body}");
     assert_eq!(
         body["data"]["selection"]["stacks"],
-        json!({ "rust": { "units": 1, "picked": 1, "skipped": 0 } }),
+        json!({ "rust": { "units": 2, "picked": 2, "skipped": 0 } }),
         "{body}"
     );
     let (code, body) = env.phase_json(&["advance"])?;

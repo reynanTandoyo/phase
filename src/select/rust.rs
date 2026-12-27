@@ -58,7 +58,7 @@ impl RustGraph {
         &self,
         universe: &FileUniverse,
         root: &Path,
-        include_untested_bins: bool,
+        include_untested: bool,
     ) -> Result<Vec<Project>, PhaseError> {
         let mut manifests: Vec<String> = universe
             .iter()
@@ -160,7 +160,7 @@ impl RustGraph {
                 universe,
                 &toolchain,
                 &features,
-                include_untested_bins,
+                include_untested,
             )?;
             projects.push(project);
         }
@@ -764,7 +764,7 @@ fn analyze_workspace(
     universe: &FileUniverse,
     toolchain: &str,
     features: &CargoFeatures,
-    include_untested_bins: bool,
+    include_untested: bool,
 ) -> Result<Project, PhaseError> {
     let member_ids: BTreeSet<&str> = metadata
         .workspace_members
@@ -932,7 +932,7 @@ fn analyze_workspace(
 
         // 2. Bin targets with test = true: `rust:<pkg>:bin:<name>`
         for (bin_idx, (bin_name, test_enabled, bin_graph)) in pkg.bins.iter().enumerate() {
-            if *test_enabled && (include_untested_bins || bin_graph.has_tests) {
+            if *test_enabled && (include_untested || bin_graph.has_tests) {
                 let deps = bin_closures[pkg_idx][bin_idx].1.clone();
                 units.push(TestUnit {
                     id: format!("rust:{pkg_id}:bin:{}", id_path(bin_name)),
@@ -1008,6 +1008,7 @@ fn analyze_workspace(
         // macro declares. The source does not show those, so any file may matter.
         if let Some(lib_graph) = &pkg.lib
             && pkg.lib_test
+            && (include_untested || lib_graph.has_tests)
         {
             units.push(TestUnit {
                 id: format!("rust:{pkg_id}:lib"),

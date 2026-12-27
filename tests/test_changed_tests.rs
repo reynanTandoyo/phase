@@ -4442,6 +4442,8 @@ fn main() {
     } else if let Some(report) = args.iter().find_map(|a| a.strip_prefix("--outputFile=")) {
         let json = "{\"testResults\":[{\"name\":\"src/a.test.js\",\"status\":\"passed\",\"startTime\":1,\"endTime\":2}]}";
         fs::write(report, json).expect("write js report");
+    } else if args.iter().any(|a| a == "--collect-only") {
+        println!("tests/test_a.py::test_ok");
     } else if args.first().map(String::as_str) == Some("list") {
         println!("[]");
     } else if args.first().map(String::as_str) == Some("test") {

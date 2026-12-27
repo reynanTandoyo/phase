@@ -1305,20 +1305,27 @@ required-features = ["opt"]
 }
 
 #[test]
-fn discover_for_rule_omits_bins_without_visible_tests() {
+fn discover_for_rule_omits_libraries_and_bins_without_visible_tests() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let universe = write_crate(
         root,
         &[
-            ("Cargo.toml", &package_manifest("plain")),
+            (
+                "Cargo.toml",
+                &format!("{}\n[lib]\ndoctest = false\n", package_manifest("plain")),
+            ),
+            ("src/lib.rs", "pub fn ok() {}\n"),
             ("src/main.rs", "fn main() {}\n"),
         ],
     );
 
     let graph = RustGraph::default();
     let all = graph.discover(&universe, root).unwrap();
-    assert_eq!(unit_ids(&all[0]), ["rust:plain:bin:plain"]);
+    assert_eq!(
+        unit_ids(&all[0]),
+        ["rust:plain:bin:plain", "rust:plain:lib"]
+    );
 
     let for_rule = graph.discover_for_rule(&universe, root).unwrap();
     assert!(for_rule[0].units.is_empty(), "{:?}", for_rule[0].units);

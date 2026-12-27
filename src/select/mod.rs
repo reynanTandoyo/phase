@@ -232,8 +232,9 @@ pub trait StackGraph {
 
     /// Every project of this stack in `universe` with only the test units that
     /// count for the test-selection rule ([`rule::found_stacks`]). Defaults to
-    /// [`StackGraph::discover`]; Rust omits bin targets without a visible test
-    /// so a binary crate without tests does not become a stack with tests.
+    /// [`StackGraph::discover`]; Rust omits libraries and bin targets
+    /// without a visible test, so a crate without tests does not become a stack
+    /// with tests.
     fn discover_for_rule(
         &self,
         universe: &FileUniverse,
