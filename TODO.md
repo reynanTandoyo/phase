@@ -8395,10 +8395,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-370 · The tracer tells two processes with the same id apart
-- status: claimed
+- status: done
 - owner: phase-T-370-claude
-- claimed: 2026-12-27T06:31+01:00
-- session: da7c3f2b-145d-4e70-a3bf-b6fbe2beadd8
 - priority: P0 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: GitHub #61: Windows gives a process id away again soon after its process ended. One reuse in a call of several minutes makes testers() refuse the split, so all 161 Flutter files depend on everything the call read. It happened in every full run of that project.
@@ -8416,13 +8414,14 @@
   6. Tests: made-up logs with an id used by two testers, by a tester and a tool, by a tool of two testers, and a parent id used twice; a real traced program that starts many short processes.
 - accept: A log in which an id is used twice is split per test file with the right files for each, and only a truly unclear process is shared.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 2978d6007b3f98afce21b52a18633843add53483
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-370-claude): done — The hook and the launcher write a process as <pid>@<creation time>; the parser keeps one log per P line and matches C, J and H lines and parents by both. A reused ID no longer stops the split of a flutter test call; a process that stays unclear (no creation time) goes only to the test files it can belong to. Measured with 3 probes: Windows reports each process of a job once, also in a nested job; every reader sees the same creation time; 66 IDs came back among about 900 starts in 6 s. Also new: a lost process whose ID a traced one got is now named exactly, and the launcher lists every process with a reused ID. API change in trace_windows.rs: log, test file, end marker and parents are fields of TracedProcess (process_logs, tester_files, ended, child_images and job_pids are gone). The new tests are written and compile, not run: they run in TEST.
 
 ### T-371 · Cargo's file .rustc_info.json is no input of a test
-- status: claimed
+- status: done
 - owner: phase-T-371-claude
-- claimed: 2026-12-27T06:31+01:00
-- session: be616c34-2104-42ee-9d89-a92533a91edb
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-369
 - why: Comment in GitHub #61: cargo clippy rewrites target/.rustc_info.json, which holds only the answers of rustc -vV. The toolchain is part of the digest already, but every unit that saw the file runs again.
@@ -8433,7 +8432,10 @@
   2. Tests: the file in a target folder is dropped, a file of the same name in a folder without CACHEDIR.TAG stays.
 - accept: A changed target/.rustc_info.json selects no unit.
 - verify: cargo test --test select_trace_tests
+- commit: 902762254dc9357c42978d15409f4a7b05e4e582
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-371-claude): done — Normalizer drops cargo .rustc_info.json in a folder with CACHEDIR.TAG; listing leaves it out; 6 tests added in tests/select_trace_tests.rs; cargo check, clippy -D warnings and fmt clean, tests run in TEST
 
 ### T-372 · A Flutter call that cannot be split still uses the import graph
 - status: done
@@ -8458,8 +8460,10 @@
 - note (2026-12-27, phase-T-372-claude): done — A call that cannot be split now leaves out Dart sources only other tests import; warning says so; tests updated (not run yet, TEST phase)
 
 ### T-373 · A program that is ended before it began does not make its test run always
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-373-claude
+- claimed: 2026-12-27T06:47+01:00
+- session: ae66e4c8-3190-4da6-8d14-c3422074e9fa
 - priority: P1 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: GitHub #63: a test starts a program and ends it after 0.001 s. The tracer DLL never ran in it, so there is a C and a J line but no P line, and the trace counts as incomplete.
@@ -8478,10 +8482,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-374 · pytest looks only at the test files it was asked to run
-- status: claimed
+- status: done
 - owner: phase-T-374-claude
-- claimed: 2026-12-27T06:31+01:00
-- session: ccbb66c8-db6d-449c-b03e-c9b4f35dc817
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-369
 - why: GitHub #59: to run one file pytest looks at the attributes of every file next to it and in the main folder. The tracer cannot tell this from reading, so a change in one of 106 test files or in README.md or TODO.md selected 103 to 105 of them.
@@ -8496,7 +8498,10 @@
   4. Tests: the command, the environment a test sees, and one with a real pytest: next to the named file a second one and a README, both not in the trace; a conftest.py that is; a test that opens its neighbour still has it as input.
 - accept: With a flat tests folder a change in one test file selects it and the tests that really read it, and a change in README.md or TODO.md selects no Python test that does not read it.
 - verify: cargo test --test select_python_run_tests
+- commit: 1ea9fb7bf79fbf4c13e55dbb654155045c0a1ba6
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-374-claude): done — Runs of named test files load a small pytest plugin that ignores the files next to them; tests not run yet (CODE)
 
 ### T-375 · A new Python test file selects only itself
 - status: open
@@ -8562,10 +8567,8 @@
 - note (2026-12-27, phase-T-377-claude): done — shared_files added to config, accepted classification, init comment and tests; public matcher config::is_shared_file for T-378
 
 ### T-378 · Tests run one at a time only when they really disturb each other, and the run says why
-- status: claimed
+- status: done
 - owner: phase-T-378-claude
-- claimed: 2026-12-27T06:33+01:00
-- session: 218c2313-1e9f-4299-ae5d-a717fe7ce7da
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-369
 - why: GitHub #52 and #60: uv writes .venv/.lock at every start and Chrome writes files outside the repository, so 106 Python and 9 of 10 browser units were run one at a time for good, without a word. Hours instead of minutes.
@@ -8582,7 +8585,10 @@
   5. Tests: each left-out kind, two units that really write one file are still marked and named, an old mark, a mark whose path is now in shared_files.
 - accept: A uv project and a browser test project run side by side after the first run, two units that write the same file are still kept apart, and the run names the file.
 - verify: cargo test --test test_changed_tests
+- commit: d32c6790b92836c765c60d950ef4beff88116933
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-378-claude): done — Clashes leave out ignore, shared_files (repository and absolute patterns), the .lock of a Python environment and the named list HARMLESS_FILES. Serial marks keep path and kind (new field serial_causes in passes.json); one warning per path; --dry-run and --json (one_at_a_time) name it. Marks whose path is harmless now, and old marks without a path, are lifted when the unit next runs. A unit that failed beside others keeps its mark with its own cause, no path. Tests written, not run yet (TEST phase).
 
 ### T-379 · README, CHANGELOG and version 1.14.0: a change reruns only what it can affect
 - status: open
@@ -8899,8 +8905,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-395 · A unit that cannot be started fails alone, and an early end says what has no result
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-395-claude
+- claimed: 2026-12-27T06:50+01:00
+- session: 7632d179-33a9-418c-8ed3-74afdbef0870
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-369
 - why: GitHub #66: one unit with a command that was too long ended a full run after 73 minutes, without a summary. 45 units had no result, 10 of them waited for their second try.
@@ -8944,8 +8952,8 @@
 - note (2026-12-27, phase-T-396-claude): done — Shell variables left out of the environment digest and of test runs, HOME only when it equals USERPROFILE; PATH still counts; tests written, not run in CODE
 
 ### T-397 · A Flutter call that cannot be split keeps the Dart files its tests read while they run
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-397-claude
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-369
 - why: Found in the review of T-372: SplitTrace::not_split has no files, so own is empty in trace_files, and every Dart source that a test does not import is dropped. A test that reads sources as text (such as a check over all of lib/) loses them and is skipped although one changed. That breaks DEC-081.
@@ -8961,7 +8969,11 @@
   5. Tests with the fake tracer: not split, one test reads lib/b.dart while it runs without importing it, and a change of lib/b.dart selects it (and the others); None leaves nothing out; the case of T-372 still selects only the importing test. One test of the Windows log reader: a call with two testers for one file, and one with a reused id.
 - accept: After a call that was not split, a Dart file that any test read while it ran selects every test of the call when it changes, and a Dart file that was only compiled selects the tests that import it.
 - verify: cargo test --test test_changed_tests --test select_trace_windows_tests
+- commit: 5acaad1303a703eceee28f04c0768bd3875a52f9
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-397-claude): forced claim (files held by T-373)
+- note (2026-12-27, phase-T-397-claude): done — A call that is not split now carries what its test programs observed together (SplitTrace.unusable is a NotSplit: reason plus testers, an Option). A Dart source any of them read stays for every unit of the call; with unknown testers no Dart source is left out and the warning has its old text. Windows: a process counts for the testers when any possible parent leads to one or its parent is unknown. Three commits of tests' worth: 2 with the fake tracer, 2 of the log reader; clippy and fmt clean, tests not run yet (TEST).
 
 ## Ideas
 
