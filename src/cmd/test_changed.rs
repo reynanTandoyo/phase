@@ -37,6 +37,15 @@
 //! whose path is no clash any more is lifted when its unit runs next, and so is
 //! a mark of an older phase, which has no path ([`Plan::serial_cause`]).
 //!
+//! Folders that pytest lists (T-375, DEC-085): pytest and the import system list
+//! the folders above a test file at every start, which says nothing about the
+//! test. The raw logs of the tracer tell what the pytest process listed and what
+//! the programs around it did ([`split_off_pytest`]). Where only pytest listed a
+//! folder, and the unit's own code could not look into one
+//! ([`PytestListings::could_look_into_folders`]), its digest leaves out the names
+//! of other test files, and a file that another unit writes there is no clash. So
+//! a new test file selects only itself.
+//!
 //! Fails only under the tracer (T-348): a unit that failed under the tracer and
 //! passed without it always runs. Later runs start it once, untraced, beside
 //! the other units. It is tried under the tracer again with `--all` and
@@ -125,6 +134,7 @@
 //! The exit code is 1 when any unit failed and 0 otherwise. The report of a
 //! failed run is still printed (see [`Report::with_failure`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
@@ -152,6 +162,7 @@ use crate::select::engine::{
     NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
 };
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
+use crate::select::python::{PytestListings, WITHOUT_TESTS, folders_to_test};
 use crate::select::rule;
 use crate::select::rust_run::{
     RunFindings, RustBuild, RustRunner, UnitInputs, doc_inputs, format_step_line,
@@ -210,6 +221,9 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// main file again, and this keeps that at about 5 percent of a run at most
 /// (GitHub #51). A run that is stopped loses the passes since the last addition.
 const SAVE_PAUSE_FACTOR: u32 = 20;
+
+/// The folder in that of a unit run that holds the raw logs of the tracer.
+const LOG_DIR: &str = "log";
 
 /// How many characters of a command that could not be started are shown.
 const MAX_COMMAND_SHOWN: usize = 200;
@@ -782,12 +796,17 @@ impl Plan {
         let env = trace::current_env_snapshot();
         let selection = match &tracing {
             Tracing::On => {
+                let judged = if all {
+                    Cow::Borrowed(&store)
+                } else {
+                    with_whole_listings(&store, root, &universe, &projects)?
+                };
                 let mut selection = select_traced_since(
                     &projects,
                     &universe,
                     &ignore,
                     config.test_select_separate(),
-                    &store,
+                    &judged,
                     all,
                     TraceContext::with_env(root, &env),
                     config.test_select_ignore(),
@@ -996,6 +1015,78 @@ fn run_passes_without_build_inputs(selection: &mut Selection, store: &PassStore)
         },
         &Reason::Untraceable(NO_BUILD_INPUTS_REASON.to_string()),
     );
+}
+
+/// `store` for the selection, which compares whole listings: a digest without
+/// the names of other test files ([`WITHOUT_TESTS`]) that still holds is replaced
+/// by the digest of the whole folder now. One that does not hold stays, so it
+/// counts as changed.
+fn with_whole_listings<'s>(
+    store: &'s PassStore,
+    root: &Path,
+    universe: &FileUniverse,
+    projects: &[Project],
+) -> Result<Cow<'s, PassStore>, PhaseError> {
+    let mut units: Vec<(&TestUnit, &PassRecord, Vec<Observation>)> = Vec::new();
+    let python = projects.iter().filter(|it| it.stack == Stack::Python);
+    for unit in python.flat_map(|project| &project.units) {
+        let Some(record) = store.get(&unit.id) else {
+            continue;
+        };
+        let Some(traced) = &record.trace else {
+            continue;
+        };
+        let folders: Vec<Observation> = folders_to_test(unit)
+            .into_iter()
+            .map(Observation::Listed)
+            .filter(|listed| {
+                let digest = traced.observations.get(listed);
+                digest.is_some_and(|digest| digest.starts_with(WITHOUT_TESTS))
+            })
+            .collect();
+        if !folders.is_empty() {
+            units.push((unit, record, folders));
+        }
+    }
+    if units.is_empty() {
+        return Ok(Cow::Borrowed(store));
+    }
+
+    let folders: BTreeSet<&Observation> = units.iter().flat_map(|(_, _, it)| it).collect();
+    let whole = trace::digest_all(folders, &DigestContext::new(root, universe))?;
+    let listings = PytestListings::new(root, universe, projects);
+    let names = listings.names_in(&whole)?;
+    let mut judged = store.clone();
+    for (unit, record, folders) in units {
+        let mut record = record.clone();
+        let Some(traced) = &mut record.trace else {
+            continue;
+        };
+        let named = listings.named_tests(unit, read_paths(traced.observations.keys()));
+        let mut observations = BTreeMap::clone(&traced.observations);
+        for listed in folders {
+            let now = names.get(listed.path()).map(|names| names.digest(&named));
+            if now.is_some()
+                && observations.get(&listed) == now.as_ref()
+                && let Some(whole) = whole.get(&listed)
+            {
+                observations.insert(listed, whole.clone());
+            }
+        }
+        traced.observations = observations.into();
+        judged.record_pass(&unit.id, record);
+    }
+    Ok(Cow::Owned(judged))
+}
+
+/// The paths that were read among `observations`.
+fn read_paths<'o>(
+    observations: impl IntoIterator<Item = &'o Observation>,
+) -> impl Iterator<Item = &'o str> {
+    observations.into_iter().filter_map(|it| match it {
+        Observation::Read(path) => Some(path.as_str()),
+        _ => None,
+    })
 }
 
 /// Moves every skipped unit whose id `pick` accepts to the selected ones,
@@ -1463,6 +1554,7 @@ struct Hit {
 
 fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
+    let listings = PytestListings::new(&plan.root, &plan.universe, &plan.projects);
     for (index, project) in plan.projects.iter().enumerate() {
         let graph = owner(plan, index).map(|entry| entry.graph.as_ref());
         for unit in &project.units {
@@ -1470,7 +1562,13 @@ fn explaining_units(plan: &Plan, path: &str) -> Vec<Hit> {
                 continue;
             };
             let facts = match traced_pass_of(plan, &unit.id) {
-                Some(traced) => observed_facts(&plan.root, unit, traced, path),
+                Some(traced) => {
+                    let is_left_out = || {
+                        let read = read_paths(traced.observations.keys());
+                        listings.leaves_out(path, &listings.named_tests(unit, read))
+                    };
+                    observed_facts(&plan.root, unit, traced, path, is_left_out)
+                }
                 None if choice.inputs.contains_key(path) => {
                     vec![(input_kind(project, unit, path).to_string(), "input")]
                 }
@@ -1533,19 +1631,21 @@ fn traced_pass_of<'a>(plan: &'a Plan, id: &str) -> Option<&'a TracedPass> {
 /// What the unit's last traced pass did with `path` in the checkout at `root`
 /// (words and one-word kind), in a fixed order: the observations, then the
 /// static import. A search of a folder counts only for the paths it finds, and
-/// the words name its pattern.
+/// the words name its pattern. A listing [`WITHOUT_TESTS`] does not count when
+/// `is_left_out` says that it leaves out the name of `path`.
 fn observed_facts(
     root: &Path,
     unit: &TestUnit,
     traced: &TracedPass,
     path: &str,
+    is_left_out: impl Fn() -> bool,
 ) -> Vec<(String, &'static str)> {
     let static_import = matches!(&unit.deps, Deps::Files(files) if files.contains(path));
     let rust = unit.stack == crate::select::Stack::Rust;
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut facts = Vec::new();
     let mut seen = BTreeSet::new();
-    for observation in traced.observations.keys() {
+    for (observation, digest) in &traced.observations {
         let fact = match observation {
             // The compiler read a source of a Rust test binary: its
             // dep-info lists it, the program never opens it.
@@ -1555,6 +1655,9 @@ fn observed_facts(
             Observation::Read(p) if p == path => ("read it", "read"),
             Observation::Listed(p) if p == path => ("listed it", "listed"),
             Observation::Listed(p) if p == folder && !path.is_empty() => {
+                if digest.starts_with(WITHOUT_TESTS) && is_left_out() {
+                    continue;
+                }
                 ("listed its folder", "listed-folder")
             }
             Observation::Searched { folder: p, .. } if p == path => ("listed it", "listed"),
@@ -1966,6 +2069,9 @@ struct Recorder {
     failed_once: BTreeSet<String>,
     warnings: Vec<String>,
     findings: RunFindings,
+    /// Unit id -> the folders that only its pytest process listed, for the units
+    /// to which such a listing means nothing.
+    pytest_folders: BTreeMap<String, PytestFolders>,
     sha: String,
     at: String,
     last_save: Instant,
@@ -1981,6 +2087,7 @@ impl Recorder {
             failed_once: BTreeSet::new(),
             warnings: Vec::new(),
             findings: RunFindings::default(),
+            pytest_folders: BTreeMap::new(),
             sha: repo.head_sha().unwrap_or_default(),
             at: timestamp_now(),
             last_save: Instant::now(),
@@ -2367,6 +2474,7 @@ fn run_traced(
         ctx,
         plan,
         normalizer,
+        listings: PytestListings::new(root, &plan.universe, &plan.projects),
         untraced: untraced_runner,
     };
     let workers = jobs.clamp(1, (shared.len() + alone.len()).max(1));
@@ -2720,7 +2828,7 @@ fn fresh_dir(dir: &Path) -> Result<(), PhaseError> {
 /// tracer writes its raw logs to.
 fn fresh_log_dir(dir: &Path) -> Result<PathBuf, PhaseError> {
     fresh_dir(dir)?;
-    let log_dir = dir.join("log");
+    let log_dir = dir.join(LOG_DIR);
     fs::create_dir_all(&log_dir)?;
     Ok(log_dir)
 }
@@ -2731,6 +2839,7 @@ struct TracedRuns<'a> {
     ctx: &'a Ctx,
     plan: &'a Plan,
     normalizer: Normalizer,
+    listings: PytestListings<'a>,
     /// Runs a unit without the tracer: one that just failed under it, or one
     /// that is known to ([`TracedJob::untraced`]).
     untraced: &'a UntracedRunner,
@@ -2805,7 +2914,9 @@ impl TracedRuns<'_> {
 
         // Clash detection: mark any pair where one wrote a path the other
         // opened, listed, looked up or wrote.
-        let clashes = detect_clashes(&traces, |path| self.plan.is_harmless(path));
+        let clashes = detect_clashes(&traces, &recorder.pytest_folders, |path| {
+            self.plan.is_harmless(path)
+        });
         for warning in clash_warnings(&clashes) {
             warn_line(self.ctx, &warning);
             recorder.warnings.push(warning);
@@ -2908,6 +3019,7 @@ impl TracedRuns<'_> {
             &[job],
             trace,
         );
+        self.note_pytest_folders(job, recorder);
         if files.own.is_empty() {
             let id = job.unit.id.as_str();
             traces.extend(files.passes.iter().map(|(_, all)| {
@@ -3061,6 +3173,7 @@ impl TracedRuns<'_> {
                 &trace,
             );
             echo_line(self.ctx, &format_step_line(&result));
+            self.note_pytest_folders(job, recorder);
             self.record_passes(&files.passes, recorder);
             if let Some(cause) = cause {
                 recorder.store.mark_serial_because(&job.unit.id, cause);
@@ -3149,16 +3262,99 @@ impl TracedRuns<'_> {
         );
     }
 
+    /// Notes the folders that only the pytest process of `job` listed in the run
+    /// that just ended (T-375). Nothing is noted, so every listing counts in
+    /// full, when the unit's own code could look into a folder, when the logs do
+    /// not show the pytest process, and for other stacks.
+    fn note_pytest_folders(&self, job: &TracedJob<'_>, recorder: &mut Recorder) {
+        let id = &job.unit.id;
+        recorder.pytest_folders.remove(id);
+        if job.unit.stack != Stack::Python || self.listings.could_look_into_folders(job.unit, []) {
+            return;
+        }
+        let Some((pytest, others)) = split_off_pytest(job) else {
+            return;
+        };
+        let pytest = self.normalizer.normalize(&pytest).observations;
+        let read = read_paths(&pytest);
+        if self.listings.could_look_into_folders(job.unit, read) {
+            return;
+        }
+        let others = TraceLog {
+            listed: others.listed,
+            searched: others.searched,
+            ..TraceLog::default()
+        };
+        let others = self.normalizer.normalize(&others).observations;
+        let listed_in = |observations: &BTreeSet<Observation>| -> BTreeSet<String> {
+            let listed = observations.iter().filter_map(|it| match it {
+                Observation::Listed(folder) => Some(clash_key(folder)),
+                _ => None,
+            });
+            listed.collect()
+        };
+        let by_others = listed_in(&others);
+        let mut listed = listed_in(&pytest);
+        listed.retain(|folder| !by_others.contains(folder));
+        let searched = others
+            .into_iter()
+            .filter(|it| {
+                matches!(it, Observation::Searched { folder, .. } if listed.contains(&clash_key(folder)))
+            })
+            .collect();
+        recorder
+            .pytest_folders
+            .insert(id.clone(), PytestFolders { listed, searched });
+    }
+
+    /// Digests the folders from the project folder to the test file of `unit`
+    /// that only pytest listed without the names of other test files. Without
+    /// these digests the ones of the whole listings stay, which is always safe.
+    fn leave_out_tests(
+        &self,
+        unit: &TestUnit,
+        folders: &PytestFolders,
+        observations: &mut BTreeMap<Observation, String>,
+    ) {
+        let listed: BTreeMap<Observation, String> = folders_to_test(unit)
+            .into_iter()
+            .filter(|folder| folders.listed.contains(&clash_key(folder)))
+            .map(Observation::Listed)
+            .filter_map(|listed| {
+                let digest = observations.get(&listed)?.clone();
+                Some((listed, digest))
+            })
+            .collect();
+        let Ok(names) = self.listings.names_in(&listed) else {
+            return;
+        };
+        // The record will not have what the owner ignores, so it must not
+        // decide here either.
+        let read = read_paths(observations.keys())
+            .filter(|path| select::engine::ignoring_entry(path, &self.plan.user_ignore).is_none());
+        let named = self.listings.named_tests(unit, read);
+        for (folder, names) in names {
+            observations.insert(Observation::Listed(folder), names.digest(&named));
+        }
+    }
+
     /// Records passing traced units with their normalized, digested
     /// observations. What several units of a call observed is digested once.
     fn record_passes(&self, passes: &[(&TracedJob<'_>, trace::Observed)], recorder: &mut Recorder) {
         let plan = self.plan;
+        // A listing hides that another program searched the same folder with a
+        // pattern. Without all its names that search counts on its own.
+        let searched = passes
+            .iter()
+            .filter_map(|(job, _)| recorder.pytest_folders.get(&job.unit.id))
+            .flat_map(|folders| &folders.searched);
         let digests = observation_digests(
             self.repo,
             plan,
             passes
                 .iter()
-                .flat_map(|(_, observed)| &observed.observations),
+                .flat_map(|(_, observed)| &observed.observations)
+                .chain(searched),
         );
         for (job, observed) in passes {
             let Some(project) = plan.projects.get(job.project) else {
@@ -3170,11 +3366,16 @@ impl TracedRuns<'_> {
                 .as_deref()
                 .and_then(|exe| normalized_read(&self.normalizer, exe));
             let missing = missing_for_build(&self.normalizer, job);
-            let (observations, digest_error) = match &digests {
+            let folders = recorder.pytest_folders.get(&job.unit.id);
+            let is_of_unit = |observation: &Observation| {
+                observed.observations.contains(observation)
+                    || folders.is_some_and(|folders| folders.searched.contains(observation))
+            };
+            let (mut observations, digest_error) = match &digests {
                 Ok(digests) => (
                     digests
                         .iter()
-                        .filter(|(observation, _)| observed.observations.contains(observation))
+                        .filter(|(observation, _)| is_of_unit(observation))
                         .map(|(observation, digest)| {
                             // Also when a test created it since the build.
                             let digest = if missing.contains(observation) {
@@ -3192,6 +3393,9 @@ impl TracedRuns<'_> {
                     Some(format!("its observations could not be digested: {error}")),
                 ),
             };
+            if let Some(folders) = folders {
+                self.leave_out_tests(job.unit, folders, &mut observations);
+            }
             let input = TracedPassInput {
                 unit: job.unit,
                 toolchain: &project.toolchain,
@@ -3466,24 +3670,79 @@ fn shown_path(path: &str) -> String {
     }
 }
 
+/// The folders that only the pytest process of a unit listed, when that says
+/// nothing about the unit (T-375).
+#[derive(Debug, Clone, Default)]
+struct PytestFolders {
+    /// The folders, by [`clash_key`].
+    listed: BTreeSet<String>,
+    /// The searches with a pattern in these folders by the other processes, such
+    /// as that of cmd for the program it starts.
+    searched: BTreeSet<Observation>,
+}
+
+/// What the pytest process of `job` and what all other processes of its last run
+/// observed, from the raw logs of the tracer. The pytest process is the one that
+/// wrote the report. `None` when the logs do not show exactly one, as for a
+/// tracer without such logs.
+#[cfg(windows)]
+fn split_off_pytest(job: &TracedJob<'_>) -> Option<(TraceLog, TraceLog)> {
+    use crate::select::trace_windows::parse_log_dir;
+
+    // The folder of a run has a name of its own, so the end of the path is
+    // enough, however the log spells the rest.
+    let report = job.command.report.as_deref()?;
+    let report = Path::new(report.parent()?.file_name()?).join(report.file_name()?);
+    let parsed = parse_log_dir(&job.dir.join(LOG_DIR)).ok()?;
+    let (pytest, others): (Vec<TraceLog>, Vec<TraceLog>) = parsed
+        .processes
+        .into_iter()
+        .map(|process| process.log)
+        .partition(|log| {
+            let mut written = log.written.iter();
+            written.any(|path| Path::new(path).ends_with(&report))
+        });
+    let [pytest] = <[TraceLog; 1]>::try_from(pytest).ok()?;
+    let mut rest = parsed.unplaced;
+    for log in &others {
+        rest.add(log);
+    }
+    Some((pytest, rest))
+}
+
+/// Only the Windows tracer has logs by process.
+#[cfg(not(windows))]
+fn split_off_pytest(_job: &TracedJob<'_>) -> Option<(TraceLog, TraceLog)> {
+    None
+}
+
 /// Finds units in a parallel batch that clashed: two units clash when one
 /// wrote a path the other opened, listed (itself or its containing folder),
 /// looked up or wrote. A folder that was only searched with a pattern counts as
 /// listed. Normalized observations already drop paths under the system temp dir. A
 /// path for which `is_harmless` is true is no clash.
 ///
+/// For a unit of `pytest` a new entry in a folder that only its pytest process
+/// listed is no clash (T-375), and a search counts only when it finds the entry:
+/// cmd searches the project folder for the program of every run.
+///
 /// Returns the path and what the unit did with it by unit id. Of several paths
 /// a unit gets the one that the most units share, so one line of the report
 /// covers as many units as possible.
 fn detect_clashes(
     batch: &[(&str, trace::Observed)],
+    pytest: &BTreeMap<String, PytestFolders>,
     is_harmless: impl Fn(&str) -> bool,
 ) -> BTreeMap<String, (String, ClashKind)> {
     // Key -> the path as observed, and what each unit did with it.
     let mut written: BTreeMap<String, (&str, BTreeMap<usize, ClashKind>)> = BTreeMap::new();
-    let mut listed_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (index, (_, observed)) in batch.iter().enumerate() {
-        for obs in &observed.observations {
+    // Folder -> who listed it, with the pattern when only the names count that
+    // it finds.
+    let mut listed_by: BTreeMap<String, Vec<(usize, Option<&str>)>> = BTreeMap::new();
+    for (index, (id, observed)) in batch.iter().enumerate() {
+        let folders = pytest.get(*id);
+        let searched = folders.into_iter().flat_map(|folders| &folders.searched);
+        for obs in observed.observations.iter().chain(searched) {
             match obs {
                 Observation::Written(path) => {
                     let (_, units) = written
@@ -3491,8 +3750,16 @@ fn detect_clashes(
                         .or_insert_with(|| (path, BTreeMap::new()));
                     units.insert(index, ClashKind::Wrote);
                 }
-                Observation::Listed(path) | Observation::Searched { folder: path, .. } => {
-                    listed_by.entry(clash_key(path)).or_default().push(index);
+                Observation::Listed(path) => {
+                    let key = clash_key(path);
+                    if folders.is_none_or(|folders| !folders.listed.contains(&key)) {
+                        listed_by.entry(key).or_default().push((index, None));
+                    }
+                }
+                Observation::Searched { folder, pattern } => {
+                    let pattern = folders.map(|_| pattern.as_str());
+                    let searchers = listed_by.entry(clash_key(folder)).or_default();
+                    searchers.push((index, pattern));
                 }
                 Observation::Read(_) | Observation::Absent(_) => {}
             }
@@ -3512,9 +3779,15 @@ fn detect_clashes(
         }
     }
     for (key, (_, units)) in &mut written {
-        let listers = parent_dir(key).and_then(|parent| listed_by.get(&parent));
-        for &index in listers.into_iter().flatten() {
-            units.entry(index).or_insert(ClashKind::Listed);
+        let Some(parent) = parent_dir(key) else {
+            continue;
+        };
+        let name = key.strip_prefix(&parent).unwrap_or(key);
+        let name = name.trim_start_matches(['/', '\\']);
+        for &(index, pattern) in listed_by.get(&parent).into_iter().flatten() {
+            if pattern.is_none_or(|pattern| trace::matches_pattern(pattern, name)) {
+                units.entry(index).or_insert(ClashKind::Listed);
+            }
         }
     }
 
@@ -4118,7 +4391,8 @@ mod tests {
                 .collect(),
             ..TracedPass::default()
         };
-        let facts = |path: &str| observed_facts(Path::new("nowhere"), &unit, &traced, path);
+        let facts =
+            |path: &str| observed_facts(Path::new("nowhere"), &unit, &traced, path, || false);
         let found = |words: &str| vec![(words.to_string(), "listed-folder")];
         assert_eq!(facts("web/new.txt"), found("listed its folder (*.txt)"));
         assert_eq!(facts("web/pnpm.cmd"), found("listed its folder (pnpm.*)"));
@@ -4142,7 +4416,7 @@ mod tests {
             };
             (id, observed)
         });
-        let clashes = detect_clashes(&batch, |_| false);
+        let clashes = detect_clashes(&batch, &BTreeMap::new(), |_| false);
         assert_eq!(clashes.len(), 2);
         assert!(matches!(
             clashes.get("a"),

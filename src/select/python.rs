@@ -20,14 +20,26 @@
 //! `__import__`, a dynamic `pytest_plugins`, or a local package whose
 //! submodule cannot be found) marks the test unit [`Deps::Global`] so a needed
 //! test is never skipped (DEC-043).
+//!
+//! Folders that pytest lists (T-375, DEC-085): pytest and the import system list
+//! the folders from the project folder to a test file at every start.
+//! [`PytestListings`] digests such a folder without the names of other test
+//! files, so a new test file does not change it, and says which units have code
+//! that could look into a folder: for these every name counts.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use sha2::{Digest, Sha256};
+
 use crate::error::PhaseError;
+use crate::select::engine::unit_test_file;
 use crate::select::store::listed_files;
+use crate::select::trace::{self, DigestContext, Observation};
 use crate::select::{
     Deps, FileUniverse, ListRequest, Project, RunSpec, Stack, StackGraph, TestUnit, id_path,
     in_dir, is_ignored, normalize_dir,
@@ -1335,6 +1347,310 @@ fn relative_base_dir(current_file: &str, level: usize, project_dir: &str) -> Opt
         dir = next;
     }
     Some(dir.to_string())
+}
+
+// ============================================================================
+// Folders that pytest lists (T-375, DEC-085)
+// ============================================================================
+
+/// Starts the digest of a folder without the names of other test files, see
+/// [`PytestListings`]. The digest of a whole listing never starts so: a record
+/// with one kind does not match the other.
+pub const WITHOUT_TESTS: &str = "without-tests:";
+
+/// Code that has one of these words could look into a folder (DEC-085).
+const FOLDER_WORDS: [&str; 9] = [
+    "listdir",
+    "scandir",
+    "iterdir",
+    "glob",
+    "rglob",
+    "walk",
+    "fwalk",
+    "iter_modules",
+    "walk_packages",
+];
+
+/// Digests the folders that only pytest itself listed for a unit, without the
+/// names of other test files.
+///
+/// Such a listing says nothing about the test, unless its own code could look
+/// into a folder ([`PytestListings::could_look_into_folders`]). All other names
+/// count, since a new `conftest.py` or module can change any test. So does the
+/// name of a test file that the code of the unit names
+/// ([`PytestListings::named_tests`]): the import system finds out from the
+/// listing alone that a module is missing.
+pub struct PytestListings<'a> {
+    root: &'a Path,
+    universe: &'a FileUniverse,
+    /// The test files that have a Python unit, written as by [`fold`].
+    test_files: BTreeSet<String>,
+    /// The module names of these files.
+    test_modules: HashSet<String>,
+    /// What the code says by file; each file is read once.
+    code: RefCell<HashMap<String, CodeWords>>,
+    /// The [`known_names`] by folder.
+    known: RefCell<HashMap<String, HashSet<String>>>,
+}
+
+/// What the words of a Python file say.
+#[derive(Debug, Clone, Default)]
+struct CodeWords {
+    /// It has one of [`FOLDER_WORDS`], or it cannot be read.
+    looks_into_folders: bool,
+    /// The modules of test files it names.
+    tests: BTreeSet<String>,
+}
+
+/// The names in a folder that count in the digest of its listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedNames {
+    /// The digest of the names that are no test file with a unit.
+    others: String,
+    /// The names of the test files with a unit.
+    tests: BTreeSet<String>,
+}
+
+impl ListedNames {
+    /// The digest of the folder for a unit whose code names the test modules
+    /// `named` ([`PytestListings::named_tests`]).
+    pub fn digest(&self, named: &BTreeSet<String>) -> String {
+        let tests = self.tests.iter().map(String::as_str);
+        let kept = tests.filter(|name| named.contains(module_name(name)));
+        let names = names_digest(std::iter::once(self.others.as_str()).chain(kept));
+        format!("{WITHOUT_TESTS}{names}")
+    }
+}
+
+impl<'a> PytestListings<'a> {
+    /// For the units of `projects` in the work tree at `root`.
+    pub fn new(root: &'a Path, universe: &'a FileUniverse, projects: &[Project]) -> Self {
+        let files: Vec<String> = projects
+            .iter()
+            .flat_map(|project| &project.units)
+            .filter(|unit| unit.stack == Stack::Python)
+            .filter_map(unit_test_file)
+            .collect();
+        Self {
+            root,
+            universe,
+            test_files: files.iter().map(|file| fold(file)).collect(),
+            test_modules: files
+                .iter()
+                .map(|file| module_name(basename(file)).to_string())
+                .collect(),
+            code: RefCell::default(),
+            known: RefCell::default(),
+        }
+    }
+
+    /// True when the own code of `unit` could look into a folder: one of
+    /// [`FOLDER_WORDS`] stands in its test file, its `conftest.py` chain or a
+    /// repository file it imports, or an import cannot be resolved.
+    ///
+    /// `read` are the repository files that its pytest process read. The import
+    /// graph does not find a module next to the test file, but the trace does.
+    pub fn could_look_into_folders<'p>(
+        &self,
+        unit: &'p TestUnit,
+        read: impl IntoIterator<Item = &'p str>,
+    ) -> bool {
+        unit.deps == Deps::Global
+            || self
+                .code_files(unit, read)
+                .into_iter()
+                .any(|file| self.words_of(file).looks_into_folders)
+    }
+
+    /// The modules of test files that the code of `unit` names anywhere; `read`
+    /// are the repository files that its run read.
+    pub fn named_tests<'p>(
+        &self,
+        unit: &'p TestUnit,
+        read: impl IntoIterator<Item = &'p str>,
+    ) -> BTreeSet<String> {
+        self.code_files(unit, read)
+            .into_iter()
+            .flat_map(|file| self.words_of(file).tests)
+            .collect()
+    }
+
+    /// True when [`ListedNames::digest`] with `named` leaves out the name of the
+    /// repository file `path`.
+    pub fn leaves_out(&self, path: &str, named: &BTreeSet<String>) -> bool {
+        self.test_files.contains(&fold(path)) && !named.contains(module_name(basename(path)))
+    }
+
+    /// The names in each repository folder of `listed`, which has the digests
+    /// of whole listings ([`trace::digest_all`]). A folder that cannot be read is
+    /// left out.
+    pub fn names_in(
+        &self,
+        listed: &BTreeMap<Observation, String>,
+    ) -> Result<BTreeMap<String, ListedNames>, PhaseError> {
+        let mut counted: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        let mut open: BTreeSet<Observation> = BTreeSet::new();
+        for (observation, digest) in listed {
+            let Observation::Listed(folder) = observation else {
+                continue;
+            };
+            let Some(names) = entry_names(&self.root.join(folder)) else {
+                continue;
+            };
+            let mut known = self.known.borrow_mut();
+            let known = known
+                .entry(folder.clone())
+                .or_insert_with(|| known_names(self.universe, folder));
+            let (names, unknown): (BTreeSet<String>, BTreeSet<String>) = names
+                .into_iter()
+                .partition(|name| known.contains(&fold(name)));
+            // Git lists no file for the other names. They do not count when it
+            // ignores them, and mostly it ignores all: then the digest is that of
+            // the known names. Else a search for the name alone tells.
+            if names_digest(names.iter().map(String::as_str)) != *digest {
+                open.extend(unknown.into_iter().map(|pattern| Observation::Searched {
+                    folder: folder.clone(),
+                    pattern,
+                }));
+            }
+            counted.insert(folder, names);
+        }
+        if !open.is_empty() {
+            let nothing = names_digest([]);
+            let context = DigestContext::new(self.root, self.universe);
+            for (observation, digest) in trace::digest_all(&open, &context)? {
+                if let Observation::Searched { folder, pattern } = observation
+                    && digest != nothing
+                    && let Some(names) = counted.get_mut(folder.as_str())
+                {
+                    names.insert(pattern);
+                }
+            }
+        }
+        let split = |(folder, names): (&str, BTreeSet<String>)| {
+            let (tests, others): (BTreeSet<String>, BTreeSet<String>) = names
+                .into_iter()
+                .partition(|name| self.test_files.contains(&fold(&join_rel(folder, name))));
+            let others = names_digest(others.iter().map(String::as_str));
+            (folder.to_string(), ListedNames { others, tests })
+        };
+        Ok(counted.into_iter().map(split).collect())
+    }
+
+    /// The Python files of the repository among the dependencies of `unit` and
+    /// `read`.
+    fn code_files<'p>(
+        &self,
+        unit: &'p TestUnit,
+        read: impl IntoIterator<Item = &'p str>,
+    ) -> BTreeSet<&'p str> {
+        let imported = match &unit.deps {
+            Deps::Files(files) => Some(files.iter().map(String::as_str)),
+            Deps::Global => None,
+        };
+        imported
+            .into_iter()
+            .flatten()
+            .chain(read)
+            .filter(|path| is_python_file(path) && self.universe.contains(path))
+            .collect()
+    }
+
+    fn words_of(&self, file: &str) -> CodeWords {
+        if let Some(known) = self.code.borrow().get(file) {
+            return known.clone();
+        }
+        let words = match read_file_lossy(self.root, file) {
+            Some(text) => self.words_in(&text),
+            None => CodeWords {
+                looks_into_folders: true,
+                ..CodeWords::default()
+            },
+        };
+        self.code
+            .borrow_mut()
+            .insert(file.to_string(), words.clone());
+        words
+    }
+
+    /// Strings and comments count too: code in an f-string looks like a string.
+    fn words_in(&self, text: &str) -> CodeWords {
+        let mut found = CodeWords::default();
+        for word in text.split(|ch| !is_ident_continue(ch)) {
+            if word.is_empty() {
+                continue;
+            }
+            found.looks_into_folders |= FOLDER_WORDS.contains(&word);
+            if self.test_modules.contains(word) {
+                found.tests.insert(word.to_string());
+            }
+        }
+        found
+    }
+}
+
+/// The folders from the project folder of `unit` to its test file, both
+/// included; none when the file lies outside the project folder.
+pub fn folders_to_test(unit: &TestUnit) -> Vec<String> {
+    let project = normalize_dir(&unit.project_dir);
+    let Some(file) = unit_test_file(unit).filter(|file| in_dir(file, &project)) else {
+        return Vec::new();
+    };
+    ancestor_dirs(parent_dir(&file))
+        .into_iter()
+        .filter(|dir| *dir == project || in_dir(dir, &project))
+        .collect()
+}
+
+/// The entry names of the folder `dir`, `None` when it cannot be listed.
+fn entry_names(dir: &Path) -> Option<Vec<String>> {
+    fs::read_dir(dir)
+        .ok()?
+        .map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// The entries of the folder `dir` that are files of `universe` or hold some,
+/// written as by [`fold`], and `.git`, which git neither lists nor ignores.
+fn known_names(universe: &FileUniverse, dir: &str) -> HashSet<String> {
+    universe
+        .under(dir)
+        .filter_map(|(path, _)| {
+            let rest = path.strip_prefix(dir)?.trim_start_matches('/');
+            rest.split('/').next().map(fold)
+        })
+        .chain(std::iter::once(".git".to_string()))
+        .collect()
+}
+
+/// SHA-256 over the sorted `names`, each ended by NUL, as [`trace::digest_all`]
+/// digests a listing.
+fn names_digest<'n>(names: impl IntoIterator<Item = &'n str>) -> String {
+    let sorted: BTreeSet<&str> = names.into_iter().collect();
+    let mut hasher = Sha256::new();
+    for name in sorted {
+        hasher.update(name.as_bytes());
+        hasher.update(b"\0");
+    }
+    let mut digest = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _ = write!(digest, "{byte:02x}");
+    }
+    digest
+}
+
+/// The name by which Python imports the file `name`.
+fn module_name(name: &str) -> &str {
+    name.split('.').next().unwrap_or(name)
+}
+
+/// A path for comparing: lower case on Windows, as is elsewhere.
+fn fold(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    }
 }
 
 // ============================================================================
