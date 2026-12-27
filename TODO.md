@@ -7944,7 +7944,7 @@
 - why: Release of the milestone.
 - summary: The guides say which files no longer make a test run again and how many projects run at once.
 - final: A release needs four files, all of them small text changes
-- depends: T-346,T-347,T-348,T-349,T-357,T-358,T-359,T-360,T-361
+- depends: T-346,T-347,T-348,T-349,T-357,T-358,T-359,T-360,T-361,T-368
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - read: src/select/trace.rs, src/cmd/test_changed.rs, src/select/trace_windows.rs
 - steps:
@@ -7965,8 +7965,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-352 · Rust: every unit test of a library belongs to exactly one unit
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-351
 - why: GitHub #49: units come from the source text, so tests in a module declared by a macro have no unit and are left out without a word. Seen as well (2026-12-27): a plain #[test] in a file that also has a test module, or in a normal inline module, has no unit. A library whose only tests are such tests is not even built. The issue proposes one remembered unit per found module; one rest unit per library is chosen instead, because it needs no memory, is counted by every --dry-run and can never be out of date.
@@ -7984,10 +7984,12 @@
 - accept: For each example cargo test and phase test-changed --all run the same library tests, each once, traced and untraced; the run names the tests outside the known modules.
 - verify: cargo test --test select_rust_tests --test select_rust_run_tests --test test_changed_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: 79146c1938530500906df09ed27c1c94d47935a6
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-352-claude): done — Every library with test = true has the rest unit rust:<pkg>:lib; each listed test belongs to one unit; the report names hidden tests and units without tests. Tests written, not run (CODE).
 - note (2026-12-27, phase): stuck — verify failed after done: subprocess_python_js_and_flutter_runs_strip_session_variables | test result: FAILED. 70 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.09s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-353 · Rust: programs, examples and benches that cargo test runs get a unit
 - status: done
@@ -8016,8 +8018,8 @@
 - note (2026-12-27, phase-T-353-antigravity): done — Every bin, example and bench target with test = true and enabled required-features gets a unit; rust_run builds and runs examples and benches (with CARGO_BIN_EXE_ for benches); found_stacks ignores bins without visible tests so phase start stays compatible. Static checks and clippy clean; tests written, not run (CODE).
 
 ### T-354 · JS: test files that only the project's own pattern names are found
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 4 · type: bug
 - milestone: T-351
 - why: FND-057, found while planning GitHub #49: units are the files *.test.*, *.spec.* and __tests__/. With test.include = ['checks/**/*.js'] in vitest.config.js the file checks/a.js has no unit and is left out without a word. The config is code, so only the runner knows the answer.
@@ -8036,12 +8038,14 @@
 - accept: With a custom include pattern every file of vitest list has a unit, a second run without changes does not ask again, and a runner that cannot answer gives a clear warning.
 - verify: cargo test --test select_js_tests --test select_js_run_tests --test test_changed_tests
 - attempts: 2
+- verified: 2026-12-27
 - commit: d0d9d8cf32c517ec86605d33b56129e0231514ab
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-354-claude): stuck — land conflict: src/select/mod.rs
 - note (2026-12-27, claude-opus-5.5): unblocked — Keep both trait methods (discover_for_rule and list_requests), rebase on main and land again
 - note (2026-12-27, phase-T-354-claude): done — Vitest and Jest are asked for their test files (always with --all/--audit, else when file names, configs, lock files or toolchain changed); each listed file without a unit gets one; the answer is in the pass store and the JS graph reads it there, so phase start and the stamp rule count it. A runner that cannot list is a warning, asked again next run; npx may not install one only to be asked. For T-355: implement StackGraph::list_requests, StackRunner::list_test_files and read store::listed_files in discover. Tests written, not run (CODE); the vitest output format was read in the source of Vitest 4.1.12 and 5.0.2, no real Vitest or Jest was run.
 - note (2026-12-27, phase): stuck — verify failed after done: subprocess_python_js_and_flutter_runs_strip_session_variables | test result: FAILED. 70 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.19s | error: test failed, to rerun pass `--test test_changed_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-355 · Python: doctests and other tests that only pytest knows are found
 - status: done
@@ -8194,7 +8198,7 @@
 - status: open
 - owner: —
 - type: milestone
-- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Released as v1.13.0, after M49.
+- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file. Released as v1.15.0, after M53.
 - summary: Projects with many Vitest files test them in seconds instead of minutes.
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8206,6 +8210,7 @@
 - why: GitHub #47, comment of 2026-12-26: 99 files take 15 s in one call and 3 min 14 s with one call each. Checked on 2026-12-27 with Vitest 5.1.2: with pool forks and isolation each test file has its own process, a child of the vitest process, and Vitest sets VITEST_WORKER_ID in it after the start (process.env in dist/chunks/init), so the number is not in the environment the process is started with. The same number is diagnostic().workerId of the file in a reporter.
 - summary: phase knows which process ran which Vitest file.
 - final: Hook change that decides which test a file belongs to
+- depends: T-373
 - files: tracer/windows/hook.cpp, src/select/trace.rs, src/select/trace_windows.rs, tests/select_trace_windows_tests.rs
 - read: src/select/dart_run.rs, src/cmd/test_changed.rs
 - steps:
@@ -8233,7 +8238,7 @@
   1. src/assets/vitest-reporter.mjs, embedded like the playbooks and written to the report folder of the call: at the end of the run it writes for each test module its file, workerId, the pool, isolate, and the files of its module graph (from viteEnvironment.moduleGraph, all importedModules, with cycles). It adds nothing to the output and never fails the run.
   2. js_run.rs: shared_commands and shared_results for Vitest, with --reporter=json and this reporter. A long list of files is split into several calls below the limit of cmd.exe. Jest keeps one call per file.
   3. Who gets what: observations of a worker process belong to its test file. Of the shared process, a file of the repository that is in the module graph of at least one test file belongs to exactly those test files; every other observation (config, setup files, node_modules, listed folders, missing paths) belongs to every file of the call. All files of a test's module graph are inputs of it even when the tracer saw no read, because Vitest may use a cached transform.
-  4. No splitting when the pool is not forks, isolate is off, the browser mode is used, the reporter's file is missing or a file has no module graph: these projects keep one call per file, and the reason is printed once. phase never changes the pool of the project.
+  4. Who shares a call is judged per file, not per project: files that Vitest runs in browser mode, in a pool other than forks or without isolation keep one call per file, the others of the same project share one (a project of 813 files has 491 in browser mode, comment in GitHub #47). The reason is printed once. The same when the reporter's file is missing or a file has no module graph. phase never changes the pool of the project.
   5. A file that fails in the shared call runs again alone; a file marked serial never joins one (as for Flutter). Vitest calls of one project never run at the same time.
   6. Tests with a fake vitest and the fake tracer: split, a shared source file, a file only one test uses, a config change, threads, no reporter file, a failing file, a long list. One #[ignore] test with a real Vitest project (npm install): all files in one call, a change of one source selects only its tests, a second --dry-run selects nothing.
 - accept: With a real Vitest project all selected files run in one call, a changed source selects exactly the tests that use it, and whenever the call cannot be split each file runs alone as before.
@@ -8251,15 +8256,15 @@
 - files: src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
 - read: src/select/dart_run.rs
 - steps:
-  1. config.rs: vitest_batch: bool, default true, next to dart_batch, with an accessor of the same kind.
+  1. config.rs: vitest_batch next to dart_batch, with an accessor. Without the key it is on, but off when js_runner is set: a script of the project may expect exactly one file per call (comment in GitHub #47 of 2026-12-27). An explicit true or false always counts.
   2. accepted.rs: a change is classified as the one of dart_batch.
   3. cmd/init.rs: the commented line next to dart_batch.
-  4. Tests next to those of dart_batch.
-- accept: vitest_batch behaves in the config like dart_batch, with true as the default.
+  4. Tests next to those of dart_batch, also with js_runner.
+- accept: vitest_batch is on by default, off by default with a js_runner, and an explicit value wins.
 - verify: cargo test --test config_tests --test accepted_tests --test init_tests
 - note (2026-12-27, claude-opus-5.5): added
 
-### T-366 · README, CHANGELOG and version 1.13.0
+### T-366 · README, CHANGELOG and version 1.15.0: shared Vitest call
 - status: open
 - owner: —
 - priority: P1 · difficulty: 2 · type: docs
@@ -8271,10 +8276,10 @@
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - read: src/select/js_run.rs, src/assets/vitest-reporter.mjs
 - steps:
-  1. Cargo.toml and Cargo.lock: version 1.13.0.
-  2. CHANGELOG.md: a section ## 1.13.0 in the style of 1.12.0, with GitHub #47.
-  3. README.md, Test selection: the shared Vitest call next to the Flutter part: which input belongs to which file, when files run alone (threads, no isolation, browser mode), vitest_batch in the config table and the example.
-- accept: The version is 1.13.0 and the README says when Vitest files share a call.
+  1. Cargo.toml and Cargo.lock: version 1.15.0.
+  2. CHANGELOG.md: a section ## 1.15.0 in the style of 1.14.0, with GitHub #47. Say that vitest_batch = false switches the shared call off and that a project with its own js_runner keeps one call per file.
+  3. README.md, Test selection: the shared Vitest call next to the Flutter part: which input belongs to which file, when files run alone (threads, no isolation, browser mode, js_runner), vitest_batch in the config table and the example.
+- accept: The version is 1.15.0 and the README says when Vitest files share a call.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8301,6 +8306,430 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-367-claude): done — Unreached .rs files of member packages are global_files; dep/feature required-features count as on. Static checks clean; tests written, not run (CODE).
+
+### T-368 · phase test-changed with nothing to run does not wait in the queue
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-345
+- why: GitHub #56: with nothing changed the queue took 12 minutes and the run 10 seconds. run_with_runners takes its turn before it selects.
+- summary: A check that finds nothing to test ends at once, also when other projects are busy.
+- final: The selection must stay right after the wait
+- depends: T-357
+- files: src/cmd/test_changed.rs, tests/test_changed_tests.rs
+- read: src/queue.rs, src/cmd/run.rs
+- steps:
+  1. run_with_runners: build the plan before the turn, without asking a runner (Asking::Never). When no unit is selected, no list of test files is out of date and neither --all nor --audit was given, report and leave the mark as today without taking a turn.
+  2. Otherwise take the turn. After it, read state and config again as today and build the plan again; reuse the first plan only when HEAD, the file universe, config, state and the pass store file are the same, so a long selection is not done twice.
+  3. Tests with a second project that holds the queue: nothing to run ends without waiting and still writes the mark for phase run test; a selected unit waits; a file changed during the wait is seen; an outdated list of test files waits.
+- accept: With a busy queue a run without changes ends at once, and every run that starts a test or a runner still takes its turn.
+- verify: cargo test --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-369 · [M52] GitHub #52, #55, #59, #60, #61, #63: a change reruns only the tests it can affect
+- status: open
+- owner: —
+- type: milestone
+- goal: After one full run a small change selects only the tests that really use the changed file: one Flutter test file for a change in it, also in a call with a reused process id (#61); one pytest file and those that read it (#59); no Rust unit when target/ is missing (#55); a test that ends a program at once is skipped when nothing changed (#63). Tests are run one at a time only when they really disturb each other, and the run names the file (#52, #60). phase test-changed --audit reports 0 missed. Released as v1.13.0, after M49.
+- summary: Much fewer tests run after a small change, and they run side by side.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-370 · The tracer tells two processes with the same id apart
+- status: open
+- owner: —
+- priority: P0 · difficulty: 4 · type: bug
+- milestone: T-369
+- why: GitHub #61: Windows gives a process id away again soon after its process ended. One reuse in a call of several minutes makes testers() refuse the split, so all 161 Flutter files depend on everything the call read. It happened in every full run of that project.
+- summary: A run of many Flutter files is always split per file, also when Windows uses a process id twice.
+- final: Tracer change that decides which test a file belongs to
+- depends: T-349
+- files: tracer/windows/hook.cpp, tracer/windows/launch.cpp, src/select/trace_windows.rs, tests/select_trace_windows_tests.rs
+- read: src/select/dart_run.rs
+- steps:
+  1. hook.cpp: the P line gets the creation time of the process and of its parent when it can be read (GetProcessTimes), the C line the creation time of the child, taken from the handle it already has. launch.cpp: the J line too, when it can open the process.
+  2. trace_windows.rs: a process is the pair of id and creation time. Logs of two processes with the same id are in one file one after another, each behind its own P line, so what they read is already apart: keep one log per P line instead of one per id.
+  3. The parent of a process is the process with the parent's id that was created last before it. Children, starters, helpers, T, E and J lines are matched the same way.
+  4. reused_pids stays only for a case that is still unclear (a line without a time that fits two processes); only the test files that this touches get the shared fallback, not the whole call.
+  5. Old logs do not matter: logs are read right after the run by the same version.
+  6. Tests: made-up logs with an id used by two testers, by a tester and a tool, by a tool of two testers, and a parent id used twice; a real traced program that starts many short processes.
+- accept: A log in which an id is used twice is split per test file with the right files for each, and only a truly unclear process is shared.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-371 · Cargo's file .rustc_info.json is no input of a test
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-369
+- why: Comment in GitHub #61: cargo clippy rewrites target/.rustc_info.json, which holds only the answers of rustc -vV. The toolchain is part of the digest already, but every unit that saw the file runs again.
+- summary: Running clippy before the tests no longer makes them run again.
+- files: src/select/trace.rs, tests/select_trace_tests.rs
+- steps:
+  1. trace.rs, where the normalizer drops paths that are no inputs: drop a file named .rustc_info.json whose folder also holds CACHEDIR.TAG, as every cargo target folder does. Listing that folder leaves the name out as well.
+  2. Tests: the file in a target folder is dropped, a file of the same name in a folder without CACHEDIR.TAG stays.
+- accept: A changed target/.rustc_info.json selects no unit.
+- verify: cargo test --test select_trace_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-372 · A Flutter call that cannot be split still uses the import graph
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-369
+- why: GitHub #61, way 4: when a call cannot be split, every file gets every Dart source the call read, although the import graph is exact for them.
+- summary: Even in the fallback a changed Dart file selects only the tests that import it.
+- final: Same rule as T-339 at a second place
+- depends: T-368
+- files: src/cmd/test_changed.rs, tests/test_changed_tests.rs
+- read: src/select/dart.rs, src/select/dart_run.rs
+- steps:
+  1. test_changed.rs, where a call that was not split gives each file everything: leave out Dart sources that only other tests of the package import, with the same function as for the shared part of a split call (T-339).
+  2. The warning stays, and says that the Dart sources were still divided by imports.
+  3. Tests with the fake tracer: not split, a source of one test selects only that test, a data file selects all.
+- accept: After a call that was not split a changed test file selects only itself.
+- verify: cargo test --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-373 · A program that is ended before it began does not make its test run always
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: bug
+- milestone: T-369
+- why: GitHub #63: a test starts a program and ends it after 0.001 s. The tracer DLL never ran in it, so there is a C and a J line but no P line, and the trace counts as incomplete.
+- summary: Tests of time limits and cancel buttons can be skipped when nothing changed.
+- final: Tracer change that must not hide an unwatched program
+- depends: T-370
+- files: tracer/windows/hook.cpp, tracer/windows/launch.cpp, src/select/trace_windows.rs, tests/select_trace_windows_tests.rs
+- steps:
+  1. hook.cpp: the C line says whether the DLL and the settings were put into the child, and names its program file.
+  2. trace_windows.rs: a child with that mark and without a P line was ended before its first own instruction. It observed its program file and nothing else; the trace stays complete.
+  3. Today a log that cannot be written is deleted, which also leaves a process without a P line. That must stay untraceable and must not depend on the disk: the DLL sets a named event of the launcher when it cannot open or write its log, and the launcher then ends with a reason line or its own exit code.
+  4. A child without the mark, or one that Windows started another way, stays untraceable as today.
+  5. Tests: a traced python process that starts a program suspended and ends it, and one with timeout=0.001 in a loop; a child whose log cannot be written; a child without the DLL (Git Bash case) stays untraceable.
+- accept: A test that starts a program and ends it at once is traceable, and a program that really ran without the tracer is not.
+- verify: cargo test --test select_trace_windows_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-374 · pytest looks only at the test files it was asked to run
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-369
+- why: GitHub #59: to run one file pytest looks at the attributes of every file next to it and in the main folder. The tracer cannot tell this from reading, so a change in one of 106 test files or in README.md or TODO.md selected 103 to 105 of them.
+- summary: A changed test file or a changed README no longer runs all Python tests.
+- final: Changes how every pytest run starts
+- files: src/select/python_run.rs, src/assets/phase_pytest.py, tests/select_python_run_tests.rs
+- read: src/select/python.rs, src/cmd/test_changed.rs
+- steps:
+  1. src/assets/phase_pytest.py: a small plugin with a pytest_ignore_collect hook (tryfirst). When files are named on the command line, it ignores every path that is none of them and no folder above one of them, before pytest asks for its attributes. conftest.py files are still loaded by pytest itself.
+  2. python_run.rs: write the plugin to the report folder and load it with -p in the traced runs of one file and in the shared runs, with its folder at the front of PYTHONPATH. The plugin takes its folder out of sys.path and PYTHONPATH again when it is loaded, so tests and their programs see the environment they had. Not used for the question for the test files.
+  3. pytest that cannot load it (very old, or -p not allowed) runs as before.
+  4. Tests: the command, the environment a test sees, and one with a real pytest: next to the named file a second one and a README, both not in the trace; a conftest.py that is; a test that opens its neighbour still has it as input.
+- accept: With a flat tests folder a change in one test file selects it and the tests that really read it, and a change in README.md or TODO.md selects no Python test that does not read it.
+- verify: cargo test --test select_python_run_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-375 · A new Python test file selects only itself
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-369
+- why: GitHub #59, second part: pytest and the import system list the tests folder, so a new test file changes the list for every Python unit and all of them run.
+- summary: Adding a Python test file runs that file, not all of them.
+- final: Leaving a name out must not skip a needed test
+- depends: T-374,T-372
+- files: src/select/python.rs, src/cmd/test_changed.rs, tests/select_python_tests.rs, tests/test_changed_tests.rs
+- read: src/select/trace.rs, src/select/engine.rs, src/select/trace_windows.rs
+- steps:
+  1. python.rs: for each unit a flag that says whether its own code could look into a folder: one of the words listdir, scandir, iterdir, glob, rglob, walk, fwalk, iter_modules or walk_packages in the test file, its conftest.py chain or a repository file it imports, or an import that cannot be resolved.
+  2. test_changed.rs, when the trace of a Python unit without that flag is recorded: a folder on the way from the project folder to the test file that only the pytest process itself listed gets a digest without the names of other test files (files that have a unit of their own). A folder that a started program listed (ruff, for example) keeps every name.
+  3. The digest says which kind it is, so a record of the old kind is not mixed up.
+  4. Tests: a new test file selects itself only; a test that globs its folder, one whose conftest.py does, and one that starts a program that lists the folder run again; a new conftest.py or a new normal module still selects all.
+- accept: A new test file selects itself and only the tests that could see it, and --audit misses none.
+- verify: cargo test --test select_python_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-376 · A missing target folder does not select every Rust test
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-369
+- why: GitHub #55: after cargo clean, after a phase finish that cleans, and in every new worktree all 203 Rust units run, because their test program and the programs they start are compared as files. The README promises that every worktree profits from a pass.
+- summary: After cleaning the build folder, or in a new worktree, only the tests of changed code run.
+- final: Wrong inputs here would skip needed tests
+- depends: T-375
+- files: src/select/rust_run.rs, src/select/trace.rs, src/cmd/test_changed.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- read: src/select/engine.rs, src/select/store.rs
+- steps:
+  1. rust_run.rs: every program that cargo built in this run is known with its compile inputs (dep-info), manifest and lock file, not only the test programs.
+  2. When the trace of a Rust unit is recorded, a path in the target folder that cargo made (reported artifacts with their .d, .pdb, .rlib, .dll and hard links, and the out folder of a build script) is no input by content. Instead the unit gets the compile inputs of each program and library of the workspace that it opened. For the out folder it gets the inputs of the build script: its sources and what its rerun-if lines name; without rerun-if lines every file of the package.
+  3. Any other file in the target folder (a test's own data) stays an input as it is.
+  4. A program that cargo did not report in this run keeps today's comparison.
+  5. The same for units of other stacks that load a Rust library of the repository (Flutter with FFI): only when cargo metadata shows that the file is an artifact of a workspace target and its dep-info can be read, else as today.
+  6. Tests: all pass, target removed, nothing is selected; the source of a started program changed, the tests that start it are selected; a build script input changed; a test that reads its own file in target; a new worktree of the same commit selects nothing.
+- accept: A dry run without target/ selects what it selects with it, and a change in the source of a started program still selects its tests.
+- verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-377 · [test_select] shared_files names files that tests may write at the same time
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-369
+- why: GitHub #52: every headless Chrome writes the same files of the graphics driver and a log. phase takes that for tests that disturb each other and runs them one at a time.
+- summary: The owner can name files that do not matter when tests share them.
+- final: Six files with one small key
+- files: src/config.rs, src/accepted.rs, src/cmd/init.rs, tests/config_tests.rs, tests/accepted_tests.rs, tests/init_tests.rs
+- steps:
+  1. config.rs: shared_files, a list of patterns, default empty, next to ignore. A pattern matches a path of the repository as ignore does; one that starts with a drive letter or with %VAR% matches an absolute path without regard to case. Empty entries are refused.
+  2. accepted.rs: adding an entry counts as loosening, as for ignore; removing one is neutral.
+  3. cmd/init.rs: the commented line next to ignore.
+  4. Tests next to those of ignore.
+- accept: The key is read, checked and classified, and phase init shows it.
+- verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-378 · Tests run one at a time only when they really disturb each other, and the run says why
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-369
+- why: GitHub #52 and #60: uv writes .venv/.lock at every start and Chrome writes files outside the repository, so 106 Python and 9 of 10 browser units were run one at a time for good, without a word. Hours instead of minutes.
+- summary: Tests run side by side again, and when some cannot, phase names the file.
+- final: Clash rules protect results
+- depends: T-377,T-376
+- files: src/cmd/test_changed.rs, src/select/store.rs, tests/test_changed_tests.rs
+- read: src/select/trace.rs, src/config.rs
+- steps:
+  1. detect_clashes leaves out: paths that match [test_select] ignore or shared_files; the lock file of a Python environment (.lock in a folder with pyvenv.cfg); C:/ProgramData/NVIDIA Corporation/Drs and debug.log in a ms-playwright browser folder. The last two are a named list in one place with the reason.
+  2. detect_clashes returns for each unit the path and the kind of clash; the store keeps the path with the serial mark (old marks without a path stay readable).
+  3. When units are marked: one line per path, 'warning: 9 units run one at a time from now on: they all write <path>', with the hint to shared_files. --dry-run and --json name the path of a unit that is marked.
+  4. A mark is judged again when its path is no clash any more under these rules, so projects heal without a full run; marks without a path are tried in parallel once.
+  5. Tests: each left-out kind, two units that really write one file are still marked and named, an old mark, a mark whose path is now in shared_files.
+- accept: A uv project and a browser test project run side by side after the first run, two units that write the same file are still kept apart, and the run names the file.
+- verify: cargo test --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-379 · README, CHANGELOG and version 1.13.0: a change reruns only what it can affect
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-369
+- why: Release of the milestone.
+- summary: The guides explain what counts as an input and how to share files.
+- final: A release needs four files, all of them small text changes
+- depends: T-370,T-371,T-372,T-373,T-374,T-375,T-376,T-378
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
+- steps:
+  1. Cargo.toml and Cargo.lock: version 1.13.0.
+  2. CHANGELOG.md: a section ## 1.13.0 in the style of 1.12.0, one line per task, with GitHub #52, #55, #59, #60, #61, #63. First a note that every traced unit whose record has the old form runs once.
+  3. README.md, Test selection: build outputs of cargo, the pytest plugin and what a new test file selects, programs ended at once, reused process ids, shared_files with an example, the new message about units that run one at a time.
+- accept: The version is 1.13.0 and the README explains each new rule.
+- verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-380 · [M53] GitHub #51 and #62: choosing the tests takes seconds, also with a long history
+- status: open
+- owner: —
+- type: milestone
+- goal: In a project of about 300 test units with full history and nothing changed, phase test-changed --dry-run takes less than 5 seconds (43 to 55 before), and the pass store stays small: each path is stored once, and finished tests are added without writing the whole file again. The selection is the same as before. Released as v1.14.0, after M52.
+- summary: phase itself no longer costs a minute per test run.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-381 · The state of each file is looked up once per run
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-380
+- why: GitHub #62: choosing the tests takes 50 s. For every unit the length and time of the same thousands of files outside git are read again; only the content hash is remembered.
+- summary: Choosing the tests becomes many times faster.
+- final: Selection code, measured before and after
+- files: src/select/trace.rs, src/select/engine.rs, tests/select_trace_tests.rs, tests/select_engine_tests.rs
+- read: src/cmd/test_changed.rs, src/select/store.rs
+- steps:
+  1. Measure first where the time goes, with phase run probe on a made-up store of 300 units that share 6000 paths; write the numbers into the task note.
+  2. trace.rs, DigestContext: remember for the run what fs::metadata said about a path (file with length and time, folder, missing, unreadable) and each folder listing, next to the content hash. The context lives for one selection or one recording, during which phase starts nothing.
+  3. engine.rs: collect the distinct paths of all records first and look them up on several threads (at most the number of cores minus one), then judge the units from memory. Compare a pair of path and recorded digest only once.
+  4. Recording after a run makes a new context, as today.
+  5. Tests: same selection as before on the existing cases, one lookup per path (counted), a changed, a missing and a new file.
+- accept: With 300 units that share 6000 paths the selection takes less than 3 s and is the same as before.
+- verify: cargo test --test select_trace_tests --test select_engine_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-382 · The pass store keeps each path once and grows by adding
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-380
+- why: GitHub #51: 10 test files with browsers gave 15 MB, 2135 units would give about 1 GB. Every path is stored in full for each unit, and the whole file is read and written again every 2 seconds.
+- summary: The history of a large project stays small, and saving it no longer slows the run.
+- final: File format that must survive a crash and two writers
+- depends: T-381
+- files: src/select/store.rs, src/select/trace.rs, tests/select_store_tests.rs
+- read: src/atomic.rs, src/lock.rs, src/select/engine.rs
+- steps:
+  1. New format with a new STORE_VERSION: one table of paths, one of digests, and units that refer to them by number; units with the same set of observations share it. Compact JSON.
+  2. A file of the old version is read and written in the new form, so no project runs everything again because of the update.
+  3. During a run finished units are added to a second file next to it, one line per change; load reads both. The main file is written at the end of a run and when the second file is larger than a quarter of it. A half-written last line is ignored.
+  4. Two runs in two worktrees at the same time keep each other's records, as save promises today: both files are changed only under a lock of their own.
+  5. Paths and digests that no unit uses are dropped when the main file is written.
+  6. Tests: old file read, both files, a cut last line, two writers, and one that writes 500 units with 6000 shared paths and limits the size and the number of full rewrites.
+- accept: 500 units with 6000 shared paths need less than 10 MB and at most three full rewrites in a run, and a stopped run keeps the passes it had.
+- verify: cargo test --test select_store_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-383 · Files that ignore leaves out are not stored
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-380
+- why: GitHub #51: 85 % of the stored paths lie in node_modules, also when [test_select] ignore names it. They are written, read and then skipped.
+- summary: Ignored files no longer fill the history.
+- final: A removed entry must run the tests again
+- depends: T-382
+- files: src/select/store.rs, src/cmd/test_changed.rs, src/select/engine.rs, tests/select_store_tests.rs, tests/test_changed_tests.rs
+- steps:
+  1. A record gets the list of ignore entries that left something out of it, and its observations without these paths.
+  2. engine.rs: when one of these entries is no longer in ignore, the unit runs again with the reason 'ignore no longer has <entry>'. A new entry needs no run.
+  3. test_changed.rs: --explain says for an ignored path that ignore leaves it out.
+  4. Tests: nothing stored for an ignored folder, entry removed, entry added, --explain.
+- accept: An ignored folder adds nothing to the store, and removing the entry runs the units that had left it out.
+- verify: cargo test --test select_store_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-384 · README, CHANGELOG and version 1.14.0: fast choice of the tests
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-380
+- why: Release of the milestone.
+- summary: The guides describe the new history files.
+- final: A release needs four files, all of them small text changes
+- depends: T-383
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
+- steps:
+  1. Cargo.toml and Cargo.lock: version 1.14.0.
+  2. CHANGELOG.md: a section ## 1.14.0 in the style of 1.13.0, with GitHub #51 and #62 and the measured times.
+  3. README.md, Test selection: the two files of the pass store, that ignored files are not stored, and what removing an ignore entry does.
+- accept: The version is 1.14.0 and the README describes the store as it is.
+- verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-385 · [M54] GitHub #50, #53, #54, #57, #58: test runners and task checks
+- status: open
+- owner: —
+- type: milestone
+- goal: Task checks whose tests just ran are not run again (#50). Test files for the test runner of Node run with it (#53). A runner set in the cargo config is used under the tracer as well (#54). phase says which Rust targets it leaves out because of required features (#58), and the skill file has one kind of line ending (#57). Released as v1.16.0, after M51.
+- summary: Fewer double runs, and projects with unusual test runners work without scripts of their own.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-386 · phase test-changed reports the task checks it covered
+- status: open
+- owner: —
+- priority: P1 · difficulty: 4 · type: feature
+- milestone: T-385
+- why: GitHub #50: only a script around the tests can fill PHASE_COVERED_CHECKS_PATH (DEC-071). Projects that now call phase test-changed run the tests of their task checks twice.
+- summary: The tests of a finished task are not run a second time after the test run.
+- final: A wrong yes would skip a task check
+- files: src/select/covered.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_covered_tests.rs, tests/test_changed_tests.rs
+- read: src/cmd/run.rs, src/select/rule.rs
+- steps:
+  1. covered.rs: read one check command. It is understood only when every part (split at && and ;) is a plain call of cargo test with -p, --package, --test, --lib, --bin, --workspace, of vitest run, jest or pytest with files, or of flutter test with files, optional cd into a folder of the repository first. Anything else (a name filter, other options, pipes, variables, another program) is not covered.
+  2. Map each part to units of the plan. --lib means every lib unit of the package, --workspace all units of the workspace with doc tests, a package without target all its units with doc tests. A part without a unit is not covered. rust_args must be the options of the call.
+  3. test_changed.rs: after a run that passed, add the ID of each check whose units all ran and passed in this run, or were skipped as unchanged since their last pass (needs the decision that a skipped unit counts, else only those that ran).
+  4. Several calls of phase test-changed in one test_cmd: each one adds only what it can prove alone.
+  5. Tests: every form, every refused form, a failed unit, a skipped unit, a unit that does not exist.
+- accept: A check that names whole test files which passed is reported, and every check with anything else in it still runs.
+- verify: cargo test --test select_covered_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-387 · Test files for Node's own runner run with node --test
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-385
+- why: GitHub #53: files that import node:test are started with Jest, which is not installed there, so they can never pass. js_runner is one command for the whole repository.
+- summary: Tests written for Node's own test runner work without a script.
+- final: A second runner inside one stack
+- files: src/select/js.rs, src/select/js_run.rs, tests/select_js_tests.rs, tests/select_js_run_tests.rs
+- steps:
+  1. js.rs: a test file that imports or requires node:test, and does not import vitest or @jest/globals, gets run.kind = node. Without a js_runner setting it does not count when the project's runner is asked for its files, and a project that has only such files is not asked.
+  2. js_run.rs: such a unit runs with node --test <file>, judged by the exit code, alone and traced. A set js_runner still gets every file, as today.
+  3. When the found runner is not installed (command not found, or npx and pnpm say so), the run fails once with an error that names the runner, the project and js_runner, instead of one failed unit per file.
+  4. Tests: discovery, a passing and a failing file with the real node (skipped without node), a mixed project, a runner that is missing.
+- accept: A repository with Vitest files and node:test files runs both without js_runner, and a missing runner gives one clear error.
+- verify: cargo test --test select_js_tests --test select_js_run_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-388 · A runner from the cargo config is used under the tracer
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-385
+- why: GitHub #54: cargo test starts test programs through target.<triple>.runner. The traced run starts them directly, so the same test runs differently with and without the tracer.
+- summary: Rust tests that need a special starter get it in phase as well.
+- final: Has to match cargo's own rules exactly
+- files: src/select/rust_run.rs, tests/select_rust_run_tests.rs
+- steps:
+  1. Find the runner as cargo does: CARGO_TARGET_<TRIPLE>_RUNNER, --config in rust_args (KEY=VALUE or a file), then .cargo/config.toml and .cargo/config from the workspace folder upwards and in CARGO_HOME. String and list form; relative paths in the program as cargo resolves them. The triple is that of --target, else the host of rustc -vV.
+  2. unit_command: the runner with its arguments before the test program. The config files that were read are inputs of the unit.
+  3. A runner under a cfg(...) key cannot be judged: warn once and run these units through cargo test without the tracer.
+  4. Tests: each source, order, both forms, a real run with a small runner program, a cfg key.
+- accept: A test that only passes with the runner passes traced and untraced, and a runner phase cannot judge gives a warning.
+- verify: cargo test --test select_rust_run_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-389 · The skill file is written with one kind of line ending
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-385
+- why: GitHub #57: SKILL.md has 204 lines with CRLF and 2 with LF, because the text comes from a Windows checkout and is joined with LF.
+- summary: git no longer warns about the installed skill file.
+- files: .gitattributes, src/cmd/skill.rs, tests/skill_tests.rs
+- steps:
+  1. .gitattributes: src/assets/* text eol=lf.
+  2. skill.rs: write the text with CRLF turned into LF, so a program built from an old checkout is right as well. An installed file that differs only in line endings is written again.
+  3. Tests: the installed file and the text of phase help have no carriage return.
+- accept: Both installed files have only LF.
+- verify: cargo test --test skill_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-390 · The run names Rust targets left out because of required features
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-385
+- why: GitHub #58: since 1.11.0 a target whose required features are off gets no unit, as in cargo test. The issue also asks for one line that says so.
+- summary: phase says which Rust tests are not run because a feature is off.
+- final: One line of output, but through three layers
+- depends: T-386
+- files: src/select/rust.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_rust_tests.rs, tests/test_changed_tests.rs
+- steps:
+  1. Project gets a list of left-out targets with their missing features; rust.rs fills it for targets with test = true.
+  2. test_changed.rs: one line 'Left out, because a required feature is off: <target> (<feature>), ...' with --all, --audit and --dry-run, and the key left_out_targets in --json always.
+  3. Tests: one bin and one integration test next to normal units, and none when the feature is on.
+- accept: A target without its feature is named with the feature, and its package still runs.
+- verify: cargo test --test select_rust_tests --test test_changed_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-391 · README, CHANGELOG and version 1.16.0: runners and task checks
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: docs
+- milestone: T-385
+- why: Release of the milestone.
+- summary: The guides explain covered checks and the runners.
+- final: A release needs five files, all of them small text changes
+- depends: T-387,T-388,T-389,T-390
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
+- steps:
+  1. Cargo.toml and Cargo.lock: version 1.16.0.
+  2. CHANGELOG.md: a section ## 1.16.0 in the style of 1.15.0, one line per task, with GitHub #50, #53, #54, #57, #58.
+  3. README.md: covered checks without a script, node:test files, the cargo runner, the line about left-out targets. orchestrator.md: the sentence about test_cmd and covered checks.
+- accept: The version is 1.16.0 and the README explains each point.
+- verify: cargo test --test next_help_tests
+- note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
 
