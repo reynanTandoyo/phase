@@ -3,7 +3,8 @@
 //!
 //! The installed `SKILL.md` is built at compile time from `src/assets/SKILL.md`
 //! (the header and the five states) followed by the orchestrator and worker
-//! playbooks, so the skill and `phase help` cannot drift apart.
+//! playbooks, so the skill and `phase help` cannot drift apart. Its line endings
+//! are LF whatever the checkout wrote (GitHub #57).
 //!
 //! Only `phase/SKILL.md` is written or removed. The `phase` skill directory is
 //! removed when it is left empty; anything else in it is kept.
@@ -20,14 +21,21 @@ use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 
-/// The complete skill text: the header, then the orchestrator and worker playbooks.
-pub const SKILL_MD: &str = concat!(
-    include_str!("../assets/SKILL.md"),
-    "\n",
-    include_str!("../assets/orchestrator.md"),
-    "\n",
-    include_str!("../assets/worker.md"),
-);
+/// The complete skill text: the header, then the orchestrator and worker playbooks,
+/// with every CRLF turned into LF.
+///
+/// A Windows checkout can hold CRLF files, so a program built from it would
+/// otherwise write the skill with mixed line endings.
+pub fn skill_md() -> String {
+    concat!(
+        include_str!("../assets/SKILL.md"),
+        "\n",
+        include_str!("../assets/orchestrator.md"),
+        "\n",
+        include_str!("../assets/worker.md"),
+    )
+    .replace("\r\n", "\n")
+}
 
 /// One place the skill is installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,10 +87,11 @@ fn repo_root(ctx: &Ctx) -> Result<PathBuf, PhaseError> {
 /// `phase skill install`: writes the skill for each target, rewriting a file only when its text differs.
 fn install(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let root = repo_root(ctx)?;
+    let text = skill_md();
     let mut lines = Vec::new();
     let mut data = Vec::new();
     for target in targets(args) {
-        let changed = write_if_changed(&root.join(target.file), SKILL_MD)?;
+        let changed = write_if_changed(&root.join(target.file), &text)?;
         lines.push(format!(
             "{}: {} ({})",
             target.display,
@@ -141,8 +150,9 @@ fn uninstall(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
 
 /// Writes `content` to `path` unless the file already holds exactly those bytes.
 ///
-/// Returns whether the file was written. Parent directories are created, and
-/// the write is atomic.
+/// A file that differs only in line endings (CRLF where LF is expected) is
+/// written again. Returns whether the file was written. Parent directories are
+/// created, and the write is atomic.
 fn write_if_changed(path: &Path, content: &str) -> Result<bool, PhaseError> {
     let current = match fs::read(path) {
         Ok(bytes) => Some(bytes),

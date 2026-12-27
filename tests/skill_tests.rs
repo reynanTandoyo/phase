@@ -10,7 +10,7 @@ use phase::cli::{Harness, HarnessArgs, SkillAction, SkillArgs};
 use phase::cmd::Ctx;
 use phase::cmd::Report;
 use phase::cmd::help::{ORCHESTRATOR_PLAYBOOK, WORKER_PLAYBOOK};
-use phase::cmd::skill::{self, SKILL_MD};
+use phase::cmd::skill::{self, skill_md};
 use phase::error::PhaseError;
 use serde_json::json;
 use tempfile::TempDir;
@@ -70,7 +70,8 @@ fn write(dir: &Path, file: &str, text: &str) {
 
 #[test]
 fn skill_text_has_frontmatter_the_five_states_and_both_playbooks() {
-    let mut lines = SKILL_MD.lines();
+    let text = skill_md();
+    let mut lines = text.lines();
     assert_eq!(lines.next(), Some("---"));
     let frontmatter: Vec<&str> = lines.by_ref().take_while(|line| *line != "---").collect();
     assert!(frontmatter.contains(&"name: phase"), "{frontmatter:?}");
@@ -82,17 +83,30 @@ fn skill_text_has_frontmatter_the_five_states_and_both_playbooks() {
     );
 
     for state in ["CODE", "TEST", "BUILD", "LIVE_TEST", "DONE"] {
-        assert!(SKILL_MD.contains(state), "missing state {state}");
+        assert!(text.contains(state), "missing state {state}");
     }
-    assert!(SKILL_MD.contains(ORCHESTRATOR_PLAYBOOK));
-    assert!(SKILL_MD.contains(WORKER_PLAYBOOK));
-    assert!(SKILL_MD.contains("todo verify --wave"));
+    assert!(text.contains(ORCHESTRATOR_PLAYBOOK));
+    assert!(text.contains(WORKER_PLAYBOOK));
+    assert!(text.contains("todo verify --wave"));
 
     // Header first, then the orchestrator playbook, then the worker playbook.
-    let orchestrator = SKILL_MD.find(ORCHESTRATOR_PLAYBOOK).unwrap();
-    let worker = SKILL_MD.find(WORKER_PLAYBOOK).unwrap();
+    let orchestrator = text.find(ORCHESTRATOR_PLAYBOOK).unwrap();
+    let worker = text.find(WORKER_PLAYBOOK).unwrap();
     assert!(orchestrator > 0);
     assert!(orchestrator < worker);
+}
+
+#[test]
+fn skill_text_and_phase_help_have_no_carriage_return() {
+    assert!(!skill_md().contains('\r'));
+    assert!(
+        !ORCHESTRATOR_PLAYBOOK.contains('\r'),
+        "phase help orchestrator has CRLF: src/assets must be checked out with LF (.gitattributes)"
+    );
+    assert!(
+        !WORKER_PLAYBOOK.contains('\r'),
+        "phase help worker has CRLF: src/assets must be checked out with LF (.gitattributes)"
+    );
 }
 
 #[test]
@@ -100,8 +114,8 @@ fn install_all_writes_both_skill_files_with_the_embedded_text() {
     let dir = repo();
     let report = install(dir.path(), Harness::All).unwrap();
 
-    assert_eq!(read(dir.path(), CLAUDE_FILE), SKILL_MD);
-    assert_eq!(read(dir.path(), ANTIGRAVITY_FILE), SKILL_MD);
+    assert_eq!(read(dir.path(), CLAUDE_FILE), skill_md());
+    assert_eq!(read(dir.path(), ANTIGRAVITY_FILE), skill_md());
     assert_eq!(report.command, "skill install");
     assert_eq!(report.next, vec!["phase status --json".to_owned()]);
     assert_eq!(
@@ -113,6 +127,17 @@ fn install_all_writes_both_skill_files_with_the_embedded_text() {
             ]
         })
     );
+}
+
+#[test]
+fn installed_skill_files_have_no_carriage_return() {
+    let dir = repo();
+    install(dir.path(), Harness::All).unwrap();
+
+    for file in [CLAUDE_FILE, ANTIGRAVITY_FILE] {
+        let bytes = fs::read(dir.path().join(file)).unwrap();
+        assert!(!bytes.contains(&b'\r'), "{file} has a carriage return");
+    }
 }
 
 #[test]
@@ -134,7 +159,7 @@ fn second_install_reports_no_change() {
     install(dir.path(), Harness::All).unwrap();
     let report = install(dir.path(), Harness::All).unwrap();
 
-    assert_eq!(read(dir.path(), CLAUDE_FILE), SKILL_MD);
+    assert_eq!(read(dir.path(), CLAUDE_FILE), skill_md());
     assert_eq!(report.data["harnesses"][0]["changed"], false);
     assert_eq!(report.data["harnesses"][1]["changed"], false);
     assert!(report.human.contains("already installed, no change"));
@@ -147,8 +172,21 @@ fn install_overwrites_a_stale_skill_file() {
 
     let report = install(dir.path(), Harness::Claude).unwrap();
 
-    assert_eq!(read(dir.path(), CLAUDE_FILE), SKILL_MD);
+    assert_eq!(read(dir.path(), CLAUDE_FILE), skill_md());
     assert_eq!(report.data["harnesses"][0]["changed"], true);
+}
+
+#[test]
+fn install_rewrites_a_skill_file_that_differs_only_in_line_endings() {
+    let dir = repo();
+    let crlf = skill_md().replace('\n', "\r\n");
+    write(dir.path(), CLAUDE_FILE, &crlf);
+
+    let report = install(dir.path(), Harness::Claude).unwrap();
+
+    assert_eq!(report.data["harnesses"][0]["changed"], true);
+    assert_eq!(read(dir.path(), CLAUDE_FILE), skill_md());
+    assert!(!read(dir.path(), CLAUDE_FILE).contains('\r'));
 }
 
 #[test]
@@ -215,8 +253,8 @@ fn install_then_uninstall_then_install_writes_the_skill_again() {
 
     let report = install(dir.path(), Harness::All).unwrap();
 
-    assert_eq!(read(dir.path(), CLAUDE_FILE), SKILL_MD);
-    assert_eq!(read(dir.path(), ANTIGRAVITY_FILE), SKILL_MD);
+    assert_eq!(read(dir.path(), CLAUDE_FILE), skill_md());
+    assert_eq!(read(dir.path(), ANTIGRAVITY_FILE), skill_md());
     assert_eq!(report.data["harnesses"][0]["changed"], true);
 }
 
@@ -232,7 +270,8 @@ fn install_outside_a_git_repository_is_refused() {
 
 #[test]
 fn skill_text_describes_covered_task_checks() {
-    assert!(SKILL_MD.contains("PHASE_COVERED_CHECKS_PATH"));
-    assert!(SKILL_MD.contains("PHASE_TASK_CHECKS_PATH"));
-    assert!(!SKILL_MD.contains("before the deferred task checks and `test_cmd`"));
+    let text = skill_md();
+    assert!(text.contains("PHASE_COVERED_CHECKS_PATH"));
+    assert!(text.contains("PHASE_TASK_CHECKS_PATH"));
+    assert!(!text.contains("before the deferred task checks and `test_cmd`"));
 }
