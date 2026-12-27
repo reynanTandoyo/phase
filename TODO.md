@@ -9118,6 +9118,7 @@
 - owner: —
 - type: milestone
 - goal: No test file has more than 500 lines. A change of one source file runs only the test programs that it changes. A full run takes less than 3 minutes on the owner's PC. Every removed test is on a list with its reason. Done without a phase cycle, which the owner allowed for this once on 2026-12-27. M51 goes on after it.
+- summary: The tests of phase itself are small and fast, so a full test run takes little time.
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-401 · Every test file over 500 lines is split by topic
@@ -9396,6 +9397,7 @@
 - owner: —
 - priority: P0 · type: milestone
 - goal: phase test-changed builds each package of a Cargo workspace with the features that cargo test --workspace gives it, and says so. No Rust test is left out without a word. Released as 2.2.0.
+- summary: phase builds every Rust package with the same features as a test run of the whole workspace, so no test is left out.
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-415 · phase knows which features the workspace turns on for each package
@@ -9630,6 +9632,148 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): done
 - note (2026-12-27, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit e7e8883d329eaf051f1f93837165bb29e960e66c
+
+### T-425 · [M57] GitHub #70 and #71: test files run one at a time only when they really disturb each other
+- status: open
+- owner: —
+- priority: P0 · type: milestone
+- goal: Files that cargo and Vite manage themselves make no test unit run one at a time, one warning names every clashing file, and a Vitest file joins the shared call again when its clash came only from separate Vitest calls. Released as 2.2.1.
+- why: Following the advice of phase takes several full runs and accepts by the owner (#70), and a project that switched its Vitest pool to forks took 1653 s instead of 214 s (#71).
+- summary: Tests no longer wait for each other without need, and the warning about it says everything at once.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-426 · Files that cargo and Vite manage themselves are no clash
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-425
+- why: Every start of cargo or Vite writes these files, so all units that start one were marked although nothing disturbs them.
+- summary: Lock files of cargo and the cache of Vite no longer make tests wait for each other.
+- files: src/cmd/test_changed.rs, tests/test_changed_own_files_no_clash_tests.rs
+- read: tests/test_changed_no_clash_tests.rs
+- steps:
+  1. In src/cmd/test_changed.rs add fn is_cargo_own(root: &Path, file: &str) -> bool beside is_python_env_lock. It is true for a file named .cargo-lock, or whose name starts with .cargo- and ends with -lock. It is also true for a file with the extension d when its own folder or one of the two folders above it contains .cargo-lock, .cargo-build-lock or .cargo-artifact-lock (join each folder to root, as is_python_env_lock does). Doc comment: cargo guards the folder with these locks itself (GitHub #70).
+  2. Add fn is_vite_cache(file: &str) -> bool: true when the path has the folder node_modules directly followed by .vite and at least one part after it, unless the part after .vite starts with deps (Vite's optimizer renames that folder while tests in a browser may load from it). Accept both / and \ and compare without regard to case. Doc comment: Vite and its plugins write the same content at each start (GitHub #71).
+  3. Call both in Plan::is_harmless, with the variable file that the other checks there use.
+  4. Add tests/test_changed_own_files_no_clash_tests.rs in the style of tests/test_changed_no_clash_tests.rs: two units that both write target/debug/.cargo-build-lock and target/debug/app.d run side by side with no warning; two that write notes/app.d in a folder without a cargo lock are still marked; two that write node_modules/.vite/vitest/abc/_svelte_metadata.json are not marked; two that write node_modules/.vite/deps/x.js are.
+- accept: The four cases hold and tests/test_changed_no_clash_tests.rs still passes.
+- verify: cargo test --test test_changed_own_files_no_clash_tests --test test_changed_no_clash_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-427 · A one-at-a-time mark and its warning name every clashing file
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-425
+- why: GitHub #70: the advice names one file at a time, so each next file needs another full run and another accept by the owner.
+- summary: One warning names all files that tests share, so one change of the settings is enough.
+- final: The mark, the warning and the preview must agree, so they change together
+- depends: T-426
+- files: src/cmd/test_changed.rs, src/select/store.rs, tests/
+- read: tests/test_changed_clash_detection_retry_tests.rs, tests/test_changed_folder_marks_tests.rs, tests/support/test_changed_3.rs
+- steps:
+  1. In src/select/store.rs give SerialCause::Clash the field more: Vec<OtherClash> with serde default and skipped when empty. OtherClash holds path and kind like the variant itself. An old mark without the field still loads.
+  2. detect_clashes in src/cmd/test_changed.rs returns for each unit all its clashing paths with their kinds, the path that the most units share first (order as today). run_batch stores the first one as path and kind, the others as more.
+  3. Plan::serial_cause lifts a mark only when none of its paths counts any more: apply the checks it has now to each path. When only the first path became harmless, the unit stays marked, and the preview, --explain and --json show the first path that still counts. Return an owned value or a small view struct for that; keep still_uses true when any path of the mark is still used.
+  4. clash_warnings keeps its one line per first path. When units of that line have other clashing paths too, add before the text in brackets: ' (they also share: p1, p2, p3, p4 and N more)', with at most four paths, most units first, and change the advice to 'add the files to [test_select] shared_files'. A line without other paths stays exactly as it is.
+  5. In the JSON of a run add the key clashes: a list of {path, units} with all clashing paths and the number of units, most units first, not shortened; empty when there is none.
+  6. Add tests/test_changed_all_clashes_tests.rs: two units that share three files get one warning that names all three, and clashes in --json has three entries; with only the first one in shared_files the preview still shows the units as one at a time with the second path; with all three they run side by side; an old mark without more still works.
+- accept: The cases hold and the two test files under read still pass.
+- verify: cargo test --test test_changed_all_clashes_tests --test test_changed_clash_detection_retry_tests --test test_changed_folder_marks_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-428 · A clash between separate Vitest calls does not keep a file out of the shared call
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-425
+- why: GitHub #71: after the pool was changed to forks, 99 files still ran one after the other, and the full run took 1653 s instead of 214 s.
+- summary: Vitest files run together again once the reason for keeping them apart is gone.
+- final: Marks, shared calls and traces work together here; a wrong rule either slows projects down or hides a real clash
+- depends: T-427
+- files: src/cmd/test_changed.rs, src/select/store.rs, tests/
+- read: tests/test_changed_vitest_batch_tests.rs, tests/select_trace_windows_vitest_call_split_tests.rs, src/select/js_run.rs
+- steps:
+  1. In src/select/store.rs give SerialCause::Clash the field own_call: bool (serde default false): the clash was found while the unit ran in a call of its own. Raise CLASH_RULE to 2 and extend its doc comment (2: a mark says whether the unit had a call of its own, GitHub #71). The rule for folders in Plan::serial_cause must keep comparing with 1, not with the new number.
+  2. In run_batch of src/cmd/test_changed.rs set own_call for each unit that ran as BatchJob::Alone, and false for a unit of a shared call.
+  3. Where the jobs of a project are collected (the loop over selected_by_project): a JS unit whose mark is a Clash with own_call true, or with rule below 2, is a candidate for the shared call. Offer it to shared_commands together with the parallel jobs. When the shared call takes it, it runs there. When no shared call takes it, it runs in serial as before, so its mark must not be cleared early.
+  4. Lift the mark when the unit passed in the shared call and its own processes did not use a path of the mark: use the traces of its own processes (the own part that also goes to detect_clashes), not what the shared processes observed. Otherwise the mark stays, now with own_call false. A clash found between two files of one shared call is a real one and marks them as today.
+  5. When the call says nothing about such a unit (the pool is not forks), run it one at a time, not in the parallel batch of the unshared files, and keep its mark.
+  6. The preview (--dry-run, --explain, --json) shows no 'one at a time' for a unit that will be offered to a shared call.
+  7. Add tests/test_changed_vitest_marks_tests.rs with the fake Vitest of tests/test_changed_vitest_batch_tests.rs: a file marked in a call of its own (and one with an old mark) joins the shared call and loses the mark; with the pool vmThreads it still runs one at a time; two files whose own processes write the same file in the shared call are marked and stay marked in the next run.
+- accept: The cases hold and the two test files under read still pass.
+- verify: cargo test --test test_changed_vitest_marks_tests --test test_changed_vitest_batch_tests --test select_trace_windows_vitest_call_split_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-429 · A warning says when marks keep Vitest files out of the shared call
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: feature
+- milestone: T-425
+- why: Today a slow run with the pool forks gives no hint why it is slow.
+- summary: phase says why some Vitest files are not part of the fast shared run.
+- depends: T-428
+- files: src/cmd/test_changed.rs, tests/test_changed_vitest_marks_tests.rs
+- steps:
+  1. In the function of src/cmd/test_changed.rs that collects the jobs of each project: when a JS project has at least one shared call, count its units that go to serial because of a mark, grouped by the path of the mark.
+  2. Before the run starts, print one line per project with warn_line and push it to recorder.warnings, as warn_unshared does: 'warning: N Vitest files run one at a time and not in the shared call: they use <path>' and, when there are several paths, ' and M other files'. For the mark FailedBesideOthers write 'they failed beside other files' in place of 'they use <path>'. For one file: '1 Vitest file runs one at a time and not in the shared call: it uses <path>'.
+  3. Print nothing when no unit is kept out.
+  4. Add two tests to tests/test_changed_vitest_marks_tests.rs: a run with two files that are really marked prints the line, a run without marks does not.
+- accept: Both cases hold.
+- verify: cargo test --test test_changed_vitest_marks_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-430 · The live check runs real cargo and real Vitest side by side without marks
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: chore
+- milestone: T-425
+- why: The tests use fake tools; only real cargo and Vitest show which files they write at each start.
+- summary: The final check proves both fixes with the real tools.
+- final: Two samples with real tools need some judgement
+- depends: T-428
+- files: live/same_projects.py, live/same_tests.py, live/run.py, live/clashes.py
+- read: live/missed_tests.py
+- steps:
+  1. Add live/clashes.py in the style of live/missed_tests.py and register it in live/run.py. It makes both samples at the same time, and each finishes within the time of the other scripts.
+  2. Sample cargo: a small Rust crate, and three pytest files that each start cargo build in their setup. phase test-changed --all --json must report no clash, and the preview after it must show no unit as one at a time.
+  3. Sample vitest: Vitest 5 with four test files and a small plugin in vitest.config.js that writes cache/meta.json with the same content at each start (not below node_modules/.vite, which phase never counts). First run --all with pool vmThreads: the files are marked. Then change the pool to forks and run --all again: all four files must run in one call, and the preview after it must show none as one at a time.
+  4. Print one line per sample with ok or what was wrong, and end with exit code 1 when one was wrong, as the other scripts do.
+  5. Do not leave __pycache__ behind: use the same way as the other scripts, or set PYTHONDONTWRITEBYTECODE for them in live/run.py.
+- accept: Both samples are part of the live check.
+- verify: python -B -c "import ast,pathlib;[ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('live').glob('*.py')]"
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-431 · README, CHANGELOG and test rules: tests that wait without need
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: chore
+- milestone: T-425
+- why: Users and agents read there what phase does.
+- summary: The documentation and the version number fit the new behaviour.
+- files: README.md, CHANGELOG.md, src/assets/tests.md
+- steps:
+  1. CHANGELOG.md: a section 2.2.1 in the style of 2.2.0, with #70 (cargo's lock files and .d files in a target folder are no clash; the warning, the mark and --json name every clashing file) and #71 (what Vite writes below node_modules/.vite is no clash, except its deps folders; a mark from separate Vitest calls no longer keeps a file out of the shared call; a warning when marks do).
+  2. README.md: change the text about units that run one at a time and about shared_files to match.
+  3. src/assets/tests.md: in the Vitest part say that after a change of the pool to forks the next run puts marked files into the shared call by itself.
+- accept: The texts fit the behaviour of the other tasks of the milestone.
+- verify: cargo check
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-432 · Version 2.2.1, and git ignores Python's cache folders
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: chore
+- milestone: T-425
+- why: The task check of the live scripts leaves a cache folder behind, which made the test stamp of 2.2.0 stale.
+- summary: The new version number, and no more stray cache files after a test run.
+- files: Cargo.toml, Cargo.lock, .gitignore
+- steps:
+  1. Set the version 2.2.1 in Cargo.toml and in the entry phase of Cargo.lock.
+  2. Add the line __pycache__/ to .gitignore, below a short comment in the style of the others.
+- accept: cargo check --locked passes and git status shows no __pycache__ folder.
+- verify: cargo check --locked
+- note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
 
