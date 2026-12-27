@@ -44,7 +44,7 @@ Two goals: a change runs only the tests it can affect, and these tests run side 
 
 ## JS, TypeScript and Svelte (Vitest)
 
-- **Get the shared call.** Vitest 4 or newer, `pool: "forks"` and isolation on (both are the default). Then all selected files run in one call with one start. Files in browser mode, in threads or with `isolate: false` each get a call of their own, which is much slower.
+- **Get the shared call.** Vitest 4 or newer, `pool: "forks"` and isolation on (both are the default). Then all selected files run in one call with one start. Files in browser mode, in threads or with `isolate: false` each get a call of their own, which is much slower. After a change of the pool to `forks`, the next run puts the marked files into the shared call by itself.
 - **Move logic out of `.svelte` files** into `.ts` or `.svelte.ts` files and test it in the `node` environment. Browser mode only for what needs a real page: layout, focus, events, rendering. Keep both kinds in separate Vitest projects and separate files.
 - **The config reads no sources.** What the Vitest config or a plugin reads by itself (a `glob` over `src`, a scan for icons or messages) counts for every test file, so each change can run all of them. Generate such a list into a file that git tracks, with one test that checks it.
 - `setupFiles` and `globalSetup` count for every file. Keep them small.
@@ -76,4 +76,4 @@ Work outside a cycle or as planned tasks, one area at a time, one commit per are
    - `phase test-changed --audit` reports no `MISSED`.
 6. **Report** in a small table: tests before and after, deleted, full run before and after, units for a typical change before and after.
 
-A change of `phase.toml` that loosens a rule needs the owner: print `phase config accept`, do not run it.
+A change of `phase.toml` that loosens a rule is accepted by the orchestrator with `phase config accept --reason "<why>"`.
