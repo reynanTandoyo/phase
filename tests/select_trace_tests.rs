@@ -1084,6 +1084,89 @@ fn digest_all_digests_every_observation_at_once() {
     assert_eq!(all[&written("out.txt")], ABSENT);
 }
 
+#[test]
+fn each_path_is_looked_up_once_per_context() {
+    let tmp = repo();
+    let root = tmp.path();
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("a.cfg");
+    fs::write(&file, "one").unwrap();
+    let abs_file = format!("abs:{}", file.display());
+    let abs_dir = format!("abs:{}", outside.path().display());
+    let abs_gone = format!("abs:{}", outside.path().join("gone").display());
+    let list = [
+        read(&abs_file),
+        written(&abs_file),
+        read(&abs_dir),
+        listed(&abs_dir),
+        absent(&abs_gone),
+        // Tracked by git: answered by the universe, without a look-up.
+        read("src/a.py"),
+    ];
+    let universe = FileUniverse::from_git(root).unwrap();
+    let on_demand = DigestContext::new(root, &universe);
+    let digests = digest_all(list.iter(), &on_demand).unwrap();
+    assert_eq!(on_demand.lookups(), 3);
+
+    let ahead = DigestContext::new(root, &universe);
+    ahead.look_up(list.iter());
+    assert_eq!(ahead.lookups(), 3);
+    ahead.look_up(list.iter());
+
+    // The context answers from memory: a change on disk is seen by a new one.
+    fs::write(&file, "longer").unwrap();
+    fs::write(outside.path().join("b.cfg"), "new").unwrap();
+    fs::write(outside.path().join("gone"), "back").unwrap();
+    for ctx in [&on_demand, &ahead] {
+        for _ in 0..3 {
+            assert!(digest_matches(&digests[&read(&abs_file)], &abs_file, ctx));
+            assert!(digest_matches(ABSENT, &abs_gone, ctx));
+            assert_eq!(
+                digest(&listed(&abs_dir), ctx).unwrap(),
+                digests[&listed(&abs_dir)]
+            );
+        }
+        assert_eq!(ctx.lookups(), 3);
+    }
+    let fresh = DigestContext::new(root, &universe);
+    assert!(!digest_matches(
+        &digests[&read(&abs_file)],
+        &abs_file,
+        &fresh
+    ));
+    assert!(!digest_matches(ABSENT, &abs_gone, &fresh));
+    assert_ne!(
+        digest(&listed(&abs_dir), &fresh).unwrap(),
+        digests[&listed(&abs_dir)]
+    );
+}
+
+#[test]
+fn looking_up_many_paths_ahead_gives_the_same_digests() {
+    let tmp = repo();
+    let root = tmp.path();
+    let outside = tempfile::tempdir().unwrap();
+    let mut list = vec![listed(&format!("abs:{}", outside.path().display()))];
+    for index in 0..400 {
+        let path = outside.path().join(format!("f{index}"));
+        // Every fourth path is missing.
+        if index % 4 != 0 {
+            fs::write(&path, format!("{index}")).unwrap();
+        }
+        list.push(read(&format!("abs:{}", path.display())));
+    }
+    let universe = FileUniverse::from_git(root).unwrap();
+    let on_demand = DigestContext::new(root, &universe);
+    let ahead = DigestContext::new(root, &universe);
+    ahead.look_up(list.iter());
+    assert_eq!(ahead.lookups(), list.len());
+    assert_eq!(
+        digest_all(list.iter(), &ahead).unwrap(),
+        digest_all(list.iter(), &on_demand).unwrap()
+    );
+    assert_eq!(ahead.lookups(), list.len());
+}
+
 // ---- environment -------------------------------------------------------
 
 #[test]

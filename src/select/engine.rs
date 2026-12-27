@@ -23,7 +23,7 @@
 //! inputs and the project's toolchain line. [`select`] compares it with the
 //! digest recorded when the unit last passed; it is a pure function.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::Path;
 
@@ -554,11 +554,12 @@ pub fn select_since(
 /// For units with a traced pass record, only the toolchain line, the
 /// environment digest, the resolved static dependencies (`Deps::Files`) and
 /// the recorded observations matter (`Deps::Global` and `project_inputs` no
-/// longer apply). Listed folder observations are re-digested in one batched
-/// call to [`trace::digest_all`]; file observations are compared lazily through
-/// [`trace::digest_matches`] with one shared [`DigestContext`] for the whole
-/// selection. Units without a traced record keep the static selection rules of
-/// [`select`].
+/// longer apply). The distinct paths of all records are looked up first, on
+/// several threads and once each ([`DigestContext::look_up`], T-381). Listed
+/// folder observations are then re-digested in one batched call to
+/// [`trace::digest_all`]; file observations are compared through
+/// [`trace::digest_matches`], each pair of path and recorded digest once. Units
+/// without a traced record keep the static selection rules of [`select`].
 ///
 /// `user_ignore` and `user_global` are the owner's own `[test_select] ignore`
 /// and `global` entries, without the built-in default ignore list (DEC-053):
@@ -606,52 +607,104 @@ pub fn select_traced_since(
     user_global: &[String],
     no_history: Option<&NoHistoryBase>,
 ) -> Result<Selection, PhaseError> {
-    let digest_ctx = DigestContext::new(trace_ctx.root, universe);
+    select_traced_in(
+        projects,
+        ignore,
+        separate,
+        store,
+        all,
+        trace_ctx,
+        user_ignore,
+        user_global,
+        no_history,
+        &DigestContext::new(trace_ctx.root, universe),
+    )
+}
+
+/// Like [`select_traced_since`], with the root, the file universe and the
+/// remembered look-ups of `digest_ctx`, which must be new for this selection.
+#[allow(clippy::too_many_arguments)]
+pub fn select_traced_in(
+    projects: &[Project],
+    ignore: &[String],
+    separate: &[String],
+    store: &PassStore,
+    all: bool,
+    trace_ctx: TraceContext<'_>,
+    user_ignore: &[String],
+    user_global: &[String],
+    no_history: Option<&NoHistoryBase>,
+    digest_ctx: &DigestContext<'_>,
+) -> Result<Selection, PhaseError> {
     let listed_digests = if all {
         BTreeMap::new()
     } else {
-        let mut needed_listed: BTreeSet<&Observation> = BTreeSet::new();
-        for project in projects {
-            let toolchain = project.toolchain.trim();
-            for unit in &project.units {
-                let Some(record) = store.get(&unit.id) else {
-                    continue;
-                };
-                let Some(traced) = &record.trace else {
-                    continue;
-                };
-                if traced.untraceable.is_some()
-                    || record.toolchain.trim() != toolchain
-                    || traced.env != trace_ctx.env_digest
-                {
-                    continue;
-                }
-                needed_listed.extend(traced.observations.keys().filter(|obs| {
-                    matches!(obs, Observation::Listed(_)) && !observation_ignored(obs, user_ignore)
-                }));
-            }
-        }
-        if needed_listed.is_empty() {
-            BTreeMap::new()
-        } else {
-            trace::digest_all(needed_listed, &digest_ctx)?
-        }
+        let needed = needed_observations(projects, store, trace_ctx.env_digest, user_ignore);
+        digest_ctx.look_up(needed.iter().copied());
+        let listed = needed
+            .into_iter()
+            .filter(|obs| matches!(obs, Observation::Listed(_)));
+        trace::digest_all(listed, digest_ctx)?
     };
     Ok(select_with_digests(
         projects,
-        universe,
+        digest_ctx.universe,
         ignore,
         separate,
         store,
         all,
         Some(trace_ctx),
-        Some(&digest_ctx),
+        Some(digest_ctx),
         &listed_digests,
         user_ignore,
         user_global,
         no_history,
     ))
 }
+
+/// The observations whose state on disk decides about a unit of `projects`,
+/// one per path (and one more when the path was also listed). Records that are
+/// decided without their observations and written outputs need none.
+fn needed_observations<'s>(
+    projects: &[Project],
+    store: &'s PassStore,
+    env_digest: &str,
+    user_ignore: &[String],
+) -> Vec<&'s Observation> {
+    let mut seen: HashSet<(bool, &str)> = HashSet::new();
+    let mut needed = Vec::new();
+    for project in projects {
+        let toolchain = project.toolchain.trim();
+        for unit in &project.units {
+            let Some(record) = store.get(&unit.id) else {
+                continue;
+            };
+            let Some(traced) = &record.trace else {
+                continue;
+            };
+            if traced.untraceable.is_some()
+                || record.toolchain.trim() != toolchain
+                || traced.env != env_digest
+            {
+                continue;
+            }
+            for (obs, recorded) in &traced.observations {
+                let listed = matches!(obs, Observation::Listed(_));
+                if (listed || recorded != trace::OUTPUT)
+                    && seen.insert((listed, obs.path()))
+                    && !observation_ignored(obs, user_ignore)
+                {
+                    needed.push(obs);
+                }
+            }
+        }
+    }
+    needed
+}
+
+/// Whether an observation still holds, by whether it is a listing, its path
+/// and its recorded digest: many units share the same ones.
+type Compared<'s> = HashMap<(bool, &'s str, &'s str), bool>;
 
 #[allow(clippy::too_many_arguments)]
 fn select_with_digests(
@@ -669,6 +722,7 @@ fn select_with_digests(
     no_history: Option<&NoHistoryBase>,
 ) -> Selection {
     let mut selection = Selection::default();
+    let mut compared = Compared::new();
     for project in projects {
         let mut base: Option<BTreeMap<String, String>> = None;
         let toolchain = project.toolchain.trim().to_string();
@@ -704,6 +758,7 @@ fn select_with_digests(
                     digest_ctx,
                     listed_digests,
                     user_ignore,
+                    &mut compared,
                 )
             });
             let choice = Choice {
@@ -763,8 +818,8 @@ fn no_history_reason(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decide(
-    store: &PassStore,
+fn decide<'s>(
+    store: &'s PassStore,
     id: &str,
     inputs: &BTreeMap<String, String>,
     toolchain: &str,
@@ -774,6 +829,7 @@ fn decide(
     digest_ctx: Option<&DigestContext<'_>>,
     listed_digests: &BTreeMap<Observation, String>,
     user_ignore: &[String],
+    compared: &mut Compared<'s>,
 ) -> Reason {
     if all {
         return Reason::All;
@@ -803,17 +859,17 @@ fn decide(
             changed.extend(changed_paths(&record.inputs, inputs));
         }
         for (obs, recorded) in &traced.observations {
-            if observation_ignored(obs, user_ignore) {
-                continue;
-            }
-            let unchanged = match obs {
-                Observation::Listed(_) => {
-                    listed_digests.get(obs).map(String::as_str) == Some(recorded.as_str())
-                }
-                Observation::Read(path)
-                | Observation::Absent(path)
-                | Observation::Written(path) => trace::digest_matches(recorded, path, digest_ctx),
-            };
+            let listed = matches!(obs, Observation::Listed(_));
+            let unchanged = *compared
+                .entry((listed, obs.path(), recorded.as_str()))
+                .or_insert_with(|| {
+                    observation_ignored(obs, user_ignore)
+                        || if listed {
+                            listed_digests.get(obs) == Some(recorded)
+                        } else {
+                            trace::digest_matches(recorded, obs.path(), digest_ctx)
+                        }
+                });
             if !unchanged {
                 let path = obs.path();
                 changed.insert(if path.is_empty() {

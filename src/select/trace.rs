@@ -46,7 +46,7 @@
 //! A test whose result depends on the old content of a file it overwrites is
 //! flaky, not changed: phase does not select it when that file changes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt::{self, Write as _};
@@ -979,8 +979,34 @@ fn has_drive(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// Where digests are computed: the work tree root, its file universe and a
-/// per-selection cache of content hashes for non-tracked files.
+/// What `fs::metadata` said about a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PathState {
+    /// A file with its length and its modification time (see [`mtime_ns`]).
+    File { len: u64, mtime: String },
+    /// A folder.
+    Folder,
+    /// Nothing is there.
+    Missing,
+    /// The look-up failed for another reason.
+    Unreadable,
+}
+
+/// The entry names of a folder without `__pycache__`, each with whether it is
+/// a folder; `None` when the folder cannot be read.
+type FolderNames = Option<Vec<(String, bool)>>;
+
+/// What one look-up on a thread of [`DigestContext::look_up`] found.
+type Found = (PathBuf, PathState, Option<FolderNames>);
+
+/// The fewest paths worth a thread of their own in [`DigestContext::look_up`].
+const MIN_PATHS_PER_THREAD: usize = 64;
+
+/// Where digests are computed: the work tree root, its file universe and what
+/// was found out about the paths git does not track. Each such path is looked
+/// up, listed and hashed at most once per context (T-381), so a context lives
+/// for one selection or one recording, during which no test or build runs. A
+/// new selection or recording needs a new context to see changes on disk.
 #[derive(Debug, Clone)]
 pub struct DigestContext<'a> {
     /// The work tree root that repository paths are relative to.
@@ -990,6 +1016,12 @@ pub struct DigestContext<'a> {
     /// Cached SHA-256 content hashes for non-tracked files, keyed by OS path.
     /// Computed lazily and at most once per path per context.
     content_hashes: RefCell<HashMap<PathBuf, Result<String, io::ErrorKind>>>,
+    /// What each path is, keyed by OS path.
+    states: RefCell<HashMap<PathBuf, PathState>>,
+    /// The entry names of each listed folder, keyed by OS path.
+    listings: RefCell<HashMap<PathBuf, FolderNames>>,
+    /// How many paths were looked up on disk.
+    lookups: Cell<usize>,
 }
 
 impl<'a> DigestContext<'a> {
@@ -999,7 +1031,105 @@ impl<'a> DigestContext<'a> {
             root,
             universe,
             content_hashes: RefCell::new(HashMap::new()),
+            states: RefCell::new(HashMap::new()),
+            listings: RefCell::new(HashMap::new()),
+            lookups: Cell::new(0),
         }
+    }
+
+    /// How many times this context asked the file system what a path is.
+    pub fn lookups(&self) -> usize {
+        self.lookups.get()
+    }
+
+    /// Looks up the paths of `observations` that git does not track, and lists
+    /// the listed folders, on several threads (at most the number of cores
+    /// minus one). [`digest_all`] and [`digest_matches`] then answer from
+    /// memory; a path that is not looked up here is looked up when needed.
+    pub fn look_up<'o, I>(&self, observations: I)
+    where
+        I: IntoIterator<Item = &'o Observation>,
+    {
+        // Each path once, with whether its entry names are needed too.
+        let mut wanted: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        for observation in observations {
+            let path = observation.path();
+            let list = matches!(observation, Observation::Listed(_));
+            let on_disk = match path.strip_prefix(ABS_PREFIX) {
+                Some(abs) => PathBuf::from(abs),
+                None if !list && (path.is_empty() || self.universe.contains(path)) => continue,
+                None => self.root.join(path),
+            };
+            *wanted.entry(on_disk).or_default() |= list;
+        }
+        wanted.retain(|path, _| !self.states.borrow().contains_key(path));
+        let wanted: Vec<(PathBuf, bool)> = wanted.into_iter().collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        let threads = cores
+            .saturating_sub(1)
+            .min(wanted.len().div_ceil(MIN_PATHS_PER_THREAD))
+            .max(1);
+        let found: Vec<Found> = thread::scope(|scope| {
+            // A thread that cannot start or fails leaves its paths to the
+            // look-up on demand.
+            let handles: Vec<_> = wanted
+                .chunks(wanted.len().div_ceil(threads))
+                .filter_map(|chunk| {
+                    thread::Builder::new()
+                        .spawn_scoped(scope, move || find_all(chunk))
+                        .ok()
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok())
+                .flatten()
+                .collect()
+        });
+        self.lookups.set(self.lookups.get() + found.len());
+        let mut states = self.states.borrow_mut();
+        let mut listings = self.listings.borrow_mut();
+        for (path, state, names) in found {
+            if let Some(names) = names {
+                listings.insert(path.clone(), names);
+            }
+            states.insert(path, state);
+        }
+    }
+
+    /// What is at `path`, looked up once for the lifetime of this context.
+    fn state(&self, path: &Path) -> PathState {
+        if let Some(known) = self.states.borrow().get(path) {
+            return known.clone();
+        }
+        let state = path_state(path);
+        self.lookups.set(self.lookups.get() + 1);
+        self.states
+            .borrow_mut()
+            .insert(path.to_path_buf(), state.clone());
+        state
+    }
+
+    /// The entry names of the folder `dir`, read once for the lifetime of this
+    /// context.
+    fn names(&self, dir: &Path) -> Listing {
+        match self.state(dir) {
+            PathState::Folder => {}
+            PathState::File { .. } | PathState::Missing => return Listing::NoFolder,
+            PathState::Unreadable => return Listing::Unreadable,
+        }
+        let known = self.listings.borrow().get(dir).cloned();
+        let names = known.unwrap_or_else(|| {
+            let names = read_names(dir).ok();
+            self.listings
+                .borrow_mut()
+                .insert(dir.to_path_buf(), names.clone());
+            names
+        });
+        names.map_or(Listing::Unreadable, Listing::Names)
     }
 
     /// The SHA-256 hex digest of the file at `path`, computed lazily and
@@ -1013,6 +1143,41 @@ impl<'a> DigestContext<'a> {
             .borrow_mut()
             .insert(path.to_path_buf(), result.clone());
         result
+    }
+}
+
+/// What listing a path gives.
+enum Listing {
+    /// The entry names, each with whether it is a folder.
+    Names(Vec<(String, bool)>),
+    /// The path is missing or not a folder.
+    NoFolder,
+    /// The folder cannot be read.
+    Unreadable,
+}
+
+/// Looks up every path of `wanted` and lists the folders marked for it.
+fn find_all(wanted: &[(PathBuf, bool)]) -> Vec<Found> {
+    wanted
+        .iter()
+        .map(|(path, list)| {
+            let state = path_state(path);
+            let names = (*list && state == PathState::Folder).then(|| read_names(path).ok());
+            (path.clone(), state, names)
+        })
+        .collect()
+}
+
+/// Asks the file system what is at `path`.
+fn path_state(path: &Path) -> PathState {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => PathState::Folder,
+        Ok(meta) => PathState::File {
+            len: meta.len(),
+            mtime: mtime_ns(&meta),
+        },
+        Err(error) if is_missing(&error) => PathState::Missing,
+        Err(_) => PathState::Unreadable,
     }
 }
 
@@ -1057,16 +1222,18 @@ where
         match observation {
             Observation::Listed(dir) => {
                 if let Some(abs) = dir.strip_prefix(ABS_PREFIX) {
-                    let digest = match read_names(Path::new(abs)) {
-                        Ok(Some(names)) => names_digest(names.into_iter().map(|(name, _)| name)),
-                        Ok(None) => stat_digest(Path::new(abs), ctx),
-                        Err(_) => UNREADABLE.to_string(),
+                    let digest = match ctx.names(Path::new(abs)) {
+                        Listing::Names(names) => {
+                            names_digest(names.into_iter().map(|(name, _)| name))
+                        }
+                        Listing::NoFolder => stat_digest(Path::new(abs), ctx),
+                        Listing::Unreadable => UNREADABLE.to_string(),
                     };
                     digests.insert(observation.clone(), digest);
                 } else {
                     let on_disk = ctx.root.join(dir);
-                    match read_names(&on_disk) {
-                        Ok(Some(names)) if in_gitlink(ctx.universe, dir) => {
+                    match ctx.names(&on_disk) {
+                        Listing::Names(names) if in_gitlink(ctx.universe, dir) => {
                             // Inside a submodule git cannot judge ignores:
                             // every entry counts.
                             digests.insert(
@@ -1074,7 +1241,7 @@ where
                                 names_digest(names.into_iter().map(|(name, _)| name)),
                             );
                         }
-                        Ok(Some(names)) => {
+                        Listing::Names(names) => {
                             let known = universe_children(ctx.universe, dir);
                             let (kept, unknown): (Vec<_>, Vec<_>) = names
                                 .into_iter()
@@ -1085,10 +1252,10 @@ where
                                 unknown,
                             });
                         }
-                        Ok(None) => {
+                        Listing::NoFolder => {
                             digests.insert(observation.clone(), stat_digest(&on_disk, ctx));
                         }
-                        Err(_) => {
+                        Listing::Unreadable => {
                             digests.insert(observation.clone(), UNREADABLE.to_string());
                         }
                     }
@@ -1180,11 +1347,9 @@ pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bo
 
 /// [`ABSENT`], [`DIR`], `len:<bytes>:mtime:<ns>[:sha256:<hex>]` or [`UNREADABLE`].
 fn stat_digest(path: &Path, ctx: &DigestContext<'_>) -> String {
-    match fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => DIR.to_string(),
-        Ok(meta) => {
-            let len = meta.len();
-            let mtime = mtime_ns(&meta);
+    match ctx.state(path) {
+        PathState::Folder => DIR.to_string(),
+        PathState::File { len, mtime } => {
             if len <= MAX_CONTENT_HASH_BYTES {
                 match ctx.file_sha256(path) {
                     Ok(hash) => format!("len:{len}:mtime:{mtime}:sha256:{hash}"),
@@ -1195,24 +1360,22 @@ fn stat_digest(path: &Path, ctx: &DigestContext<'_>) -> String {
                 format!("len:{len}:mtime:{mtime}")
             }
         }
-        Err(error) if is_missing(&error) => ABSENT.to_string(),
-        Err(_) => UNREADABLE.to_string(),
+        PathState::Missing => ABSENT.to_string(),
+        PathState::Unreadable => UNREADABLE.to_string(),
     }
 }
 
 /// Compares `recorded` against the file, folder or missing path at `path`.
 fn stat_digest_matches(recorded: &str, path: &Path, ctx: &DigestContext<'_>) -> bool {
-    match fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => recorded == DIR,
-        Ok(meta) => {
+    match ctx.state(path) {
+        PathState::Folder => recorded == DIR,
+        PathState::File { len, mtime } => {
             let Some(rec) = parse_stat_digest(recorded) else {
                 return false;
             };
-            let len = meta.len();
             if len != rec.len {
                 return false;
             }
-            let mtime = mtime_ns(&meta);
             if rec.mtime != "unknown" && mtime == rec.mtime {
                 return true;
             }
@@ -1225,8 +1388,8 @@ fn stat_digest_matches(recorded: &str, path: &Path, ctx: &DigestContext<'_>) -> 
             ctx.file_sha256(path)
                 .is_ok_and(|actual| actual == expected_hash)
         }
-        Err(error) if is_missing(&error) => recorded == ABSENT,
-        Err(_) => recorded == UNREADABLE,
+        PathState::Missing => recorded == ABSENT,
+        PathState::Unreadable => recorded == UNREADABLE,
     }
 }
 
@@ -1292,14 +1455,8 @@ fn mtime_ns(meta: &fs::Metadata) -> String {
 }
 
 /// The entry names of folder `dir` without `__pycache__`, each with whether
-/// it is a folder; `None` when `dir` is missing or not a folder.
-fn read_names(dir: &Path) -> io::Result<Option<Vec<(String, bool)>>> {
-    match fs::metadata(dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Ok(None),
-        Err(error) if is_missing(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    }
+/// it is a folder.
+fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -1310,7 +1467,7 @@ fn read_names(dir: &Path) -> io::Result<Option<Vec<(String, bool)>>> {
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
         names.push((name, is_dir));
     }
-    Ok(Some(names))
+    Ok(names)
 }
 
 /// The names (folded as by [`fold`]) of the entries directly inside the

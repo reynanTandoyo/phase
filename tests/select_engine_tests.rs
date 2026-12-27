@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use phase::select::engine::{
     MISSING_SELF_REASON, NoHistoryBase, Reason, TraceContext, changed_paths, select_since,
-    select_traced, traced_inputs,
+    select_traced, select_traced_in, traced_inputs,
 };
 use phase::select::store::{PassRecord, PassStore, STORE_VERSION, TracedPassInput};
 use phase::select::trace::{
@@ -2723,4 +2723,127 @@ fn the_test_file_of_a_unit_outside_its_project_folder_is_found_in_its_trace() {
     assert!(phase::select::engine::trace_contains_unit(
         &outside, &read, None
     ));
+}
+
+// ---------------------------------------------------------------------------
+// One look-up per path for all units (T-381)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn units_that_share_paths_look_each_one_up_once() {
+    let (repo_dir, outside_dir, outside_file) = init_traced_repo();
+    let root = repo_dir.path();
+    let outside = outside_dir.path();
+    let abs = |path: &Path| format!("{ABS_PREFIX}{}", path.display());
+    let own_file = outside.join("own.cfg");
+    let missing = outside.join("missing.cfg");
+    fs::write(&own_file, "own\n").unwrap();
+
+    // Twenty units share a file, a folder and a missing path outside git; the
+    // first one also reads a file of its own.
+    let units: Vec<TestUnit> = (0..20)
+        .map(|index| {
+            py_unit(
+                &format!("python:tests/test_a.py::{index:02}"),
+                "",
+                "tests/test_a.py",
+                Deps::Global,
+            )
+        })
+        .collect();
+    let projects = vec![py_project("", units.clone(), &[])];
+    let env = env_digest([("MODE", "test")]);
+    let uni = FileUniverse::from_git(root).unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let mut store = store_in(store_dir.path());
+    for (index, unit) in units.iter().enumerate() {
+        let mut list = vec![
+            Observation::Read("tests/test_a.py".to_string()),
+            Observation::Read(abs(&outside_file)),
+            Observation::Listed(abs(outside)),
+            Observation::Absent(abs(&missing)),
+        ];
+        if index == 0 {
+            list.push(Observation::Read(abs(&own_file)));
+        }
+        let observations = digest_all(list.iter(), &DigestContext::new(root, &uni)).unwrap();
+        store.record_traced_result(
+            TracedPassInput {
+                unit,
+                toolchain: &projects[0].toolchain,
+                universe: &uni,
+                observations,
+                env: env.clone(),
+                untraceable: None,
+                executable: None,
+            },
+            true,
+            SHA_A,
+            AT,
+        );
+    }
+
+    // The selected units with the changed paths, after exactly `lookups`.
+    let run = |lookups: usize| -> Vec<(String, Vec<String>)> {
+        let ctx = DigestContext::new(root, &uni);
+        let selection = select_traced_in(
+            &projects,
+            &ignore(),
+            &[],
+            &store,
+            false,
+            TraceContext::new(root, &env),
+            &[],
+            &[],
+            None,
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(ctx.lookups(), lookups);
+        assert_eq!(selection.selected.len() + selection.skipped.len(), 20);
+        selection
+            .selected
+            .into_iter()
+            .map(|choice| match choice.reason {
+                Reason::Changed { paths, more: 0 } => (choice.id, paths),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    // The shared file, the folder, the missing path and the own file.
+    assert!(run(4).is_empty());
+
+    // A changed file of one unit selects that unit alone.
+    fs::write(&own_file, "own, changed\n").unwrap();
+    assert_eq!(run(4), vec![(units[0].id.clone(), vec![abs(&own_file)])]);
+    fs::remove_file(&own_file).unwrap();
+
+    // A removed file changes its unit, and the listing changes them all.
+    let gone = run(4);
+    assert_eq!(gone.len(), 20);
+    assert_eq!(gone[0].1, vec![abs(outside), abs(&own_file)]);
+    assert_eq!(gone[1].1, vec![abs(outside)]);
+
+    // A new file where a unit looked for one selects every unit.
+    fs::write(&own_file, "own\n").unwrap();
+    fs::write(&missing, "now here\n").unwrap();
+    let new = run(4);
+    assert_eq!(new.len(), 20);
+    assert!(
+        new.iter()
+            .all(|(_, paths)| paths == &vec![abs(outside), abs(&missing)]),
+        "{new:?}"
+    );
+
+    // A changed shared file selects every unit.
+    fs::remove_file(&missing).unwrap();
+    fs::write(&outside_file, "v2, longer\n").unwrap();
+    let shared = run(4);
+    assert_eq!(shared.len(), 20);
+    assert!(
+        shared
+            .iter()
+            .all(|(_, paths)| paths == &vec![abs(&outside_file)]),
+        "{shared:?}"
+    );
 }
