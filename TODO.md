@@ -8334,7 +8334,7 @@
 - why: Release of the milestone.
 - summary: The guides explain the shared Vitest call.
 - final: A release needs four files, all of them small text changes
-- depends: T-364,T-375,T-376,T-386,T-387,T-388,T-389
+- depends: T-364,T-375,T-376,T-386,T-387,T-388,T-389,T-403
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
 - read: src/select/js_run.rs, src/assets/vitest-reporter.mjs
 - steps:
@@ -8532,7 +8532,7 @@
 - summary: Adding a Python test file runs that file, not all of them.
 - final: Leaving a name out must not skip a needed test
 - depends: T-374,T-372
-- files: src/select/python.rs, src/cmd/test_changed.rs, tests/select_python_tests.rs, tests/test_changed_tests.rs
+- files: src/select/python.rs, src/cmd/test_changed.rs, tests/select_python_new_file_tests.rs, tests/test_changed_new_file_tests.rs
 - read: src/select/trace.rs, src/select/engine.rs, src/select/trace_windows.rs
 - steps:
   1. python.rs: for each unit a flag that says whether its own code could look into a folder: one of the words listdir, scandir, iterdir, glob, rglob, walk, fwalk, iter_modules or walk_packages in the test file, its conftest.py chain or a repository file it imports, or an import that cannot be resolved.
@@ -8541,7 +8541,7 @@
   4. Tests: a new test file selects itself only; a test that globs its folder, one whose conftest.py does, and one that starts a program that lists the folder run again; a new conftest.py or a new normal module still selects all.
   5. The same for clashes: when a test creates a file or folder in a folder that only the pytest process of another unit listed, and that unit has no flag, the two do not disturb each other (detect_clashes, ClashKind::Listed). Seen on 2026-12-27: one test that makes the folder out/ in the project folder marked all 10 Python units to run one at a time. A unit with the flag, and a listing by a started program, still clash. Test both.
 - accept: A new test file selects itself and only the tests that could see it, and --audit misses none.
-- verify: cargo test --test select_python_tests --test test_changed_tests
+- verify: cargo test --test 'select_python_*' --test test_changed_new_file_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-376 · A missing target folder does not select every Rust test
@@ -8553,7 +8553,7 @@
 - summary: After cleaning the build folder, or in a new worktree, only the tests of changed code run.
 - final: Wrong inputs here would skip needed tests
 - depends: T-375,T-399
-- files: src/select/rust_run.rs, src/select/trace.rs, src/cmd/test_changed.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- files: src/select/rust_run.rs, src/select/trace.rs, src/cmd/test_changed.rs, tests/select_rust_run_no_target_tests.rs, tests/test_changed_no_target_tests.rs
 - read: src/select/engine.rs, src/select/store.rs
 - steps:
   1. rust_run.rs: every program that cargo built in this run is known with its compile inputs (dep-info), manifest and lock file, not only the test programs.
@@ -8563,7 +8563,7 @@
   5. The same for units of other stacks that load a Rust library of the repository (Flutter with FFI): only when cargo metadata shows that the file is an artifact of a workspace target and its dep-info can be read, else as today.
   6. Tests: all pass, target removed, nothing is selected; the source of a started program changed, the tests that start it are selected; a build script input changed; a test that reads its own file in target; a new worktree of the same commit selects nothing.
 - accept: A dry run without target/ selects what it selects with it, and a change in the source of a started program still selects its tests.
-- verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- verify: cargo test --test 'select_rust_run_*' --test test_changed_no_target_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-377 · [test_select] shared_files names files that tests may write at the same time
@@ -8763,7 +8763,7 @@
 - why: GitHub #50: only a script around the tests can fill PHASE_COVERED_CHECKS_PATH (DEC-071). Projects that now call phase test-changed run the tests of their task checks twice.
 - summary: The tests of a finished task are not run a second time after the test run.
 - final: A wrong yes would skip a task check
-- files: src/select/covered.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_covered_tests.rs, tests/test_changed_tests.rs
+- files: src/select/covered.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_covered_tests.rs, tests/test_changed_covered_tests.rs
 - read: src/cmd/run.rs, src/select/rule.rs
 - steps:
   1. covered.rs: read one check command. It is understood only when every part (split at && and ;) is a plain call of cargo test with -p, --package, --test, --lib, --bin, --workspace, of vitest run, jest or pytest with files, or of flutter test with files, optional cd into a folder of the repository first. Anything else (a name filter, other options, pipes, variables, another program) is not covered.
@@ -8772,7 +8772,7 @@
   4. Several calls of phase test-changed in one test_cmd: each one adds only what it can prove alone.
   5. Tests: every form, every refused form, a failed unit, a skipped unit, a unit that does not exist.
 - accept: A check that names whole test files which passed is reported, and every check with anything else in it still runs.
-- verify: cargo test --test select_covered_tests --test test_changed_tests
+- verify: cargo test --test select_covered_tests --test test_changed_covered_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-387 · Test files for Node's own runner run with node --test
@@ -8783,14 +8783,14 @@
 - why: GitHub #53: files that import node:test are started with Jest, which is not installed there, so they can never pass. js_runner is one command for the whole repository.
 - summary: Tests written for Node's own test runner work without a script.
 - final: A second runner inside one stack
-- files: src/select/js.rs, src/select/js_run.rs, tests/select_js_tests.rs, tests/select_js_run_tests.rs
+- files: src/select/js.rs, src/select/js_run.rs, tests/select_js_node_runner_tests.rs
 - steps:
   1. js.rs: a test file that imports or requires node:test, and does not import vitest or @jest/globals, gets run.kind = node. Without a js_runner setting it does not count when the project's runner is asked for its files, and a project that has only such files is not asked.
   2. js_run.rs: such a unit runs with node --test <file>, judged by the exit code, alone and traced. A set js_runner still gets every file, as today.
   3. When the found runner is not installed (command not found, or npx and pnpm say so), the run fails once with an error that names the runner, the project and js_runner, instead of one failed unit per file.
   4. Tests: discovery, a passing and a failing file with the real node (skipped without node), a mixed project, a runner that is missing.
 - accept: A repository with Vitest files and node:test files runs both without js_runner, and a missing runner gives one clear error.
-- verify: cargo test --test select_js_tests --test select_js_run_tests
+- verify: cargo test --test 'select_js_*'
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-388 · Runner and variables from the cargo config are used under the tracer
@@ -8802,7 +8802,7 @@
 - summary: Rust tests that need a special starter get it in phase as well.
 - final: Has to match cargo's own rules exactly
 - depends: T-399
-- files: src/select/rust_run.rs, tests/select_rust_run_tests.rs
+- files: src/select/rust_run.rs, tests/select_rust_run_cargo_config_tests.rs
 - steps:
   1. Read cargo's settings as cargo does, in one place: --config in rust_args (KEY=VALUE or a file), then .cargo/config.toml and .cargo/config from the workspace folder upwards and in CARGO_HOME, the nearer file wins. T-399 already makes these files inputs of every Rust unit: use its list of files.
   2. The runner: CARGO_TARGET_<TRIPLE>_RUNNER, then target.<triple>.runner. String and list form; relative paths in the program as cargo resolves them. The triple is that of --target, else the host of rustc -vV. unit_command: the runner with its arguments before the test program.
@@ -8811,7 +8811,7 @@
   5. A runner under a cfg(...) key cannot be judged: warn once and run these units through cargo test without the tracer.
   6. Tests: each source, order, both forms, a real run with a small runner program, a cfg key; [env] plain, forced, relative and one that is set already; a test that loads a DLL of a workspace cdylib.
 - accept: A test that only passes with the runner, a variable of [env] or a DLL that cargo test finds passes traced and untraced, and a runner phase cannot judge gives a warning.
-- verify: cargo test --test select_rust_run_tests
+- verify: cargo test --test 'select_rust_run_*'
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-389 · The skill file is written with one kind of line ending
@@ -9116,12 +9116,14 @@
 - milestone: T-362
 - why: DEC-090. A change in test_changed.rs left 11 of 12 test programs byte for byte the same, but all of them ran.
 - summary: A source change runs only the Rust tests whose program it changes.
-- files: src/select/rust_run.rs, src/cmd/test_changed.rs, src/select/store.rs
+- final: Judging a program as the same wrongly would skip a needed test
+- depends: T-376
+- files: src/select/rust_run.rs, src/cmd/test_changed.rs, src/select/store.rs, tests/select_rust_run_same_program_tests.rs, tests/test_changed_same_program_tests.rs
 - steps:
   1. Build the selected programs, compare each without its time stamp and debug entry with the one of the last pass, and skip the unit when that and everything it observed while it ran are unchanged.
   2. --audit checks these units like every skipped one.
 - accept: A change that leaves a test program the same runs none of its tests, and --audit misses none.
-- verify: cargo test --test select_rust_run_tests
+- verify: cargo test --test 'select_rust_run_*' --test test_changed_same_program_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-404 · The live checks with real projects are part of the repository
