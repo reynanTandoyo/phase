@@ -8284,7 +8284,7 @@
 - why: GitHub #47, comment of 2026-12-26. The vitest process reads and transforms the source files for all test files, so the tracer alone cannot say which file belongs to which test; the module graph of Vitest can. Checked on 2026-12-27: walking importedModules from the test file in viteEnvironment.moduleGraph gives the files each test really used, also one loaded with import(`../src/${n}.js`).
 - summary: The selected Vitest files of a project run together, and phase still knows for each one what it depends on.
 - final: Splitting reads wrongly would skip a needed test
-- depends: T-363,T-365
+- depends: T-363,T-365,T-398
 - files: src/select/js_run.rs, src/assets/vitest-reporter.mjs, src/cmd/test_changed.rs, tests/select_js_run_tests.rs, tests/test_changed_tests.rs
 - read: src/select/dart_run.rs, src/select/trace.rs, src/select/mod.rs, src/select/js.rs
 - steps:
@@ -8460,10 +8460,8 @@
 - note (2026-12-27, phase-T-372-claude): done — A call that cannot be split now leaves out Dart sources only other tests import; warning says so; tests updated (not run yet, TEST phase)
 
 ### T-373 · A program that is ended before it began does not make its test run always
-- status: claimed
+- status: done
 - owner: phase-T-373-claude
-- claimed: 2026-12-27T06:47+01:00
-- session: ae66e4c8-3190-4da6-8d14-c3422074e9fa
 - priority: P1 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: GitHub #63: a test starts a program and ends it after 0.001 s. The tracer DLL never ran in it, so there is a C and a J line but no P line, and the trace counts as incomplete.
@@ -8479,7 +8477,10 @@
   5. Tests: a traced python process that starts a program suspended and ends it, and one with timeout=0.001 in a loop; a child whose log cannot be written; a child without the DLL (Git Bash case) stays untraceable.
 - accept: A test that starts a program and ends it at once is traceable, and a program that really ran without the tracer is not.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 209be712bba5e9843e1e222a2c7a1a77b895bb15
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-373-claude): done — The C line says 'ready' when the child has the tracer DLL and its settings, and the J line has the exit code. A ready child without a P line that the launcher saw end counts as ended before it began: only its program file is recorded, for the process that started it. Stricter than the brief: it stays untraceable when it still runs at the end, when the exit code is unknown, or when it is a Windows error 0xCxxxxxxx (a program whose own DLL is missing also leaves no P line). Other than the brief: the event has no name; each process gets an open handle with its settings, so a sandboxed process can report too. A lost log is no longer deleted; the launcher adds a reason, or ends with its own exit code 0x50485452 when launch.log cannot be written. Probe (1 of 5 used, 1 left): 702 programs ended after 1 ms, also beside 32 busy ones, and the launcher read every exit code. The settings have a new GUID, so an older phase that traces these tests does not mix with them. The new tests compile and are not run: they run in TEST.
 
 ### T-374 · pytest looks only at the test files it was asked to run
 - status: done
@@ -8831,7 +8832,7 @@
 - why: Release of the milestone.
 - summary: The guides explain covered checks and the runners.
 - final: A release needs five files, all of them small text changes
-- depends: T-387,T-388,T-389,T-375,T-376
+- depends: T-387,T-388,T-389,T-375,T-376,T-386
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.16.0.
@@ -8885,15 +8886,17 @@
 - note (2026-12-27, phase-T-393-claude): done — cargo tree decides the features of a package whose gated test targets would be left out; with --edges no-build,no-proc-macro, because plain cargo tree also prints the host copy's features
 
 ### T-394 · A search for a program through PATH depends only on the names it asked for
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-394-claude
+- claimed: 2026-12-27T07:03+01:00
+- session: acb4d54b-2bde-46af-a239-dc48c29e2aaa
 - priority: P1 · difficulty: 4 · type: bug
 - milestone: T-369
 - why: GitHub #65: cmd looks for pnpm.* in every PATH folder. The tracer records the whole folder as listed, so installing any program there (phase.old.exe next to phase.exe) selected all 817 JS test files, 40 minutes.
 - summary: Installing or updating a program no longer makes all JavaScript tests run again.
 - final: A wrong pattern rule would skip needed tests
 - depends: T-373
-- files: tracer/windows/hook.cpp, src/select/trace.rs, src/select/trace_windows.rs, tests/select_trace_tests.rs, tests/select_trace_windows_tests.rs
+- files: tracer/windows/hook.cpp, src/select/trace.rs, src/select/trace_windows.rs, tests/select_trace_tests.rs, tests/select_trace_windows_tests.rs, src/select/engine.rs, src/select/store.rs, src/cmd/test_changed.rs
 - steps:
   1. hook.cpp, handle_directory_query: a name with wildcards is written with the folder. NT keeps the pattern of the first query for the life of the handle, so later queries on it need nothing; a restart of the scan with another pattern is a new entry. Win32 changes * and ? into < > and a quote sign: write what NT got.
   2. trace.rs: a new observation, folder plus pattern. Its digest is the one of the names that match the pattern now, compared as NT does (FsRtlIsNameInExpression: also < > and the quote sign, letters without case, and the 8.3 name when the volume has them). Pattern * stays a plain listing. In a repository folder the rules for ignored names stay as they are.
@@ -8904,6 +8907,7 @@
 - accept: Adding phase.old.exe to a PATH folder selects no test, and adding pnpm.cmd to an earlier PATH folder selects those that start pnpm.
 - verify: cargo test --test select_trace_tests --test select_trace_windows_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-394-claude): files added: src/select/engine.rs, src/select/store.rs, src/cmd/test_changed.rs — The new observation is a new kind of Observation, and these three files match on every kind: the reason (engine.rs), the stored form (store.rs), --explain and the clash check (test_changed.rs).
 
 ### T-395 · A unit that cannot be started fails alone, and an early end says what has no result
 - status: done
@@ -8976,6 +8980,23 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-397-claude): forced claim (files held by T-373)
 - note (2026-12-27, phase-T-397-claude): done — A call that is not split now carries what its test programs observed together (SplitTrace.unusable is a NotSplit: reason plus testers, an Option). A Dart source any of them read stays for every unit of the call; with unknown testers no Dart source is left out and the warning has its old text. Windows: a process counts for the testers when any possible parent leads to one or its parent is unknown. Three commits of tests' worth: 2 with the fake tracer, 2 of the log reader; clippy and fmt clean, tests not run yet (TEST).
+
+### T-398 · Vitest's cache manifest is no input of a test
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-362
+- why: Found on 2026-12-27 with Vitest 5.1.2 and phase 1.13.0: Vitest 5 keeps node_modules/.vitest-cache/_manifest-<name>-<8 hex>.json, a list of module URL and cache key, and writes it when a key changed. Vitest only reads it to write it again. So a change in src/a.js selected tests that do not use it: 'changed: node_modules/.vitest-cache/_manifest-v5-30733348.json'.
+- summary: With Vitest 5 a changed file no longer selects tests that do not use it.
+- files: src/select/trace.rs, tests/select_trace_tests.rs
+- steps:
+  1. trace.rs: do the same as for CARGO_RUSTC_INFO (T-371, commit 9027622): a path of any kind whose file name starts with _manifest- and ends with .json, directly in a folder named .vitest-cache, is dropped, also when it is read, looked up or written, and also from the names of that folder when it is listed.
+  2. Every other file in .vitest-cache stays an input as today: the cached modules have names made of their content.
+  3. Update the comments that list what is dropped (the module header, Place::Dropped and the digest rule of a listed folder).
+  4. Tests next to those of T-371: the manifest is dropped for each kind, a cached module beside it stays, a _manifest-x.json in another folder stays, a listed .vitest-cache has the same digest with and without the manifest.
+- accept: A trace that names the manifest gives no observation of it, and every other file of the folder is kept.
+- verify: cargo test --test select_trace_tests
+- note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
 
