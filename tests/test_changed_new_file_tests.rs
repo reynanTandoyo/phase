@@ -15,7 +15,7 @@ use phase::error::PhaseError;
 use phase::runner::{RunOptions, RunOutcome};
 use phase::select::FileUniverse;
 use phase::select::python::WITHOUT_TESTS;
-use phase::select::store::{ClashKind, SerialCause};
+use phase::select::store::{CLASH_RULE, ClashKind, SerialCause};
 use phase::select::trace::{self, DigestContext, Observation, SplitTrace, TraceLog, Tracer};
 use phase::select::trace_windows::{WindowsTracer, parse_log_dir};
 use std::collections::BTreeMap;
@@ -360,7 +360,11 @@ fn cause_of_b(
 
 fn clash(path: &str, kind: ClashKind) -> Option<SerialCause> {
     let path = path.to_string();
-    Some(SerialCause::Clash { path, kind })
+    Some(SerialCause::Clash {
+        path,
+        kind,
+        rule: CLASH_RULE,
+    })
 }
 
 #[test]

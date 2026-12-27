@@ -192,7 +192,7 @@ use crate::select::rust_run::{
 };
 pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
-    ClashKind, PassRecord, PassStore, STORE_DIR, SerialCause, TestList, TracedPass,
+    CLASH_RULE, ClashKind, PassRecord, PassStore, STORE_DIR, SerialCause, TestList, TracedPass,
     TracedPassInput, timestamp_now,
 };
 use crate::select::trace::{
@@ -920,16 +920,29 @@ impl Plan {
             || trace::is_vitest_own(file)
     }
 
+    /// True when `path` (of an observation) is a folder on disk now.
+    fn is_folder(&self, path: &str) -> bool {
+        match path.strip_prefix(trace::ABS_PREFIX) {
+            Some(absolute) => Path::new(absolute).is_dir(),
+            None => self.root.join(path).is_dir(),
+        }
+    }
+
     /// Why unit `id` runs one at a time according to `store`. `None` when it
     /// may run beside others: it is not marked, its mark has no cause (an older
     /// phase set it, so it is tried in parallel once), or the path of its mark
-    /// is no clash any more. Without a tracer the marks have no effect.
+    /// is no clash any more, or an older [`CLASH_RULE`] found it on a folder
+    /// that no unit listed. Without a tracer the marks have no effect.
     fn serial_cause<'s>(&self, store: &'s PassStore, id: &str) -> Option<&'s SerialCause> {
         if !self.tracing.traced() {
             return None;
         }
         store.serial_cause(id).filter(|cause| match cause {
-            SerialCause::Clash { path, .. } => !self.is_harmless(path),
+            SerialCause::Clash { path, kind, rule } => {
+                let is_old_folder_mark =
+                    *rule < CLASH_RULE && *kind != ClashKind::Listed && self.is_folder(path);
+                !self.is_harmless(path) && !is_old_folder_mark
+            }
             SerialCause::FailedBesideOthers => true,
         })
     }
@@ -1486,7 +1499,7 @@ fn choices_json(plan: &Plan, store: &PassStore, choices: &[Choice]) -> Value {
                     "project": choice.project_dir,
                     "reason": choice.reason.to_string(),
                     "one_at_a_time": plan.serial_cause(store, &choice.id).map(|cause| match cause {
-                        SerialCause::Clash { path, kind } => {
+                        SerialCause::Clash { path, kind, .. } => {
                             json!({ "path": shown_path(path), "kind": kind })
                         }
                         SerialCause::FailedBesideOthers => {
@@ -3224,9 +3237,14 @@ impl TracedRuns<'_> {
             recorder.warnings.push(warning);
         }
         for (id, (path, kind)) in clashes {
-            recorder
-                .store
-                .mark_serial_because(&id, SerialCause::Clash { path, kind });
+            recorder.store.mark_serial_because(
+                &id,
+                SerialCause::Clash {
+                    path,
+                    kind,
+                    rule: CLASH_RULE,
+                },
+            );
         }
 
         todo.sort_unstable_by_key(|(index, _)| *index);

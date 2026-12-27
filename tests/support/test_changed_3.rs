@@ -11,7 +11,7 @@ use phase::cli::TestChangedArgs;
 use phase::cmd::test_changed::{run_with_runners, run_with_tracer};
 use phase::cmd::{Ctx, Report};
 use phase::git::Repo;
-use phase::select::store::{ClashKind, PassRecord, PassStore, SerialCause, TracedPass};
+use phase::select::store::{CLASH_RULE, ClashKind, PassRecord, PassStore, SerialCause, TracedPass};
 use phase::select::trace::Observation;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -186,6 +186,7 @@ pub fn wrote(path: &str) -> SerialCause {
     SerialCause::Clash {
         path: path.to_string(),
         kind: ClashKind::Wrote,
+        rule: CLASH_RULE,
     }
 }
 

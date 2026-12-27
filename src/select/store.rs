@@ -852,6 +852,10 @@ impl Tables {
     }
 }
 
+/// The version of the rules that find a clash (1: opening an existing folder
+/// with write rights is no write, GitHub #68).
+pub const CLASH_RULE: u8 = 1;
+
 /// Why a unit is marked serial. A mark of phase 1.13 or older has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -863,6 +867,9 @@ pub enum SerialCause {
         /// behind [`crate::select::trace::ABS_PREFIX`].
         path: String,
         kind: ClashKind,
+        /// The [`CLASH_RULE`] that found the clash; 0 in an older mark.
+        #[serde(default)]
+        rule: u8,
     },
     /// The unit failed beside other units and passed alone.
     FailedBesideOthers,
