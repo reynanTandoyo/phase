@@ -9301,6 +9301,21 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-409-claude): done — Guard leaves out phase test-changed starts that run no test in CODE; four test cases added for test_cmd = phase test-changed; cargo test not run in CODE (verify deferred to TEST)
 
+### T-410 · The live checks know that a Rust test with the same program is skipped
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-400
+- why: Live check of v2.0.0: rust_inputs.py and same_tests.py expect every Rust test whose sources changed to run. Since T-403 one with the same built program is skipped after the build and stands under same_program in the report.
+- summary: The automatic check with real projects fits the new behaviour of phase.
+- files: live/rust_inputs.py, live/same_tests.py
+- steps:
+  1. rust_inputs.py: a changed input has reached a unit when the unit is in selected or in same_program of the report. The units whose program really changes must be in selected: app:lib and app:test:it for text.txt, new.txt in data and its removal, gen:lib for number.txt, all four for the cargo config.
+  2. same_tests.py: for the two Rust projects the change is a new test function in src/report.rs instead of a comment, so rust:demo:lib has to run.
+- accept: phase run live-check is green with the build of v2.0.0, and an input that no unit gets still fails it.
+- verify: python -m py_compile live/rust_inputs.py live/same_tests.py
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
