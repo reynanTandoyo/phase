@@ -8329,10 +8329,8 @@
 - note (2026-12-27, phase-T-365-claude): done — vitest_batch added: unset is on, off with js_runner; explicit value counts; accepted change is Neutral. cargo check and clippy clean; tests deferred to TEST.
 
 ### T-366 · README, CHANGELOG and version 2.0.0: shared Vitest call, runners and task checks
-- status: claimed
+- status: done
 - owner: phase-T-366-claude
-- claimed: 2026-12-27T11:56+01:00
-- session: b125f554-288c-441a-a949-e4e65d46ed81
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-362
 - why: Release of the milestone.
@@ -8350,9 +8348,12 @@
   6. src/assets/orchestrator.md (the sentence about test_cmd and covered checks) and src/assets/worker.md (the line about PHASE_COVERED_CHECKS_PATH): phase test-changed reports covered checks itself, and a test that was skipped because nothing changed since its last pass counts (DEC-087). A script of a project may do the same.
 - accept: The version is 2.0.0, the README says when Vitest files share a call and explains each other point.
 - verify: cargo test --test next_help_tests
+- commit: 565b66fef0bec2981110fb63f3858cd28474f6b4
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): CHANGELOG also: T-409 (--explain in CODE), and that after the update every Rust test runs once more when the target folder is missing, because older records hold the content of the programs (T-376).
 - note (2026-12-27, claude-opus-5.5): README and CHANGELOG also: the new report key same_program of phase test-changed (T-403).
+- note (2026-12-27, phase-T-366-claude): done — Version 2.0.0, CHANGELOG, README and both playbooks updated; cargo check passes. cargo test --test next_help_tests not run (CODE), deferred to TEST.
 
 ### T-367 · Rust: a source file that no target reaches counts for every unit without a trace
 - status: done
