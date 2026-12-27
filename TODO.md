@@ -9068,6 +9068,86 @@
 - note (2026-12-27, phase-T-399-claude): files added: tests/select_store_tests.rs — It builds a TracedPass field by field, and the record gets one new field (made with the build inputs).
 - note (2026-12-27, phase-T-399-claude): done — What build scripts read (rerun-if-changed, or the whole package without such lines) and cargo's settings files (.cargo/config.toml and config up to the root, CARGO_HOME, --config, include) are inputs of the Rust units; every Rust record of an older phase runs once. Checked with cargo check and clippy only; the new tests run in TEST.
 
+### T-400 · [M55] The tests of phase are small, fast and fit the test picker
+- status: open
+- owner: —
+- type: milestone
+- goal: No test file has more than 500 lines. A change of one source file runs only the test programs that it changes. A full run takes less than 3 minutes on the owner's PC. Every removed test is on a list with its reason. Done without a phase cycle, which the owner allowed for this once on 2026-12-27. M51 goes on after it.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-401 · Every test file over 500 lines is split by topic
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: chore
+- milestone: T-400
+- why: 25 of 69 files have over 1,000 lines; workers block each other there and a small change runs a whole file.
+- summary: Many small test files instead of a few huge ones.
+- files: tests/
+- steps:
+  1. A script splits by topic and moves each test unchanged; shared helpers go to tests/support, one file per area.
+  2. The list of test names before and after is the same.
+- accept: No file in tests has more than 500 lines and every one of the 2203 test names is still there.
+- verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-402 · The ten slowest test files run in seconds
+- status: open
+- owner: —
+- priority: P0 · difficulty: 4 · type: chore
+- milestone: T-400
+- why: They hold 22 percent of the tests and take 62 percent of the test time.
+- summary: The slow tests become fast.
+- files: tests/
+- steps:
+  1. Measure each test; replace started programs by calls of the code, real waiting by a given clock, and git calls by a copied repository.
+  2. Merge tests that differ only in their data into one table test and delete redundant ones; note each with its reason in the task.
+- accept: The sum of these files is at most a third of what it was, and each removed test has a reason.
+- verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-403 · A Rust test whose built program is the same is skipped
+- status: open
+- owner: —
+- priority: P0 · difficulty: 4 · type: feature
+- milestone: T-400
+- why: DEC-090. A change in test_changed.rs left 11 of 12 test programs byte for byte the same, but all of them ran.
+- summary: A source change runs only the Rust tests whose program it changes.
+- files: src/select/rust_run.rs, src/cmd/test_changed.rs, src/select/store.rs
+- steps:
+  1. Build the selected programs, compare each without its time stamp and debug entry with the one of the last pass, and skip the unit when that and everything it observed while it ran are unchanged.
+  2. --audit checks these units like every skipped one.
+- accept: A change that leaves a test program the same runs none of its tests, and --audit misses none.
+- verify: cargo test --test select_rust_run_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-404 · The live checks with real projects are part of the repository
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: chore
+- milestone: T-400
+- why: They found six bugs before 1.14.0 but exist only in a temporary folder.
+- summary: The live test uses small real projects for each language.
+- files: live/, phase.toml
+- steps:
+  1. One small script per topic and a runner that starts them side by side; live_check_cmd calls it (needs phase config accept by the owner).
+- accept: phase run live-check runs the real projects and takes about two minutes.
+- verify: python -m compileall -q live
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-405 · A test file with more than 500 lines is refused
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: chore
+- milestone: T-400
+- why: So the files do not grow again.
+- summary: Large test files cannot come back.
+- files: tests/test_size_tests.rs
+- steps:
+  1. A test counts the lines of every file in tests and names those over 500.
+- accept: The test fails for a file with 501 lines.
+- verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
