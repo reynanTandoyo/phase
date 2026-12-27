@@ -14,6 +14,10 @@
 //!   every JS/TS file under a `__tests__/` directory. A unit is one test
 //!   file, id `js:<path>`, run spec `kind = "file"` with the path relative to
 //!   the project directory in `target`.
+//! - **Files for Node's own runner** (T-387): a test file that imports
+//!   `node:test`, but not `vitest` or `@jest/globals`, gets `kind = "node"`
+//!   ([`NODE_KIND`]). Unless a `js_runner` is configured, which gets every
+//!   file, such a file is no reason to ask Vitest or Jest for its test files.
 //! - **Other test files** (DEC-081): a project may name its test files in its
 //!   own way (`test.include`, `testMatch`), and its config is code, so only
 //!   Vitest or Jest knows them. `phase test-changed` asks the projects of
@@ -149,6 +153,15 @@ const CONFIG_NAMES: [&str; 3] = [".babelrc", ".swcrc", "jest.config"];
 /// The test runners that can list their test files, as `package.json` names
 /// them.
 const RUNNERS: [&str; 2] = ["vitest", "jest"];
+
+/// The [`RunSpec::kind`] of a test file for Node's own test runner.
+pub const NODE_KIND: &str = "node";
+
+/// The module of Node's own test runner.
+const NODE_TEST_MODULE: &str = "node:test";
+
+/// The modules by which a test file belongs to one of the [`RUNNERS`].
+const RUNNER_MODULES: [&str; 2] = ["vitest", "@jest/globals"];
 
 /// The Vitest option that makes sources with tests inside them test files, and
 /// the text by which Vitest knows such a source.
@@ -353,6 +366,12 @@ impl JsGraph {
         self
     }
 
+    fn has_js_runner(&self) -> bool {
+        self.js_runner
+            .as_deref()
+            .is_some_and(|command| !command.trim().is_empty())
+    }
+
     fn toolchain(&self, root: &Path) -> &str {
         self.toolchain.get_or_init(|| node_version(root))
     }
@@ -362,7 +381,7 @@ impl StackGraph for JsGraph {
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> {
         let read = |path: &str| read_text(root, path);
         let mut graph = Graph::new(universe, &read);
-        let asked = graph.runner_dirs();
+        let asked = graph.runner_dirs(self.has_js_runner());
         let mut lists = if asked.is_empty() {
             BTreeMap::new()
         } else {
@@ -386,7 +405,7 @@ impl StackGraph for JsGraph {
     ) -> Result<Vec<ListRequest>, PhaseError> {
         let read = |path: &str| read_text(root, path);
         let mut graph = Graph::new(universe, &read);
-        let dirs = graph.runner_dirs();
+        let dirs = graph.runner_dirs(self.has_js_runner());
         if dirs.is_empty() {
             return Ok(Vec::new());
         }
@@ -1326,9 +1345,15 @@ impl<'a> Graph<'a> {
 
     /// The projects whose runner is asked for its test files: those with a test
     /// file that phase knows by its name, and those that name Vitest or Jest in
-    /// their `package.json` or have a config of one of them.
-    fn runner_dirs(&self) -> BTreeSet<String> {
-        let mut dirs: BTreeSet<String> = self.named_tests().into_keys().collect();
+    /// their `package.json` or have a config of one of them. A file for Node's
+    /// own runner counts only with a configured `js_runner`.
+    fn runner_dirs(&mut self, has_js_runner: bool) -> BTreeSet<String> {
+        let mut dirs = BTreeSet::new();
+        for (dir, tests) in self.named_tests() {
+            if has_js_runner || tests.iter().any(|test| !self.is_node_test(test)) {
+                dirs.insert(dir);
+            }
+        }
         for (dir, package) in &self.packages {
             if package.names_runner() {
                 dirs.insert(dir.clone());
@@ -1402,6 +1427,21 @@ impl<'a> Graph<'a> {
         inputs
     }
 
+    /// True when the test file `path` is written for Node's own test runner.
+    fn is_node_test(&mut self, path: &str) -> bool {
+        let Some(text) = self.text(path) else {
+            return false;
+        };
+        if !text.contains(NODE_TEST_MODULE) {
+            return false;
+        }
+        let specifiers = parse_source(&text).specifiers;
+        specifiers.iter().any(|spec| spec == NODE_TEST_MODULE)
+            && !specifiers
+                .iter()
+                .any(|spec| RUNNER_MODULES.contains(&spec.as_str()))
+    }
+
     /// True when `path` can be read and holds `word`.
     fn text_has(&mut self, path: &str, word: &str) -> bool {
         self.text(path).is_some_and(|text| text.contains(word))
@@ -1423,12 +1463,17 @@ impl<'a> Graph<'a> {
                     Deps::Files(files)
                 }
             };
+            let kind = if self.is_node_test(test) {
+                NODE_KIND
+            } else {
+                "file"
+            };
             units.push(TestUnit {
                 id: format!("js:{}", id_path(test)),
                 stack: Stack::Js,
                 project_dir: dir.to_string(),
                 run: RunSpec {
-                    kind: "file".to_string(),
+                    kind: kind.to_string(),
                     package: String::new(),
                     target: relative_to(dir, test),
                     args: Vec::new(),

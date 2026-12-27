@@ -13,10 +13,17 @@
 //! Test files (DEC-081): `vitest list --filesOnly --json` or `jest --listTests
 //! --json`, with the same base command, says which files the project's own
 //! config makes test files ([`StackRunner::list_test_files`]).
+//!
+//! Without a configured `js_runner`, a file for Node's own test runner
+//! ([`NODE_KIND`], T-387) runs alone with `node --test <file>` and its exit
+//! code decides. Before a found runner starts, phase looks whether it is
+//! installed, so a missing one is one error and not a failure of every file.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -25,6 +32,7 @@ use serde_json::Value;
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
+use crate::select::js::NODE_KIND;
 use crate::select::rust_run::format_step_line;
 use crate::select::trace;
 use crate::select::{Project, StackRunner, TestFiles, TestUnit, UnitCommand, UnitResult};
@@ -36,6 +44,22 @@ const REPORT_FILENAME: &str = "js.json";
 /// How long Vitest or Jest may take to list its test files. It loads the
 /// project's config and runs no test.
 const LIST_TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// How long a runner may take to print its version.
+const VERSION_TIME_LIMIT: Duration = Duration::from_secs(60);
+
+/// The npm error codes of a registry that gives no package. npx asks the
+/// registry only for a runner that is not installed.
+const NPM_FETCH_ERRORS: [&str; 8] = [
+    "e404",
+    "eai_again",
+    "econnrefused",
+    "econnreset",
+    "enotcached",
+    "enotfound",
+    "etarget",
+    "etimedout",
+];
 
 /// The most characters of the runner's own message in a reason.
 const MAX_REASON_CHARS: usize = 300;
@@ -63,23 +87,92 @@ pub struct ResolvedJsRunner {
 pub struct JsRunner {
     /// Configured JS/TS runner from `[test_select] js_runner`.
     pub js_runner: Option<String>,
+    /// The project folder and command of each found runner that is installed.
+    installed: Arc<Mutex<BTreeSet<(PathBuf, String)>>>,
 }
 
 impl JsRunner {
     /// Creates a runner with an optional `[test_select] js_runner` override.
     pub fn new(js_runner: Option<String>) -> Self {
-        Self { js_runner }
+        Self {
+            js_runner,
+            installed: Arc::default(),
+        }
+    }
+
+    /// The configured `js_runner`, `None` when it is unset or blank.
+    fn configured(&self) -> Option<&str> {
+        self.js_runner
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+    }
+
+    /// True when `unit` runs with `node --test`. A configured `js_runner` gets
+    /// every file.
+    fn uses_node(&self, unit: &TestUnit) -> bool {
+        unit.run.kind == NODE_KIND && self.configured().is_none()
+    }
+
+    /// Refuses when the runner that phase found for the project is not
+    /// installed. A configured `js_runner` is not checked.
+    fn check_installed(
+        &self,
+        root: &Path,
+        project_dir: &str,
+        runner: &ResolvedJsRunner,
+    ) -> Result<(), PhaseError> {
+        if self.configured().is_some() {
+            return Ok(());
+        }
+        let cwd = join_dir(root, project_dir);
+        let (name, bin) = match runner.kind {
+            JsRunnerKind::Vitest => ("Vitest", "vitest"),
+            JsRunnerKind::Jest => ("Jest", "jest"),
+        };
+        let key = (cwd, runner.command.clone());
+        // Held during the check, so a project is looked at once.
+        let mut installed = self
+            .installed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if installed.contains(&key) {
+            return Ok(());
+        }
+        let cwd = &key.0;
+        let manager = runner.command.split_whitespace().next().unwrap_or_default();
+        let has_files = has_local_bin(root, cwd, bin) && is_on_path(manager);
+        if !has_files {
+            let command = build_version_command(&runner.command);
+            let options = RunOptions::new()
+                .cwd(cwd)
+                .time_limit(VERSION_TIME_LIMIT)
+                .env("NO_COLOR", "1")
+                .env("npm_config_yes", "false");
+            let outcome = run_shell(&command, &trace::strip_session_env_options(options))?;
+            if says_not_installed(bin, &outcome) {
+                let project = if project_dir.is_empty() {
+                    "in the repository root".to_string()
+                } else {
+                    format!("`{project_dir}`")
+                };
+                return Err(PhaseError::prereq_missing(format!(
+                    "{name}, the test runner found for the JS/TS project {project}, is not installed: `{}` does not start",
+                    runner.command
+                ))
+                .with_hint(format!(
+                    "install the packages of the project with {name}, or set js_runner under [test_select] in phase.toml to the command that runs its tests"
+                )));
+            }
+        }
+        installed.insert(key);
+        Ok(())
     }
 
     /// Resolves the base command and runner kind for `project_cwd` (walking up
     /// to `root` for workspace `package.json` and lock files).
     pub fn resolve_runner(&self, root: &Path, project_cwd: &Path) -> ResolvedJsRunner {
-        if let Some(cmd) = self
-            .js_runner
-            .as_deref()
-            .map(str::trim)
-            .filter(|cmd| !cmd.is_empty())
-        {
+        if let Some(cmd) = self.configured() {
             let lower = cmd.to_ascii_lowercase();
             let kind = if lower.contains("vitest") {
                 JsRunnerKind::Vitest
@@ -125,7 +218,19 @@ impl StackRunner for JsRunner {
             return Ok(Vec::new());
         }
 
+        let (node_units, units): (Vec<&TestUnit>, Vec<&TestUnit>) =
+            units.iter().partition(|unit| self.uses_node(unit));
+        let units = units.as_slice();
         let cwd = project_cwd(root, project);
+        let resolved = self.resolve_runner(root, &cwd);
+        if !units.is_empty() {
+            self.check_installed(root, &project.dir, &resolved)?;
+        }
+        let mut node_results = run_node_units(&cwd, project, &node_units, echo)?;
+        if units.is_empty() {
+            return Ok(node_results);
+        }
+
         let report_path = json_report_path(root);
         if let Some(parent) = report_path.parent() {
             fs::create_dir_all(parent)?;
@@ -134,7 +239,6 @@ impl StackRunner for JsRunner {
         // cannot accidentally reuse old results.
         let _ = fs::remove_file(&report_path);
 
-        let resolved = self.resolve_runner(root, &cwd);
         let command = build_js_command(
             &resolved.command,
             resolved.kind,
@@ -150,7 +254,8 @@ impl StackRunner for JsRunner {
             emit_step(result, echo);
         }
 
-        Ok(results)
+        node_results.extend(results);
+        Ok(node_results)
     }
 
     /// Asks Vitest or Jest. npx must not download a runner that is not
@@ -180,7 +285,8 @@ impl StackRunner for JsRunner {
     }
 
     /// One Vitest or Jest run for `unit` alone: the same base command as
-    /// [`StackRunner::run`], with its own JSON report in `report_dir`.
+    /// [`StackRunner::run`], with its own JSON report in `report_dir`. A file
+    /// for Node's own runner gets `node --test` and no report.
     fn unit_command(
         &self,
         root: &Path,
@@ -189,8 +295,17 @@ impl StackRunner for JsRunner {
         report_dir: &Path,
     ) -> Result<Option<UnitCommand>, PhaseError> {
         let cwd = project_cwd(root, project);
+        if self.uses_node(unit) {
+            return Ok(Some(UnitCommand {
+                command: build_node_command(&project.dir, unit),
+                cwd,
+                report: None,
+                env: Vec::new(),
+            }));
+        }
         let report = report_dir.join(REPORT_FILENAME);
         let resolved = self.resolve_runner(root, &cwd);
+        self.check_installed(root, &project.dir, &resolved)?;
         let command = build_js_command(
             &resolved.command,
             resolved.kind,
@@ -207,7 +322,8 @@ impl StackRunner for JsRunner {
     }
 
     /// The unit's result from its own JSON report, judged as in
-    /// [`StackRunner::run`]; a missing or unreadable report fails the unit.
+    /// [`StackRunner::run`]; a missing or unreadable report fails the unit. The
+    /// exit code decides for a file that ran with `node --test`.
     fn unit_result(
         &self,
         unit: &TestUnit,
@@ -215,6 +331,9 @@ impl StackRunner for JsRunner {
         outcome: &RunOutcome,
         echo: Echo,
     ) -> UnitResult {
+        if self.uses_node(unit) {
+            return node_result(unit, outcome);
+        }
         let report = command
             .report
             .clone()
@@ -233,6 +352,104 @@ impl StackRunner for JsRunner {
             seconds: outcome.duration_ms as f64 / 1000.0,
         })
     }
+}
+
+/// Runs each of `units` alone with `node --test`.
+fn run_node_units(
+    cwd: &Path,
+    project: &Project,
+    units: &[&TestUnit],
+    echo: Echo,
+) -> Result<Vec<UnitResult>, PhaseError> {
+    let mut results = Vec::with_capacity(units.len());
+    for unit in units {
+        let options = trace::strip_session_env_options(RunOptions::new().cwd(cwd).echo(echo));
+        let outcome = run_shell(&build_node_command(&project.dir, unit), &options)?;
+        let result = node_result(unit, &outcome);
+        emit_step(&result, echo);
+        results.push(result);
+    }
+    Ok(results)
+}
+
+/// The result of a `node --test` run of `unit`, by its exit code.
+fn node_result(unit: &TestUnit, outcome: &RunOutcome) -> UnitResult {
+    UnitResult {
+        id: unit.id.clone(),
+        passed: outcome.success(),
+        seconds: outcome.duration_ms as f64 / 1000.0,
+    }
+}
+
+/// Builds the command that runs the test file of `unit` with Node's own runner.
+pub fn build_node_command(project_dir: &str, unit: &TestUnit) -> String {
+    let mut parts = vec!["node".to_string(), "--test".to_string()];
+    push_unit_files(&mut parts, project_dir, &[unit]);
+    parts.join(" ")
+}
+
+/// Builds the command that prints the version of a found runner. bunx must be
+/// told not to download it; for npx an environment variable says so.
+fn build_version_command(base_cmd: &str) -> String {
+    match base_cmd.strip_prefix("bunx ") {
+        Some(rest) => format!("bunx --no-install {rest} --version"),
+        None => format!("{base_cmd} --version"),
+    }
+}
+
+/// True when the output of a runner's version command means that `bin` or its
+/// package manager is not installed. Any other failure does not say so.
+pub fn says_not_installed(bin: &str, outcome: &RunOutcome) -> bool {
+    if outcome.success() || outcome.timed_out {
+        return false;
+    }
+    if outcome.command_not_found() {
+        return true;
+    }
+    let output = format!("{}\n{}", outcome.stdout, outcome.stderr).to_ascii_lowercase();
+    let messages = [
+        // npx, which may not download it
+        "npx canceled".to_string(),
+        format!("command not found: {bin}"),
+        // pnpm and Yarn 1
+        format!("command \"{bin}\" not found"),
+        // Yarn 2 and later
+        format!("couldn't find a script named \"{bin}\""),
+        // bunx
+        "--no-install was passed".to_string(),
+    ];
+    let no_package = output.lines().any(|line| {
+        ["npm error code ", "npm err! code "]
+            .iter()
+            .find_map(|start| line.trim().strip_prefix(start))
+            .is_some_and(|code| NPM_FETCH_ERRORS.contains(&code.trim()))
+    });
+    no_package || messages.iter().any(|message| output.contains(message))
+}
+
+/// True when `node_modules/.bin` of the project or a folder above it, up to
+/// `root`, has the program `bin`.
+fn has_local_bin(root: &Path, project_cwd: &Path, bin: &str) -> bool {
+    ancestor_dirs(root, project_cwd)
+        .iter()
+        .any(|dir| has_program(&dir.join("node_modules").join(".bin"), bin))
+}
+
+/// True when a folder of `PATH` has the program `name`.
+fn is_on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| has_program(&dir, name)))
+}
+
+fn has_program(dir: &Path, name: &str) -> bool {
+    let endings: &[&str] = if cfg!(windows) {
+        &[".cmd", ".exe", ".bat"]
+    } else {
+        &[""]
+    };
+    endings
+        .iter()
+        .any(|ending| dir.join(format!("{name}{ending}")).is_file())
 }
 
 /// Builds the command that makes Vitest or Jest print its test files as JSON.
