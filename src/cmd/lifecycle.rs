@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::accepted::{self, AcceptOutcome, Change};
 use crate::cli::{AdvanceArgs, BackArgs, LogArgs, OffArgs, PhaseName, SetArgs, StartArgs};
 use crate::cmd::run::take_turn;
+use crate::cmd::status::{Bypass, bypass_lines, bypassed};
 use crate::cmd::{Ctx, Report};
 use crate::config::{CompiledConfig, DEFAULT_CLEAN_IGNORE, TestScope};
 use crate::dossier_cli::DossierCli;
@@ -561,6 +562,9 @@ pub struct AdvanceData {
     pub cycle_time: Option<CycleTimes>,
     /// Milliseconds spent waiting for the screen in the machine-wide queue.
     pub waited_ms: u64,
+    /// The rules of the cycle that were loosened (set on entering DONE).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bypassed: Option<Vec<Bypass>>,
 }
 
 fn advance<T, D>(
@@ -623,6 +627,7 @@ where
         outcome,
         cycle_time: None,
         waited_ms,
+        bypassed: None,
     };
     let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "advance", to_value(&data)?);
     let checked_head = state.journal_head.clone();
@@ -667,10 +672,11 @@ where
     drop(turn);
 
     if to == PhaseKind::Done {
-        data.cycle_time = store
-            .read_journal()
-            .ok()
-            .and_then(|entries| timing::cycle_times(&entries, Utc::now()).pop());
+        let entries = store.read_journal().ok();
+        data.cycle_time = entries
+            .as_deref()
+            .and_then(|entries| timing::cycle_times(entries, Utc::now()).pop());
+        data.bypassed = Some(entries.as_deref().map_or_else(Vec::new, bypassed));
     }
 
     let mut human = format!("Advanced {} -> {}.", data.from, data.to);
@@ -684,6 +690,10 @@ where
     }
     if let Some(times) = &data.cycle_time {
         human.push_str(&format!("\nCycle time: {}", format_cycle_times(times)));
+    }
+    for line in bypass_lines(data.bypassed.as_deref().unwrap_or(&[])) {
+        human.push('\n');
+        human.push_str(&line);
     }
     Ok(Report::new("advance", to_value(&data)?, human).with_next(vec!["phase status".to_owned()]))
 }

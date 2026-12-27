@@ -184,6 +184,129 @@ pub struct StatusData {
     pub land: LandSnapshot,
     /// Whether state and journal verify against the hash chain.
     pub integrity: IntegrityStatus,
+    /// The rules of the current cycle that were loosened, oldest first.
+    pub bypassed: Vec<Bypass>,
+}
+
+/// One rule that was loosened, as the journal records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Bypass {
+    /// The command, such as `set --force` or `config accept`.
+    pub action: String,
+    /// When it ran.
+    pub at: String,
+    /// Who ran it.
+    pub agent: String,
+    /// The reason given; `None` when the entry has none.
+    pub reason: Option<String>,
+    /// The changed `phase.toml` keys of `config accept`, or the `FROM -> TO`
+    /// of `set --force`; empty for the other commands.
+    pub changes: Vec<String>,
+}
+
+/// The loosened rules of the current cycle: every such entry from the last
+/// `start` on, and each `config accept` made after the cycle before had ended.
+pub fn bypassed(entries: &[JournalEntry]) -> Vec<Bypass> {
+    let start = entries.iter().rposition(|entry| entry.action == "start");
+    let start = start.unwrap_or(0);
+    let before = &entries[..start];
+    let previous_start = before.iter().rposition(|entry| entry.action == "start");
+    let previous_end = before
+        .iter()
+        .rposition(ends_cycle)
+        .filter(|end| previous_start.is_none_or(|previous| *end > previous));
+    // A cycle that a new `start` replaced never ended: nothing lies between.
+    let between = match (previous_start, previous_end) {
+        (_, Some(end)) => &before[end + 1..],
+        (None, None) => before,
+        (Some(_), None) => &[],
+    };
+    between
+        .iter()
+        .filter(|entry| entry.action == "config_accept")
+        .chain(&entries[start..])
+        .filter_map(bypass_of)
+        .collect()
+}
+
+fn ends_cycle(entry: &JournalEntry) -> bool {
+    matches!(entry.action.as_str(), "advance" | "set" | "off")
+        && matches!(
+            phase_in(&entry.details, "to"),
+            Some(PhaseKind::Done | PhaseKind::Off)
+        )
+}
+
+fn phase_in(details: &serde_json::Value, key: &str) -> Option<PhaseKind> {
+    details
+        .get(key)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+fn bypass_of(entry: &JournalEntry) -> Option<Bypass> {
+    let details = &entry.details;
+    let mut changes: Vec<String> = Vec::new();
+    let action = match entry.action.as_str() {
+        "off" => "off",
+        "set" => {
+            let phase = |key: &str| {
+                phase_in(details, key).map_or_else(|| "?".to_owned(), |phase| phase.to_string())
+            };
+            changes.push(format!("{} -> {}", phase("from"), phase("to")));
+            "set --force"
+        }
+        "repair" => "repair",
+        "config_accept" => {
+            let listed = details.get("changes").and_then(|value| value.as_array());
+            for change in listed.into_iter().flatten() {
+                if let Some(key) = change.get("key").and_then(|key| key.as_str())
+                    && !changes.iter().any(|known| known == key)
+                {
+                    changes.push(key.to_owned());
+                }
+            }
+            "config accept"
+        }
+        "baseline_accept" => "baseline accept",
+        "hooks_uninstall" => "hooks uninstall",
+        "run_test" if details.get("all").and_then(|all| all.as_bool()) == Some(true) => {
+            "run test --all"
+        }
+        _ => return None,
+    };
+    Some(Bypass {
+        action: action.to_owned(),
+        at: entry.at.clone(),
+        agent: entry.agent.clone(),
+        reason: details
+            .get("reason")
+            .and_then(|reason| reason.as_str())
+            .filter(|reason| !reason.trim().is_empty())
+            .map(str::to_owned),
+        changes,
+    })
+}
+
+/// One report line for each loosened rule.
+pub fn bypass_lines(bypassed: &[Bypass]) -> Vec<String> {
+    bypassed
+        .iter()
+        .map(|bypass| {
+            let changes = bypass.changes.join(", ");
+            let mut line = match bypass.action.as_str() {
+                "config accept" if changes.is_empty() => {
+                    "Accepted phase.toml: no changes".to_owned()
+                }
+                "config accept" => format!("Accepted phase.toml: {changes}"),
+                action if changes.is_empty() => format!("Bypassed: {action}"),
+                action => format!("Bypassed: {action} {changes}"),
+            };
+            if let Some(reason) = &bypass.reason {
+                line.push_str(&format!(" ({reason})"));
+            }
+            line
+        })
+        .collect()
 }
 
 /// Machine-wide queue state included in `phase status` (DEC-074).
@@ -757,6 +880,7 @@ where
         last_audit.as_ref(),
         cycles_slice,
     );
+    let bypassed = journal_entries.as_deref().map_or_else(Vec::new, bypassed);
     let build_passed = stamps
         .build
         .as_ref()
@@ -802,6 +926,7 @@ where
         queue,
         land: LandLine::at(repo.phase_dir()).snapshot(),
         integrity,
+        bypassed,
     };
     Ok(Gathered {
         data,
@@ -1533,6 +1658,7 @@ fn header_lines(data: &StatusData) -> Vec<String> {
         lines.push(format!("Queue: {summary}"));
     }
     lines.extend(land_line(&data.land, Utc::now()));
+    lines.extend(bypass_lines(&data.bypassed));
     lines
 }
 

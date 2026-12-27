@@ -45,6 +45,7 @@ use crate::build_cache::{format_bytes, format_gb, is_link_or_junction, measure_b
 use crate::cli::FinishArgs;
 use crate::cmd::land::shared_land_check_target_dir;
 use crate::cmd::lifecycle::{ORCHESTRATOR_ACTOR, format_cycle_times};
+use crate::cmd::status::{Bypass, bypass_lines, bypassed};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::{Repo, Worktree, normalize_path};
@@ -212,6 +213,8 @@ pub struct FinishData {
     /// The finished cycle's time per phase, when the journal can be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cycle_time: Option<CycleTimes>,
+    /// The rules of the cycle that were loosened, oldest first.
+    pub bypassed: Vec<Bypass>,
 }
 
 /// Runs `phase finish`, looking for `orca` on the process `PATH`.
@@ -252,10 +255,10 @@ pub fn run_in(
         .first()
         .map_or_else(|| repo.root().to_path_buf(), |main| main.path.clone());
     let recorded = recorded_worktrees(&store, &state);
-    let cycle_time = store
-        .read_journal()
-        .ok()
-        .and_then(|entries| timing::cycle_times(&entries, Utc::now()).pop());
+    let entries = store.read_journal().ok();
+    let cycle_time = entries
+        .as_deref()
+        .and_then(|entries| timing::cycle_times(entries, Utc::now()).pop());
 
     let mut data = FinishData {
         dry_run: args.dry_run,
@@ -278,6 +281,7 @@ pub fn run_in(
             failed: false,
         },
         cycle_time,
+        bypassed: entries.as_deref().map_or_else(Vec::new, bypassed),
     };
     let mut dry_run_left_out: Vec<PathBuf> = Vec::new();
 
@@ -422,6 +426,10 @@ pub fn run_in(
         .iter()
         .any(|name| StackPreset::from_name(name) == Some(StackPreset::Rust));
     let mut human = render(&data, still_over_after_clean, has_rust_preset);
+    for line in bypass_lines(&data.bypassed) {
+        human.push('\n');
+        human.push_str(&line);
+    }
     let cache_failed = data
         .land_check_cache
         .as_ref()
