@@ -8387,12 +8387,15 @@
 - note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-369 · [M52] GitHub #52, #59, #60, #61, #63, #65, #66: a change reruns only the tests it can affect
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: After one full run a small change selects only the tests that really use the changed file: one Flutter test file for a change in it, also in a call with a reused process id (#61); one pytest file and those that read it (#59); a test that ends a program at once is skipped when nothing changed (#63). Tests are run one at a time only when they really disturb each other, and the run names the file (#52, #60). Installing a program into a PATH folder selects no test (#65), and one unit that cannot be started does not end the run (#66). phase test-changed --audit reports 0 missed. Released as v1.14.0, after M53.
 - summary: Much fewer tests run after a small change, and they run side by side.
+- commit: ebe5392
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — GitHub #52, #60, #61, #63, #65 and #66 fixed and the first part of #59, released as v1.14.0. A change selects only the tests it can affect, and tests run one at a time only when they really disturb each other. Also fixed: a changed input of a Rust build script or a changed .cargo/config.toml left its tests out.
 
 ### T-370 · The tracer tells two processes with the same id apart
 - status: done
