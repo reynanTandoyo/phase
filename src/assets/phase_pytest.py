@@ -53,7 +53,8 @@ def pytest_configure(config):
 
 
 class _Wanted:
-    """The paths named on the command line and the folders above them."""
+    """The paths named on the command line, the folders above them and the
+    __init__.py of these folders, from which pytest 7 makes its packages."""
 
     def __init__(self, config):
         self.paths = set()
@@ -80,6 +81,7 @@ class _Wanted:
             parent = os.path.dirname(path)
             if parent == path:
                 return
+            self.paths.add(os.path.normcase(os.path.join(parent, "__init__.py")))
             path = parent
 
     def ignores(self, path):

@@ -893,6 +893,24 @@ fn a_named_folder_is_still_collected_whole() {
     assert!(outcome.stdout.contains("2 passed"), "{}", outcome.stdout);
 }
 
+/// pytest 7 makes a package from the `__init__.py` it finds next to the named
+/// file, so the plugin must not hide that one.
+#[test]
+fn the_setup_of_a_package_still_runs() {
+    let test_a = "import tests\n\ndef test_a():\n    assert tests.READY\n";
+    let Some(project) = FlatProject::new(test_a) else {
+        return;
+    };
+    fs::write(
+        project.root().join("tests/__init__.py"),
+        "READY = False\n\ndef setup_module():\n    global READY\n    READY = True\n",
+    )
+    .unwrap();
+    let command = project.command();
+    let outcome = run_shell(&command.command, &options_of(&command)).unwrap();
+    assert!(outcome.success(), "{}{}", outcome.stdout, outcome.stderr);
+}
+
 /// The names of the files of the project that a traced run of
 /// `tests/test_a.py` opened, or `None` without pytest.
 #[cfg(windows)]
