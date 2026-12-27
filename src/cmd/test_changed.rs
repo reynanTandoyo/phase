@@ -951,11 +951,55 @@ impl Plan {
         self.selection.selected.len() + self.selection.skipped.len()
     }
 
-    /// The warnings known before a unit runs: no tracer, and every runner that
-    /// cannot list its test files.
+    /// The warnings known before a unit runs: no tracer, every runner that
+    /// cannot list its test files, and workspace features that are not known.
     fn warnings(&self) -> Vec<String> {
         let listing = self.listed.iter().filter_map(ListedTests::warning);
-        self.tracing.warning().into_iter().chain(listing).collect()
+        self.tracing
+            .warning()
+            .into_iter()
+            .chain(listing)
+            .chain(self.features_warnings())
+            .collect()
+    }
+
+    /// One warning for each project whose workspace features cargo does not tell.
+    fn features_warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.projects
+            .iter()
+            .filter_map(|project| project.workspace_features_unknown.as_ref())
+            .map(|reason| {
+                format!(
+                    "warning: cargo does not tell which features the workspace turns on \
+                     ({reason}): a Rust test behind one of them may be left out; name them in \
+                     [test_select] rust_args"
+                )
+            })
+    }
+
+    /// Adds the features that the workspace turns on: the `workspace_features`
+    /// key of `data`, and with `line` one line of `human`.
+    fn report_workspace_features(&self, line: bool, data: &mut Value, human: &mut String) {
+        let features: Vec<_> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.workspace_features)
+            .collect();
+        data["workspace_features"] = features
+            .iter()
+            .map(|(package, features)| json!({ "package": package, "features": features }))
+            .collect();
+        if !line || features.is_empty() {
+            return;
+        }
+        let named: Vec<String> = features
+            .iter()
+            .map(|(package, features)| format!("{package} ({})", features.join(", ")))
+            .collect();
+        human.push_str(&format!(
+            "\nBuilt with features that the workspace turns on: {}",
+            named.join(", ")
+        ));
     }
 
     /// Adds what the runners said about their test files to a report: the notes
@@ -1238,6 +1282,11 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
     }
     plan.report_listed(false, &mut data, &mut human);
     plan.report_left_out_targets(true, &mut data, &mut human);
+    plan.report_workspace_features(true, &mut data, &mut human);
+    for warning in plan.features_warnings() {
+        human.push('\n');
+        human.push_str(&warning);
+    }
     plan.report_left_out(&mut data, &mut human);
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed".to_string()])
 }
@@ -1569,6 +1618,7 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
     let mut human = human.join("\n");
     plan.report_listed(false, &mut data, &mut human);
     plan.report_left_out_targets(false, &mut data, &mut human);
+    plan.report_workspace_features(false, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed --dry-run".to_string()])
 }
@@ -2070,6 +2120,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
     report_lib_findings(&outcome.findings, true, &mut data, &mut human);
     plan.report_listed(true, &mut data, &mut human);
     plan.report_left_out_targets(true, &mut data, &mut human);
+    plan.report_workspace_features(true, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if !missed.is_empty() {
@@ -4719,6 +4770,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
     report_lib_findings(&outcome.findings, all, &mut data, &mut human);
     plan.report_listed(all, &mut data, &mut human);
     plan.report_left_out_targets(all, &mut data, &mut human);
+    plan.report_workspace_features(all, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if failed.is_empty() {
