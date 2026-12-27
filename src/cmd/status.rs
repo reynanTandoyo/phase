@@ -2306,14 +2306,18 @@ fn lane_summary_for_repo(
         let usually = holder.entry.expected_ms.map_or_else(String::new, |ms| {
             format!(", usually {}", spoken_duration(ms))
         });
-        let beside = view
+        let neighbours: Vec<String> = view
             .holders
             .iter()
             .enumerate()
-            .find(|(other, _)| *other != seat)
-            .map_or_else(String::new, |(_, other)| {
-                format!(", beside {}", queue_cmd::format_holder(other))
-            });
+            .filter(|(other, _)| *other != seat)
+            .map(|(_, other)| queue_cmd::format_holder(other))
+            .collect();
+        let beside = if neighbours.is_empty() {
+            String::new()
+        } else {
+            format!(", beside {}", neighbours.join(", "))
+        };
         return Some(format!(
             "running {} on {} lane ({running}{usually}){beside}",
             holder.entry.target.as_str(),

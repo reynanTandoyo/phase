@@ -248,8 +248,8 @@ pub struct TestChangedArgs {
 /// Arguments of `phase run test`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Args)]
 pub struct RunTestArgs {
-    /// Wait until no other compute run is active and keep the second seat
-    /// closed while this test runs.
+    /// Wait until no other compute run is active and let no other one start
+    /// while this test runs.
     #[arg(long)]
     pub alone: bool,
 

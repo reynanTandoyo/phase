@@ -357,7 +357,10 @@ fn render_human_formats_durations_and_unknown_holder() -> TestResult {
 
 // ------------------------------------------------------------- two holders
 
-/// A Compute lane with `seats` running projects, with or without waiters.
+/// The projects that take the seats of the Compute lane, in seat order.
+const SEAT_NAMES: [&str; 4] = ["Zephium", "todo", "Lantern", "Quill"];
+
+/// A Compute lane with `seats` (up to four) running projects, with or without waiters.
 fn compute_snapshot(now: DateTime<Utc>, seats: usize, waiting: bool) -> Snapshot {
     let made = |project: &str, target, seconds| {
         entry(
@@ -368,7 +371,7 @@ fn compute_snapshot(now: DateTime<Utc>, seats: usize, waiting: bool) -> Snapshot
             None,
         )
     };
-    let holders: Vec<Entry> = ["Zephium", "todo"]
+    let holders: Vec<Entry> = SEAT_NAMES
         .into_iter()
         .take(seats)
         .map(|project| made(project, Target::Test, 30))
@@ -395,13 +398,16 @@ fn compute_snapshot(now: DateTime<Utc>, seats: usize, waiting: bool) -> Snapshot
 fn queue_prints_every_holder_and_why_the_first_waiter_waits() -> TestResult {
     let now = Utc::now();
     let waiters = "\n  1. phase (build, waiting 15 s; waits because the CPU is busy)\n  2. dossier (build, waiting 15 s)";
-    let zephium = "Compute: Zephium (test, running 30 s)";
-    let todo = "Compute: todo (test, running 30 s)";
-    for (seats, head) in [
-        (0, "Compute: free".to_owned()),
-        (1, zephium.to_owned()),
-        (2, format!("{zephium}\n{todo}")),
-    ] {
+    for seats in 0..=SEAT_NAMES.len() {
+        let head = if seats == 0 {
+            "Compute: free".to_owned()
+        } else {
+            SEAT_NAMES[..seats]
+                .iter()
+                .map(|project| format!("Compute: {project} (test, running 30 s)"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         for waiting in [false, true] {
             let report = queue_cmd::run_with_snapshot(&compute_snapshot(now, seats, waiting), now)?;
             let tail = if waiting { waiters } else { "" };
@@ -409,6 +415,9 @@ fn queue_prints_every_holder_and_why_the_first_waiter_waits() -> TestResult {
 
             let compute = &report.data["compute"];
             assert_eq!(compute["holders"].as_array().map(Vec::len), Some(seats));
+            for (seat, project) in SEAT_NAMES[..seats].iter().enumerate() {
+                assert_eq!(compute["holders"][seat]["project"], json!(project));
+            }
             assert_eq!(compute["holder"], compute["holders"][0]);
             let reason = if waiting {
                 json!("busy-cpu")
@@ -448,6 +457,54 @@ fn status_finds_this_repo_in_either_seat_and_names_the_neighbour() {
         summary("C:/repos/other", PhaseKind::Test),
         Some(format!("compute lane held by {both} (2 waiting)"))
     );
+}
+
+#[test]
+fn status_names_every_neighbour_with_three_and_four_seats() {
+    let now = Utc::now();
+    let line = |project: &str| format!("{project} (test, running 30 s)");
+    for seats in [3, 4] {
+        let snapshot = compute_snapshot(now, seats, true);
+        let running = &SEAT_NAMES[..seats];
+        for (seat, own) in running.iter().enumerate() {
+            let neighbours: Vec<String> = running
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != seat)
+                .map(|(_, project)| line(project))
+                .collect();
+            let root = format!("C:/repos/{own}");
+            let status = status_cmd::queue_status_from_snapshot(
+                &snapshot,
+                Path::new(&root),
+                PhaseKind::Code,
+                false,
+                now,
+            );
+            assert_eq!(
+                status.summary,
+                Some(format!(
+                    "running test on compute lane (30 s), beside {}",
+                    neighbours.join(", ")
+                )),
+                "{own} in {seats} seats"
+            );
+        }
+
+        // A project that waits names every holder, not only the first one.
+        let status = status_cmd::queue_status_from_snapshot(
+            &snapshot,
+            Path::new("C:/repos/phase"),
+            PhaseKind::Code,
+            false,
+            now,
+        );
+        let text = status.summary.unwrap_or_default();
+        assert!(text.contains(&format!("{seats} ahead")), "{text}");
+        for project in running {
+            assert!(text.contains(&line(project)), "{text}");
+        }
+    }
 }
 
 // --------------------------------------------------------------- phase status
