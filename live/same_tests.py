@@ -26,7 +26,7 @@ def case(n, own, new_file, new_text, new_tag, touch, touch_ids):
     ok('--all runs the same tests', set(got) == set(want), {'missing':sorted(set(want)-set(got)),'extra':sorted(set(got)-set(want)),'d':d})
     ok('--all passes', c == 0, d)
     ok('--all runs each test once', len(got) == len(set(got)), got)
-    if not n.startswith('rust'):
+    if not n.startswith(('rust','ws')):  # cargo has no runner that phase asks for test files
         tf = d['data'].get('test_files') or []
         ok('the runner was asked, no error', tf and all(t['asked'] and t['current'] and not t['error'] for t in tf), tf)
     c, d = phase(n); tf = d['data'].get('test_files') or []
@@ -55,6 +55,7 @@ V = 'import { test } from "vitest";\n'
 cases = [
  ('rust','cargo test','tests/new.rs','#[test]\nfn n() { demo::note("test new"); }\n','test new','src/report.rs',['rust:demo:lib']),
  ('rust0','cargo test','tests/new.rs','#[test]\nfn n() { demo::note("test new"); }\n','test new','src/report.rs',['rust:demo:lib']),
+ ('ws','cargo test --workspace','core/tests/new.rs','#[test]\nfn n() { wscore::note("test new"); }\n','test new','core/src/lib.rs',['rust:wscore:lib']),
  ('vitest4','npx vitest run','checks/new.check.js',jsbody('vitest4','checks/new.check.js',V),'checks/new.check.js','checks/deep/c.check.js',['js:checks/deep/c.check.js']),
  ('vitest5','npx vitest run','checks/new.check.js',jsbody('vitest5','checks/new.check.js',V),'checks/new.check.js','checks/deep/c.check.js',['js:checks/deep/c.check.js']),
  ('jest','npx jest','checks/new.check.js',jsbody('jest','checks/new.check.js',''),'checks/new.check.js','checks/deep/c.check.js',['js:checks/deep/c.check.js']),

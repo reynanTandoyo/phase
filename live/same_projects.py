@@ -86,6 +86,26 @@ test = true
     subprocess.run(['cargo','generate-lockfile','--offline'],cwd=r,check=True,capture_output=True)
     git(r)
 
+def ws():
+    r = LAB/'ws'; log = ran(r)
+    note = 'pub fn note(n: &str) { use std::io::Write; let mut f = std::fs::OpenOptions::new().create(true).append(true).open("%s").unwrap(); f.write_all(format!("{n}\\n").as_bytes()).unwrap(); }\n' % log
+    t = lambda name, tag, cfg='': f'{cfg}#[test]\nfn {name}() {{ wscore::note("{tag}"); }}\n'
+    on = '#[cfg(feature = "parallel")]\n'
+    off = '#[cfg(not(feature = "parallel"))]\n'
+    package = '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n'
+    write(r, {
+     '.gitignore':'target/\n','phase.toml':'live_check_cmd = "exit 0"\n',
+     'Cargo.toml':'[workspace]\nmembers = ["core", "app"]\nresolver = "2"\n',
+     # The package is not named core: that would hide the core crate of Rust.
+     'core/Cargo.toml':package % 'wscore' + '\n[features]\nparallel = []\n',
+     'core/src/lib.rs': note + '#[cfg(test)]\nmod tests {\n' + on + '#[test]\nfn gated() { crate::note("core lib gated"); }\n}\n',
+     'core/tests/it.rs': t('on','core it on',on) + t('off','core it off',off) + t('plain','core it plain'),
+     'app/Cargo.toml':package % 'app' + '\n[dependencies]\nwscore = { path = "../core", features = ["parallel"] }\n',
+     'app/src/lib.rs': '#[cfg(test)]\nmod tests {\n' + t('app','app lib') + '}\n',
+    })
+    subprocess.run(['cargo','generate-lockfile','--offline'],cwd=r,check=True,capture_output=True)
+    git(r)
+
 def js(name, pkg, config, test_head):
     r = LAB/name; log = ran(r)
     body = lambda tag: test_head + f'import {{ appendFileSync }} from "node:fs";\ntest("t", () => {{ appendFileSync("{log}", "{tag}\\n"); }});\n'
@@ -125,5 +145,5 @@ def py():
 
 if LAB.exists(): sys.exit(f'{LAB} exists already')
 with ThreadPoolExecutor(5) as ex:
-    for f in [ex.submit(rust),ex.submit(rust,'rust0',''),ex.submit(vit,'vitest4','4.1.12'),ex.submit(vit,'vitest5','5'),ex.submit(jest),ex.submit(py)]: f.result()
+    for f in [ex.submit(rust),ex.submit(rust,'rust0',''),ex.submit(ws),ex.submit(vit,'vitest4','4.1.12'),ex.submit(vit,'vitest5','5'),ex.submit(jest),ex.submit(py)]: f.result()
 print('created', *sorted(p.name for p in LAB.iterdir()))
