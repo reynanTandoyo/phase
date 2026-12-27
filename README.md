@@ -656,6 +656,10 @@ A unit without a traced pass always runs. Without a tracer every unit runs.
 
 Each unit that passes is recorded in `<git-common-dir>/phase/test-select/passes.json` with its digest, inputs, observations (digested), environment digest, toolchain line, commit and time. The file sits in the shared phase folder, so every worktree of the repository profits from a pass. A unit that fails loses its record and stays selected until it passes. A missing or corrupt file counts as empty, which selects every unit. `--dry-run` and `--explain` never write it.
 
+The store is two files in that folder. `passes.json` holds each path and each digest once, and the units refer to them by number. While a run goes on, finished units are only added to `passes.added.jsonl`, one line per change; both files are read together, so a stopped run keeps its passes. `passes.json` is written again at the end of a run, and during a run when the second file would be larger than a quarter of it. A line that an interrupted write cut off is ignored. A `passes.json` written by an earlier phase version is still read, and the next write replaces it.
+
+Observations of paths that `[test_select] ignore` matches are not stored. The record keeps the entries that left something out: when one of them is removed from `ignore`, the unit runs again (`ignore no longer has <entry>`), because nothing is known about whether those files changed. `--explain` names the entry for such a path.
+
 ### Commands
 
 ```sh

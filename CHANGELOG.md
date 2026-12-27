@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.0 (2026-12-27)
+
+M53: GitHub #51 and #62: choosing the tests takes seconds, also with a long history, and the pass store stays small.
+
+- Each path outside git is looked up once per run, on several threads, instead of once for every unit. Measured on a made-up store of 300 units that share 6000 paths: the selection takes 0.6 to 0.8 s instead of 33 s (T-381, #62).
+- The pass store keeps each path and digest once, and a run adds finished tests to a second file, `passes.added.jsonl`, instead of writing the whole store again each time. A store written by an earlier version is still read (T-382, #51).
+- Paths that `[test_select] ignore` matches are no longer stored; a unit runs again when an entry that left something out is removed (T-383, #51).
+- The variables that the shell starting phase sets no longer make every test run again; `PATH` still counts (T-396).
+
 ## 1.12.0 (2026-12-27)
 
 M49: GitHub #47, #48, #56, #58 and #64: runs after a small change are fast, free CPU is used, and no Rust test is lost. **Note:** every project on the PC needs 1.12.0 to use the third and fourth compute seat.
