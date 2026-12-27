@@ -10013,10 +10013,12 @@
   6. Add tests/select_trace_flutter_hooks_tests.rs in the style of the two test files under read: the notes are dropped when opened, absent or written, also with other casing and with a package folder outside the repository; the same names in another folder stay; output.json with another time stamp matches its old digest and with another library in assets does not; a changed library in shared/<package>/build/ does not match; an old record of dependencies.dependencies_hash_file.json matches after its content changed; a folder listing does not change when a note appears.
 - accept: The cases hold and the two test files under read still pass.
 - verify: cargo test --test select_trace_flutter_hooks_tests --test select_trace_cargo_rustc_info_tests --test select_trace_digest_tests
+- verified: 2026-12-27
 - commit: 7ab6b312908b0b5f2a74c6af266de648a01dbff4
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-441-claude): done — Flutter hook notes dropped from traces, listings and old records; output.json hashed without timestamp; new tests written, run in TEST
+- note (2026-12-27, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 64915b30bec75336340811e31fa37aa59a136b59
 
 ### T-442 · The live check has a Flutter package with a build hook
 - status: done
@@ -10037,6 +10039,7 @@
   6. Try the script by hand only as far as CODE allows (no phase test-changed and no flutter test there); python -B -m py_compile is no replacement for care, so read each command twice.
 - accept: The sample is part of the live check.
 - verify: python -B -c "import ast,pathlib;[ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('live').glob('*.py')]"
+- verified: 2026-12-27
 - commit: 8926c4a177beecca2fa87f5d6f869b7df61a0d40
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
@@ -10055,6 +10058,7 @@
   2. CHANGELOG.md: a section 2.3.1 in the style of 2.3.0 with one point: a flutter call outside phase no longer selects every Flutter test again. What Flutter notes about build hooks in .dart_tool/hooks_runner (.lock, stdout.txt, stderr.txt, dependencies.dependencies_hash_file.json, and the time stamp in output.json) is no input any more; the hook itself, its input.json and the library it builds still count (#72).
 - accept: The text fits the behaviour of the other tasks of the milestone.
 - verify: cargo check --locked
+- verified: 2026-12-27
 - commit: 0afd7f8097b58906841ef25b1a1699a96a948d9f
 - by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
