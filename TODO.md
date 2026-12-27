@@ -8597,10 +8597,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-381 · The state of each file is looked up once per run
-- status: claimed
+- status: done
 - owner: phase-T-381-claude
-- claimed: 2026-12-27T05:30+01:00
-- session: 9e900798-41e1-408d-89c5-e8dadad06ede
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-380
 - why: GitHub #62: choosing the tests takes 50 s. For every unit the length and time of the same thousands of files outside git are read again; only the content hash is remembered.
@@ -8616,18 +8614,23 @@
   5. Tests: same selection as before on the existing cases, one lookup per path (counted), a changed, a missing and a new file.
 - accept: With 300 units that share 6000 paths the selection takes less than 3 s and is the same as before.
 - verify: cargo test --test select_trace_tests --test select_engine_tests
+- commit: b5ad80afe5bebac388e4e0a2c5e8c52bd5f0d087
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-381-claude): Probe before the change (release, 300 units sharing 6000 files + 100 listed folders outside git, store 404 MB): select 33.1 s and 32.8 s; store load 0.72 s, save 1.9 s; fs::metadata of all distinct paths on 1 thread 0.14 s, digest_matches for one unit 0.145 s. So nearly all the time is 1.8 million repeated metadata lookups.
+- note (2026-12-27, phase-T-381-claude): Probe after the change (same store): select 0.79 s and 0.63 s (33 s before), still 300 skipped. Store load stays at 0.72 s.
+- note (2026-12-27, phase-T-381-claude): done — Each path outside git is looked up once per selection, on several threads: 300 units sharing 6000 paths select in 0.6-0.8 s instead of 33 s; tests written, not run in CODE
 
 ### T-382 · The pass store keeps each path once and grows by adding
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-382-claude
 - priority: P0 · difficulty: 4 · type: feature
 - milestone: T-380
 - why: GitHub #51: 10 test files with browsers gave 15 MB, 2135 units would give about 1 GB. Every path is stored in full for each unit, and the whole file is read and written again every 2 seconds. Measured later in the issue: 2079 units gave 1186 MB, and saving waited up to 3 minutes. With 1.11.0 a second full run there is impossible: 3 to 4 files a minute instead of 39, because each save handles 1.24 GB for 17 s. v1.12.0 already saves less often (pause_after_save) and without indentation.
 - summary: The history of a large project stays small, and saving it no longer slows the run.
 - final: File format that must survive a crash and two writers
 - depends: T-381
-- files: src/select/store.rs, src/select/trace.rs, tests/select_store_tests.rs
+- files: src/select/store.rs, src/select/trace.rs, tests/select_store_tests.rs, tests/select_engine_tests.rs, src/cmd/test_changed.rs
 - read: src/atomic.rs, src/lock.rs, src/select/engine.rs
 - steps:
   1. New format with a new STORE_VERSION: one table of paths, one of digests, and units that refer to them by number; units with the same set of observations share it. Compact JSON.
@@ -8638,11 +8641,15 @@
   6. Tests: old file read, both files, a cut last line, two writers, and one that writes 500 units with 6000 shared paths and limits the size and the number of full rewrites.
 - accept: 500 units with 6000 shared paths need less than 10 MB and at most three full rewrites in a run, and a stopped run keeps the passes it had.
 - verify: cargo test --test select_store_tests
+- commit: 2c7bc6026597caaa89515e7fbc2565f3c52070c4
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-382-claude): files added: tests/select_engine_tests.rs, src/cmd/test_changed.rs — Coordinator allowed both: the version checks in the engine tests, and the saves during a run call add
+- note (2026-12-27, phase-T-382-claude): done — passes.json keeps each path and digest once, units refer to them by number; a run appends its changes to passes.added.jsonl and writes the main file at its end or when the second file passes a quarter of it; version 3 files are still read; tests written, not run in CODE
 
 ### T-383 · Files that ignore leaves out are not stored
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-383-claude
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-380
 - why: GitHub #51: 85 % of the stored paths lie in node_modules, also when [test_select] ignore names it. They are written, read and then skipped.
@@ -8657,11 +8664,14 @@
   4. Tests: nothing stored for an ignored folder, entry removed, entry added, --explain.
 - accept: An ignored folder adds nothing to the store, and removing the entry runs the units that had left it out.
 - verify: cargo test --test select_store_tests --test test_changed_tests
+- commit: edf7aa9e312f1598649816651c0555c5fca4dc55
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-383-claude): done — a traced record drops observations that [test_select] ignore matches and keeps the matching entries; a removed entry selects the unit with 'ignore no longer has <entry>'; --explain names the entry; tests written, not run in CODE
 
 ### T-384 · README, CHANGELOG and version 1.13.0: fast choice of the tests
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-384-claude
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-380
 - why: Release of the milestone.
@@ -8675,7 +8685,10 @@
   3. README.md, Test selection: the two files of the pass store, that ignored files are not stored, and what removing an ignore entry does.
 - accept: The version is 1.13.0 and the README describes the store as it is.
 - verify: cargo test --test next_help_tests
+- commit: 92f61742113dc0aa6b63b0c0780e1e3fd34cd792
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-384-claude): done — Version 1.13.0, CHANGELOG section for #51/#62/T-396, README pass store and ignore text; verify check deferred to TEST
 
 ### T-385 · [M54] GitHub #50, #53, #54, #57: test runners and task checks
 - status: open
@@ -8885,8 +8898,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-396 · The shell that starts phase does not make every test run again
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-396-claude
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-380
 - why: Found in the live test of 1.12.0: a run from a script in Git Bash after one typed in Git Bash selects all 90 units with environment changed: SHELL (C:/Program Files/Git/bin/bash.exe and C:/Program Files/Git/usr/bin/bash.exe). From PowerShell EXEPATH, HOME, MSYSTEM, PLINK_PROTOCOL, TERM, GIT_ASKPASS, GCM_INTERACTIVE and GIT_TERMINAL_PROMPT differ as well.
@@ -8902,7 +8915,11 @@
   5. Tests: the same digest with and without each name; HOME equal and not equal to USERPROFILE, also with other slashes and letters; a started test does not see the names; a changed PATH still selects.
 - accept: A dry run from a script in Git Bash selects nothing after a full run typed in Git Bash, and the only variable that differs between PowerShell and Git Bash is PATH.
 - verify: cargo test --test select_trace_tests --test test_changed_tests
+- commit: 06e24d5db4c1f35538ba9c8611fd435cb39d071b
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-396-claude): forced claim (files held by T-382)
+- note (2026-12-27, phase-T-396-claude): done — Shell variables left out of the environment digest and of test runs, HOME only when it equals USERPROFILE; PATH still counts; tests written, not run in CODE
 
 ## Ideas
 
