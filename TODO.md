@@ -9985,6 +9985,72 @@
 - note (2026-12-27, claude-opus-5.5): files added: src/cmd/test_changed.rs — Also: the warning about marked Vitest files comes when marks leave no shared call at all (gap of T-429)
 - note (2026-12-27, claude-opus-5.5): done — Every printed command can be run as it is, and the warning about marked Vitest files always comes
 
+### T-440 · [M58] GitHub #72: Flutter's own notes about build hooks select no test
+- status: open
+- owner: —
+- priority: P0 · type: milestone
+- goal: A flutter call outside phase selects no Flutter test again when only Flutter's own notes in .dart_tool/hooks_runner changed. A real change of a build hook or of the library it builds still does. Released as 2.3.1.
+- why: All 177 Flutter test files of a project ran again after each flutter call outside phase, 4 to 5 minutes each time.
+- summary: Flutter tests no longer run again only because Flutter rewrote its own notes.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-441 · Flutter's notes about build hooks are no input of a test
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-440
+- why: GitHub #72: Flutter rewrites these files with the same result whenever PATH differs from its last call.
+- summary: Flutter's lock, log and hash files do not count as something that a test reads.
+- final: One rule used in four places of one file; they must agree
+- files: src/select/trace.rs, tests/select_trace_flutter_hooks_tests.rs
+- read: tests/select_trace_cargo_rustc_info_tests.rs, tests/select_trace_digest_tests.rs
+- steps:
+  1. Flutter keeps the state of the build hook of a package in .dart_tool/hooks_runner/<package>/<hash>/ and .dart_tool/hooks_runner/shared/<package>/. In src/select/trace.rs add fn is_flutter_hook_note(path: &Path) -> bool: true for the names .lock, stdout.txt, stderr.txt and dependencies.dependencies_hash_file.json directly in such a <hash> folder, and for .lock directly in such a shared/<package> folder. Compare names with fold, as is_vitest_cache_path does; folded_name_at gives the names of the folders above. Doc comment: they hold who took the lock, the output of the hook, and hashes of environment variables such as PATH (GitHub #72). A name anywhere else, also deeper such as below out/ or shared/<package>/build/, is not one.
+  2. Normalizer::place drops such a path, beside is_vitest_cache_file. read_names leaves such an entry out, as it does for is_vitest_cache_path.
+  3. digest_matches returns true for such a path before it looks at anything else, so a record of an older phase that still has it does not select its unit.
+  4. output.json directly in such a <hash> folder names the libraries that the hook built, so it stays an input, but its time stamp does not count: DigestContext::file_sha256 hashes for this file the JSON without the key timestamp at the top level (parse as serde_json::Value, remove the key, hash serde_json::to_vec). When it is no JSON object, hash the bytes as for any other file. The time stamp always has the same length, so the length check stays as it is; say so in a comment.
+  5. input.json, hook.dill, hook.dill.d, hook.dependencies_hash_file.json, everything in out/ and in shared/<package>/build/ stay inputs as today.
+  6. Add tests/select_trace_flutter_hooks_tests.rs in the style of the two test files under read: the notes are dropped when opened, absent or written, also with other casing and with a package folder outside the repository; the same names in another folder stay; output.json with another time stamp matches its old digest and with another library in assets does not; a changed library in shared/<package>/build/ does not match; an old record of dependencies.dependencies_hash_file.json matches after its content changed; a folder listing does not change when a note appears.
+- accept: The cases hold and the two test files under read still pass.
+- verify: cargo test --test select_trace_flutter_hooks_tests --test select_trace_cargo_rustc_info_tests --test select_trace_digest_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-442 · The live check has a Flutter package with a build hook
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: chore
+- milestone: T-440
+- why: The tests use made-up files; only real Flutter shows what it writes and reads.
+- summary: The final check proves the fix with real Flutter.
+- final: A sample with real tools needs some judgement
+- files: live/flutter_hooks.py, live/run.py
+- read: live/clashes.py, live/missed_tests.py
+- steps:
+  1. Add live/flutter_hooks.py in the style of live/clashes.py (same arguments, same environment, same make/phase helpers, one line for each check, exit code 1 when one is wrong) and register it in live/run.py.
+  2. The sample is a Flutter package with two test files and a path dependency nat in the repository. nat has hook/build.dart (packages hooks and code_assets, both are in the pub cache of this PC, so flutter pub get --offline works), which copies nat/native/nat.dll into the output folder of the hook, adds it as a CodeAsset with DynamicLoadingBundled, and names nat/native/nat.dll as a dependency of the hook. Build nat.dll with rustc --crate-type cdylib from a small source file with one extern "C" function that returns a number, and commit the dll. lib/nat.dart binds the function with @Native. One test calls it and expects a number of 1 or more, the other test does not use nat.
+  3. Check 1: phase test-changed --all, then phase test-changed, then the preview (--dry-run) selects 0 units.
+  4. Check 2: run flutter test for one file directly with another PATH (add an empty folder of the sample at its end). The preview must still select 0 units. Before that, make sure the check can fail: the file dependencies.dependencies_hash_file.json below .dart_tool/hooks_runner/nat must have another content than before the direct call.
+  5. Check 3: replace nat.dll by one whose function returns another number. The preview after it, or after one more direct flutter test call, must select at least the test that uses nat. When phase selects it only after the direct call, that is fine; say in the printed line which one it was.
+  6. Try the script by hand only as far as CODE allows (no phase test-changed and no flutter test there); python -B -m py_compile is no replacement for care, so read each command twice.
+- accept: The sample is part of the live check.
+- verify: python -B -c "import ast,pathlib;[ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('live').glob('*.py')]"
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-443 · Version 2.3.1 and CHANGELOG: Flutter's notes about build hooks
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: chore
+- milestone: T-440
+- why: Users read there what changed.
+- summary: The version number and the change list fit the fix.
+- files: CHANGELOG.md, Cargo.toml, Cargo.lock
+- steps:
+  1. Set the version 2.3.1 in Cargo.toml and in the entry phase of Cargo.lock.
+  2. CHANGELOG.md: a section 2.3.1 in the style of 2.3.0 with one point: a flutter call outside phase no longer selects every Flutter test again. What Flutter notes about build hooks in .dart_tool/hooks_runner (.lock, stdout.txt, stderr.txt, dependencies.dependencies_hash_file.json, and the time stamp in output.json) is no input any more; the hook itself, its input.json and the library it builds still count (#72).
+- accept: The text fits the behaviour of the other tasks of the milestone.
+- verify: cargo check --locked
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
