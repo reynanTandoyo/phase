@@ -23,7 +23,8 @@
 //! pass record. A file observed what its own processes observed and what the
 //! shared ones (the Flutter tool and the compiler) did, except the Dart sources
 //! that only other test files of the package import. When the trace cannot be
-//! split, every file gets everything the call observed. A file that fails runs
+//! split, every file gets everything the call observed, with the Dart sources
+//! still divided by imports. A file that fails runs
 //! again alone; a file marked serial never joins a call.
 //!
 //! Fails only under the tracer (T-348): a unit that failed under the tracer and
@@ -2597,7 +2598,7 @@ impl TracedRuns<'_> {
             && !passed.is_empty()
         {
             let warning = format!(
-                "warning: the trace of {} test files that ran in one call could not be split ({reason}): each file gets everything the call observed",
+                "warning: the trace of {} test files that ran in one call could not be split ({reason}): each file gets everything the call observed, with the Dart sources still divided by imports",
                 call.jobs.len()
             );
             warn_line(self.ctx, &warning);
@@ -2828,7 +2829,8 @@ struct FileTraces<'a> {
 /// A unit without a process of its own ran no test: its file did not compile,
 /// or it is skipped as a whole. When the tracer could not split the run, or a
 /// process ran a file that is no unit of the call, some observations could be
-/// missing from their unit, so every unit gets everything the call observed.
+/// missing from their unit, so every unit gets everything the call observed,
+/// with the Dart sources still left out as above.
 fn trace_files<'a>(
     normalizer: &Normalizer,
     project_units: &[TestUnit],
@@ -2857,18 +2859,6 @@ fn trace_files<'a>(
             }
         }
     }
-    if not_split.is_some() {
-        let log = trace.whole();
-        return FileTraces {
-            passes: passed
-                .iter()
-                .map(|&job| (job, observe(normalizer, &log, job)))
-                .collect(),
-            own: BTreeMap::new(),
-            not_split,
-        };
-    }
-
     let own: BTreeMap<&str, trace::Observed> = jobs
         .iter()
         .filter_map(|job| {
@@ -2886,34 +2876,49 @@ fn trace_files<'a>(
         .map(String::as_str)
         .filter(|path| is_dart_source(path))
         .collect();
+    // What `job` observed of `log`, without the Dart sources that only other
+    // units import.
+    let divided = |job: &TracedJob<'_>, log: &TraceLog| {
+        let mut observed = observe(normalizer, log, job);
+        if let Deps::Files(files) = &job.unit.deps {
+            let touched: BTreeSet<&str> = own
+                .get(job.unit.id.as_str())
+                .into_iter()
+                .flat_map(|own| &own.observations)
+                .map(Observation::path)
+                .collect();
+            observed.observations.retain(|observation| {
+                let path = observation.path();
+                !imported.contains(path) || files.contains(path) || touched.contains(path)
+            });
+        }
+        observed
+    };
+    let whole = not_split.is_some().then(|| trace.whole());
     let passes = passed
         .iter()
         .map(|&job| {
-            let id = job.unit.id.as_str();
-            let mut log = trace.shared.clone();
-            if let Some(own_log) = logs.get(id) {
-                log.add(own_log);
-            }
-            let mut observed = observe(normalizer, &log, job);
-            if let Deps::Files(files) = &job.unit.deps {
-                let touched: BTreeSet<&str> = own
-                    .get(id)
-                    .into_iter()
-                    .flat_map(|own| &own.observations)
-                    .map(Observation::path)
-                    .collect();
-                observed.observations.retain(|observation| {
-                    let path = observation.path();
-                    !imported.contains(path) || files.contains(path) || touched.contains(path)
-                });
-            }
+            let observed = match &whole {
+                Some(log) => divided(job, log),
+                None => {
+                    let mut log = trace.shared.clone();
+                    if let Some(own_log) = logs.get(job.unit.id.as_str()) {
+                        log.add(own_log);
+                    }
+                    divided(job, &log)
+                }
+            };
             (job, observed)
         })
         .collect();
     FileTraces {
         passes,
-        own,
-        not_split: None,
+        own: if whole.is_some() {
+            BTreeMap::new()
+        } else {
+            own
+        },
+        not_split,
     }
 }
 

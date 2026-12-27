@@ -3234,7 +3234,7 @@ fn a_shared_call_that_dies_records_nothing_and_its_files_run_one_by_one() {
 }
 
 #[test]
-fn every_file_gets_everything_when_the_trace_cannot_be_split() {
+fn only_dart_sources_are_divided_when_the_trace_cannot_be_split() {
     let names = ["a", "b", "c"];
     let unusable = |state: FakeState| FakeState {
         split_error: Some("a tester hides its file".to_string()),
@@ -3266,11 +3266,19 @@ fn every_file_gets_everything_when_the_trace_cannot_be_split() {
         assert_eq!(calls_of(&tracer), ["a b c"]);
         let warning = report.data["warning"].as_str().expect("a warning");
         assert!(warning.contains(reason), "{warning}");
-        let everything: BTreeSet<String> = names.iter().flat_map(|name| own_reads(name)).collect();
+        assert!(warning.contains("divided by imports"), "{warning}");
+        // Every data file, but not the Dart sources of the other tests.
         for name in names {
-            assert_eq!(project.reads(name), everything, "{name}");
+            let mut expected = own_reads(name);
+            expected.extend(names.map(|other| format!("test/fixtures/{other}.json")));
+            assert_eq!(project.reads(name), expected, "{name}");
         }
         assert_eq!(project.serial(), Vec::<String>::new());
+
+        write(project.root(), "lib/b.dart", "int value() => 2;\n");
+        let dry = project.run(&dry_run(), &tracer, &untraced);
+        assert_eq!(ids(&dry, "selected"), [dart_id("b")], "{}", dry.human);
+        write(project.root(), "lib/b.dart", "int value() => 1;\n");
 
         write(project.root(), "test/fixtures/c.json", "{\"changed\": 1}\n");
         let dry = project.run(&dry_run(), &tracer, &untraced);
