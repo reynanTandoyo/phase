@@ -2054,7 +2054,9 @@ fn run_traced(
 /// ([`doc_inputs`]), as if a trace had observed it: every input file as read and
 /// every folder as listed, with their digests. Also returns the `Cargo.toml` of
 /// its package, which stands for the test executable a doc unit does not have.
-/// An error says why the unit always runs.
+/// The `clean_ignore` files (`TODO.md` and `DOSSIER/`, which change with every
+/// task) are no inputs, unless the docs include them. An error says why the unit
+/// always runs.
 fn doc_observations(
     repo: &Repo,
     plan: &Plan,
@@ -2062,7 +2064,7 @@ fn doc_observations(
     unit: &TestUnit,
     doc_tests: Option<usize>,
 ) -> Result<(BTreeMap<Observation, String>, String), String> {
-    let inputs = doc_inputs(
+    let mut inputs = doc_inputs(
         repo.root(),
         project,
         unit,
@@ -2070,6 +2072,20 @@ fn doc_observations(
         &plan.rust_args,
         doc_tests,
     )?;
+    // Any other document may be included by a module that a macro declares.
+    let planning: Vec<String> = plan
+        .ignore
+        .iter()
+        .filter(|pattern| !select::files::DEFAULT_IGNORE.contains(&pattern.as_str()))
+        .cloned()
+        .collect();
+    let included = |path: &String| matches!(&unit.deps, Deps::Files(deps) if deps.contains(path));
+    inputs
+        .files
+        .retain(|path| included(path) || !is_ignored(path, &planning));
+    inputs
+        .folders
+        .retain(|folder| folder.is_empty() || !is_ignored(&format!("{folder}/file"), &planning));
     let observations: BTreeSet<Observation> = inputs
         .files
         .into_iter()

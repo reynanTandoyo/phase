@@ -7857,10 +7857,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-346 · Files that phase and Dart keep about their own runs are no inputs of a test
-- status: claimed
+- status: done
 - owner: phase-T-346-claude
-- claimed: 2026-12-27T02:23+01:00
-- session: 5c000983-3729-4fc1-bf87-0db7a181448a
 - priority: P1 · difficulty: 1 · type: perf
 - milestone: T-345
 - why: 9 of 89 test units of this repository run every time because %LOCALAPPDATA%\phase\queue changes with each phase run, and any Flutter run on the PC changes two telemetry files of Dart that other units opened. Together about 4 of the 10 minutes of test time of a run without changes.
@@ -7874,11 +7872,14 @@
   4. tests/select_trace_tests.rs: run_state_paths with both variables, with PHASE_QUEUE_DIR, with none; and Normalizer drops an opened path below the queue folder and the two files, but keeps %LOCALAPPDATA%\phase\other.txt and %APPDATA%\.dart-tool\package_config.json.
 - accept: A change in the queue folder or in the two telemetry files selects no test; every other file next to them still does.
 - verify: cargo test --test select_trace_tests
+- commit: e06e37717a4b3dc7be7cc022460cdeefb0df04a4
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-346-claude): done — Trace drops phase's queue folder and Dart's two telemetry files (run_state_paths, DEC-082); the tests are in tests/select_trace_tests.rs and run in TEST; cargo check, clippy and fmt are clean.
 
 ### T-347 · The tracer ignores two Windows devices that are no files (disk name, network drives)
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-347-claude
 - priority: P1 · difficulty: 2 · type: perf
 - milestone: T-345
 - why: GitHub #47: Vite runs 'net use' in each Vitest run, which opens \Device\DfsClient, so all 99 Vitest files of a project always run. FND-056: the linker opens \??\PhysicalDrive0, so e2e_lifecycle, next_wiring_tests, prereq_tests and select_rust_run_tests always run here. normalize_dos_path_classified already answers NonDiskDevice for both, but GetFileType says FILE_TYPE_DISK, and record_open_paths then writes an 'unresolved path' line all the same.
@@ -7895,11 +7896,14 @@
   6. A test marked #[ignore] like the one for Flutter, run by hand before the release: a small real Vitest project (npm install), one passing run, then phase test-changed --dry-run selects nothing. If another reason appears there, fix it or file it.
 - accept: A second --dry-run of a small Vitest project selects nothing, a program that only asks a disk for its name is traceable, and one that wants to read the disk is not.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 1ee7fb6ffb7ea1119fc920693ab62d1e9fdf913d
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-347-claude): done — is_known_device_name in hook.cpp; net use, PhysicalDrive0 and ignored Vitest tests added, run in TEST
 
 ### T-348 · A test that only fails under the tracer runs once, not twice
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-348-claude
 - priority: P1 · difficulty: 3 · type: perf
 - milestone: T-345
 - why: select_completeness_tests, select_trace_windows_tests and test_changed_tests fail under the tracer each time and then run again alone without it. The second run also waits until everything else is done.
@@ -7915,11 +7919,16 @@
   5. Tests with the fake tracer: runs once, tried again in each case of step 3, an untraced failure is a real failure.
 - accept: Such a unit runs once in a normal run, is still run every time, and is tried under the tracer again after a change, with --all, with --audit and after a phase update.
 - verify: cargo test --test test_changed_tests
+- commit: 5f52fb1145d30e97076594bbebef3c4a2e4de7dc
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-348-claude): done — A unit known to fail only under the tracer runs once, untraced, in the parallel part; tried under the tracer again with --all, --audit, another phase version or a changed test file/executable. If it fails beside other units it runs alone once more, untraced.
 
 ### T-349 · The tracer follows Git Bash and what it starts, and names a program it lost
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-349-claude
+- claimed: 2026-12-27T02:25+01:00
+- session: be6e4927-8ce6-4836-a5e7-ce7465fc5b93
 - priority: P1 · difficulty: 4 · type: perf
 - milestone: T-345
 - why: FND-056: the hook cannot enter Git for Windows' usr\bin\bash.exe and sh.exe ('child <pid> could not get tracer DLL (error 0)'); they and everything they start, git hooks and a local git push are lost ('was started outside the traced path'). So git_tests, land_tests, runner_tests, queue_run_tests and hooks_tests always run, and so does each test in another project that starts bash. git, cmd, start /b, 32-bit cmd, ping, taskkill, powershell, pwsh, node and rustc are followed. The reason names only a process number, so nobody can see which program it was.
@@ -7954,6 +7963,8 @@
   2. CHANGELOG.md: a section ## 1.12.0 in the style of 1.10.0, one line per task of the milestone, with GitHub #47 and #48.
   3. README.md, Test selection: the queue folder of phase, the two telemetry files of Dart, \Device\DfsClient and a question to PhysicalDrive0 for its properties are no inputs; a unit that fails only under the tracer runs once per run and is tried under the tracer again with --all, --audit, after a phase update and after a change; when a doc unit is skipped; the reasons name the program that could not be followed, and what holds for Git Bash.
   4. README.md, Machine queue: four seats, the rule for CPU and memory with all neighbours, the 15 seconds after a start, --alone, 'names its neighbours', the table, and in Limits: every project on the PC needs 1.12.0 to use seats 3 and 4, an older one waits for them. The decision number becomes the one that replaces DEC-074. Search for 'two' in that section.
+  5. README.md, Test selection, the paragraph 'A unit that fails under the tracer is retried alone': since T-348 a unit that fails only under the tracer runs once, untraced, beside the others; it is tried under the tracer again with --all and --audit, after a phase update and when its own test file or executable changed, and the warning appears only then.
+  6. README.md and CHANGELOG.md also name T-368 (a run with nothing to do does not wait in the queue, GitHub #56) and T-392 (npm's log folder is no input).
 - accept: The version is 1.12.0, and no sentence in the README says that only two projects share the compute lane.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
@@ -8101,8 +8112,8 @@
 - note (2026-12-27, phase-T-356-claude): done — README, CHANGELOG and version 1.11.0 documented; verify deferred to TEST
 
 ### T-357 · Rust doc tests: a crate without doc tests does not run them every time
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-357-claude
 - priority: P1 · difficulty: 3 · type: perf
 - milestone: T-345
 - why: GitHub #47, smaller point: the doc unit always runs, because rustdoc cannot be traced as one unit, also for a crate without any doc test.
@@ -8118,11 +8129,14 @@
   4. Tests: a crate without doc tests is skipped in the second run; a new doc test in a .rs file and in an included .md file is found; a crate with doc tests and one with build.rs run every time.
 - accept: A crate whose doc unit ran 0 tests is skipped until a file of its workspace changes, and a new doc test is always found.
 - verify: cargo test --test select_rust_run_tests --test test_changed_tests
+- commit: 4340588d7c0d19202beeaa3872b0295a0fac9f1c
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-357-claude): done — A Rust doc unit that ran 0 doc tests is recorded with the files and folder listings of its workspace and of the local packages it uses, and is skipped until one changes. It always runs when a doc test ran, the count is unknown, deps are Global, or a local package it uses has a build script (registry crates' build scripts do not count, they cannot change local docs). phase itself has a build.rs, so its own doc unit still always runs. Tests written, not run (CODE).
 
 ### T-358 · Queue: up to four projects run together when CPU and memory allow it
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-358-claude
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-345
 - why: GitHub #48: with two fixed seats three projects waited up to 8 minutes while the PC used 33 to 38 percent of the CPU and had 9 GB free. Replaces the limit of two in DEC-074.
@@ -8141,7 +8155,10 @@
   8. Tests with the test meter: a third and a fourth run start; the fifth waits with NoFreeSeat; too little memory for all together although it is enough for two; busy CPU; a neighbour younger than 15 seconds; an alone run waits for all and lets none in; the same repository in any seat; several waiters that ask at the same moment start one after the other in order; a run in seat 3 blocks an older waiter (a ticket and a record without the new fields); shared_with on all sides without duplicates; a killed run frees seat 3 and its ticket.
 - accept: A third and a fourth run start only when CPU and memory allow all of them, --alone and baseline stay without any neighbour, nobody overtakes, and an older phase never starts beside runs that the new rule would refuse.
 - verify: cargo test --test queue_tests
+- commit: bc39e719c0398e4e632d2ec67f75380fb5401194
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-358-claude): done — Compute lane has four seats; checks hold for all neighbours; a run in seat 3 or 4 keeps a ticket marked is_running. Tests are written but not run (CODE). For T-360: tests/queue_run_tests.rs still expects the old text 'one of the two must run alone' in 4 places (lines 1322, 1343, 1421, 1454) and fails until it says 'one of the runs must run alone'. Also in src/cmd/run.rs the comment of take_turn_with still says 'second compute seat'. Known limit: a phase older than this version started inside a run in seat 3 or 4 does not know its parent's seat and would wait for the parent's ticket.
 
 ### T-359 · phase status names every neighbour, and the help texts fit up to four runs
 - status: open
@@ -8313,8 +8330,10 @@
 - note (2026-12-27, phase-T-367-claude): done — Unreached .rs files of member packages are global_files; dep/feature required-features count as on. Static checks clean; tests written, not run (CODE).
 
 ### T-368 · phase test-changed with nothing to run does not wait in the queue
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-368-claude
+- claimed: 2026-12-27T02:32+01:00
+- session: df45d83f-a92c-44b7-b034-7c1dd5b4c2ae
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-345
 - why: GitHub #56: with nothing changed the queue took 12 minutes and the run 10 seconds. run_with_runners takes its turn before it selects.
@@ -8737,8 +8756,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-392 · npm's own log folder is no input of a test
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-392-claude
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-345
 - why: Found in the live check of 1.11.0: each start of npx writes a file into npm-cache/_logs and lists that folder, so every Vitest and Jest file that runs through npx is selected again as soon as any npm command ran on the PC (changed: abs:...npm-cache/_logs).
@@ -8750,7 +8769,10 @@
   2. Tests: the folder and a file in it are dropped, also with another place of the cache; a folder _logs without _cacache next to it stays; the other folders of the cache stay.
 - accept: After a passing run through npx a second --dry-run selects nothing, also when npx ran for another project in between.
 - verify: cargo test --test select_trace_tests
+- commit: 67cd94df67578a0a8016f15ccbe87d63033036d6
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-392-claude): done — Trace drops npm's _logs folder and its files when _cacache lies next to it, wherever the cache is; three tests in tests/select_trace_tests.rs; check, clippy and fmt clean
 
 ## Ideas
 

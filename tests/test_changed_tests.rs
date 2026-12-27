@@ -1244,6 +1244,35 @@ fn a_doc_unit_without_doc_tests_runs_untraced_once() {
     assert_eq!(reason_of(&added, "selected", DOC), "changed: src");
 }
 
+#[test]
+fn a_change_in_todo_or_dossier_does_not_run_a_doc_unit_without_doc_tests() {
+    let project = Project::new();
+    let root = project.root();
+    write(root, "TODO.md", "# Tasks\n");
+    write(root, "DOSSIER/findings/a.md", "a\n");
+    write(root, "NOTES.md", "notes\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "documents"]);
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        ..FakeState::default()
+    });
+    project.run_traced(&args(), &tracer).expect("traced run");
+
+    write(root, "TODO.md", "# Tasks\n\n- one more\n");
+    write(root, "DOSSIER/findings/a.md", "changed\n");
+    write(root, "DOSSIER/findings/b.md", "new\n");
+    let same = project.run_traced(&dry_run(), &tracer).expect("dry run");
+    assert!(
+        ids(&same, "skipped").contains(&DOC.to_string()),
+        "{}",
+        same.data
+    );
+    write(root, "NOTES.md", "changed\n");
+    let changed = project.run_traced(&dry_run(), &tracer).expect("dry run");
+    assert_eq!(reason_of(&changed, "selected", DOC), "changed: NOTES.md");
+}
+
 const DOC_TEST: &str = "```\nassert_eq!(1 + 1, 2);\n```\n";
 
 /// Runs under the tracer and returns why the doc unit was selected.
