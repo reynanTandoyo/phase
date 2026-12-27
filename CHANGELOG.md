@@ -17,6 +17,7 @@ M49: GitHub #47, #48, #56, #58 and #64: runs after a small change are fast, free
 - npm's log folder `_logs` is no input of a test (T-392, #47).
 - Features that a dependency turns on count for `required-features`, as cargo itself counts them, so these Rust test targets have a unit again (T-393, #64).
 - A line names the Rust targets left out because a required feature is off (T-390, #58, #64).
+- With a large pass history a run no longer spends most of its time saving it: after each save phase waits at least 20 times as long as the save took, and the file has no indentation (#51; the smaller format follows).
 
 ## 1.11.0 (2026-12-27)
 

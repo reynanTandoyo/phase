@@ -5414,22 +5414,31 @@ fn a_run_with_nothing_to_run_does_not_queue_and_leaves_its_mark() {
     if !has_tracer() {
         return;
     }
-    let tools = TempDir::new().expect("tools dir");
-    let project = unchanged_project(tools.path());
+    let project = ListProject::new();
+    let (root, tools) = (project.dir.path(), project.tools.path());
+    install_fake_prereqs(tools);
+    start_feature_branch(root);
+    // The first run asks the runner for its test files, so it needs a turn.
+    let mut free_queue = BusyQueue::new();
+    free_queue.free();
+    let (code, text) = free_queue.spawn(root, tools, &["test-changed"]).finish();
+    assert_eq!(code, Some(0), "{text}");
+    fs::remove_file(tools.join("marks.jsonl")).expect("the mark of the first run");
+
     let queue = BusyQueue::new();
     // With --no-wait a run that wants a turn ends with exit code 3 at once.
-    let run = |args: &[&str]| queue.spawn(project.root(), tools.path(), args).finish();
+    let run = |args: &[&str]| queue.spawn(root, tools, args).finish();
 
     let (code, text) = run(&["test-changed", "--no-wait"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("Nothing to run"), "{text}");
-    let marks = fs::read_to_string(tools.path().join("marks.jsonl")).expect("marks");
+    let marks = fs::read_to_string(tools.join("marks.jsonl")).expect("marks");
     let marks: Vec<Mark> = marks
         .lines()
         .map(|line| serde_json::from_str(line).expect("a mark"))
         .collect();
     assert_eq!(marks.len(), 1);
-    let counts = &marks[0].stacks["python"].counts;
+    let counts = &marks[0].stacks["js"].counts;
     assert_eq!((counts.units, counts.picked, counts.skipped), (2, 0, 2));
 
     for flag in ["--all", "--audit"] {
@@ -5512,4 +5521,15 @@ fn a_dry_run_names_the_targets_left_out_because_of_required_features() {
         report.human
     );
     assert_eq!(report.data["left_out_targets"][1]["target"], "gated_it");
+}
+
+// ------------------------- saving a large pass store (GitHub #51)
+
+#[test]
+fn a_save_that_takes_long_is_followed_by_a_long_pause() {
+    use phase::cmd::test_changed::pause_after_save;
+    let seconds = Duration::from_secs;
+    assert_eq!(pause_after_save(Duration::from_millis(5)), seconds(2));
+    assert_eq!(pause_after_save(Duration::from_millis(100)), seconds(2));
+    assert_eq!(pause_after_save(seconds(17)), seconds(340));
 }

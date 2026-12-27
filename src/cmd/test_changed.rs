@@ -175,9 +175,13 @@ pub const OLD_ENV_DIGEST_NOTE: &str = "Note: pass records from before the update
 /// all of them.
 const MAX_NAMES: usize = 10;
 
-/// How often the pass store is saved at most while traced units finish; it is
-/// always saved at the end.
+/// The shortest time between two saves of the pass store while traced units
+/// finish; it is always saved at the end.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
+/// The time between two saves is at least this many times as long as the last
+/// save took, so a large store takes at most about 5 percent of a run
+/// (GitHub #51). A run that is stopped loses the passes since the last save.
+const SAVE_PAUSE_FACTOR: u32 = 20;
 
 /// Makes the tracer that traces the unit runs. It is called once for the
 /// check and once in every thread that runs units, so a tracer need not be
@@ -1764,6 +1768,8 @@ struct Recorder {
     sha: String,
     at: String,
     last_save: Instant,
+    /// How long after `last_save` the next one is due.
+    save_pause: Duration,
 }
 
 impl Recorder {
@@ -1776,17 +1782,26 @@ impl Recorder {
             sha: repo.head_sha().unwrap_or_default(),
             at: timestamp_now(),
             last_save: Instant::now(),
+            save_pause: SAVE_INTERVAL,
         }
     }
 
-    /// Saves the store when [`SAVE_INTERVAL`] has passed since the last save.
+    /// Saves the store when the last save is long enough ago, see
+    /// [`pause_after_save`].
     fn save_now_and_then(&mut self) -> Result<(), PhaseError> {
-        if self.last_save.elapsed() >= SAVE_INTERVAL {
+        if self.last_save.elapsed() >= self.save_pause {
+            let start = Instant::now();
             self.store.save()?;
+            self.save_pause = pause_after_save(start.elapsed());
             self.last_save = Instant::now();
         }
         Ok(())
     }
+}
+
+/// How long no further save happens after one that took `took`.
+pub fn pause_after_save(took: Duration) -> Duration {
+    took.saturating_mul(SAVE_PAUSE_FACTOR).max(SAVE_INTERVAL)
 }
 
 /// Runs the selected units of every project through the stack's runner,

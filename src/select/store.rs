@@ -545,7 +545,8 @@ impl PassStore {
             envs: current.envs,
             lists: current.lists,
         };
-        let mut text = serde_json::to_string_pretty(&file).map_err(|err| {
+        // Without indentation: a large project has millions of lines (GitHub #51).
+        let mut text = serde_json::to_string(&file).map_err(|err| {
             PhaseError::command_failed(format!("cannot serialize the pass store: {err}"))
         })?;
         text.push('\n');
