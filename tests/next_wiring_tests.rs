@@ -8,6 +8,8 @@
 //! (without `--json`), so `list --json` reads `list.json` and `show T-001 --json`
 //! reads `show_T-001.json`. A missing fixture is a NOT_FOUND answer.
 
+#[path = "support/fake_program.rs"]
+mod fake_program;
 #[path = "support/new_repo.rs"]
 mod new_repo;
 use new_repo::new_repo;
@@ -110,28 +112,7 @@ impl Sandbox {
 
     /// Compiles the fake tool once as `todo` and copies it to `dossier`.
     fn install_fake_tools(&self) -> Result<(), Box<dyn Error>> {
-        let work = TempDir::new()?;
-        let source = work.path().join("fake_tool.rs");
-        fs::write(&source, FAKE_TOOL)?;
-        let todo = self.bin.join(format!("todo{}", env::consts::EXE_SUFFIX));
-        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let output = Command::new(rustc)
-            .arg("--edition=2021")
-            .arg("-o")
-            .arg(&todo)
-            .arg(&source)
-            .output()?;
-        if !output.status.success() {
-            return Err(format!(
-                "cannot compile the fake tool: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .into());
-        }
-        fs::copy(
-            &todo,
-            self.bin.join(format!("dossier{}", env::consts::EXE_SUFFIX)),
-        )?;
+        fake_program::install(&self.bin, &["todo", "dossier"], FAKE_TOOL);
         Ok(())
     }
 

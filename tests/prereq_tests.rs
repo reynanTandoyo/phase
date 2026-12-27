@@ -8,10 +8,12 @@
 //! with a fixed result chosen by the test. `git` stays reachable because
 //! `phase status` runs git once the check passes.
 
+#[path = "support/fake_program.rs"]
+mod fake_program;
+
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command as Process, Output, Stdio};
@@ -93,28 +95,7 @@ impl Sandbox {
 
     /// Compiles a fake tool called `name` into the `PATH` directory.
     fn install(&self, name: &str, answer: Answer) -> Result<(), Box<dyn Error>> {
-        let work = TempDir::new()?;
-        let source = work.path().join(format!("{name}.rs"));
-        fs::write(&source, answer.source())?;
-        let exe = self
-            .bin
-            .path()
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let output = Process::new(rustc)
-            .arg("--edition=2021")
-            .arg("-o")
-            .arg(&exe)
-            .arg(&source)
-            .stdin(Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(format!(
-                "rustc could not build the fake {name}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .into());
-        }
+        fake_program::install(self.bin.path(), &[name], &answer.source());
         Ok(())
     }
 

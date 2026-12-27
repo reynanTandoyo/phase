@@ -49,6 +49,12 @@ panic = "deny"
 # times as long and 26 GB more. A panic still names its file and line.
 [profile.dev]
 debug = 0
+# The tests start phase hundreds of times, and without this each start takes up to
+# three times as long. The programs get smaller too, so a rebuild links faster.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
 
 [profile.release]
 lto = true

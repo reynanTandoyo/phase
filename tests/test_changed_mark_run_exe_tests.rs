@@ -61,9 +61,9 @@ impl MarkProject {
 /// Compiles a fake pytest executable into `tools_dir` that reads each `.py`
 /// test file passed to it and writes a passing JUnit XML report.
 fn install_passing_pytest(tools_dir: &Path) {
-    let src = tools_dir.join("passing_pytest.rs");
-    fs::write(
-        &src,
+    fake_program::install(
+        tools_dir,
+        &["passing_pytest"],
         r#"use std::env;
 use std::fs;
 fn main() {
@@ -88,21 +88,6 @@ fn main() {
     }
 }
 "#,
-    )
-    .expect("write passing_pytest.rs");
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let bin = tools_dir.join(format!("passing_pytest{suffix}"));
-    let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .arg("--edition=2021")
-        .arg("-o")
-        .arg(&bin)
-        .arg(&src)
-        .output()
-        .expect("compile passing_pytest");
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
     );
 }
 

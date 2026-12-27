@@ -2,6 +2,9 @@
 
 #![allow(dead_code)]
 
+#[path = "fake_program.rs"]
+pub mod fake_program;
+
 use super::support1::*;
 use super::support2::*;
 use phase::cli::TestChangedArgs;
@@ -14,7 +17,6 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use tempfile::TempDir;
 
 impl ListProject {
@@ -370,27 +372,11 @@ pub fn calls_of(tracer: &FakeTracer) -> Vec<String> {
 /// `CARGO_BIN_EXE_phase` passes prerequisite checks without relying on global
 /// installations.
 pub fn install_fake_prereqs(tools_dir: &Path) {
-    let source = tools_dir.join("fake_tool.rs");
-    fs::write(
-        &source,
+    fake_program::install(
+        tools_dir,
+        &["todo", "dossier"],
         r#"fn main() { println!("{{\"ok\": true, \"data\": {{\"running_version\": \"99.0.0\"}}}}"); }"#,
-    )
-    .expect("write fake tool");
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let todo = tools_dir.join(format!("todo{suffix}"));
-    let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .arg("--edition=2021")
-        .arg("-o")
-        .arg(&todo)
-        .arg(&source)
-        .output()
-        .expect("run rustc for fake prereq");
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
     );
-    fs::copy(&todo, tools_dir.join(format!("dossier{suffix}"))).expect("copy fake dossier");
 }
 
 /// Representative session variables covering every group in

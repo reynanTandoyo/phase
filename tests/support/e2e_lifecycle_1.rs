@@ -3,12 +3,12 @@
 #![allow(dead_code)]
 
 use std::error::Error;
-use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command as Process, Stdio};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use tempfile::TempDir;
+
+#[path = "fake_program.rs"]
+mod fake_program;
 
 pub type TestResult = Result<(), Box<dyn Error>>;
 
@@ -26,38 +26,12 @@ pub struct CompiledFakes {
 pub static COMPILED_FAKES: OnceLock<CompiledFakes> = OnceLock::new();
 
 pub fn compiled_fakes() -> &'static CompiledFakes {
-    COMPILED_FAKES.get_or_init(|| {
-        let build_dir = TempDir::new().expect("create temp dir for fake binaries");
-        CompiledFakes {
-            todo: compile_fake(build_dir.path(), "todo", FAKE_TODO_SRC),
-            dossier: compile_fake(build_dir.path(), "dossier", FAKE_DOSSIER_SRC),
-            orca: compile_fake(build_dir.path(), "orca", FAKE_ORCA_SRC),
-            gate_script: compile_fake(build_dir.path(), "gate-script", FAKE_GATE_SCRIPT_SRC),
-        }
+    COMPILED_FAKES.get_or_init(|| CompiledFakes {
+        todo: fake_program::bytes(FAKE_TODO_SRC),
+        dossier: fake_program::bytes(FAKE_DOSSIER_SRC),
+        orca: fake_program::bytes(FAKE_ORCA_SRC),
+        gate_script: fake_program::bytes(FAKE_GATE_SCRIPT_SRC),
     })
-}
-
-pub fn compile_fake(dir: &Path, name: &str, source: &str) -> Vec<u8> {
-    let src_path = dir.join(format!("{name}.rs"));
-    let exe_path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    fs::write(&src_path, source).expect("write fake tool source");
-
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
-    let output = Process::new(rustc)
-        .arg("--edition=2021")
-        .arg("-o")
-        .arg(&exe_path)
-        .arg(&src_path)
-        .stdin(Stdio::null())
-        .output()
-        .expect("spawn rustc for fake tool");
-
-    assert!(
-        output.status.success(),
-        "rustc failed to build fake {name}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fs::read(&exe_path).expect("read compiled fake binary")
 }
 
 /// Fake `dossier` binary, ready when the marker file in `FAKE_DOSSIER_READY`

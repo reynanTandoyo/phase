@@ -2,6 +2,9 @@
 
 #![allow(dead_code)]
 
+#[path = "fake_program.rs"]
+mod fake_program;
+
 use phase::hookcheck::ANTIGRAVITY_USER_HOOKS_ENV;
 use serde_json::Value;
 use std::ffi::OsString;
@@ -24,27 +27,9 @@ pub fn fake_tools_dir() -> &'static Path {
     static DIR: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
     let (_, path) = DIR.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("fake_tool.rs");
-        fs::write(&source, FAKE_TOOL_SRC).unwrap();
         let bin = dir.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let exe = bin.join(format!("todo{}", std::env::consts::EXE_SUFFIX));
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let output = Command::new(rustc)
-            .arg("--edition=2021")
-            .arg("-o")
-            .arg(&exe)
-            .arg(&source)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "rustc could not build the fake tool: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let copy = bin.join(format!("dossier{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(&exe, copy).unwrap();
+        fake_program::install(&bin, &["todo", "dossier"], FAKE_TOOL_SRC);
         (dir, bin)
     });
     path

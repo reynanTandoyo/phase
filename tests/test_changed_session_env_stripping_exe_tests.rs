@@ -240,7 +240,6 @@ fn subprocess_python_js_and_flutter_runs_strip_session_variables() {
     // fake flutter: it checks that none of the parent's session variables
     // reached the child (and that PHASE_TEST_KEEP stayed), then emits the
     // report format the caller asked for.
-    let probe_src = tools.path().join("env_probe.rs");
     let forbidden_pairs: String = SESSION_GROUP_SAMPLES
         .iter()
         .map(|(name, first, _)| format!("({name:?}, {first:?})"))
@@ -291,22 +290,7 @@ fn main() {
 }
 "#
     .replace("__SAMPLES__", &forbidden_pairs);
-    fs::write(&probe_src, probe_code).expect("write env_probe.rs");
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let probe_bin = tools.path().join(format!("env_probe{suffix}"));
-    let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .arg("--edition=2021")
-        .arg("-o")
-        .arg(&probe_bin)
-        .arg(&probe_src)
-        .output()
-        .expect("compile env_probe");
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    fs::copy(&probe_bin, tools.path().join(format!("flutter{suffix}"))).expect("copy flutter");
+    fake_program::install(tools.path(), &["env_probe", "flutter"], &probe_code);
 
     let run_repo = |root: &Path| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_phase"));
