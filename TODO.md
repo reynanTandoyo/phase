@@ -10064,6 +10064,20 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-443-claude): done — Version 2.3.1 in Cargo.toml and Cargo.lock; CHANGELOG 2.3.1 entry with the one point (#72). cargo check --locked passed; the verify runs after the wave.
 
+### T-444 · The Flutter sample of the live check makes its empty folder outside the project
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-440
+- why: The live check of 2.3.1 failed because of the sample itself.
+- summary: The check of the Flutter fix no longer changes the project that it checks.
+- files: live/flutter_hooks.py
+- steps:
+  1. In direct() make the empty folder in LAB, not in ROOT: a new folder in the project is a real change of its listing.
+- accept: The whole script passes with this version and fails with 2.3.0 because of Flutter's notes.
+- verify: python -B -c "import ast,pathlib;[ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('live').glob('*.py')]"
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
