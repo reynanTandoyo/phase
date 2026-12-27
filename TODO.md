@@ -9223,8 +9223,10 @@
 - note (2026-12-27, phase-T-407-claude): done — Traced Rust tests get the build script variables of their own package; ScriptRun.env, run_env order, two literal fixes in the depends test file
 
 ### T-408 · Covered task checks work with the settings and commands that projects really use
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-408-claude
+- claimed: 2026-12-27T11:12+01:00
+- session: 63bf1283-94aa-4e31-9c3e-29e737119b87
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-362
 - why: GitHub #50 is not solved by T-386 alone. Counted on the real checks: every cargo check is refused in Zephium, todo and dossier where rust_args has an option that the check does not repeat (rust_args --all-features, check cargo test --test output), every JS and Python check where js_runner or python_runner is set (Zephium, MusicDownloader), and cargo test --test 'select_js_run_*' here. DEC-087 only asks that every unit the check names ran and passed; the accepted phase.toml says how a project runs its tests.
