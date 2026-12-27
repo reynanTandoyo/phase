@@ -32,7 +32,8 @@
 //! One at a time (T-378): two units of the parallel batch that used one path,
 //! which at least one of them wrote, are marked serial with that path, and a
 //! warning names it. What `[test_select] ignore` or `shared_files` matches, the
-//! lock file of a Python environment and [`HARMLESS_FILES`] are no clash. A mark
+//! lock file of a Python environment, the cache of uv and [`HARMLESS_FILES`] are
+//! no clash. A mark
 //! whose path is no clash any more is lifted when its unit runs next, and so is
 //! a mark of an older phase, which has no path ([`Plan::serial_cause`]).
 //!
@@ -607,7 +608,7 @@ fn list_tests(
                 let files = entry
                     .runner
                     .list_test_files(root, &tests.dir)
-                    .unwrap_or_else(|error| TestFiles::Failed(error.to_string()));
+                    .unwrap_or_else(|error| TestFiles::Failed(listing_error(&error)));
                 match files {
                     TestFiles::Listed(files) => {
                         let answer = sort_listed(files, digest, universe, user_ignore);
@@ -861,6 +862,7 @@ impl Plan {
                 .iter()
                 .any(|(pattern, _)| is_ignored(&file.to_lowercase(), &[pattern.to_lowercase()]))
             || is_python_env_lock(&self.root, file)
+            || is_uv_cache(file)
     }
 
     /// Why unit `id` runs one at a time according to `store`. `None` when it
@@ -2024,6 +2026,15 @@ fn start_reason(failure: &StartFailure, command: Option<&str>) -> String {
     format!("{}: `{shown}`", failure.reason)
 }
 
+/// Why a runner did not list its test files; of a command that could not be
+/// started only the first characters are shown.
+fn listing_error(error: &PhaseError) -> String {
+    match runner::start_failure(error) {
+        Some(failure) => start_reason(&failure, failure.command.as_deref()),
+        None => error.to_string(),
+    }
+}
+
 /// Says that the command of `unit` could not be started and returns its failed
 /// result.
 fn unit_not_started(
@@ -2163,7 +2174,7 @@ struct Retry<'a> {
 }
 
 /// What one traced run of a unit gave back.
-type JobOutcome = Result<(RunOutcome, TraceLog), PhaseError>;
+type JobOutcome = Result<(RunOutcome, SplitTrace), PhaseError>;
 
 /// What one job of the batch gave back.
 type BatchOutcome = Result<(RunOutcome, SplitTrace), PhaseError>;
@@ -2597,7 +2608,7 @@ fn run_batch_job(
 fn run_job(tracer: &dyn Tracer, job: &TracedJob<'_>, echo: Echo) -> JobOutcome {
     let log_dir = fresh_log_dir(&job.dir)?;
     let options = run_options(&job.command, echo);
-    tracer.run(&job.command.command, &options, &log_dir)
+    tracer.run_split(&job.command.command, &options, &log_dir)
 }
 
 /// Runs one unit without the tracer in a fresh folder of its own.
@@ -2934,7 +2945,10 @@ impl TracedRuns<'_> {
         mark_serial_on_pass: bool,
         recorder: &mut Recorder,
     ) -> Result<(), PhaseError> {
-        let Some(entry) = owner(self.plan, job.project) else {
+        let (Some(project), Some(entry)) = (
+            self.plan.projects.get(job.project),
+            owner(self.plan, job.project),
+        ) else {
             return Ok(());
         };
         // The path that clashed in the batch, when there is one, says more.
@@ -2951,7 +2965,7 @@ impl TracedRuns<'_> {
             return recorder.save_now_and_then();
         }
         let echo = self.ctx.echo();
-        let (outcome, log) = match run_job(tracer, job, echo) {
+        let (outcome, trace) = match run_job(tracer, job, echo) {
             Ok(done) => done,
             Err(error) => {
                 let Some(failure) = runner::start_failure(&error) else {
@@ -2966,9 +2980,15 @@ impl TracedRuns<'_> {
             .runner
             .unit_result(job.unit, &job.command, &outcome, echo);
         if result.passed {
-            let observed = observe(&self.normalizer, &log, job);
+            let files = trace_files(
+                &self.normalizer,
+                &project.units,
+                std::slice::from_ref(job),
+                &[job],
+                &trace,
+            );
             echo_line(self.ctx, &format_step_line(&result));
-            self.record_passes(&[(job, observed)], recorder);
+            self.record_passes(&files.passes, recorder);
             if let Some(cause) = cause {
                 recorder.store.mark_serial_because(&job.unit.id, cause);
             }
@@ -3348,6 +3368,20 @@ fn is_python_env_lock(root: &Path, file: &str) -> bool {
             .is_some_and(|dir| root.join(dir).join("pyvenv.cfg").is_file())
 }
 
+/// True when `file` lies in the package cache of uv, or is the lock of the Python
+/// versions that uv installs. Every start of uv writes some of these files, and uv
+/// locks them itself (GitHub #60).
+fn is_uv_cache(file: &str) -> bool {
+    let mut patterns = vec![
+        "%LOCALAPPDATA%/uv/cache".to_string(),
+        "%APPDATA%/uv/python/.lock".to_string(),
+    ];
+    if std::env::var_os("UV_CACHE_DIR").is_some_and(|dir| !dir.is_empty()) {
+        patterns.push("%UV_CACHE_DIR%".to_string());
+    }
+    config::is_shared_file(file, &patterns)
+}
+
 /// `path` of an observation as a person writes it in `phase.toml`: without
 /// [`trace::ABS_PREFIX`] and with `/`.
 fn shown_path(path: &str) -> String {
@@ -3362,7 +3396,8 @@ fn shown_path(path: &str) -> String {
 /// Finds units in a parallel batch that clashed: two units clash when one
 /// wrote a path the other opened, listed (itself or its containing folder),
 /// looked up or wrote. A folder that was only searched with a pattern counts as
-/// listed. Normalized observations already drop paths under the system temp dir. A path for which `is_harmless` is true is no clash.
+/// listed. Normalized observations already drop paths under the system temp dir. A
+/// path for which `is_harmless` is true is no clash.
 ///
 /// Returns the path and what the unit did with it by unit id. Of several paths
 /// a unit gets the one that the most units share, so one line of the report

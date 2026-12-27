@@ -6,11 +6,11 @@ M52: GitHub #52, #59, #60, #61, #63, #65 and #66: a change reruns only what it c
 
 - A process ID that Windows uses twice no longer stops the split of a shared `flutter test` call; a process that stays unclear counts only for the test files it can belong to (T-370, #61).
 - Cargo's `.rustc_info.json` in a target folder is no input of a test, so running clippy before the tests no longer makes them run again (T-371, #61).
-- A Flutter call that cannot be split still leaves out the Dart sources that only other tests of the package import (T-372, #61).
+- A Flutter call that cannot be split still leaves out the Dart sources that only other tests of the package import, and so does a call for one file (T-372, #61).
 - A program that a test ends before it began no longer makes that test run every time (T-373, #63).
 - Runs of named pytest files load a small plugin that ignores the files next to them, so a change in one test file or in a README no longer selects nearly all Python tests (T-374, #59).
 - New `[test_select] shared_files` names files that tests may write at the same time without disturbing each other; adding an entry needs `phase config accept` (T-377, #52).
-- Units run one at a time only when they really disturb each other: paths in `ignore` or `shared_files`, the `.lock` of a Python environment and two known driver and browser files do not count, and a warning names the file. Old marks without a path are tried side by side again (T-378, #52, #60).
+- Units run one at a time only when they really disturb each other: paths in `ignore` or `shared_files`, the `.lock` of a Python environment, the package cache of uv and two known driver and browser files do not count, and a warning names the file. Old marks without a path are tried side by side again (T-378, #52, #60).
 - A search for a program through `PATH` depends only on the names it asked for, so installing another program into a `PATH` folder selects no test (T-394, #65).
 - A unit that cannot be started fails alone and the run goes on; a run that ends early says which selected units have no result (T-395, #66).
 - A Dart file that a test reads while it runs stays an input after a Flutter call that could not be split, and in every run of `dart test`. In `dart test` this was wrong since 1.9.0, so a test could be skipped although such a file had changed (T-397).

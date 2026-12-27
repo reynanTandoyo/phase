@@ -2449,7 +2449,13 @@ fn files_that_disturb_no_test_are_no_clash() {
 #[test]
 fn absolute_files_that_disturb_no_test_are_no_clash() {
     let project = clash_project("shared_files = [\"Q:/Cache/**\"]");
+    // Every `uv run` writes these in its own cache (GitHub #60).
+    let local = std::env::var("LOCALAPPDATA").expect("LOCALAPPDATA");
+    let uv = [r"uv\cache\.lock", r"uv\cache\sdists-v9\.git"];
+    let uv = uv.map(|file| format!(r"{local}\{file}"));
     let harmless = [
+        uv[0].as_str(),
+        uv[1].as_str(),
         r"C:\ProgramData\NVIDIA Corporation\Drs\nvAppTimestamps",
         r"C:\Users\x\AppData\Local\ms-playwright\chromium-1200\chrome-win\debug.log",
         r"q:\cache\sub\state.bin",
@@ -5950,6 +5956,32 @@ const PY_D: &str = "python:tests/test_d.py";
 const ONE_JOB: &str = "live_check_cmd = \"true\"\n\n[test_select]\njobs = 1\n";
 const TWO_JOBS: &str = "live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n";
 
+/// The compiler of a call for one file reads the sources of earlier calls again
+/// from its build cache. They are no inputs of that file (GitHub #61).
+#[test]
+fn a_flutter_file_that_runs_alone_leaves_out_what_only_others_import() {
+    for jobs in ["jobs = 1", "jobs = 4"] {
+        let names = ["a", "b"];
+        let project = FlutterProject::new(&names, jobs);
+        let none = FakeUntraced::new(&[]);
+        project.run(&args(), &FakeTracer::new(project.state(&names)), &none);
+
+        let warm = || {
+            let mut state = project.state(&names);
+            state.shared_reads.push("lib/a.dart".to_string());
+            FakeTracer::new(state)
+        };
+        let test_b = "import 'package:demo/b.dart';\n\nvoid main() {}\n// new\n";
+        write(project.root(), "test/b_test.dart", test_b);
+        let report = project.run(&args(), &warm(), &none);
+        assert_eq!(ids(&report, "selected"), [dart_id("b")]);
+
+        write(project.root(), "lib/a.dart", "int value() => 2;\n");
+        let report = project.run(&args(), &warm(), &none);
+        assert_eq!(ids(&report, "selected"), [dart_id("a")], "{jobs}");
+    }
+}
+
 /// The only warning that names `id`.
 fn warning_about(report: &Report, id: &str) -> String {
     let warnings = report.data["warnings"].as_array().expect("warnings");
@@ -6068,6 +6100,8 @@ fn a_project_without_the_tracer_whose_command_is_too_long_fails_its_units() {
     assert!(warning_about(&report, "a call of 2 test units").contains("one at a time"));
     let warning = warning_about(&report, PY_A);
     assert!(warning.len() < 500, "{warning}");
+    let listing = warning_about(&report, "cannot list its test files");
+    assert!(listing.len() < 500, "{listing}");
 }
 
 #[test]
