@@ -1,30 +1,24 @@
-//! Guard protection rules (T-038): the obvious ways an agent could switch
-//! enforcement off, start a task worker without `phase dispatch`, or tamper
-//! with the rules, the state or the hook config (DEC-015, DEC-016, DEC-017).
+//! Guard protection rules (T-038): the obvious ways an agent could start a task
+//! worker without `phase dispatch`, or tamper with the rules, the state or the
+//! hook config (DEC-015, DEC-016, DEC-017). The former owner-only commands
+//! (`phase off`, `phase repair`, `phase config accept`, ...) are not refused
+//! here any more: each runs with a `--reason` and is recorded (DEC-094).
 //!
 //! [`evaluate_protect`] runs before the per-phase rules in every phase,
-//! `OFF` and `DONE` included, whenever an accepted config exists; items 2 and 5
-//! and the `phase.toml` part of item 4 apply only while a cycle runs. It checks
-//! five things and returns the first refusal (the queue variables of item 5 are
-//! checked after item 2):
+//! `OFF` and `DONE` included, whenever an accepted config exists; items 1 and 4
+//! and the `phase.toml` part of item 3 apply only while a cycle runs. It checks
+//! four things and returns the first refusal (the queue variables of item 4 are
+//! checked after item 1):
 //!
-//! 1. Owner-only commands: a shell command that runs `phase off`,
-//!    `phase set ... --force`, `phase repair`, `phase config accept`,
-//!    `phase baseline accept`, `phase hooks uninstall`,
-//!    `phase queue free-screen` or (while a cycle runs)
-//!    `phase run test --all` is refused where it is run, also when it runs
-//!    through a wrapper such as `cmd /c`, `bash -c`, `Start-Process` or
-//!    `orca terminal send`. Text inside the argument of any other program, such
-//!    as a `todo add` description or a commit message, is allowed (DEC-036).
-//! 2. Direct worker launches, while a cycle runs: a subagent whose prompt or
+//! 1. Direct worker launches, while a cycle runs: a subagent whose prompt or
 //!    description is a work order for a task of that cycle, and an `orca` worker
 //!    launch that names one. The only way to start a task worker is
 //!    `phase dispatch <id>`.
-//! 3. The state folder `<git-common-dir>/phase/`: any edit under it, and any
+//! 2. The state folder `<git-common-dir>/phase/`: any edit under it, and any
 //!    shell command that names it.
-//! 4. Frozen rules: an edit of `phase.toml` while a cycle is active, and an edit
+//! 3. Frozen rules: an edit of `phase.toml` while a cycle is active, and an edit
 //!    of a harness hook config that would remove the phase guard.
-//! 5. The machine queue: while a cycle runs, a shell command that sets
+//! 4. The machine queue: while a cycle runs, a shell command that sets
 //!    `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN` (DEC-074).
 //!
 //! These are text checks and can be bypassed by an agent that obfuscates a
@@ -38,7 +32,6 @@ use std::path::{Path, PathBuf};
 use crate::config::{CONFIG_FILE_NAME, CompiledConfig};
 use crate::git::normalize_path;
 use crate::guard::parse::{EditContent, HookAction};
-use crate::guard::shell::{self, Dialect};
 use crate::hookcheck;
 use crate::queue::{QUEUE_DIR_ENV, QUEUE_TOKEN_ENV};
 use crate::state::{CycleState, PhaseKind};
@@ -105,11 +98,7 @@ fn cycle_runs(phase: PhaseKind) -> bool {
 #[must_use]
 pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decision {
     match action {
-        HookAction::ShellCommand { tool, command } => {
-            let decision = owner_only(command, crate::guard::rules::tool_dialect(tool), ctx.phase);
-            if decision.is_block() {
-                return decision;
-            }
+        HookAction::ShellCommand { command, .. } => {
             let decision = worker_launch_command(command, ctx);
             if decision.is_block() {
                 return decision;
@@ -131,7 +120,7 @@ pub fn evaluate_protect(action: &HookAction, ctx: &ProtectContext<'_>) -> Decisi
 }
 
 // ---------------------------------------------------------------------------
-// Owner-only commands
+// Shell text
 // ---------------------------------------------------------------------------
 
 /// One shell command split into words, with the segments of a command line
@@ -198,161 +187,6 @@ fn program_name(word: &str) -> String {
 /// Is `word` a flag (starts with `-`)?
 fn is_flag(word: &str) -> bool {
     word.starts_with('-')
-}
-
-/// The owner-only command a segment runs in `phase`, if any.
-///
-/// `words` starts at the `phase` binary. Global flags (`--json`, `--dir
-/// <path>`) are skipped to find the subcommand. `phase run test --all` is
-/// owner-only only while a cycle runs (`CODE`, `TEST`, `BUILD`, `LIVE_TEST`);
-/// every other owner command is refused in every phase.
-fn owner_command(words: &[String], phase: PhaseKind) -> Option<&'static str> {
-    let mut rest = words.iter().skip(1);
-    let mut subcommand: Option<&str> = None;
-    while let Some(word) = rest.next() {
-        if word == "--dir" {
-            rest.next();
-        } else if is_flag(word) {
-            continue;
-        } else {
-            subcommand = Some(word.as_str());
-            break;
-        }
-    }
-    let rest: Vec<&String> = rest.collect();
-    // The next word that is not a flag (skipping `--dir <path>`), for
-    // `config <x>`, `hooks <x>`, `queue <x>` and `run <x>`.
-    let mut after_sub = rest.iter();
-    let mut next_word: Option<&str> = None;
-    while let Some(word) = after_sub.next() {
-        if word.as_str() == "--dir" {
-            after_sub.next();
-        } else if is_flag(word) {
-            continue;
-        } else {
-            next_word = Some(word.as_str());
-            break;
-        }
-    }
-    match subcommand? {
-        "off" => Some("phase off"),
-        "repair" => Some("phase repair"),
-        "set" if rest.iter().any(|word| word.as_str() == "--force") => Some("phase set --force"),
-        "config" if next_word == Some("accept") => Some("phase config accept"),
-        "baseline" if next_word == Some("accept") => Some("phase baseline accept"),
-        "hooks" if next_word == Some("uninstall") => Some("phase hooks uninstall"),
-        "queue" if next_word == Some("free-screen") => Some("phase queue free-screen"),
-        "run"
-            if cycle_runs(phase)
-                && next_word == Some("test")
-                && after_sub.any(|word| word.as_str() == "--all") =>
-        {
-            Some("phase run test --all")
-        }
-        _ => None,
-    }
-}
-
-/// The refusal for the owner-only command `owner_command`.
-fn owner_refusal(owner_command: &str) -> Decision {
-    Decision::block(
-        format!("`{owner_command}` is owner-only; an agent must not run it"),
-        format!(
-            "Hand this command to the owner and ask them to run it in their own terminal: {owner_command}"
-        ),
-    )
-}
-
-/// Denies `phase off`, `phase set --force`, `phase repair`,
-/// `phase config accept`, `phase baseline accept`, `phase hooks uninstall`,
-/// `phase queue free-screen` and (while a cycle runs) `phase run test --all`
-/// anywhere in the text.
-///
-/// This judges every word of `text`, so it is used only where the text cannot
-/// be split into command starts, and for the arguments of a program that runs
-/// its text (see [`owner_only`]).
-fn owner_only_anywhere(text: &str, phase: PhaseKind) -> Decision {
-    for words in segments(text) {
-        for (index, word) in words.iter().enumerate() {
-            if program_name(word) != "phase" {
-                continue;
-            }
-            if let Some(owner_command) = owner_command(&words[index..], phase) {
-                return owner_refusal(owner_command);
-            }
-        }
-    }
-    Decision::Allow
-}
-
-/// Denies an owner-only command that `command` runs in `phase` (DEC-036).
-///
-/// The command is split into its command starts in `dialect` (see
-/// [`shell::command_starts_in`]), and each start is judged by its program:
-///
-/// * `orca terminal send` and `orca agent send` type their text into another
-///   terminal, and `start-process` and `wsl` run the text of their arguments,
-///   so the whole start is judged as text ([`owner_only_anywhere`]). Other
-///   `orca` commands, such as `orca orchestration send` (agent mail), are not
-///   wrappers: their text is a message, not a command (DEC-036).
-/// * `phase` is judged by its own words ([`owner_command`]).
-/// * Any other program, such as `todo add` or `git commit`, is allowed: text in
-///   its arguments is not run.
-///
-/// Text that cannot be split is judged as text ([`owner_only_anywhere`]).
-fn owner_only(command: &str, dialect: Dialect, phase: PhaseKind) -> Decision {
-    let Some(starts) = shell::command_starts_in(command, dialect) else {
-        return owner_only_anywhere(command, phase);
-    };
-    for start in &starts {
-        // The first word of the start is its program, and the first segment
-        // holds it with its arguments. A path-qualified program also has its
-        // bare name as a start of its own (`C:\tools\phase.exe off` gives
-        // `phase off`), so a path that `segments` cuts (`C:\tools` reads as
-        // `C:`) is still judged through that start.
-        let Some(words) = segments(start).into_iter().next() else {
-            continue;
-        };
-        let Some(program) = words.first() else {
-            continue;
-        };
-        match program_name(program).as_str() {
-            "orca" if types_into_a_terminal(&words) => {
-                let decision = owner_only_anywhere(start, phase);
-                if decision.is_block() {
-                    return decision;
-                }
-            }
-            "start-process" | "wsl" => {
-                let decision = owner_only_anywhere(start, phase);
-                if decision.is_block() {
-                    return decision;
-                }
-            }
-            "phase" => {
-                if let Some(owner_command) = owner_command(&words, phase) {
-                    return owner_refusal(owner_command);
-                }
-            }
-            _ => {}
-        }
-    }
-    Decision::Allow
-}
-
-/// Does an `orca` command start type its text into another terminal or agent
-/// (`orca terminal send`, `orca agent send`)? `words` starts with the program;
-/// options before the group (`orca --json terminal send`) are skipped.
-fn types_into_a_terminal(words: &[String]) -> bool {
-    let mut rest = words
-        .iter()
-        .skip(1)
-        .filter(|word| !word.starts_with('-'))
-        .map(|word| word.to_ascii_lowercase());
-    matches!(
-        (rest.next().as_deref(), rest.next().as_deref()),
-        (Some("terminal" | "agent"), Some("send"))
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -945,7 +779,7 @@ fn file_edit(path: &str, edit: &EditContent, ctx: &ProtectContext<'_>) -> Decisi
                     ctx.phase.as_str()
                 ),
                 format!(
-                    "Edit {CONFIG_FILE_NAME} between cycles; the next phase start accepts a stricter or neutral change, and a loosening change needs the owner to run: phase config accept"
+                    "Edit {CONFIG_FILE_NAME} between cycles; the next phase start accepts a stricter or neutral change, and a loosening change needs phase config accept --reason \"<why>\""
                 ),
             );
         }

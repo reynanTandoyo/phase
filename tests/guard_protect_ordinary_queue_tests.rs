@@ -33,11 +33,12 @@ fn ordinary_commands_and_edits_are_allowed_in_every_phase() {
 }
 
 #[test]
-fn owner_only_is_reported_before_a_worker_launch_or_the_state_folder() {
+fn a_former_owner_command_is_allowed_but_the_state_folder_is_still_refused() {
     let env = Env::new();
+    assert!(env.eval(PhaseKind::Code, &shell("phase repair")).is_allow());
     let both = shell("phase repair && cat .git/phase/state.json");
     let reason = reason_of(&env.eval(PhaseKind::Code, &both));
-    assert!(reason.contains("owner-only"), "{reason}");
+    assert!(reason.contains("state folder"), "{reason}");
     let launch_and_state = shell(
         "orca orchestration worker-start --agent claude --spec T-038 && cat .git/phase/state.json",
     );
