@@ -2706,3 +2706,18 @@ fn all_selects_every_unit_whatever_the_change_set() {
     assert_eq!(selection.selected.len(), 3);
     assert!(selection.selected.iter().all(|c| c.reason == Reason::All));
 }
+
+#[test]
+fn the_test_file_of_a_unit_outside_its_project_folder_is_found_in_its_trace() {
+    let mut outside = unit("js:shared/x.check.ts", "apps/web", files(&[]));
+    outside.stack = Stack::Js;
+    outside.run.target = "../../shared/x.check.ts".to_string();
+    assert_eq!(
+        phase::select::engine::unit_test_file(&outside).as_deref(),
+        Some("shared/x.check.ts")
+    );
+    let read = [Observation::Read("shared/x.check.ts".to_string())];
+    assert!(phase::select::engine::trace_contains_unit(
+        &outside, &read, None
+    ));
+}

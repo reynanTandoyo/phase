@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::PhaseError;
 use crate::select::files::{FileUniverse, is_ignored};
+use crate::select::js_run::resolve_dots;
 use crate::select::store::PassStore;
 use crate::select::trace::{self, ABS_PREFIX, DigestContext, EnvSnapshot, Observation};
 use crate::select::{Deps, Project, Stack, TestUnit, id_path, in_dir, normalize_dir};
@@ -438,7 +439,8 @@ pub fn unit_test_file(unit: &TestUnit) -> Option<String> {
             if dir.is_empty() {
                 Some(target.to_string())
             } else {
-                Some(format!("{dir}/{target}"))
+                // A file outside the project directory starts with `../`.
+                Some(resolve_dots(&format!("{dir}/{target}")))
             }
         }
         Stack::Rust => None,

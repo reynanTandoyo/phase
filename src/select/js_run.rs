@@ -357,7 +357,7 @@ fn absolute_text(path: &Path) -> String {
 }
 
 /// `path` (with `/`) without its `.` and `..` parts.
-fn resolve_dots(path: &str) -> String {
+pub(crate) fn resolve_dots(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         let is_below = parts.last().is_some_and(|last| !matches!(*last, "" | ".."));
