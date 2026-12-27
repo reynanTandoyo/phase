@@ -53,7 +53,7 @@ use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::lock::FileLock;
 use crate::select::engine::{
-    Choice, MISSING_SELF_REASON, digest, static_deps, trace_contains_unit,
+    Choice, MISSING_SELF_REASON, digest, ignoring_entry, static_deps, trace_contains_unit,
 };
 use crate::select::files::FileUniverse;
 use crate::select::trace::{EnvSnapshot, Observation};
@@ -127,6 +127,10 @@ pub struct TracedPass {
     /// Every normalized observation and its digest at the pass.
     #[serde(default, deserialize_with = "old_observations")]
     pub observations: Observations,
+    /// The `[test_select] ignore` entries that left something out of
+    /// `observations`, see [`PassRecord::leave_out`].
+    #[serde(default)]
+    pub ignored: BTreeSet<String>,
     /// The environment digest at the pass (from [`crate::select::trace::env_digest`]).
     #[serde(default)]
     pub env: String,
@@ -220,12 +224,46 @@ impl PassRecord {
             inputs: static_inputs,
             trace: Some(TracedPass {
                 observations: input.observations.into(),
+                ignored: BTreeSet::new(),
                 env: input.env,
                 untraceable,
                 phase_version,
             }),
             at: at.to_string(),
             sha: sha.to_string(),
+        }
+    }
+
+    /// Drops the traced observations that the owner's `[test_select] ignore`
+    /// entries `user_ignore` match (T-383): the selection does not look at them.
+    /// For each one the first entry that matches it is kept in
+    /// [`TracedPass::ignored`]; while that entry stays in the list, the path is
+    /// ignored, whatever happens to the others.
+    ///
+    /// A unit that fails only under the tracer keeps its one observation, its
+    /// own file, which tells when to try the tracer again.
+    pub fn leave_out(&mut self, user_ignore: &[String]) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        if user_ignore.is_empty()
+            || trace.untraceable.as_deref() == Some(TRACER_ONLY_FAILURE_REASON)
+        {
+            return;
+        }
+        let mut kept = BTreeMap::new();
+        for (observation, digest) in &trace.observations {
+            match ignoring_entry(observation.path(), user_ignore) {
+                Some(entry) => {
+                    trace.ignored.insert(entry.clone());
+                }
+                None => {
+                    kept.insert(observation.clone(), digest.clone());
+                }
+            }
+        }
+        if kept.len() < trace.observations.len() {
+            trace.observations = kept.into();
         }
     }
 }
@@ -406,6 +444,8 @@ struct Entry {
 struct TraceEntry {
     /// The number of the set with the observations.
     observations: usize,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    ignored: BTreeSet<String>,
     env: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     untraceable: Option<String>,
@@ -425,6 +465,7 @@ impl Entry {
                 observations: tables.set(trace.observations.iter().map(|(observation, digest)| {
                     (kind_of(observation), observation.path(), digest.as_str())
                 })),
+                ignored: trace.ignored.clone(),
                 env: trace.env.clone(),
                 untraceable: trace.untraceable.clone(),
                 phase_version: trace.phase_version.clone(),
@@ -462,6 +503,7 @@ impl Entry {
                             .collect()
                     })
                     .clone(),
+                ignored: trace.ignored,
                 env: trace.env,
                 untraceable: trace.untraceable,
                 phase_version: trace.phase_version,
@@ -1339,7 +1381,8 @@ impl PassStore {
 }
 
 /// True when both `old` and `new` carry traced observations and the set of
-/// observed paths/kinds changed.
+/// observed paths/kinds changed. What `ignore` left out of one of them does not
+/// count in the other either.
 fn observations_changed(old: Option<&PassRecord>, new: &PassRecord) -> bool {
     let Some(old_trace) = old.and_then(|record| record.trace.as_ref()) else {
         return false;
@@ -1347,11 +1390,24 @@ fn observations_changed(old: Option<&PassRecord>, new: &PassRecord) -> bool {
     let Some(new_trace) = new.trace.as_ref() else {
         return false;
     };
-    old_trace.observations.len() != new_trace.observations.len()
-        || !old_trace
+    if old_trace.ignored == new_trace.ignored {
+        return !old_trace
             .observations
             .keys()
-            .eq(new_trace.observations.keys())
+            .eq(new_trace.observations.keys());
+    }
+    let ignored: Vec<String> = old_trace
+        .ignored
+        .union(&new_trace.ignored)
+        .cloned()
+        .collect();
+    let counts =
+        |observation: &&Observation| ignoring_entry(observation.path(), &ignored).is_none();
+    !old_trace
+        .observations
+        .keys()
+        .filter(counts)
+        .eq(new_trace.observations.keys().filter(counts))
 }
 
 /// The current time as RFC 3339 in UTC, seconds precision, for [`PassRecord::at`].

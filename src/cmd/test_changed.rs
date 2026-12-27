@@ -74,7 +74,8 @@
 //!   `compiled it`, `wrote it`) and `static import` from the graph, else the
 //!   static input, together with the shortest import path when the stack
 //!   computes one. It then lists the units that always run (`untraceable:
-//!   <reason>`, `no traced pass yet`). It runs nothing either.
+//!   <reason>`, `no traced pass yet`). For a path that `[test_select] ignore`
+//!   matches it names the entry that leaves it out. It runs nothing either.
 //! - `--all` selects every unit.
 //! - `--audit` (T-208) computes the selection, then runs every unit traced and
 //!   records the results as a normal run. Each unit that failed although the
@@ -1149,6 +1150,7 @@ fn unit_changed_deps(plan: &Plan, unit: &TestUnit, choice: &Choice) -> Option<BT
         | Reason::Untraceable(_)
         | Reason::ToolchainChanged
         | Reason::EnvChanged { .. }
+        | Reason::IgnoreRemoved { .. }
         | Reason::Unchanged { .. } => None,
     }
 }
@@ -1288,7 +1290,12 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
         let path = normalize_path(raw);
         let hits = explaining_units(plan, &path);
         human.push(path.clone());
-        if hits.is_empty() {
+        let entry = select::engine::ignoring_entry(&path, &plan.user_ignore);
+        if let Some(entry) = entry {
+            human.push(format!(
+                "  [test_select] ignore leaves it out: `{entry}` matches it"
+            ));
+        } else if hits.is_empty() {
             human.push(format!("  {}", no_unit_note(plan, &path)));
         }
         for hit in &hits {
@@ -1298,6 +1305,7 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
             "path": path,
             "in_repository": plan.universe.contains(&path),
             "ignored": is_ignored(&path, &plan.ignore),
+            "ignored_by": entry,
             "units": hits.iter().map(|hit| {
                 let mut unit = json!({
                     "id": hit.id,
@@ -2152,10 +2160,17 @@ fn doc_observations(
         doc_tests,
     )?;
     // Any other document may be included by a module that a macro declares.
-    let planning: Vec<String> = plan
+    let ignore: Vec<String> = plan
         .ignore
         .iter()
         .filter(|pattern| !select::files::DEFAULT_IGNORE.contains(&pattern.as_str()))
+        .cloned()
+        .collect();
+    // `PassRecord::leave_out` drops the files that `[test_select] ignore`
+    // matches, and remembers why.
+    let planning: Vec<String> = ignore
+        .iter()
+        .filter(|pattern| !plan.user_ignore.contains(pattern))
         .cloned()
         .collect();
     let included = |path: &String| matches!(&unit.deps, Deps::Files(deps) if deps.contains(path));
@@ -2164,7 +2179,7 @@ fn doc_observations(
         .retain(|path| included(path) || !is_ignored(path, &planning));
     inputs
         .folders
-        .retain(|folder| folder.is_empty() || !is_ignored(&format!("{folder}/file"), &planning));
+        .retain(|folder| folder.is_empty() || !is_ignored(&format!("{folder}/file"), &ignore));
     let observations: BTreeSet<Observation> = inputs
         .files
         .into_iter()
@@ -2904,7 +2919,8 @@ fn trace_files<'a>(
 
 /// Records a traced result like [`PassStore::record_traced_result`], with the
 /// inputs of the owner's `[test_select] global` files in the record (DEC-053):
-/// the next selection compares the same inputs it computes now.
+/// the next selection compares the same inputs it computes now. What the
+/// owner's `ignore` entries match is not stored ([`PassRecord::leave_out`]).
 fn record_traced_result(
     store: &mut PassStore,
     plan: &Plan,
@@ -2933,6 +2949,7 @@ fn record_traced_result(
     let mut record = PassRecord::from_traced(input, sha, at);
     record.digest = digest(&inputs, &record.toolchain);
     record.inputs = inputs;
+    record.leave_out(&plan.user_ignore);
     store.record_pass(&id, record);
 }
 

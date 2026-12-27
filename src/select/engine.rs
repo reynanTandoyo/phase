@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::error::PhaseError;
 use crate::select::files::{FileUniverse, is_ignored};
 use crate::select::js_run::resolve_dots;
-use crate::select::store::PassStore;
+use crate::select::store::{PassStore, TracedPass};
 use crate::select::trace::{self, ABS_PREFIX, DigestContext, EnvSnapshot, Observation};
 use crate::select::{Deps, Project, Stack, TestUnit, id_path, in_dir, normalize_dir};
 
@@ -109,6 +109,9 @@ pub enum Reason {
     /// pass. `paths` holds the first [`CHANGED_PATHS_SHOWN`] changed paths
     /// (added, modified or removed), sorted; `more` counts the rest.
     Changed { paths: Vec<String>, more: usize },
+    /// `entry` left observations out of the last traced pass and is no longer
+    /// in `[test_select] ignore`: whether those files changed is not known.
+    IgnoreRemoved { entry: String },
     /// The digest and every traced observation equal the last pass, recorded
     /// at commit `sha`.
     Unchanged { sha: String },
@@ -158,6 +161,7 @@ impl fmt::Display for Reason {
                 }
                 Ok(())
             }
+            Reason::IgnoreRemoved { entry } => write!(f, "ignore no longer has {entry}"),
             Reason::Unchanged { sha } => {
                 let short: String = sha.chars().take(8).collect();
                 write!(f, "unchanged since it passed at {short}")
@@ -416,12 +420,29 @@ pub fn traced_inputs(
     inputs
 }
 
-/// True when `obs` is a repository path that matches one of the owner's
-/// `[test_select] ignore` entries. Paths outside the work tree (`abs:`) never
-/// match: the entries are repository-relative.
+/// The first of the owner's `[test_select] ignore` entries that matches the
+/// repository path `path`. Paths outside the work tree (`abs:`) never match:
+/// the entries are repository-relative.
+pub fn ignoring_entry<'i>(path: &str, user_ignore: &'i [String]) -> Option<&'i String> {
+    if path.starts_with(ABS_PREFIX) {
+        return None;
+    }
+    user_ignore
+        .iter()
+        .find(|entry| is_ignored(path, std::slice::from_ref(*entry)))
+}
+
 fn observation_ignored(obs: &Observation, user_ignore: &[String]) -> bool {
-    let path = obs.path();
-    !user_ignore.is_empty() && !path.starts_with(ABS_PREFIX) && is_ignored(path, user_ignore)
+    ignoring_entry(obs.path(), user_ignore).is_some()
+}
+
+/// The first entry that left something out of `traced` and is not in
+/// `user_ignore` any more.
+fn removed_entry<'t>(traced: &'t TracedPass, user_ignore: &[String]) -> Option<&'t String> {
+    traced
+        .ignored
+        .iter()
+        .find(|entry| !user_ignore.contains(entry))
 }
 
 /// The repository-relative test file path of a file-based unit (Python, JS/TS
@@ -565,7 +586,9 @@ pub fn select_since(
 /// and `global` entries, without the built-in default ignore list (DEC-053):
 /// a change to a file matching `user_global` selects every traced unit, and
 /// a path matching `user_ignore` is left out of the inputs and of the
-/// observations that are compared.
+/// observations that are compared. A record does not hold the paths that were
+/// ignored when the unit passed, so the unit runs when `user_ignore` no longer
+/// has an entry that left something out ([`Reason::IgnoreRemoved`]).
 #[allow(clippy::too_many_arguments)]
 pub fn select_traced(
     projects: &[Project],
@@ -685,6 +708,7 @@ fn needed_observations<'s>(
             if traced.untraceable.is_some()
                 || record.toolchain.trim() != toolchain
                 || traced.env != env_digest
+                || removed_entry(traced, user_ignore).is_some()
             {
                 continue;
             }
@@ -853,6 +877,11 @@ fn decide<'s>(
         };
         if traced.env != trace_ctx.env_digest {
             return env_changed_reason(store.env(&traced.env), trace_ctx.env_vars);
+        }
+        if let Some(entry) = removed_entry(traced, user_ignore) {
+            return Reason::IgnoreRemoved {
+                entry: entry.clone(),
+            };
         }
         let mut changed: BTreeSet<String> = BTreeSet::new();
         if record.digest != digest {

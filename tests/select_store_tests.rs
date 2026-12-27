@@ -10,7 +10,8 @@ use std::thread;
 use phase::git::Repo;
 use phase::select::Stack;
 use phase::select::store::{
-    Observations, PassRecord, PassStore, STORE_VERSION, TestList, TracedPass, listed_files,
+    Observations, PassRecord, PassStore, STORE_VERSION, TRACER_ONLY_FAILURE_REASON, TestList,
+    TracedPass, listed_files,
 };
 use phase::select::trace::{Observation, env_snapshot};
 use serde_json::{Value, json};
@@ -74,6 +75,7 @@ fn record(observations: Observations) -> PassRecord {
         inputs: BTreeMap::from([("package.json".to_string(), "p1".to_string())]),
         trace: Some(TracedPass {
             observations,
+            ignored: BTreeSet::new(),
             env: "env-1".to_string(),
             untraceable: None,
             phase_version: None,
@@ -205,6 +207,7 @@ fn every_kind_of_record_comes_back_from_both_files() {
     if let Some(trace) = &mut untraceable.trace {
         trace.untraceable = Some("fails only under the tracer".to_string());
         trace.phase_version = Some("1.13.0".to_string());
+        trace.ignored = BTreeSet::from(["node_modules/".to_string()]);
     }
     let untraced = PassRecord {
         trace: None,
@@ -255,6 +258,88 @@ fn units_that_observed_the_same_share_one_set() {
         main["units"]["b"]["trace"]["observations"]
     );
     assert_eq!(folder.load(), store);
+}
+
+/// `a.js` and three files below `node_modules`, one of them outside the
+/// repository.
+fn with_packages() -> PassRecord {
+    record(Observations::from_iter([
+        (Observation::Read("a.js".to_string()), "a1".to_string()),
+        (
+            Observation::Read("node_modules/x/index.js".to_string()),
+            "x1".to_string(),
+        ),
+        (
+            Observation::Listed("web/node_modules".to_string()),
+            "l1".to_string(),
+        ),
+        (
+            Observation::Read("abs:C:/tools/node_modules/y.js".to_string()),
+            "y1".to_string(),
+        ),
+    ]))
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn nothing_is_stored_for_an_ignored_folder() {
+    let folder = Folder::new();
+    let mut store = folder.load();
+    let mut pass = with_packages();
+    // The second entry matches nothing that the first one does not, and the
+    // third one nothing at all.
+    pass.leave_out(&strings(&["node_modules/", "node_modules/x/", "docs/"]));
+    store.record_pass("a", pass);
+    store.save().unwrap();
+
+    let loaded = folder.load();
+    assert_eq!(loaded, store);
+    let trace = loaded.get("a").unwrap().trace.as_ref().unwrap();
+    let seen: Vec<&str> = trace.observations.keys().map(Observation::path).collect();
+    assert_eq!(seen, ["a.js", "abs:C:/tools/node_modules/y.js"]);
+    assert_eq!(trace.ignored, BTreeSet::from(["node_modules/".to_string()]));
+    let text = fs::read_to_string(folder.main()).unwrap();
+    assert!(!text.contains("node_modules/x"), "{text}");
+    assert!(!text.contains("web/node_modules"), "{text}");
+}
+
+#[test]
+fn a_record_without_ignored_paths_stays_as_it_is() {
+    let mut pass = with_packages();
+    pass.leave_out(&[]);
+    pass.leave_out(&strings(&["docs/"]));
+    assert_eq!(pass, with_packages());
+
+    // Its one observation tells when to try the tracer again.
+    let mut tracer_only = read("tests/a.js", "a1");
+    if let Some(trace) = &mut tracer_only.trace {
+        trace.untraceable = Some(TRACER_ONLY_FAILURE_REASON.to_string());
+    }
+    let before = tracer_only.clone();
+    tracer_only.leave_out(&strings(&["tests/"]));
+    assert_eq!(tracer_only, before);
+}
+
+#[test]
+fn leaving_out_ignored_paths_does_not_lift_a_serial_mark() {
+    let mut store = Folder::new().load();
+    store.record_pass("a", with_packages());
+    store.mark_serial("a");
+
+    let mut pass = with_packages();
+    pass.leave_out(&strings(&["node_modules/"]));
+    store.record_pass("a", pass);
+    assert!(store.is_serial("a"));
+    store.record_pass("a", with_packages());
+    assert!(store.is_serial("a"));
+
+    let mut other = own("a");
+    other.leave_out(&strings(&["node_modules/"]));
+    store.record_pass("a", other);
+    assert!(!store.is_serial("a"));
 }
 
 #[test]

@@ -1791,6 +1791,7 @@ fn traced_pass(observations: &[Observation], untraceable: Option<&str>) -> Trace
             .iter()
             .map(|observation| (observation.clone(), "digest".to_string()))
             .collect(),
+        ignored: BTreeSet::new(),
         env: current_env_digest(),
         untraceable: untraceable.map(ToString::to_string),
         phase_version: None,
@@ -3635,6 +3636,97 @@ fn a_project_in_an_ignored_folder_is_not_discovered() {
     let report = run_with_tracer(&dry_run(), &ctx, &no_tracer).expect("dry run");
     assert_eq!(ids(&report, "selected"), ["python:app/tests/test_x.py"]);
     assert!(ids(&report, "skipped").is_empty());
+}
+
+/// A `phase.toml` whose `[test_select] ignore` has `entries`.
+fn ignoring(entries: &[&str]) -> String {
+    format!("live_check_cmd = \"true\"\n\n[test_select]\nignore = {entries:?}\n")
+}
+
+/// A project that ignores `node_modules/`, whose `test_a` reads a file there.
+fn project_with_packages() -> (PyProject, FakeTracer) {
+    let project = PyProject::new(&[], Some(&ignoring(&["node_modules/"])));
+    write(project.root(), ".gitignore", "node_modules/\n");
+    write(project.root(), PACKAGE_FILE, "one\n");
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        reads: BTreeMap::from([(
+            "tests/test_a.py".to_string(),
+            vec!["src/a.py".to_string(), PACKAGE_FILE.to_string()],
+        )]),
+        ..FakeState::default()
+    });
+    let first = project.run(&args(), &tracer.factory()).expect("first run");
+    assert!(first.failed.is_none(), "{}", first.human);
+    (project, tracer)
+}
+
+const PACKAGE_FILE: &str = "node_modules/pkg/index.js";
+
+#[test]
+fn an_ignored_file_is_not_stored_and_a_removed_entry_runs_the_unit_again() {
+    let (project, tracer) = project_with_packages();
+    let stored = |project: &PyProject| {
+        let store = project.store();
+        let trace = store.get(PY_A).and_then(|record| record.trace.clone());
+        let trace = trace.expect("a traced pass");
+        let file = Observation::Read(PACKAGE_FILE.to_string());
+        (trace.observations.contains_key(&file), trace.ignored)
+    };
+    let entry = BTreeSet::from(["node_modules/".to_string()]);
+    assert_eq!(stored(&project), (false, entry));
+
+    // A change there selects nothing, and neither does a new entry.
+    write(project.root(), PACKAGE_FILE, "one and two\n");
+    write(
+        project.root(),
+        "phase.toml",
+        &ignoring(&["docs/", "node_modules/"]),
+    );
+    let same = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&same, "skipped"), [PY_A, PY_B], "{}", same.human);
+
+    // Only the unit that the entry left something out of runs again.
+    write(project.root(), "phase.toml", &ignoring(&["docs/"]));
+    let removed = project.run(&args(), &tracer.factory()).expect("run");
+    assert_eq!(ids(&removed, "selected"), [PY_A], "{}", removed.human);
+    assert_eq!(
+        reason_of(&removed, "selected", PY_A),
+        "ignore no longer has node_modules/"
+    );
+    assert_eq!(stored(&project), (true, BTreeSet::new()));
+    let after = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&after, "skipped"), [PY_A, PY_B], "{}", after.human);
+
+    // Now the file counts, until an entry matches it again.
+    write(project.root(), PACKAGE_FILE, "one, two and three\n");
+    let changed = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(
+        reason_of(&changed, "selected", PY_A),
+        format!("changed: {PACKAGE_FILE}")
+    );
+    write(project.root(), "phase.toml", &ignoring(&["node_modules/"]));
+    let added = project.run(&dry_run(), &tracer.factory()).expect("dry run");
+    assert_eq!(ids(&added, "skipped"), [PY_A, PY_B], "{}", added.human);
+}
+
+#[test]
+fn explain_says_that_ignore_leaves_a_path_out() {
+    let (project, tracer) = project_with_packages();
+    let report = project
+        .run(&explain(&[PACKAGE_FILE, "src/a.py"]), &tracer.factory())
+        .expect("explain");
+    assert!(explained(&report, 0).is_empty(), "{}", report.data);
+    assert_eq!(report.data["explain"][0]["ignored_by"], "node_modules/");
+    assert!(
+        report.human.contains(&format!(
+            "{PACKAGE_FILE}\n  [test_select] ignore leaves it out: `node_modules/` matches it\n"
+        )),
+        "{}",
+        report.human
+    );
+    assert_eq!(explained(&report, 1), [pair(PY_A, "read it")]);
+    assert!(report.data["explain"][1]["ignored_by"].is_null());
 }
 
 // ------------------------------------------- no pass history (DEC-054)
