@@ -97,7 +97,8 @@ def hashes():
 def nothing_changed():
     setup()
     phase(ROOT, '--all')
-    phase(ROOT)
+    # Now Flutter reuses the result of the hook, so the tests read its notes instead of writing them.
+    phase(ROOT, '--all')
     s = preview(ROOT)
     if s: raise Wrong(f'selected after two runs: {s}')
     return ''
