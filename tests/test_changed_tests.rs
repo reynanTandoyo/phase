@@ -29,7 +29,7 @@ use phase::runner::{RunOptions, RunOutcome};
 use phase::select::Stack;
 use phase::select::dart_run::MAX_COMMAND_CHARS;
 use phase::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR, root_key};
-use phase::select::store::{PassRecord, PassStore, TracedPass};
+use phase::select::store::{ClashKind, PassRecord, PassStore, SerialCause, TracedPass};
 use phase::select::trace::{
     NoTracer, Observation, SplitTrace, TraceLog, Tracer, current_env_digest,
 };
@@ -2333,6 +2333,169 @@ fn clash_from_traces_marks_both_units_serial_and_next_run_runs_them_serially() {
     assert!(untraced.calls().is_empty());
 }
 
+/// A project with `test_a.py`, `test_b.py` and `[test_select]` with two jobs
+/// and the lines `select`.
+fn clash_project(select: &str) -> PyProject {
+    PyProject::new(
+        &[],
+        Some(&format!(
+            "live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n{select}\n"
+        )),
+    )
+}
+
+/// Runs every unit; both test files write the repository paths `written` and
+/// the absolute paths `raw`.
+fn run_both_writing(project: &PyProject, written: &[&str], raw: &[&str]) -> (Report, FakeTracer) {
+    let both = |paths: &[&str]| {
+        ["a", "b"]
+            .map(|name| (format!("tests/test_{name}.py"), strings(paths)))
+            .into()
+    };
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        written: both(written),
+        raw_written: both(raw),
+        ..FakeState::default()
+    });
+    let report = project
+        .run_with(
+            &all_args(),
+            &tracer.factory(),
+            &FakeUntraced::new(&[]).runner(),
+        )
+        .expect("run");
+    assert!(report.failed.is_none(), "{}", report.human);
+    (report, tracer)
+}
+
+fn wrote(path: &str) -> SerialCause {
+    SerialCause::Clash {
+        path: path.to_string(),
+        kind: ClashKind::Wrote,
+    }
+}
+
+#[test]
+fn files_that_disturb_no_test_are_no_clash() {
+    // Repository paths: ignore, shared_files and the lock of a Python
+    // environment, which is one only with a pyvenv.cfg beside it.
+    let project = clash_project("ignore = [\"logs/\"]\nshared_files = [\"debug.log\"]");
+    write(project.root(), ".venv/pyvenv.cfg", "home = x\n");
+    let harmless = ["logs/run.txt", "web/debug.log", ".venv/.lock"];
+    let (report, _) = run_both_writing(&project, &harmless, &[]);
+    assert!(project.store().serial().is_empty(), "{}", report.human);
+    assert!(report.data["warning"].is_null(), "{}", report.data);
+
+    run_both_writing(&project, &["other/.lock"], &[]);
+    assert_eq!(
+        project.store().serial_cause(PY_A),
+        Some(&wrote("other/.lock"))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn absolute_files_that_disturb_no_test_are_no_clash() {
+    let project = clash_project("shared_files = [\"Q:/Cache/**\"]");
+    let harmless = [
+        r"C:\ProgramData\NVIDIA Corporation\Drs\nvAppTimestamps",
+        r"C:\Users\x\AppData\Local\ms-playwright\chromium-1200\chrome-win\debug.log",
+        r"q:\cache\sub\state.bin",
+    ];
+    let (report, _) = run_both_writing(&project, &[], &harmless);
+    assert!(project.store().serial().is_empty(), "{}", report.human);
+
+    // The same names elsewhere do clash, and the warning shows the path in the
+    // form that shared_files takes.
+    let (report, _) = run_both_writing(&project, &[], &[r"Q:\other\debug.log"]);
+    assert!(project.store().is_serial(PY_A));
+    assert!(
+        report
+            .human
+            .contains("they all write Q:/other/debug.log (if"),
+        "{}",
+        report.human
+    );
+}
+
+#[test]
+fn units_that_write_one_file_are_marked_and_the_file_is_named() {
+    let project = clash_project("");
+    let (report, _) = run_both_writing(&project, &["Shared/State.txt"], &[]);
+    let line = "warning: 2 units run one at a time from now on: they all write Shared/State.txt";
+    assert_eq!(report.human.matches(line).count(), 1, "{}", report.human);
+    assert!(report.human.contains("shared_files"), "{}", report.human);
+    for id in [PY_A, PY_B] {
+        assert_eq!(
+            project.store().serial_cause(id),
+            Some(&wrote("Shared/State.txt"))
+        );
+    }
+    let expected = json!({ "path": "Shared/State.txt", "kind": "wrote" });
+    assert_eq!(report.data["selected"][0]["one_at_a_time"], expected);
+
+    // Marked already: no second warning, but the dry run still names the file.
+    let (again, tracer) = run_both_writing(&project, &["Shared/State.txt"], &[]);
+    assert!(again.data["warning"].is_null(), "{}", again.data);
+    assert_eq!(tracer.peak(), 1);
+    let dry = project
+        .run(
+            &TestChangedArgs {
+                all: true,
+                ..dry_run()
+            },
+            &tracer.factory(),
+        )
+        .expect("dry run");
+    assert_eq!(dry.data["selected"][0]["one_at_a_time"], expected);
+    assert!(
+        dry.human.contains("[one at a time: Shared/State.txt]"),
+        "{}",
+        dry.human
+    );
+}
+
+#[test]
+fn a_mark_whose_path_is_in_shared_files_now_is_lifted() {
+    let project = clash_project("");
+    run_both_writing(&project, &["shared/state.txt"], &[]);
+    assert!(project.store().is_serial(PY_A));
+
+    write(
+        project.root(),
+        "phase.toml",
+        "live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\nshared_files = [\"shared/\"]\n",
+    );
+    let (report, _) = run_both_writing(&project, &["shared/state.txt"], &[]);
+    assert!(project.store().serial().is_empty(), "{}", report.human);
+    assert!(report.data["selected"][0]["one_at_a_time"].is_null());
+}
+
+#[test]
+fn an_old_mark_without_a_path_is_tried_in_parallel_once() {
+    for (written, stays) in [(vec![], false), (vec!["shared/state.txt"], true)] {
+        let project = clash_project("");
+        run_both_writing(&project, &["shared/state.txt"], &[]);
+        let path = PassStore::path_in(&project.repo.phase_dir());
+        let text = fs::read_to_string(&path).expect("the pass store");
+        let mut store: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        store
+            .as_object_mut()
+            .expect("an object")
+            .remove("serial_causes")
+            .expect("the causes");
+        fs::write(&path, format!("{store}\n")).expect("write the pass store");
+        assert!(project.store().is_serial(PY_A));
+        assert_eq!(project.store().serial_cause(PY_A), None);
+
+        run_both_writing(&project, &written, &[]);
+        let cause = stays.then(|| wrote("shared/state.txt"));
+        assert_eq!(project.store().is_serial(PY_A), stays);
+        assert_eq!(project.store().serial_cause(PY_A), cause.as_ref());
+    }
+}
+
 #[test]
 fn clash_detects_write_listed_absent_and_ignores_temp_dir() {
     let project = PyProject::new(
@@ -2492,6 +2655,9 @@ fn retry_ladder_clash_passes_alone_traced_and_marks_serial() {
 
     let store = project.store();
     assert!(store.is_serial(PY_B), "expected {PY_B} marked serial");
+    // No path is known, but unlike an old mark this one stays.
+    let cause = store.serial_cause(PY_B);
+    assert_eq!(cause, Some(&SerialCause::FailedBesideOthers));
     let traced = store
         .get(PY_B)
         .and_then(|record| record.trace.as_ref())

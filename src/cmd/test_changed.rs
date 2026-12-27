@@ -27,6 +27,13 @@
 //! still divided by imports. A file that fails runs
 //! again alone; a file marked serial never joins a call.
 //!
+//! One at a time (T-378): two units of the parallel batch that used one path,
+//! which at least one of them wrote, are marked serial with that path, and a
+//! warning names it. What `[test_select] ignore` or `shared_files` matches, the
+//! lock file of a Python environment and [`HARMLESS_FILES`] are no clash. A mark
+//! whose path is no clash any more is lifted when its unit runs next, and so is
+//! a mark of an older phase, which has no path ([`Plan::serial_cause`]).
+//!
 //! Fails only under the tracer (T-348): a unit that failed under the tracer and
 //! passed without it always runs. Later runs start it once, untraced, beside
 //! the other units. It is tried under the tracer again with `--all` and
@@ -140,7 +147,8 @@ use crate::select::rust_run::{
 };
 pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
-    PassRecord, PassStore, STORE_DIR, TestList, TracedPass, TracedPassInput, timestamp_now,
+    ClashKind, PassRecord, PassStore, STORE_DIR, SerialCause, TestList, TracedPass,
+    TracedPassInput, timestamp_now,
 };
 use crate::select::trace::{
     self, DigestContext, EnvSnapshot, Normalizer, Observation, SplitTrace, TraceLog, TraceRoots,
@@ -682,6 +690,8 @@ struct Plan {
     ignore: Vec<String>,
     /// The owner's `[test_select] ignore` entries, without the built-in list.
     user_ignore: Vec<String>,
+    /// The `[test_select] shared_files` entries.
+    shared_files: Vec<String>,
     /// The owner's `[test_select] global` entries.
     user_global: Vec<String>,
     /// The `[test_select] rust_args` of every cargo call.
@@ -795,6 +805,7 @@ impl Plan {
             owners,
             ignore,
             user_ignore: config.test_select_ignore().to_vec(),
+            shared_files: config.test_select_shared_files().to_vec(),
             user_global: config.test_select_global().to_vec(),
             rust_args: config.rust_args().to_vec(),
             left_out,
@@ -824,6 +835,31 @@ impl Plan {
     fn has_same_files(&self, repo: &Repo) -> Result<bool, PhaseError> {
         Ok(FileUniverse::from_git(repo.root())? == self.universe
             && PassStore::load(&repo.phase_dir())? == self.store)
+    }
+
+    /// True when units may write `path` (of an observation) at the same time.
+    fn is_harmless(&self, path: &str) -> bool {
+        let file = path.strip_prefix(trace::ABS_PREFIX).unwrap_or(path);
+        select::engine::ignoring_entry(path, &self.user_ignore).is_some()
+            || config::is_shared_file(file, &self.shared_files)
+            || HARMLESS_FILES
+                .iter()
+                .any(|(pattern, _)| is_ignored(&file.to_lowercase(), &[pattern.to_lowercase()]))
+            || is_python_env_lock(&self.root, file)
+    }
+
+    /// Why unit `id` runs one at a time according to `store`. `None` when it
+    /// may run beside others: it is not marked, its mark has no cause (an older
+    /// phase set it, so it is tried in parallel once), or the path of its mark
+    /// is no clash any more. Without a tracer the marks have no effect.
+    fn serial_cause<'s>(&self, store: &'s PassStore, id: &str) -> Option<&'s SerialCause> {
+        if !self.tracing.traced() {
+            return None;
+        }
+        store.serial_cause(id).filter(|cause| match cause {
+            SerialCause::Clash { path, .. } => !self.is_harmless(path),
+            SerialCause::FailedBesideOthers => true,
+        })
     }
 
     fn unit_count(&self) -> usize {
@@ -989,7 +1025,7 @@ struct DryRunHint {
 fn dry_run_report(plan: &Plan, all: bool) -> Report {
     let hints = dry_run_hints(plan);
     let old_env_note = old_env_digest_line(plan);
-    let mut human = selection_text(&plan.selection, plan.unit_count());
+    let mut human = selection_text(plan, &plan.selection);
     if let Some(line) = no_history_line(plan) {
         human.push('\n');
         human.push_str(&line);
@@ -1012,8 +1048,8 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
         "traced": plan.tracing.traced(),
         "warning": plan.tracing.warning(),
         "units": plan.unit_count(),
-        "selected": choices_json(&plan.selection.selected),
-        "skipped": choices_json(&plan.selection.skipped),
+        "selected": choices_json(plan, &plan.store, &plan.selection.selected),
+        "skipped": choices_json(plan, &plan.store, &plan.selection.skipped),
         "hints": hints.iter().map(|hint| json!({
             "project": hint.project,
             "file": hint.file,
@@ -1248,8 +1284,10 @@ fn no_history_json(plan: &Plan) -> Value {
     })
 }
 
-/// The selected units with their reasons and the count of skipped ones.
-fn selection_text(selection: &Selection, total: usize) -> String {
+/// The selected units with their reasons and the count of skipped ones. A unit
+/// that runs one at a time is shown with the path that is to blame.
+fn selection_text(plan: &Plan, selection: &Selection) -> String {
+    let total = plan.unit_count();
     let mut text = String::new();
     if total == 0 {
         text.push_str("No test units found.");
@@ -1262,11 +1300,22 @@ fn selection_text(selection: &Selection, total: usize) -> String {
     ));
     for choice in &selection.selected {
         text.push_str(&format!("\n  run {}  ({})", choice.id, choice.reason));
+        match plan.serial_cause(&plan.store, &choice.id) {
+            Some(SerialCause::Clash { path, .. }) => {
+                text.push_str(&format!("  [one at a time: {}]", shown_path(path)));
+            }
+            Some(SerialCause::FailedBesideOthers) => {
+                text.push_str("  [one at a time: it failed beside other units]");
+            }
+            None => {}
+        }
     }
     text
 }
 
-fn choices_json(choices: &[Choice]) -> Value {
+/// `choices` as JSON. `one_at_a_time` is null for a unit that may run beside
+/// others according to `store`.
+fn choices_json(plan: &Plan, store: &PassStore, choices: &[Choice]) -> Value {
     Value::Array(
         choices
             .iter()
@@ -1276,6 +1325,14 @@ fn choices_json(choices: &[Choice]) -> Value {
                     "stack": choice.stack,
                     "project": choice.project_dir,
                     "reason": choice.reason.to_string(),
+                    "one_at_a_time": plan.serial_cause(store, &choice.id).map(|cause| match cause {
+                        SerialCause::Clash { path, kind } => {
+                            json!({ "path": shown_path(path), "kind": kind })
+                        }
+                        SerialCause::FailedBesideOthers => {
+                            json!({ "path": null, "kind": "failed_beside_others" })
+                        }
+                    }),
                 })
             })
             .collect(),
@@ -1541,7 +1598,7 @@ fn run_selected(
     for warning in plan.warnings() {
         warn_line(ctx, &warning);
     }
-    echo_line(ctx, &selection_text(selection, plan.unit_count()));
+    echo_line(ctx, &selection_text(plan, selection));
     for choice in &selection.skipped {
         echo_line(ctx, &step_line(&choice.id, "skipped", 0.0));
     }
@@ -1578,16 +1635,19 @@ fn execute(
         results: recorder.results,
         warnings: recorder.warnings,
         findings: recorder.findings,
+        store: recorder.store,
     })
 }
 
 /// What a run of the selected units gave back.
 struct Executed {
     results: Vec<UnitResult>,
-    /// The warnings of the retry ladder.
+    /// The warnings of the run itself: clashes and the retry ladder.
     warnings: Vec<String>,
     /// What the run learned about its Rust lib and doc units.
     findings: RunFindings,
+    /// The pass store after the run.
+    store: PassStore,
 }
 
 // ---------------------------------------------------------------- audit
@@ -1609,7 +1669,7 @@ fn run_audit(
     for warning in plan.warnings() {
         warn_line(ctx, &warning);
     }
-    echo_line(ctx, &selection_text(&chosen, plan.unit_count()));
+    echo_line(ctx, &selection_text(&plan, &chosen));
     echo_line(
         ctx,
         &format!("audit: running all {} test units", plan.unit_count()),
@@ -1704,8 +1764,8 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
         "traced": plan.tracing.traced(),
         "warning": plan.tracing.warning(),
         "units": plan.unit_count(),
-        "selected": choices_json(&chosen.selected),
-        "skipped": choices_json(&chosen.skipped),
+        "selected": choices_json(plan, &outcome.store, &chosen.selected),
+        "skipped": choices_json(plan, &outcome.store, &chosen.skipped),
         "results": results.iter().map(|result| json!({
             "id": result.id,
             "passed": result.passed,
@@ -2030,9 +2090,10 @@ fn run_traced(
                 untraced: false,
             };
             job.untraced = skips_tracer(plan, &normalizer, &job);
-            if recorder.store.is_serial(&unit.id) {
+            if plan.serial_cause(&recorder.store, &unit.id).is_some() {
                 serial.push(job);
             } else {
+                recorder.store.clear_serial(&unit.id);
                 parallel.push(job);
             }
         }
@@ -2475,8 +2536,15 @@ impl TracedRuns<'_> {
 
         // Clash detection: mark any pair where one wrote a path the other
         // opened, listed, looked up or wrote.
-        for id in detect_clashes(&traces) {
-            recorder.store.mark_serial(&id);
+        let clashes = detect_clashes(&traces, |path| self.plan.is_harmless(path));
+        for warning in clash_warnings(&clashes) {
+            warn_line(self.ctx, &warning);
+            recorder.warnings.push(warning);
+        }
+        for (id, (path, kind)) in clashes {
+            recorder
+                .store
+                .mark_serial_because(&id, SerialCause::Clash { path, kind });
         }
 
         retries.sort_unstable_by_key(|(index, _)| *index);
@@ -2630,10 +2698,15 @@ impl TracedRuns<'_> {
         let Some(entry) = owner(self.plan, job.project) else {
             return Ok(());
         };
+        // The path that clashed in the batch, when there is one, says more.
+        let cause = mark_serial_on_pass.then(|| {
+            let known = recorder.store.serial_cause(&job.unit.id).cloned();
+            known.unwrap_or(SerialCause::FailedBesideOthers)
+        });
         if job.untraced {
             let passed = self.run_without_tracer(job, recorder)?;
-            if passed && mark_serial_on_pass {
-                recorder.store.mark_serial(&job.unit.id);
+            if passed && let Some(cause) = cause {
+                recorder.store.mark_serial_because(&job.unit.id, cause);
             }
             let _ = fs::remove_dir_all(&job.dir);
             return recorder.save_now_and_then();
@@ -2647,8 +2720,8 @@ impl TracedRuns<'_> {
             let observed = observe(&self.normalizer, &log, job);
             echo_line(self.ctx, &format_step_line(&result));
             self.record_passes(&[(job, observed)], recorder);
-            if mark_serial_on_pass {
-                recorder.store.mark_serial(&job.unit.id);
+            if let Some(cause) = cause {
+                recorder.store.mark_serial_because(&job.unit.id, cause);
             }
             recorder.results.push(result);
         } else {
@@ -2771,8 +2844,9 @@ impl TracedRuns<'_> {
             let id = &job.unit.id;
             let marked = recorder
                 .store
-                .is_serial(id)
-                .then(|| observed_besides_dart(&recorder.store, id));
+                .serial_cause(id)
+                .cloned()
+                .map(|cause| (cause, observed_besides_dart(&recorder.store, id)));
             record_traced_result(
                 &mut recorder.store,
                 plan,
@@ -2784,8 +2858,10 @@ impl TracedRuns<'_> {
             // New observations lift a serial mark. Which Dart sources the
             // compiler reads depends on the other files of the call, though, so
             // they say nothing about the unit.
-            if marked.is_some_and(|before| before == observed_besides_dart(&recorder.store, id)) {
-                recorder.store.mark_serial(id);
+            if let Some((cause, before)) = marked
+                && before == observed_besides_dart(&recorder.store, id)
+            {
+                recorder.store.mark_serial_because(id, cause);
             }
         }
     }
@@ -2958,74 +3034,138 @@ fn record_traced_result(
     store.record_pass(&id, record);
 }
 
+/// Files outside a project that programs write whenever they start, as patterns
+/// that match without regard to case, each with the reason why two tests that
+/// write one do not disturb each other.
+const HARMLESS_FILES: [(&str, &str); 2] = [
+    (
+        "C:/ProgramData/NVIDIA Corporation/Drs",
+        "the NVIDIA driver keeps its own profiles there and writes them for every program that draws",
+    ),
+    (
+        "**/ms-playwright/**/debug.log",
+        "Chromium only appends messages to the log in its own folder, and no test reads them",
+    ),
+];
+
+/// True when `file` (repository-relative or absolute) is the lock file of a
+/// Python environment: uv opens it for writing at every start.
+fn is_python_env_lock(root: &Path, file: &str) -> bool {
+    let file = Path::new(file);
+    file.file_name() == Some(OsStr::new(".lock"))
+        && file
+            .parent()
+            .is_some_and(|dir| root.join(dir).join("pyvenv.cfg").is_file())
+}
+
+/// `path` of an observation as a person writes it in `phase.toml`: without
+/// [`trace::ABS_PREFIX`] and with `/`.
+fn shown_path(path: &str) -> String {
+    let path = path.strip_prefix(trace::ABS_PREFIX).unwrap_or(path);
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    }
+}
+
 /// Finds units in a parallel batch that clashed: two units clash when one
 /// wrote a path the other opened, listed (itself or its containing folder),
 /// looked up or wrote. Normalized observations already drop paths under the
-/// system temp dir.
-fn detect_clashes(batch: &[(&str, trace::Observed)]) -> BTreeSet<String> {
-    let mut written_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut touched_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+/// system temp dir. A path for which `is_harmless` is true is no clash.
+///
+/// Returns the path and what the unit did with it by unit id. Of several paths
+/// a unit gets the one that the most units share, so one line of the report
+/// covers as many units as possible.
+fn detect_clashes(
+    batch: &[(&str, trace::Observed)],
+    is_harmless: impl Fn(&str) -> bool,
+) -> BTreeMap<String, (String, ClashKind)> {
+    // Key -> the path as observed, and what each unit did with it.
+    let mut written: BTreeMap<String, (&str, BTreeMap<usize, ClashKind>)> = BTreeMap::new();
     let mut listed_by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-
     for (index, (_, observed)) in batch.iter().enumerate() {
         for obs in &observed.observations {
-            let key = clash_key(obs.path());
-            push_index(&mut touched_by, key.clone(), index);
             match obs {
-                Observation::Written(_) => push_index(&mut written_by, key, index),
-                Observation::Listed(_) => push_index(&mut listed_by, key, index),
+                Observation::Written(path) => {
+                    let (_, units) = written
+                        .entry(clash_key(path))
+                        .or_insert_with(|| (path, BTreeMap::new()));
+                    units.insert(index, ClashKind::Wrote);
+                }
+                Observation::Listed(path) => {
+                    listed_by.entry(clash_key(path)).or_default().push(index);
+                }
                 Observation::Read(_) | Observation::Absent(_) => {}
             }
         }
     }
-
-    let mut clashing = BTreeSet::new();
-    for (path, writers) in &written_by {
-        if let Some(touchers) = touched_by.get(path) {
-            mark_cross_clashes(batch, writers, touchers, &mut clashing);
+    for (index, (_, observed)) in batch.iter().enumerate() {
+        for obs in &observed.observations {
+            let kind = match obs {
+                Observation::Written(_) => continue,
+                Observation::Read(_) => ClashKind::Read,
+                Observation::Absent(_) => ClashKind::LookedFor,
+                Observation::Listed(_) => ClashKind::Listed,
+            };
+            if let Some((_, units)) = written.get_mut(&clash_key(obs.path())) {
+                units.entry(index).or_insert(kind);
+            }
         }
-        if let Some(parent) = parent_dir(path)
-            && let Some(listers) = listed_by.get(&parent)
-        {
-            mark_cross_clashes(batch, writers, listers, &mut clashing);
+    }
+    for (key, (_, units)) in &mut written {
+        let listers = parent_dir(key).and_then(|parent| listed_by.get(&parent));
+        for &index in listers.into_iter().flatten() {
+            units.entry(index).or_insert(ClashKind::Listed);
+        }
+    }
+
+    let mut clashes: Vec<_> = written
+        .into_values()
+        .filter(|(path, units)| units.len() > 1 && !is_harmless(path))
+        .collect();
+    // Stable, so paths with as many units stay in alphabetical order.
+    clashes.sort_by_key(|(_, units)| std::cmp::Reverse(units.len()));
+    let mut clashing = BTreeMap::new();
+    for (path, units) in clashes {
+        for (index, kind) in units {
+            if let Some((id, _)) = batch.get(index) {
+                clashing
+                    .entry((*id).to_string())
+                    .or_insert_with(|| (path.to_string(), kind));
+            }
         }
     }
     clashing
 }
 
-fn push_index(map: &mut BTreeMap<String, Vec<usize>>, key: String, index: usize) {
-    let list = map.entry(key).or_default();
-    if list.last() != Some(&index) {
-        list.push(index);
+/// One warning per path for the units that `clashes` marks serial.
+fn clash_warnings(clashes: &BTreeMap<String, (String, ClashKind)>) -> Vec<String> {
+    let mut by_path: BTreeMap<&str, Vec<ClashKind>> = BTreeMap::new();
+    for (path, kind) in clashes.values() {
+        by_path.entry(path).or_default().push(*kind);
     }
-}
-
-fn mark_cross_clashes(
-    batch: &[(&str, trace::Observed)],
-    writers: &[usize],
-    others: &[usize],
-    clashing: &mut BTreeSet<String>,
-) {
-    let multi_writer = writers.len() >= 2;
-    let single_writer = (writers.len() == 1)
-        .then(|| writers.first().copied())
-        .flatten();
-    let mut writer_clashed = multi_writer;
-    for &other in others {
-        if multi_writer || single_writer.is_some_and(|w| w != other) {
-            if let Some((id, _)) = batch.get(other) {
-                clashing.insert((*id).to_string());
-            }
-            writer_clashed = true;
-        }
-    }
-    if writer_clashed {
-        for &writer in writers {
-            if let Some((id, _)) = batch.get(writer) {
-                clashing.insert((*id).to_string());
-            }
-        }
-    }
+    by_path
+        .into_iter()
+        .map(|(path, kinds)| {
+            let path = shown_path(path);
+            let units = match kinds.len() {
+                1 => "1 unit runs".to_string(),
+                count => format!("{count} units run"),
+            };
+            let why = match kinds.as_slice() {
+                [ClashKind::Wrote] => format!("it writes {path}, which other units use"),
+                [_] => format!("it uses {path}, which another unit writes"),
+                kinds if kinds.iter().all(|kind| *kind == ClashKind::Wrote) => {
+                    format!("they all write {path}")
+                }
+                _ => format!("they all use {path}, and at least one unit writes it"),
+            };
+            format!(
+                "warning: {units} one at a time from now on: {why} (if that disturbs no test, add the file to [test_select] shared_files)"
+            )
+        })
+        .collect()
 }
 
 fn clash_key(path: &str) -> String {
@@ -3300,8 +3440,8 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
         "warning": warning,
         "warnings": all_warnings,
         "units": plan.unit_count(),
-        "selected": choices_json(&selection.selected),
-        "skipped": choices_json(&selection.skipped),
+        "selected": choices_json(plan, &outcome.store, &selection.selected),
+        "skipped": choices_json(plan, &outcome.store, &selection.skipped),
         "results": results.iter().map(|result| json!({
             "id": result.id,
             "passed": result.passed,

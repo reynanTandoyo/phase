@@ -390,6 +390,9 @@ struct MainFile {
         skip_serializing_if = "BTreeSet::is_empty"
     )]
     serial: BTreeSet<String>,
+    /// Why, for the units in `serial` where it is known (T-378).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    serial_causes: BTreeMap<String, SerialCause>,
     /// Environment digest -> variables. Only digests referenced by at least one
     /// traced record in `units` are kept (T-340).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -419,11 +422,27 @@ struct Line {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Change {
-    Pass { unit: String, record: Entry },
-    Fail { unit: String },
-    Serial { unit: String, on: bool },
-    Env { digest: String, vars: EnvVars },
-    List { key: String, list: TestList },
+    Pass {
+        unit: String,
+        record: Entry,
+    },
+    Fail {
+        unit: String,
+    },
+    Serial {
+        unit: String,
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<SerialCause>,
+    },
+    Env {
+        digest: String,
+        vars: EnvVars,
+    },
+    List {
+        key: String,
+        list: TestList,
+    },
 }
 
 /// A [`PassRecord`] in a file: its paths and digests are in the tables.
@@ -732,6 +751,34 @@ impl Tables {
     }
 }
 
+/// Why a unit is marked serial. A mark of phase 1.13 or older has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SerialCause {
+    /// The unit and another one used the same path at the same time, and at
+    /// least one of them wrote it.
+    Clash {
+        /// The path as in an [`Observation`]: repository-relative, or absolute
+        /// behind [`crate::select::trace::ABS_PREFIX`].
+        path: String,
+        kind: ClashKind,
+    },
+    /// The unit failed beside other units and passed alone.
+    FailedBesideOthers,
+}
+
+/// What a unit did with the path of a [`SerialCause::Clash`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClashKind {
+    Wrote,
+    Read,
+    /// It looked for the path while it was missing.
+    LookedFor,
+    /// It listed the path or its folder.
+    Listed,
+}
+
 /// What the store knows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Contents {
@@ -741,6 +788,8 @@ struct Contents {
     /// Units that must run one at a time (after parallel batches) because they
     /// clashed with another unit.
     serial: BTreeSet<String>,
+    /// Why, for the units in `serial` where it is known.
+    serial_causes: BTreeMap<String, SerialCause>,
     /// Environment digest -> variables, kept once per digest in use (T-340).
     envs: BTreeMap<String, EnvVars>,
     /// The last answer of every project's runner, by [`list_key`] (DEC-081).
@@ -761,11 +810,19 @@ impl Contents {
         }
     }
 
-    fn set_serial(&mut self, unit: &str, on: bool) {
+    fn set_serial(&mut self, unit: &str, on: bool, cause: Option<SerialCause>) {
         if on {
             self.serial.insert(unit.to_string());
         } else {
             self.serial.remove(unit);
+        }
+        match cause.filter(|_| on) {
+            Some(cause) => {
+                self.serial_causes.insert(unit.to_string(), cause);
+            }
+            None => {
+                self.serial_causes.remove(unit);
+            }
         }
     }
 
@@ -773,8 +830,8 @@ impl Contents {
         for (unit, record) in &pending.units {
             self.set_unit(unit, record.clone());
         }
-        for (unit, on) in &pending.serial {
-            self.set_serial(unit, *on);
+        for (unit, (on, cause)) in &pending.serial {
+            self.set_serial(unit, *on, cause.clone());
         }
         self.envs.extend(pending.envs.clone());
         self.lists.extend(pending.lists.clone());
@@ -802,8 +859,8 @@ impl Contents {
 struct Pending {
     /// Records set (`Some`) or removed by a failure (`None`).
     units: BTreeMap<String, Option<PassRecord>>,
-    /// Serial marks set (`true`) or cleared (`false`).
-    serial: BTreeMap<String, bool>,
+    /// Serial marks set (`true`, with the cause) or cleared (`false`).
+    serial: BTreeMap<String, (bool, Option<SerialCause>)>,
     /// Environments; only those a record refers to are written.
     envs: BTreeMap<String, EnvVars>,
     lists: BTreeMap<String, TestList>,
@@ -866,7 +923,7 @@ impl Files {
                 contents.set_unit(&unit, Some(record));
             }
             Change::Fail { unit } => contents.set_unit(&unit, None),
-            Change::Serial { unit, on } => contents.set_serial(&unit, on),
+            Change::Serial { unit, on, cause } => contents.set_serial(&unit, on, cause),
             Change::Env { digest, vars } => {
                 self.envs.insert(digest, vars);
             }
@@ -961,6 +1018,7 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
                 records: old.units,
                 failed: old.failed,
                 serial: old.serial,
+                serial_causes: BTreeMap::new(),
                 envs: old.envs,
                 lists: old.lists,
             };
@@ -984,6 +1042,7 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
             .collect(),
         failed: main.failed,
         serial: main.serial,
+        serial_causes: main.serial_causes,
         envs: files.envs.clone(),
         lists: main.lists,
     };
@@ -1119,6 +1178,12 @@ impl PassStore {
         self.contents.serial.contains(id)
     }
 
+    /// Why unit `id` is marked serial. `None` when it is not marked, or when an
+    /// older phase marked it without a cause.
+    pub fn serial_cause(&self, id: &str) -> Option<&SerialCause> {
+        self.contents.serial_causes.get(id)
+    }
+
     /// Units marked serial, sorted by unit id.
     pub fn serial(&self) -> &BTreeSet<String> {
         &self.contents.serial
@@ -1182,15 +1247,26 @@ impl PassStore {
     }
 
     /// Marks unit `id` as serial so future runs execute it one at a time.
+    /// The mark has no cause, see [`PassStore::mark_serial_because`].
     pub fn mark_serial(&mut self, id: &str) {
-        self.contents.set_serial(id, true);
-        self.pending.serial.insert(id.to_string(), true);
+        self.set_serial(id, None);
+    }
+
+    /// Marks unit `id` as serial and keeps `cause`.
+    pub fn mark_serial_because(&mut self, id: &str, cause: SerialCause) {
+        self.set_serial(id, Some(cause));
+    }
+
+    fn set_serial(&mut self, id: &str, cause: Option<SerialCause>) {
+        self.contents.set_serial(id, true, cause.clone());
+        self.pending.serial.insert(id.to_string(), (true, cause));
     }
 
     /// Clears the serial mark for unit `id`, if it was marked serial.
     pub fn clear_serial(&mut self, id: &str) {
-        if self.contents.serial.remove(id) {
-            self.pending.serial.insert(id.to_string(), false);
+        if self.is_serial(id) {
+            self.contents.set_serial(id, false, None);
+            self.pending.serial.insert(id.to_string(), (false, None));
         }
     }
 
@@ -1332,9 +1408,9 @@ impl PassStore {
             };
             push(files.tables.since(sizes), change)?;
         }
-        for (unit, on) in &self.pending.serial {
-            let (unit, on) = (unit.clone(), *on);
-            push(Rows::default(), Change::Serial { unit, on })?;
+        for (unit, (on, cause)) in &self.pending.serial {
+            let (unit, on, cause) = (unit.clone(), *on, cause.clone());
+            push(Rows::default(), Change::Serial { unit, on, cause })?;
         }
         for (key, list) in &self.pending.lists {
             let (key, list) = (key.clone(), list.clone());
@@ -1364,6 +1440,7 @@ impl PassStore {
             units,
             failed: contents.failed.clone(),
             serial: contents.serial.clone(),
+            serial_causes: contents.serial_causes.clone(),
             envs: contents.envs.clone(),
             lists: contents.lists.clone(),
         })?;
