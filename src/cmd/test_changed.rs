@@ -37,7 +37,9 @@
 //! directly under the tracer. A compiled test binary reads no source files,
 //! so the files its dep-info lists (with its executable and the manifests,
 //! [`RustBuild::unit_inputs`]) are added to its trace as read. A failed build
-//! fails every selected unit of its package; doc tests run untraced. Every
+//! fails every selected unit of its package. Doc tests run untraced; a doc unit
+//! that ran none is recorded with the files of its workspace as its inputs, and
+//! any other one always runs ([`doc_inputs`], T-357). Every
 //! unit test of a library belongs to one unit: the unit of its module, else
 //! the rest unit `rust:<pkg>:lib` (T-352). The report names the tests of the
 //! rest unit that lie in a module, and with `--all` and `--audit` the module
@@ -126,7 +128,9 @@ use crate::select::engine::{
 };
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::rule;
-use crate::select::rust_run::{LibFindings, RustBuild, RustRunner, UnitInputs, format_step_line};
+use crate::select::rust_run::{
+    RunFindings, RustBuild, RustRunner, UnitInputs, doc_inputs, format_step_line,
+};
 pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
     PassRecord, PassStore, STORE_DIR, TestList, TracedPass, TracedPassInput, timestamp_now,
@@ -1146,7 +1150,7 @@ fn is_old_env_digest(plan: &Plan, choice: &Choice) -> bool {
 
 /// One-line explanation when every unit is selected because pre-update pass
 /// records lack a stored environment variable map and carry another digest
-/// (T-340). Units that always run (such as Rust doc tests) do not suppress it.
+/// (T-340). Units that always run (such as a crate's doc tests) do not suppress it.
 fn old_env_digest_line(plan: &Plan) -> Option<&'static str> {
     if !plan.tracing.traced()
         || plan.selection.selected.is_empty()
@@ -1497,7 +1501,7 @@ fn execute(
     Ok(Executed {
         results: recorder.results,
         warnings: recorder.warnings,
-        lib_findings: recorder.lib_findings,
+        findings: recorder.findings,
     })
 }
 
@@ -1506,8 +1510,8 @@ struct Executed {
     results: Vec<UnitResult>,
     /// The warnings of the retry ladder.
     warnings: Vec<String>,
-    /// What the run learned about its Rust lib units.
-    lib_findings: LibFindings,
+    /// What the run learned about its Rust lib and doc units.
+    findings: RunFindings,
 }
 
 // ---------------------------------------------------------------- audit
@@ -1638,7 +1642,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
         "ok": missed.is_empty() && failed_selected.is_empty(),
     });
     let mut human = lines.join("\n");
-    report_lib_findings(&outcome.lib_findings, true, &mut data, &mut human);
+    report_lib_findings(&outcome.findings, true, &mut data, &mut human);
     plan.report_listed(true, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
@@ -1694,7 +1698,7 @@ struct Recorder {
     store: PassStore,
     results: Vec<UnitResult>,
     warnings: Vec<String>,
-    lib_findings: LibFindings,
+    findings: RunFindings,
     sha: String,
     at: String,
     last_save: Instant,
@@ -1706,7 +1710,7 @@ impl Recorder {
             store: plan.store.clone(),
             results: Vec::new(),
             warnings: Vec::new(),
-            lib_findings: LibFindings::default(),
+            findings: RunFindings::default(),
             sha: repo.head_sha().unwrap_or_default(),
             at: timestamp_now(),
             last_save: Instant::now(),
@@ -1751,7 +1755,7 @@ fn run_untraced(
 
 /// Runs `units` of `project` with the runner of `entry` in one go and returns
 /// one result per unit, in the order of `units`. What a Rust run learned about
-/// its lib units goes to `recorder`.
+/// its lib and doc units goes to `recorder`.
 fn run_project(
     repo: &Repo,
     ctx: &Ctx,
@@ -1768,7 +1772,7 @@ fn run_project(
             units,
             ctx.echo(),
         )?;
-        recorder.lib_findings.extend(findings);
+        recorder.findings.extend(findings);
         results
     } else {
         entry.runner.run(repo.root(), project, units, ctx.echo())?
@@ -1863,8 +1867,8 @@ type BatchOutcome = Result<(RunOutcome, SplitTrace), PhaseError>;
 /// Units marked serial in the pass store run after the parallel batch, alone
 /// and one at a time. A unit that is known to fail only under the tracer
 /// ([`skips_tracer`]) runs like the others, but alone and without the tracer.
-/// The units of a stack that cannot run one unit alone run
-/// untraced afterwards and always run.
+/// The units that cannot run alone run untraced afterwards and always run,
+/// except a Rust doc unit without doc tests ([`doc_observations`]).
 fn run_traced(
     repo: &Repo,
     ctx: &Ctx,
@@ -1899,7 +1903,7 @@ fn run_traced(
         // Rust units run their test executables, built once per project.
         let rust_build = if project.stack == Stack::Rust {
             let build = RustBuild::build(root, project, &units, &plan.rust_args, echo)?;
-            recorder.lib_findings.extend(build.lib_findings(&units));
+            recorder.findings.extend(build.lib_findings(&units));
             Some(build)
         } else {
             None
@@ -2004,20 +2008,31 @@ fn run_traced(
         let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
             continue;
         };
-        let reason = format!(
-            "the {} runner cannot run one unit alone under the tracer yet",
-            project.stack
-        );
         for result in run_project(repo, ctx, plan, entry, project, &units, recorder)? {
             if let Some(unit) = units.iter().find(|unit| unit.id == result.id) {
+                let known = if !result.passed {
+                    Err(String::new()) // A failure records no inputs.
+                } else if unit.stack == Stack::Rust && unit.run.kind == "doc" {
+                    let count = recorder.findings.doc_tests.get(&unit.id).copied();
+                    doc_observations(repo, plan, project, unit, count)
+                } else {
+                    Err(format!(
+                        "the {} runner cannot run one unit alone under the tracer yet",
+                        project.stack
+                    ))
+                };
+                let (observations, manifest, untraceable) = match known {
+                    Ok((observations, manifest)) => (observations, Some(manifest), None),
+                    Err(reason) => (BTreeMap::new(), None, Some(reason)),
+                };
                 let input = TracedPassInput {
                     unit,
                     toolchain: &project.toolchain,
                     universe: &plan.universe,
-                    observations: BTreeMap::new(),
+                    observations,
                     env: plan.env.digest.clone(),
-                    untraceable: Some(reason.clone()),
-                    executable: None,
+                    untraceable,
+                    executable: manifest.as_deref(),
                 };
                 record_traced_result(
                     &mut recorder.store,
@@ -2033,6 +2048,37 @@ fn run_traced(
         recorder.store.save()?;
     }
     Ok(())
+}
+
+/// What a Rust doc unit that passed with `doc_tests` doc tests depends on
+/// ([`doc_inputs`]), as if a trace had observed it: every input file as read and
+/// every folder as listed, with their digests. Also returns the `Cargo.toml` of
+/// its package, which stands for the test executable a doc unit does not have.
+/// An error says why the unit always runs.
+fn doc_observations(
+    repo: &Repo,
+    plan: &Plan,
+    project: &Project,
+    unit: &TestUnit,
+    doc_tests: Option<usize>,
+) -> Result<(BTreeMap<Observation, String>, String), String> {
+    let inputs = doc_inputs(
+        repo.root(),
+        project,
+        unit,
+        &plan.universe,
+        &plan.rust_args,
+        doc_tests,
+    )?;
+    let observations: BTreeSet<Observation> = inputs
+        .files
+        .into_iter()
+        .map(Observation::Read)
+        .chain(inputs.folders.into_iter().map(Observation::Listed))
+        .collect();
+    let digests = observation_digests(repo, plan, &observations)
+        .map_err(|error| format!("its inputs could not be digested: {error}"))?;
+    Ok((digests, inputs.manifest))
 }
 
 /// True when `job` runs without the tracer (T-348): its last pass failed only
@@ -3032,7 +3078,7 @@ fn missing_result(unit: &TestUnit, ctx: &Ctx) -> UnitResult {
 /// `data`. With `every_unit` also the module units that no test belongs to
 /// (`units_without_tests`).
 fn report_lib_findings(
-    findings: &LibFindings,
+    findings: &RunFindings,
     every_unit: bool,
     data: &mut Value,
     human: &mut String,
@@ -3151,7 +3197,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
     }
-    report_lib_findings(&outcome.lib_findings, all, &mut data, &mut human);
+    report_lib_findings(&outcome.findings, all, &mut data, &mut human);
     plan.report_listed(all, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);

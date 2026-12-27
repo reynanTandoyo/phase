@@ -18,8 +18,13 @@
 //! local (path) crates built with it lists (its library, path dependencies,
 //! build scripts), their `Cargo.toml` files and the workspace's `Cargo.toml`
 //! and `Cargo.lock`.
+//!
+//! Doc tests (T-357, DEC-082): `cargo test --doc` cannot be traced as one
+//! unit. A run says how many doc tests it ran ([`RunFindings::doc_tests`]), and
+//! [`doc_inputs`] gives the inputs of a doc unit that ran none, or says why it
+//! has to run every time.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -34,7 +39,7 @@ use crate::error::PhaseError;
 use crate::runner::Echo;
 use crate::select::rust::metadata_args;
 use crate::select::trace;
-use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
+use crate::select::{Deps, FileUniverse, Project, StackRunner, TestUnit, UnitCommand, UnitResult};
 
 /// The longest list of exact lib test names (in bytes, with separators) a
 /// lib unit passes on its command line; [`LibTests::filter_args`] replaces a
@@ -93,15 +98,16 @@ impl StackRunner for RustRunner {
 }
 
 impl RustRunner {
-    /// [`StackRunner::run`], with what the run learned about its lib units.
+    /// [`StackRunner::run`], with what the run learned about its lib and doc
+    /// units.
     pub fn run_with_findings(
         &self,
         root: &Path,
         project: &Project,
         units: &[&TestUnit],
         echo: Echo,
-    ) -> Result<(Vec<UnitResult>, LibFindings), PhaseError> {
-        let mut findings = LibFindings::default();
+    ) -> Result<(Vec<UnitResult>, RunFindings), PhaseError> {
+        let mut findings = RunFindings::default();
         if units.is_empty() {
             return Ok((Vec::new(), findings));
         }
@@ -135,6 +141,7 @@ impl RustRunner {
                 unit,
                 &self.rust_args,
                 &mut lib_test_cache,
+                &mut findings,
                 echo,
             )?;
             if unit.run.kind == "lib"
@@ -327,8 +334,8 @@ impl RustBuild {
 
     /// What the build shows about the lib units among `units`; nothing about a
     /// unit whose library failed to build or to list its tests.
-    pub fn lib_findings(&self, units: &[&TestUnit]) -> LibFindings {
-        let mut findings = LibFindings::default();
+    pub fn lib_findings(&self, units: &[&TestUnit]) -> RunFindings {
+        let mut findings = RunFindings::default();
         for unit in units.iter().filter(|unit| unit.run.kind == "lib") {
             if let Some(package) = self.packages.get(&unit.run.package)
                 && let Some(Ok(tests)) = &package.lib_tests
@@ -589,17 +596,20 @@ impl LibTests {
     }
 }
 
-/// What a run learned about the lib units it ran (T-352).
+/// What a run learned about the lib units (T-352) and doc units (T-357) it ran.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LibFindings {
+pub struct RunFindings {
     /// The rest units that ran tests which lie in a module, with the names of
     /// those tests.
     pub rest: Vec<(String, Vec<String>)>,
     /// The ids of the module units that no test belongs to.
     pub unmatched: Vec<String>,
+    /// How many doc tests each doc unit ran, by unit id; a unit whose output
+    /// does not say it is left out.
+    pub doc_tests: BTreeMap<String, usize>,
 }
 
-impl LibFindings {
+impl RunFindings {
     /// Adds what `tests`, the tests of `unit`'s library, say about `unit`.
     fn add(&mut self, unit: &TestUnit, tests: &LibTests) {
         let own = tests.of(&unit.run.target);
@@ -620,10 +630,212 @@ impl LibFindings {
     }
 
     /// Adds the findings of `other`.
-    pub fn extend(&mut self, other: LibFindings) {
+    pub fn extend(&mut self, other: RunFindings) {
         self.rest.extend(other.rest);
         self.unmatched.extend(other.unmatched);
+        self.doc_tests.extend(other.doc_tests);
     }
+}
+
+/// How many tests the output of a test run says it ran: the sum of its
+/// `running N tests` lines (rustdoc prints one per group of doc tests). `None`
+/// when there is no such line.
+pub fn count_tests_run(stdout: &str) -> Option<usize> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("running ")?;
+            let count = rest
+                .strip_suffix(" tests")
+                .or_else(|| rest.strip_suffix(" test"))?;
+            count.parse::<usize>().ok()
+        })
+        .reduce(usize::saturating_add)
+}
+
+/// The inputs of a doc unit that ran no doc test (T-357): a doc test can only
+/// appear when one of them changes. The paths are repository-relative with `/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocInputs {
+    /// Every file git lists in the workspace folder and in the folders of the
+    /// local packages the unit's package uses, the unit's static dependencies
+    /// (also those git ignores) and the workspace's `Cargo.lock`.
+    pub files: BTreeSet<String>,
+    /// Every folder that holds one of the listed files: a new file in it may be
+    /// a module that a macro declares.
+    pub folders: BTreeSet<String>,
+    /// The `Cargo.toml` of the unit's package, one of `files`.
+    pub manifest: String,
+}
+
+/// The inputs of the doc unit `unit`, which passed with `doc_tests` doc tests
+/// (`None`: unknown), or why it has to run every time: it ran a doc test, its
+/// static dependencies are not known, or a local package it uses has a build
+/// script or lies outside the files git lists. The build script of a package
+/// from a registry does not count: it cannot change the docs of a local one.
+pub fn doc_inputs(
+    root: &Path,
+    project: &Project,
+    unit: &TestUnit,
+    universe: &FileUniverse,
+    rust_args: &[String],
+    doc_tests: Option<usize>,
+) -> Result<DocInputs, String> {
+    match doc_tests {
+        Some(0) => {}
+        Some(count) => {
+            return Err(format!(
+                "it ran {count} doc {}, and rustdoc cannot be traced",
+                if count == 1 { "test" } else { "tests" }
+            ));
+        }
+        None => return Err("cargo did not say how many doc tests ran".to_string()),
+    }
+    let Deps::Files(deps) = &unit.deps else {
+        return Err("the files its docs come from are not all known".to_string());
+    };
+    let cwd = project_cwd(root, project);
+    let manifests = local_manifests(&cwd, &unit.run.package, rust_args)?;
+
+    let mut inputs = DocInputs::default();
+    add_folder(&mut inputs, universe, &project.dir);
+    for manifest in &manifests {
+        let folder = manifest
+            .parent()
+            .and_then(|dir| repo_relative(root, dir))
+            .ok_or_else(|| {
+                format!(
+                    "it uses a package outside the repository: {}",
+                    manifest.display()
+                )
+            })?;
+        let path = if folder.is_empty() {
+            "Cargo.toml".to_string()
+        } else {
+            format!("{folder}/Cargo.toml")
+        };
+        if !universe.contains(&path) {
+            return Err(format!("it uses a package that git does not list: {path}"));
+        }
+        add_folder(&mut inputs, universe, &folder);
+        // The unit's own package comes first.
+        if inputs.manifest.is_empty() {
+            inputs.manifest = path;
+        }
+    }
+    inputs.files.extend(deps.iter().cloned());
+    inputs.files.insert(if project.dir.is_empty() {
+        "Cargo.lock".to_string()
+    } else {
+        format!("{}/Cargo.lock", project.dir)
+    });
+    Ok(inputs)
+}
+
+/// Adds every file `universe` lists in `folder`, and the folders that hold them.
+fn add_folder(inputs: &mut DocInputs, universe: &FileUniverse, folder: &str) {
+    inputs.folders.insert(folder.to_string());
+    for (path, _) in universe.under(folder) {
+        inputs.files.insert(path.to_string());
+        let mut path = path;
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            if parent == folder || !inputs.folders.insert(parent.to_string()) {
+                break;
+            }
+            path = parent;
+        }
+    }
+}
+
+/// `path` relative to `root` with `/`; `None` when it lies outside or does not
+/// exist.
+fn repo_relative(root: &Path, path: &Path) -> Option<String> {
+    let root = fs::canonicalize(root).ok()?;
+    let path = fs::canonicalize(path).ok()?;
+    let names: Vec<_> = path
+        .strip_prefix(&root)
+        .ok()?
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    Some(names.join("/"))
+}
+
+/// The `Cargo.toml` of the workspace package `package` of `cwd`, then those of
+/// every local (path) package it uses, directly or not. An error when one of
+/// them has a build script, which may write docs from anything, or when `cargo
+/// metadata` does not tell.
+fn local_manifests(
+    cwd: &Path,
+    package: &str,
+    rust_args: &[String],
+) -> Result<Vec<PathBuf>, String> {
+    let mut args = ["metadata", "--format-version", "1"]
+        .map(str::to_string)
+        .to_vec();
+    args.extend(metadata_args(rust_args));
+    let unknown = |why: &str| format!("the packages it uses are not known: {why}");
+    let outcome = run_program(Path::new("cargo"), cwd, &args, Sink::None, Sink::None)
+        .map_err(|error| unknown(&error.to_string()))?;
+    if !outcome.success {
+        let why = outcome.stderr.trim().lines().next().unwrap_or_default();
+        return Err(unknown(&format!("`cargo metadata` failed: {why}")));
+    }
+    let metadata: Value = serde_json::from_str(&outcome.stdout)
+        .map_err(|error| unknown(&format!("`cargo metadata` printed no JSON: {error}")))?;
+
+    fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    }
+    fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+        value.get(key).and_then(Value::as_str)
+    }
+    let packages: BTreeMap<&str, &Value> = items(&metadata, "packages")
+        .filter_map(|package| Some((text(package, "id")?, package)))
+        .collect();
+    let nodes: BTreeMap<&str, &Value> = metadata
+        .get("resolve")
+        .into_iter()
+        .flat_map(|resolve| items(resolve, "nodes"))
+        .filter_map(|node| Some((text(node, "id")?, node)))
+        .collect();
+    let own = items(&metadata, "workspace_members")
+        .filter_map(Value::as_str)
+        .find(|id| packages.get(id).and_then(|found| text(found, "name")) == Some(package))
+        .ok_or_else(|| unknown(&format!("`cargo metadata` does not list `{package}`")))?;
+
+    let mut manifests = Vec::new();
+    let mut seen = BTreeSet::from([own]);
+    let mut queue = VecDeque::from([own]);
+    while let Some(id) = queue.pop_front() {
+        let (Some(found), Some(node)) = (packages.get(id), nodes.get(id)) else {
+            return Err(unknown(&format!("`cargo metadata` does not describe {id}")));
+        };
+        // A package from a registry or a git repository has a source.
+        if text(found, "source").is_none() {
+            let builds = items(found, "targets")
+                .any(|target| items(target, "kind").any(|kind| kind == "custom-build"));
+            if builds {
+                return Err(format!(
+                    "the build script of `{}` may change its docs",
+                    text(found, "name").unwrap_or(id)
+                ));
+            }
+            let manifest = text(found, "manifest_path")
+                .ok_or_else(|| unknown(&format!("{id} has no manifest path")))?;
+            manifests.push(PathBuf::from(manifest));
+        }
+        for next in items(node, "dependencies").filter_map(Value::as_str) {
+            if seen.insert(next) {
+                queue.push_back(next);
+            }
+        }
+    }
+    Ok(manifests)
 }
 
 /// The test names in the output of `--list --format terse`. A benchmark counts
@@ -1236,6 +1448,7 @@ fn run_unit(
     unit: &TestUnit,
     rust_args: &[String],
     lib_test_cache: &mut BTreeMap<String, LibTests>,
+    findings: &mut RunFindings,
     echo: Echo,
 ) -> Result<UnitResult, PhaseError> {
     let started = Instant::now();
@@ -1254,7 +1467,11 @@ fn run_unit(
             push_pkg(&mut args, &unit.run.package);
             args.push("--doc".to_string());
             args.extend(unit.run.args.iter().cloned());
-            run_cargo(cwd, &args, echo)?.success
+            let outcome = run_cargo(cwd, &args, echo)?;
+            if let Some(count) = count_tests_run(&outcome.stdout) {
+                findings.doc_tests.insert(unit.id.clone(), count);
+            }
+            outcome.success
         }
         "lib" => run_lib_unit(cwd, project, unit, rust_args, lib_test_cache, echo)?,
         other => {

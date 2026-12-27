@@ -1193,7 +1193,7 @@ fn tracer_off_runs_every_unit_even_with_a_working_tracer() {
 }
 
 #[test]
-fn doc_tests_cannot_run_alone_and_always_run_under_the_tracer() {
+fn a_doc_unit_without_doc_tests_runs_untraced_once() {
     let project = Project::new();
     let tracer = FakeTracer::new(FakeState {
         root: project.repo.root().to_path_buf(),
@@ -1211,8 +1211,8 @@ fn doc_tests_cannot_run_alone_and_always_run_under_the_tracer() {
     );
 
     // Rust test executables run alone under the tracer (T-205). Doc tests
-    // cannot run one unit alone: they run untraced through the stack's
-    // runner and are recorded as always running.
+    // cannot: they run untraced through the stack's runner. This crate has
+    // none, so the unit is recorded with its files (T-357).
     let run = project.run_traced(&args(), &tracer).expect("traced run");
     assert!(run.failed.is_none(), "{}", run.human);
     for id in all_units() {
@@ -1225,21 +1225,81 @@ fn doc_tests_cannot_run_alone_and_always_run_under_the_tracer() {
         "{calls:?}"
     );
     let store = PassStore::load(&project.repo.phase_dir()).expect("load store");
-    let untraceable = store
+    let trace = store
         .get(DOC)
         .and_then(|record| record.trace.as_ref())
-        .and_then(|trace| trace.untraceable.clone())
-        .expect("an untraceable traced pass");
+        .expect("a pass with inputs");
+    assert_eq!(trace.untraceable, None);
 
-    let again = project.run_traced(&dry_run(), &tracer).expect("dry run");
+    let again = project.run_traced(&args(), &tracer).expect("second run");
     assert!(
-        !ids(&again, "skipped").contains(&DOC.to_string()),
+        ids(&again, "skipped").contains(&DOC.to_string()),
         "{}",
         again.data
     );
+
+    // A new file may be a module that a macro declares.
+    write(project.root(), "src/c.rs", "");
+    let added = project.run_traced(&dry_run(), &tracer).expect("dry run");
+    assert_eq!(reason_of(&added, "selected", DOC), "changed: src");
+}
+
+const DOC_TEST: &str = "```\nassert_eq!(1 + 1, 2);\n```\n";
+
+/// Runs under the tracer and returns why the doc unit was selected.
+fn run_doc_unit(project: &Project, tracer: &FakeTracer) -> String {
+    let report = project.run_traced(&args(), tracer).expect("traced run");
+    assert!(report.failed.is_none(), "{}", report.human);
+    assert!(results_passed(&report, DOC));
+    reason_of(&report, "selected", DOC)
+}
+
+#[test]
+fn a_new_doc_test_is_found_in_a_source_file_and_in_an_included_document() {
+    let new_source = module(1).replace("pub fn", "/// ```\n/// assert!(true);\n/// ```\npub fn");
+    for (path, content) in [
+        ("src/a.rs", new_source.as_str()),
+        ("docs/guide.md", DOC_TEST),
+    ] {
+        let project = Project::new();
+        let root = project.root();
+        write(root, "docs/guide.md", "No test yet.\n");
+        write(
+            root,
+            "src/lib.rs",
+            "#![doc = include_str!(\"../docs/guide.md\")]\npub mod a;\npub mod b;\n",
+        );
+        let tracer = FakeTracer::new(FakeState {
+            root: project.repo.root().to_path_buf(),
+            ..FakeState::default()
+        });
+        run_doc_unit(&project, &tracer);
+        let same = project.run_traced(&dry_run(), &tracer).expect("dry run");
+        assert!(ids(&same, "skipped").contains(&DOC.to_string()), "{path}");
+
+        write(root, path, content);
+        assert_eq!(run_doc_unit(&project, &tracer), format!("changed: {path}"));
+        // Now it has a doc test, so it runs every time.
+        let after = project.run_traced(&dry_run(), &tracer).expect("dry run");
+        assert_eq!(
+            reason_of(&after, "selected", DOC),
+            "always runs: it ran 1 doc test, and rustdoc cannot be traced"
+        );
+    }
+}
+
+#[test]
+fn the_doc_unit_of_a_crate_with_a_build_script_always_runs() {
+    let project = Project::new();
+    write(project.root(), "build.rs", "fn main() {}\n");
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        ..FakeState::default()
+    });
+    run_doc_unit(&project, &tracer);
     assert_eq!(
-        reason_of(&again, "selected", DOC),
-        format!("always runs: {untraceable}")
+        run_doc_unit(&project, &tracer),
+        "always runs: the build script of `demo` may change its docs"
     );
 }
 
