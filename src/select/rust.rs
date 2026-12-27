@@ -433,6 +433,8 @@ struct MetaDependency {
     name: String,
     rename: Option<String>,
     path: Option<String>,
+    /// `dev` or `build`; `None` for a normal dependency.
+    kind: Option<String>,
     #[serde(default)]
     optional: bool,
 }
@@ -863,10 +865,16 @@ impl<'a> WorkspaceFeatures<'a> {
                 continue;
             }
             // A dev-dependency of the package on itself is no work of the
-            // workspace: `cargo test -p` turns its features on too.
-            let own = features_from_cargo(ws_root, pkg, rust_args);
-            more.retain(|feature| !own.contains(feature));
-            found.own.insert(name, own);
+            // workspace: `cargo test -p` turns its features on too. Only a local
+            // dev-dependency can lead back to the package, and in a large
+            // workspace each question takes cargo a second.
+            let is_local_dev =
+                |dep: &MetaDependency| dep.path.is_some() && dep.kind.as_deref() == Some("dev");
+            if pkg.dependencies.iter().any(is_local_dev) {
+                let own = features_from_cargo(ws_root, pkg, rust_args);
+                more.retain(|feature| !own.contains(feature));
+                found.own.insert(name, own);
+            }
             if !more.is_empty() {
                 found.by_package.insert(name, more);
             }
