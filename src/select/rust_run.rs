@@ -165,7 +165,7 @@ impl RustRunner {
         let cwd = project_cwd(root, project);
 
         // Step 1: Build selected non-doc targets once per package with `--no-run`.
-        let failed_packages = build_selected_targets(&cwd, units, &self.rust_args, echo)?;
+        let failed_packages = build_selected_targets(&cwd, project, units, &self.rust_args, echo)?;
 
         // Cache `--lib -- --list --format terse` output per package so multiple
         // lib module units in the same package only list tests once.
@@ -434,7 +434,7 @@ impl RustBuild {
             let mut args = cargo_test(rust_args);
             args.push("--no-run".to_string());
             args.push("--message-format=json-render-diagnostics".to_string());
-            args.extend(targets.args(&pkg));
+            args.extend(targets.args(project, &pkg));
             let started = Instant::now();
             let outcome = run_test_program(Path::new("cargo"), &cwd, &args, Sink::None, err_sink)?;
             let mut build = PackageBuild::default();
@@ -3843,9 +3843,9 @@ impl PackageTargets {
     }
 
     /// The package and target flags of `cargo test --no-run` for `pkg`.
-    fn args(&self, pkg: &str) -> Vec<String> {
+    fn args(&self, project: &Project, pkg: &str) -> Vec<String> {
         let mut args = Vec::new();
-        push_pkg(&mut args, pkg);
+        push_pkg(&mut args, project, pkg);
         if self.lib {
             args.push("--lib".to_string());
         }
@@ -3904,6 +3904,7 @@ fn group_targets(units: &[&TestUnit]) -> BTreeMap<String, PackageTargets> {
 /// failed. A build failure causes every selected unit of that package to fail.
 fn build_selected_targets(
     cwd: &Path,
+    project: &Project,
     units: &[&TestUnit],
     rust_args: &[String],
     echo: Echo,
@@ -3912,7 +3913,7 @@ fn build_selected_targets(
     for (pkg, targets) in group_targets(units) {
         let mut args = cargo_test(rust_args);
         args.push("--no-run".to_string());
-        args.extend(targets.args(&pkg));
+        args.extend(targets.args(project, &pkg));
 
         let started = Instant::now();
         let outcome = run_cargo(cwd, &args, echo)?;
@@ -3938,7 +3939,7 @@ fn run_unit(
     let passed = match unit.run.kind.as_str() {
         kind @ ("test" | "bin" | "example" | "bench") => {
             let mut args = cargo_test(rust_args);
-            push_pkg(&mut args, &unit.run.package);
+            push_pkg(&mut args, project, &unit.run.package);
             args.push(format!("--{kind}"));
             args.push(unit.run.target.clone());
             args.extend(unit.run.args.iter().cloned());
@@ -3946,7 +3947,7 @@ fn run_unit(
         }
         "doc" => {
             let mut args = cargo_test(rust_args);
-            push_pkg(&mut args, &unit.run.package);
+            push_pkg(&mut args, project, &unit.run.package);
             args.push("--doc".to_string());
             args.extend(unit.run.args.iter().cloned());
             let outcome = run_cargo(cwd, &args, echo)?;
@@ -3983,7 +3984,7 @@ fn run_lib_unit(
         cached
     } else {
         let mut list_args = cargo_test(rust_args);
-        push_pkg(&mut list_args, &unit.run.package);
+        push_pkg(&mut list_args, project, &unit.run.package);
         list_args.extend([
             "--lib".to_string(),
             "--".to_string(),
@@ -4009,7 +4010,7 @@ fn run_lib_unit(
     }
 
     let mut args = cargo_test(rust_args);
-    push_pkg(&mut args, &unit.run.package);
+    push_pkg(&mut args, project, &unit.run.package);
     args.push("--lib".to_string());
     args.push("--".to_string());
     args.extend(tests.filter_args(&unit.run.target));
@@ -4025,10 +4026,16 @@ fn cargo_test(rust_args: &[String]) -> Vec<String> {
     args
 }
 
-fn push_pkg(args: &mut Vec<String>, package: &str) {
+/// `-p package`, with the features that `cargo test --workspace` turns on for
+/// it (GitHub #67), so that each call compiles what the workspace run does.
+fn push_pkg(args: &mut Vec<String>, project: &Project, package: &str) {
     if !package.is_empty() {
         args.push("-p".to_string());
         args.push(package.to_string());
+        if let Some(features) = project.workspace_features.get(package) {
+            args.push("--features".to_string());
+            args.push(features.join(","));
+        }
     }
 }
 
