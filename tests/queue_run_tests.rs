@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use phase::accepted;
+use phase::cmd::run::last_run_needs;
 use phase::config::AgentSpec;
 use phase::error::{EXIT_LOCK_BUSY, EXIT_REFUSED};
 use phase::git::Repo;
@@ -1319,7 +1320,7 @@ fn baseline_always_runs_alone_and_refuses_neighbours() {
     let beta_run = beta.spawn_live(queue.path(), &["baseline"]);
     beta_run.wait_for_stdout("baseline alone wait reason", |line| {
         line.contains("Waiting for alpha (test, running ")
-            && line.contains("Waiting because one of the two must run alone.")
+            && line.contains("Waiting because one of the runs must run alone.")
     });
     assert!(!beta.has("start"));
 
@@ -1340,7 +1341,7 @@ fn baseline_always_runs_alone_and_refuses_neighbours() {
     let gamma_run = gamma.spawn_live(queue.path(), &["run", "test"]);
     gamma_run.wait_for_stdout("gamma alone wait reason", |line| {
         line.contains("Waiting for beta (baseline, running ")
-            && line.contains("Waiting because one of the two must run alone.")
+            && line.contains("Waiting because one of the runs must run alone.")
     });
     assert!(!gamma.has("start"));
 
@@ -1418,7 +1419,7 @@ fn shared_failure_prints_hint_records_both_sides_and_alone_blocks_sharing() {
     let gamma_run = gamma.spawn_live(queue.path(), &["run", "test", "--alone"]);
     gamma_run.wait_for_stdout("gamma alone wait reason", |line| {
         line.contains("Waiting for alpha (build, running ")
-            && line.contains("Waiting because one of the two must run alone.")
+            && line.contains("Waiting because one of the runs must run alone.")
     });
     thread::sleep(Duration::from_millis(500));
     assert!(!gamma.has("start"), "--alone must wait for active run");
@@ -1438,7 +1439,7 @@ fn shared_failure_prints_hint_records_both_sides_and_alone_blocks_sharing() {
         json!([{ "project": "beta", "target": "test" }])
     );
 
-    // 4. Gamma (--alone) now holds seat 1 and keeps seat 2 closed for delta.
+    // 4. Gamma (--alone) now holds seat 1 and keeps the other seats closed for delta.
     gamma.wait_for_start();
     assert!(
         Queue::at(queue.path())
@@ -1451,7 +1452,7 @@ fn shared_failure_prints_hint_records_both_sides_and_alone_blocks_sharing() {
     let delta_run = delta.spawn_live(queue.path(), &["run", "test", "--json"]);
     delta_run.wait_for_stderr("delta waits for --alone", |line| {
         line.contains("Waiting for gamma (test, running ")
-            && line.contains("Waiting because one of the two must run alone.")
+            && line.contains("Waiting because one of the runs must run alone.")
     });
     thread::sleep(Duration::from_millis(500));
     assert!(!delta.has("start"), "--alone must let nobody in");
@@ -1541,6 +1542,112 @@ fn shared_passing_test_has_no_hint_and_shared_json_failure_sets_next() {
         alpha.last_details("run_test")["shared_with"],
         json!([{ "project": "beta", "target": "test" }])
     );
+}
+
+#[test]
+fn a_direct_test_changed_takes_the_peak_of_the_last_selected_test_run() {
+    let project = Project::named("needs", PhaseKind::Test);
+    let needs = || last_run_needs(&project.store(), Target::TestChanged);
+    let record = |action: &str, details: Value| {
+        let entry = JournalEntry::new("orchestrator", action, details);
+        project
+            .store()
+            .mutate_locked_with_journal(entry, |_| Ok(()))
+            .unwrap();
+    };
+    let run = |peak: u64| {
+        json!({
+            "outcome": "pass",
+            "duration_ms": 4_000,
+            "peak_memory_bytes": peak,
+            "selection": {},
+        })
+    };
+
+    project.seed_run("run_test", "pass", 4_000, 111);
+    assert_eq!(needs(), (None, None), "a run without a selection");
+
+    record("run_test", run(222));
+    assert_eq!(needs(), (None, Some(222)));
+
+    let mut plain = run(333);
+    plain["target"] = json!("test");
+    record("plain_run", plain);
+    project.seed_run("run_test", "pass", 4_000, 444);
+    assert_eq!(needs(), (None, Some(333)));
+}
+
+#[cfg(windows)]
+#[test]
+fn three_runs_share_the_pc_and_alone_and_baseline_wait_for_all() {
+    let queue = TempDir::new().unwrap();
+    let alpha = Project::named("alpha", PhaseKind::Test);
+    let beta = Project::named("beta", PhaseKind::Test);
+    let gamma = Project::named("gamma", PhaseKind::Test);
+    let delta = Project::named("delta", PhaseKind::Test);
+    let epsilon = Project::named("epsilon", PhaseKind::Code);
+    for project in [&alpha, &beta, &gamma] {
+        project.seed_run("run_test", "pass", 60_000, 1_000_000);
+    }
+    gamma.clear_test_stamp();
+    gamma.fail_on_release();
+
+    let alpha_run = alpha.spawn_live(queue.path(), &["run", "test"]);
+    alpha.wait_for_start();
+    let beta_run = beta.spawn_live(queue.path(), &["run", "test"]);
+    beta.wait_for_start();
+    let gamma_run = gamma.spawn_live(queue.path(), &["run", "test"]);
+    gamma.wait_for_start();
+    assert!(!alpha.has("end") && !beta.has("end"));
+    assert_eq!(Queue::at(queue.path()).snapshot().compute.holders.len(), 3);
+
+    let delta_run = delta.spawn_live(queue.path(), &["run", "test", "--alone"]);
+    delta_run.wait_for_stdout("delta alone wait reason", |line| {
+        line.contains("Waiting because one of the runs must run alone.")
+    });
+    let baseline_run = epsilon.spawn_live(queue.path(), &["baseline"]);
+    wait_for_queue(queue.path(), "--alone and baseline in line", |s| {
+        s.compute.waiting.len() == 2
+    });
+
+    gamma.release();
+    let (_, gamma_err) = gamma_run.fail_with(EXIT_REFUSED);
+    assert!(
+        gamma_err.contains(
+            "alpha (test), beta (test) ran beside this test. If the failure looks like a timeout, repeat it with: phase run test --alone."
+        ),
+        "{gamma_err}"
+    );
+    assert!(
+        gamma_err.contains("  - phase run test --alone"),
+        "{gamma_err}"
+    );
+    alpha.release();
+    alpha_run.succeed();
+    assert!(!delta.has("start"), "--alone must wait for beta");
+    assert!(!epsilon.has("start"));
+
+    beta.release();
+    beta_run.succeed();
+    delta.wait_for_start();
+    assert!(!epsilon.has("start"), "baseline must wait for delta");
+    delta.release();
+    delta_run.succeed();
+    epsilon.wait_for_start();
+    epsilon.release();
+    baseline_run.succeed();
+
+    for (project, neighbours) in [
+        (&alpha, ["beta", "gamma"]),
+        (&beta, ["alpha", "gamma"]),
+        (&gamma, ["alpha", "beta"]),
+    ] {
+        assert_eq!(
+            project.last_details("run_test")["shared_with"],
+            json!(neighbours.map(|name| json!({ "project": name, "target": "test" })))
+        );
+    }
+    assert_eq!(delta.last_details("run_test")["shared_with"], json!([]));
 }
 
 #[test]

@@ -476,7 +476,7 @@ pub(crate) fn take_turn(
 }
 
 /// Like [`take_turn`], with `alone` waiting until no other compute run is
-/// active and keeping the second compute seat closed for the whole run
+/// active and keeping the other compute seats closed for the whole run
 /// (DEC-074).
 pub(crate) fn take_turn_with(
     ctx: &Ctx,
@@ -577,13 +577,17 @@ fn pass_token_to_children(guard: &QueueGuard) {
 /// Expected duration and peak memory of `target` from the last run of that
 /// target in the journal that did not fail, in a cycle or as a plain run. Only
 /// informs the queue, so an unreadable journal counts as no run.
+///
+/// `phase test-changed` run directly records nothing of its own, so it takes the
+/// peak, and no duration, of the last test run that had a selection.
 pub fn last_run_needs(store: &StateStore, target: Target) -> (Option<u64>, Option<u64>) {
     let action = match target {
         Target::Test => "run_test",
         Target::Build => "run_build",
         Target::LiveCheck => "run_live_check",
         Target::Baseline => "baseline_record",
-        Target::TestChanged | Target::Probe | Target::LiveTest => return (None, None),
+        Target::TestChanged => return (None, last_selected_test_peak(store)),
+        Target::Probe | Target::LiveTest => return (None, None),
     };
     let Ok(journal) = store.read_journal() else {
         return (None, None);
@@ -615,6 +619,23 @@ pub fn last_run_needs(store: &StateStore, target: Target) -> (Option<u64>, Optio
     });
     let expected_peak_bytes = details["peak_memory_bytes"].as_u64().filter(|&b| b > 0);
     (expected_ms, expected_peak_bytes)
+}
+
+/// Peak memory of the last test run, in a cycle or as a plain run, that did not
+/// fail and in which `phase test-changed` picked the tests.
+fn last_selected_test_peak(store: &StateStore) -> Option<u64> {
+    let journal = store.read_journal().ok()?;
+    let entry = journal.iter().rev().find(|entry| {
+        let is_test = entry.action == "run_test"
+            || (entry.action == plain_run::ACTION
+                && entry.details["target"] == Target::Test.as_str());
+        is_test
+            && entry.details["outcome"] != json!(StampOutcome::Fail)
+            && !entry.details["selection"].is_null()
+    })?;
+    entry.details["peak_memory_bytes"]
+        .as_u64()
+        .filter(|&b| b > 0)
 }
 
 /// The configured `test_cmd`, or the refusal of `phase run test`.
