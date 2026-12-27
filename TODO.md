@@ -8722,7 +8722,7 @@
 - status: open
 - owner: —
 - type: milestone
-- goal: Task checks whose tests just ran are not run again (#50). Test files for the test runner of Node run with it (#53). A runner set in the cargo config is used under the tracer as well (#54), and the skill file has one kind of line ending (#57). A new Python test file selects itself and the tests that look through folders (#59), and no Rust unit runs only because target/ is missing (#55). Needs the yes of the owner to three choices before T-375, T-376 and T-386. Released as v1.16.0, after M51.
+- goal: Task checks whose tests just ran are not run again (#50). Test files for the test runner of Node run with it (#53). A runner set in the cargo config is used under the tracer as well (#54), and the skill file has one kind of line ending (#57). A new Python test file selects itself and the tests that look through folders (#59), and no Rust unit runs only because target/ is missing (#55). Released as v1.16.0, after M51.
 - summary: Fewer double runs, and projects with unusual test runners work without scripts of their own.
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8739,7 +8739,7 @@
 - steps:
   1. covered.rs: read one check command. It is understood only when every part (split at && and ;) is a plain call of cargo test with -p, --package, --test, --lib, --bin, --workspace, of vitest run, jest or pytest with files, or of flutter test with files, optional cd into a folder of the repository first. Anything else (a name filter, other options, pipes, variables, another program) is not covered.
   2. Map each part to units of the plan. --lib means every lib unit of the package, --workspace all units of the workspace with doc tests, a package without target all its units with doc tests. A part without a unit is not covered. rust_args must be the options of the call.
-  3. test_changed.rs: after a run that passed, add the ID of each check whose units all ran and passed in this run, or were skipped as unchanged since their last pass (needs the decision that a skipped unit counts, else only those that ran).
+  3. test_changed.rs: after a run that passed, add the ID of each check whose units all ran and passed in this run, or were skipped as unchanged since their last pass (the owner decided on 2026-12-27 that a skipped unit counts, see the dossier).
   4. Several calls of phase test-changed in one test_cmd: each one adds only what it can prove alone.
   5. Tests: every form, every refused form, a failed unit, a skipped unit, a unit that does not exist.
 - accept: A check that names whole test files which passed is reported, and every check with anything else in it still runs.
@@ -8906,10 +8906,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-395 · A unit that cannot be started fails alone, and an early end says what has no result
-- status: claimed
+- status: done
 - owner: phase-T-395-claude
-- claimed: 2026-12-27T06:50+01:00
-- session: 7632d179-33a9-418c-8ed3-74afdbef0870
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-369
 - why: GitHub #66: one unit with a command that was too long ended a full run after 73 minutes, without a summary. 45 units had no result, 10 of them waited for their second try.
@@ -8925,7 +8923,10 @@
   5. Tests with the test tracer: one unit that cannot be started between others that pass and one that fails and is tried again; a shared call; another error in the middle of a run.
 - accept: With one unit that cannot be started all others get a result and the summary names it.
 - verify: cargo test --test test_changed_tests
+- commit: 758fc08f79b6f56a33339fff0995437e63a0acda
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-395-claude): done — runner::start_failure tells a command that cannot be started (StartError, or Windows error 206 from cargo) from other errors. Such a unit fails at once with a warning (error, command cut to 200 characters); a shared call or an untraced project run is tried again one unit at a time. A missing working folder keeps code command_failed (runner_tests.rs) and still ends the run. An early end is now a printed report with exit 1 (before: the error's own exit code) with units_without_result, failed_once and error in data; other reports have units_without_result []. Untraced runs: results of a stack runner's call are lost when it ends with another error halfway. Tests written, not run yet (TEST phase).
 
 ### T-396 · The shell that starts phase does not make every test run again
 - status: done
