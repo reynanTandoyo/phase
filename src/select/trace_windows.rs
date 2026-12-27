@@ -86,6 +86,9 @@ pub struct ParsedTrace {
     pub ended_without_report: BTreeSet<u32>,
     /// Child process IDs (`C`) launched under the tracer.
     pub children: BTreeSet<u32>,
+    /// Image path of a `C` process, when the process that started it could
+    /// read it.
+    pub child_images: BTreeMap<u32, String>,
     /// Process IDs (`J`) observed entering the launcher's Job object.
     pub job_pids: BTreeSet<u32>,
     /// Image path of a `J` process, when the launcher could read it.
@@ -114,6 +117,19 @@ impl ParsedTrace {
             Some(pid) => self.process_logs.entry(pid).or_default(),
             None => &mut self.unplaced,
         });
+    }
+
+    /// `<pid> (<image path>)` for a reason, or the ID alone when no line names
+    /// the program or several programs had the ID.
+    fn name_process(&self, pid: u32) -> String {
+        let image = self
+            .child_images
+            .get(&pid)
+            .or_else(|| self.job_images.get(&pid));
+        match image {
+            Some(image) if !self.reused_pids.contains(&pid) => format!("{pid} ({image})"),
+            _ => pid.to_string(),
+        }
     }
 
     /// Splits the run by Flutter test file (DEC-078): a file gets the logs of
@@ -385,6 +401,10 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
 
     let mut parsed = ParsedTrace::default();
     let mut traced_pids: BTreeSet<u32> = BTreeSet::new();
+    // `C` lines minus `P` lines of each process ID. Above zero, a child was
+    // lost, also when a traced process got its ID later: a shell script starts
+    // hundreds of short processes, and Windows uses their IDs again.
+    let mut untraced_starts: BTreeMap<u32, i64> = BTreeMap::new();
     // Child process -> the process whose log has its `C` line.
     let mut starters: BTreeMap<u32, Option<u32>> = BTreeMap::new();
 
@@ -403,6 +423,7 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                     if !traced_pids.insert(proc_info.pid) {
                         parsed.reused_pids.insert(proc_info.pid);
                     }
+                    *untraced_starts.entry(proc_info.pid).or_default() -= 1;
                     owner = Some(proc_info.pid);
                     parsed.record(owner, |log| {
                         if !proc_info.exe.is_empty() {
@@ -425,7 +446,7 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                     parsed.ended.insert(pid);
                 }
             } else if let Some(rest) = line.strip_prefix("J ") {
-                if let Some((pid, image)) = parse_job_line(rest) {
+                if let Some((pid, image)) = parse_pid_and_image(rest) {
                     parsed.job_pids.insert(pid);
                     if let Some(image) = image {
                         parsed.job_images.insert(pid, image);
@@ -436,8 +457,12 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
                     parsed.helper_pids.insert(pid);
                 }
             } else if let Some(rest) = line.strip_prefix("C ") {
-                if let Ok(pid) = rest.trim().parse::<u32>() {
+                if let Some((pid, image)) = parse_pid_and_image(rest) {
                     parsed.children.insert(pid);
+                    *untraced_starts.entry(pid).or_default() += 1;
+                    if let Some(image) = image {
+                        parsed.child_images.insert(pid, image);
+                    }
                     // Every start writes one `C` line, so a second one is a
                     // new process, even when the first one was never traced.
                     if starters.insert(pid, owner).is_some() {
@@ -482,10 +507,13 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
         .extend(parsed.helper_pids.intersection(&traced_pids));
 
     // Why each process without a log of its own makes the trace incomplete.
-    let mut untraced: Vec<(u32, String)> = parsed
-        .children
-        .difference(&traced_pids)
-        .map(|pid| (*pid, format!("child {pid} was not traced")))
+    let mut untraced: Vec<(u32, String)> = untraced_starts
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(pid, _)| {
+            let child = parsed.name_process(*pid);
+            (*pid, format!("child {child} was not traced"))
+        })
         .collect();
 
     // A process without an `E` line was killed: its log is still complete,
@@ -510,9 +538,10 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
             if is_conhost {
                 continue;
             }
+            let process = parsed.name_process(*job_pid);
             untraced.push((
                 *job_pid,
-                format!("process {job_pid} was started outside the traced path"),
+                format!("process {process} was started outside the traced path"),
             ));
         }
     }
@@ -530,8 +559,9 @@ pub fn parse_log_dir(log_dir: &Path) -> Result<ParsedTrace, PhaseError> {
     Ok(parsed)
 }
 
-/// Parses the rest of a `J <pid> [<image path>]` line.
-fn parse_job_line(rest: &str) -> Option<(u32, Option<String>)> {
+/// Parses the rest of a `J <pid> [<image path>]` or `C <pid> [<image path>]`
+/// line.
+fn parse_pid_and_image(rest: &str) -> Option<(u32, Option<String>)> {
     let rest = rest.trim();
     let (pid_text, image) = match rest.split_once(char::is_whitespace) {
         Some((pid_text, image)) => (pid_text, image.trim()),

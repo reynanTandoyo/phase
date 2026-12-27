@@ -2,12 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use phase::runner::RunOptions;
 use phase::select::trace::{TraceLog, Tracer};
-use phase::select::trace_windows::{ParsedTrace, TesterFile, WindowsTracer, parse_log_dir};
+use phase::select::trace_windows::{
+    ParsedTrace, TesterFile, TracedProcess, WindowsTracer, parse_log_dir,
+};
 use tempfile::TempDir;
 
 fn contains_path_ending_with(paths: &BTreeSet<String>, suffix: &str) -> bool {
@@ -407,6 +409,64 @@ fn parse_log_dir_marks_untraced_child_untraceable() {
 }
 
 #[test]
+fn parse_log_dir_names_a_lost_program_from_its_c_line_or_its_j_line() {
+    let log_dir = write_logs(&[
+        (
+            "launch.log",
+            "C 100 C:\\Windows\\System32\\cmd.exe\nJ 100\nJ 301\nJ 302 C:\\my tools\\j.exe\nJ 303\n",
+        ),
+        (
+            "100.log",
+            "P 100 1 C:\\Windows\\System32\\cmd.exe\nC 301 C:\\my tools\\c.exe\nC 302\nC 303\nE 100\n",
+        ),
+    ]);
+
+    let parsed = parse_log_dir(log_dir.path()).unwrap();
+    assert_eq!(
+        parsed.child_images.get(&301).map(String::as_str),
+        Some("C:\\my tools\\c.exe")
+    );
+    assert_eq!(parsed.children, BTreeSet::from([100, 301, 302, 303]));
+    let reasons = parsed.log.untraceable.as_deref().unwrap();
+    for reason in [
+        "child 301 (C:\\my tools\\c.exe) was not traced",
+        "child 302 (C:\\my tools\\j.exe) was not traced",
+        "child 303 was not traced",
+        "process 301 (C:\\my tools\\c.exe) was started outside the traced path",
+        "process 302 (C:\\my tools\\j.exe) was started outside the traced path",
+        "process 303 was started outside the traced path",
+    ] {
+        assert!(reasons.contains(reason), "{reason}: {reasons}");
+    }
+}
+
+#[test]
+fn parse_log_dir_notices_a_lost_child_whose_id_a_traced_process_got() {
+    let launch = "C 100\nJ 100\nJ 200\n";
+    let first = "P 100 1 C:\\Windows\\System32\\cmd.exe\n\
+                 C 200 C:\\tools\\a.exe\nC 200 C:\\tools\\b.exe\nE 100\n";
+    let once = "P 200 100 C:\\tools\\b.exe\nE 200\n";
+    let untraceable = |second: &str| {
+        let logs = [
+            ("launch.log", launch),
+            ("100.log", first),
+            ("200.log", second),
+        ];
+        let parsed = parse_log_dir(write_logs(&logs).path()).unwrap();
+        assert_eq!(parsed.reused_pids, BTreeSet::from([200]));
+        parsed.log.untraceable
+    };
+    // Two starts, one traced process. Which of the two was lost is not known.
+    assert_eq!(
+        untraceable(once).as_deref(),
+        Some("child 200 was not traced")
+    );
+    // Both were traced, one after the other.
+    let twice = format!("P 200 100 C:\\tools\\a.exe\nE 200\n{once}");
+    assert_eq!(untraceable(&twice), None);
+}
+
+#[test]
 fn parse_log_dir_keeps_process_without_end_marker() {
     let log_dir = TempDir::new().unwrap();
     fs::write(log_dir.path().join("launch.log"), "C 100\nJ 100\n").unwrap();
@@ -445,9 +505,12 @@ fn parse_log_dir_marks_deleted_log_untraceable() {
 
     let parsed = parse_log_dir(log_dir.path()).unwrap();
     assert!(
-        parsed.log.untraceable.as_deref().is_some_and(
-            |reason| reason.contains("process 200 was started outside the traced path")
-        ),
+        parsed
+            .log
+            .untraceable
+            .as_deref()
+            .is_some_and(|reason| reason
+                .contains("process 200 (C:\\tools\\dart.exe) was started outside the traced path")),
         "unexpected untraceable: {:?}",
         parsed.log.untraceable
     );
@@ -550,7 +613,7 @@ fn parse_log_dir_marks_other_job_image_without_p_line_untraceable() {
     let parsed = parse_log_dir(log_dir.path()).unwrap();
     assert!(
         parsed.log.untraceable.as_deref().is_some_and(
-            |reason| reason.contains("process 555 was started outside the traced path")
+            |reason| reason.contains("process 555 (C:\\Users\\someone\\AppData\\conhost.exe)")
         ),
         "unexpected untraceable: {:?}",
         parsed.log.untraceable
@@ -1063,7 +1126,10 @@ fn split_keeps_untraceable_reasons_with_their_part() {
     assert_eq!(reason("a"), Some("unresolved path: NtCreateFile x"));
     assert_eq!(
         reason("b"),
-        Some("child 320 was not traced; process 320 was started outside the traced path")
+        Some(
+            "child 320 (C:\\tools\\odd.exe) was not traced; \
+             process 320 (C:\\tools\\odd.exe) was started outside the traced path"
+        )
     );
     assert_eq!(reason("c"), None);
     assert_eq!(split.shared.untraceable, None);
@@ -1090,7 +1156,7 @@ fn split_shares_what_cannot_be_placed() {
     let reasons = split.shared.untraceable.as_deref().unwrap();
     for reason in [
         "job object unavailable (error 5)",
-        "process 555 was started outside the traced path",
+        "process 555 (C:\\tools\\odd.exe) was started outside the traced path",
         "lost",
     ] {
         assert!(reasons.contains(reason), "{reason}: {reasons}");
@@ -1538,6 +1604,205 @@ fn traced_open_of_a_disk_for_reading_is_untraceable_or_refused() {
             trace_log.untraceable
         );
     }
+}
+
+// ---- Git Bash (GitHub #47, FND-056) --------------------------------------
+
+/// `usr\bin\bash.exe` of Git for Windows, the program itself: the
+/// `bin\bash.exe` next to it only starts it. Never WSL's `bash.exe`.
+fn find_git_bash() -> Option<PathBuf> {
+    let out = Command::new("git").arg("--exec-path").output().ok()?;
+    let exec_path = String::from_utf8(out.stdout).ok()?;
+    Path::new(exec_path.trim())
+        .ancestors()
+        .map(|dir| dir.join("usr").join("bin").join("bash.exe"))
+        .find(|bash| bash.is_file())
+}
+
+/// Runs `command` traced in `work`; it must succeed. Returns its standard
+/// output and the parsed logs.
+fn run_traced(work: &Path, command: &str) -> (String, ParsedTrace) {
+    let phase_dir = TempDir::new().unwrap();
+    let log_dir = TempDir::new().unwrap();
+    let tracer = WindowsTracer::in_dir(phase_dir.path());
+    tracer.check().expect("tracer binaries should extract");
+
+    let (outcome, _) = tracer
+        .run(command, &RunOptions::new().cwd(work), log_dir.path())
+        .expect("traced run should succeed");
+    assert!(
+        outcome.success(),
+        "expected exit 0, got {}: stdout={} stderr={}",
+        outcome.exit_code,
+        outcome.stdout,
+        outcome.stderr
+    );
+    (outcome.stdout, parse_log_dir(log_dir.path()).unwrap())
+}
+
+/// The traced processes that opened a file with this name.
+fn readers<'a>(parsed: &'a ParsedTrace, file: &str) -> Vec<&'a TracedProcess> {
+    parsed
+        .processes
+        .iter()
+        .filter(|process| {
+            contains_path_ending_with(&parsed.process_logs[&process.pid].opened, file)
+        })
+        .collect()
+}
+
+fn is_program(process: &TracedProcess, name: &str) -> bool {
+    Path::new(&process.exe)
+        .file_name()
+        .is_some_and(|file| file.eq_ignore_ascii_case(name))
+}
+
+#[test]
+fn traced_git_bash_reports_the_file_it_reads() {
+    let Some(bash) = find_git_bash() else {
+        eprintln!("skipped: Git for Windows is not installed");
+        return;
+    };
+    let work = TempDir::new().unwrap();
+    fs::write(work.path().join("a.txt"), "read by bash\n").unwrap();
+
+    let (stdout, parsed) = run_traced(
+        work.path(),
+        &format!("\"{}\" -c \"read x < a.txt; echo $x\"", bash.display()),
+    );
+    assert_eq!(stdout.trim(), "read by bash");
+    assert_eq!(parsed.log.untraceable, None);
+    let readers = readers(&parsed, "a.txt");
+    assert!(
+        readers
+            .iter()
+            .any(|process| is_program(process, "bash.exe")),
+        "{readers:?}"
+    );
+}
+
+#[test]
+fn traced_git_bash_subshell_reports_the_file_it_reads() {
+    let Some(bash) = find_git_bash() else {
+        eprintln!("skipped: Git for Windows is not installed");
+        return;
+    };
+    let work = TempDir::new().unwrap();
+    fs::write(work.path().join("b.txt"), "read by a copy\n").unwrap();
+    fs::write(work.path().join("c.txt"), "read by cat\n").unwrap();
+
+    // The subshell is a copy of bash (fork), and so is what becomes cat.
+    let (stdout, parsed) = run_traced(
+        work.path(),
+        &format!(
+            "\"{}\" -c \"(read x < b.txt; echo $x; cat c.txt); echo end\"",
+            bash.display()
+        ),
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        ["read by a copy", "read by cat", "end"]
+    );
+    assert_eq!(parsed.log.untraceable, None);
+
+    let bash_pids: BTreeSet<u32> = parsed
+        .processes
+        .iter()
+        .filter(|process| is_program(process, "bash.exe"))
+        .map(|process| process.pid)
+        .collect();
+    let b_readers = readers(&parsed, "b.txt");
+    assert!(
+        b_readers
+            .iter()
+            .any(|process| is_program(process, "bash.exe")
+                && bash_pids.contains(&process.parent_pid)),
+        "expected a bash started by bash to read b.txt: {b_readers:?}"
+    );
+    let c_readers = readers(&parsed, "c.txt");
+    assert!(
+        c_readers
+            .iter()
+            .any(|process| is_program(process, "cat.exe")),
+        "{c_readers:?}"
+    );
+}
+
+#[test]
+fn traced_git_commit_reports_the_file_its_hook_reads() {
+    if find_git_bash().is_none() {
+        eprintln!("skipped: Git for Windows is not installed");
+        return;
+    }
+    let work = TempDir::new().unwrap();
+    fs::write(work.path().join("a.txt"), "committed\n").unwrap();
+    fs::write(work.path().join("rules.txt"), "read by the hook\n").unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test User"],
+        &["config", "commit.gpgsign", "false"],
+        &["config", "core.hooksPath", "hooks"],
+        &["add", "a.txt"],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(work.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+    fs::create_dir(work.path().join("hooks")).unwrap();
+    fs::write(
+        work.path().join("hooks").join("pre-commit"),
+        "#!/bin/sh\nread x < rules.txt\necho \"$x\" > seen.txt\n",
+    )
+    .unwrap();
+
+    let (_, parsed) = run_traced(work.path(), "git commit -m one");
+    assert_eq!(
+        fs::read_to_string(work.path().join("seen.txt")).unwrap(),
+        "read by the hook\n",
+        "the hook should have run"
+    );
+    assert_eq!(parsed.log.untraceable, None);
+    assert!(
+        !readers(&parsed, "rules.txt").is_empty(),
+        "expected rules.txt in opened, got: {:?}",
+        parsed.log.opened
+    );
+}
+
+#[test]
+fn traced_run_names_the_program_it_lost() {
+    let Some(python) = find_working_python() else {
+        return;
+    };
+    // Killed before its first instruction, so the tracer DLL never runs in it:
+    // phase cannot tell what such a program did.
+    let work = TempDir::new().unwrap();
+    fs::write(
+        work.path().join("lose.py"),
+        "import os, subprocess\n\
+         where = os.path.join(os.environ['SystemRoot'], 'System32', 'where.exe')\n\
+         CREATE_SUSPENDED = 4\n\
+         child = subprocess.Popen([where, 'cmd'], creationflags=CREATE_SUSPENDED)\n\
+         child.kill()\n\
+         child.wait()\n\
+         print(child.pid)\n",
+    )
+    .unwrap();
+
+    let (stdout, parsed) = run_traced(work.path(), &format!("{python} lose.py"));
+    let pid: u32 = stdout.trim().parse().unwrap();
+    let reasons = parsed.log.untraceable.clone().unwrap_or_default();
+    let named = format!("child {pid} (").to_lowercase();
+    let program = "\\system32\\where.exe) was not traced";
+    let reasons = reasons.to_lowercase();
+    assert!(
+        reasons.contains(&named) && reasons.contains(program),
+        "{reasons}"
+    );
 }
 
 #[test]

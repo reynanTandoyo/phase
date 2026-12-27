@@ -1628,6 +1628,120 @@ NTSTATUS NTAPI Hook_NtQueryDirectoryFileEx(
     return status;
 }
 
+// The image path of a process as UTF-8, empty when Windows does not tell it.
+std::string process_image_utf8(HANDLE process) {
+    std::vector<wchar_t> buf(1024);
+    for (;;) {
+        DWORD size = static_cast<DWORD>(buf.size());
+        if (QueryFullProcessImageNameW(process, 0, buf.data(), &size)) {
+            return wide_to_utf8(buf.data(), static_cast<int>(size));
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || buf.size() >= 32768) {
+            return std::string();
+        }
+        buf.resize(32768);
+    }
+}
+
+#ifdef _WIN64
+// Reserves the 64 KB block at which Detours 4.0.1 gives up on `process`.
+//
+// Detours looks for room for its import table from `end` upwards: the base of
+// the program plus the section sizes in its header. When `end` is in the first
+// page of a free 64 KB block, Detours takes the start of that block, which is
+// below `end`, reads the negative distance as more than 4 GB and fails without
+// an error code. 8 of the 245 programs in usr\bin of Git for Windows 2.47 have
+// such sizes, bash.exe and sh.exe among them (FND-056). With the block
+// reserved, Detours takes the next one.
+//
+// Returns null when this is not the reason Detours failed. The caller releases
+// the block. When a 32-bit process starts such a program, Detours runs in its
+// 64-bit helper instead and still gives up; the reason then names the program.
+void* reserve_block_detours_stops_at(HANDLE process) {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll == nullptr) {
+        return nullptr;
+    }
+    auto query_info = reinterpret_cast<PFN_NtQueryInformationProcess>(
+        GetProcAddress(ntdll, "NtQueryInformationProcess"));
+    if (query_info == nullptr) {
+        return nullptr;
+    }
+    PROCESS_BASIC_INFORMATION pbi = {};
+    ULONG ret_len = 0;
+    if (!NT_SUCCESS(query_info(process, ProcessBasicInformation, &pbi, sizeof(pbi), &ret_len)) ||
+        pbi.PebBaseAddress == nullptr) {
+        return nullptr;
+    }
+
+    // PEB.ImageBaseAddress, which winternl.h calls Reserved3[1].
+    BYTE* image = nullptr;
+    const BYTE* image_field =
+        reinterpret_cast<const BYTE*>(pbi.PebBaseAddress) + offsetof(PEB, Reserved3) + sizeof(PVOID);
+    IMAGE_DOS_HEADER dos = {};
+    IMAGE_NT_HEADERS64 nt = {};
+    if (!ReadProcessMemory(process, image_field, &image, sizeof(image), nullptr) ||
+        image == nullptr ||
+        !ReadProcessMemory(process, image, &dos, sizeof(dos), nullptr) ||
+        dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        !ReadProcessMemory(process, image + dos.e_lfanew, &nt, sizeof(nt), nullptr) ||
+        nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return nullptr;
+    }
+    // Detours may have changed the header of a .NET program before it gave up,
+    // so it must not run on one twice.
+    if (nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress != 0) {
+        return nullptr;
+    }
+
+    BYTE* end = image + nt.OptionalHeader.BaseOfCode;
+    end += nt.OptionalHeader.SizeOfCode;
+    end += nt.OptionalHeader.SizeOfInitializedData;
+    end += nt.OptionalHeader.SizeOfUninitializedData;
+
+    constexpr ULONG_PTR kBlockSize = 0x10000;
+    constexpr ULONG_PTR kPageSize = 0x1000;
+    ULONG_PTR offset = reinterpret_cast<ULONG_PTR>(end) % kBlockSize;
+    if (offset == 0 || offset >= kPageSize) {
+        return nullptr;
+    }
+    // Fails when the block is not free: Detours then did not stop at it.
+    return VirtualAllocEx(process, end - offset, kPageSize, MEM_RESERVE, PAGE_NOACCESS);
+}
+#endif
+
+// Adds the tracer DLL to the import table of a suspended process that has as
+// many bits as this one. On failure `error` is the Windows error code, 0 when
+// Detours gave none.
+//
+// This also traces a fork of an MSYS2 program (a subshell of bash). MSYS2
+// starts the same program again with CreateProcessW, which gives the copy its
+// own tracer DLL and log, and then copies its own memory and that of the
+// program into it, but not the memory of a DLL that is not built with MSYS2.
+bool add_tracer_dll(HANDLE process, LPCSTR dll, DWORD& error) {
+    SetLastError(NO_ERROR);
+    if (DetourUpdateProcessWithDll(process, &dll, 1)) {
+        return true;
+    }
+    error = GetLastError();
+#ifdef _WIN64
+    // Detours has changed nothing in a native program before it has found its
+    // room, so it can run again.
+    void* block = reserve_block_detours_stops_at(process);
+    if (block != nullptr) {
+        SetLastError(NO_ERROR);
+        bool added = DetourUpdateProcessWithDll(process, &dll, 1) != FALSE;
+        if (!added) {
+            error = GetLastError();
+        }
+        VirtualFreeEx(process, block, 0, MEM_RELEASE);
+        return added;
+    }
+#endif
+    return false;
+}
+
 BOOL WINAPI create_helper_process_w(
     LPCWSTR lpApplicationName,
     LPWSTR lpCommandLine,
@@ -1718,34 +1832,40 @@ BOOL WINAPI Hook_CreateProcessInternalW(
 
     TracerState* state = g_state;
     if (state != nullptr) {
-        char child_line[64];
-        sprintf_s(child_line, "C %lu\n", static_cast<unsigned long>(pi->dwProcessId));
-        write_raw_line(child_line);
+        // `C <pid> <image path>`, and the same name in both reasons below, so
+        // that a reason says which program was lost.
+        std::string pid = std::to_string(pi->dwProcessId);
+        std::string image = process_image_utf8(pi->hProcess);
+        std::string reason = "U child " + pid;
+        if (image.empty()) {
+            write_raw_line("C " + pid + '\n');
+        } else {
+            write_raw_line("C " + pid + ' ' + image + '\n');
+            reason += " (" + image + ')';
+        }
 
-        BOOL injected = FALSE;
+        bool injected = false;
         DWORD inject_err = ERROR_INVALID_PARAMETER;
+        DWORD helper_err = NO_ERROR;
         if (!state->self_dll_ansi.empty()) {
             LPCSTR dlls[1] = {state->self_dll_ansi.c_str()};
-            injected = DetourUpdateProcessWithDll(pi->hProcess, dlls, 1);
+            injected = add_tracer_dll(pi->hProcess, dlls[0], inject_err);
             if (!injected) {
+                // A process with other bits than this one: rundll32.exe with
+                // those bits adds the other DLL.
+                SetLastError(NO_ERROR);
                 injected = DetourProcessViaHelperDllsW(
-                    pi->dwProcessId,
-                    1,
-                    dlls,
-                    create_helper_process_w);
-            }
-            if (!injected) {
-                inject_err = GetLastError();
+                               pi->dwProcessId,
+                               1,
+                               dlls,
+                               create_helper_process_w) != FALSE;
+                helper_err = GetLastError();
             }
         }
         if (!injected) {
-            char reason[128];
-            sprintf_s(
-                reason,
-                "U child %lu could not get tracer DLL (error %lu)\n",
-                static_cast<unsigned long>(pi->dwProcessId),
-                static_cast<unsigned long>(inject_err));
-            write_raw_line(reason);
+            write_raw_line(
+                reason + " could not get tracer DLL (error " + std::to_string(inject_err) +
+                ", helper error " + std::to_string(helper_err) + ")\n");
         } else {
             BOOL copied = FALSE;
             DWORD payload_err = ERROR_INVALID_PARAMETER;
@@ -1760,13 +1880,9 @@ BOOL WINAPI Hook_CreateProcessInternalW(
                 }
             }
             if (!copied) {
-                char reason[128];
-                sprintf_s(
-                    reason,
-                    "U child %lu could not get the tracer settings (error %lu)\n",
-                    static_cast<unsigned long>(pi->dwProcessId),
-                    static_cast<unsigned long>(payload_err));
-                write_raw_line(reason);
+                write_raw_line(
+                    reason + " could not get the tracer settings (error " +
+                    std::to_string(payload_err) + ")\n");
             }
         }
     }

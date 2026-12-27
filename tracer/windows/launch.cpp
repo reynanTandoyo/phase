@@ -521,9 +521,10 @@ int wmain() {
             append_launch_log(log_dir, reason);
         }
 
-        char buf[64];
-        sprintf_s(buf, "C %lu\n", static_cast<unsigned long>(pi.dwProcessId));
-        append_launch_log(log_dir, buf);
+        // As in the hook: `C <pid> <image path>`, and the name in the reason.
+        std::string pid = std::to_string(pi.dwProcessId);
+        std::string image = wide_to_utf8(query_image_path(pi.dwProcessId));
+        append_launch_log(log_dir, image.empty() ? "C " + pid + '\n' : "C " + pid + ' ' + image + '\n');
 
         std::wstring payload_dll32 = (dll32 == L"-") ? std::wstring() : dll32;
         std::vector<BYTE> payload = encode_trace_payload(log_dir, dll64, payload_dll32);
@@ -533,13 +534,11 @@ int wmain() {
                 payload.data(),
                 static_cast<DWORD>(payload.size()))) {
             DWORD payload_err = GetLastError();
-            char reason[128];
-            sprintf_s(
-                reason,
-                "U child %lu could not get the tracer settings (error %lu)\n",
-                static_cast<unsigned long>(pi.dwProcessId),
-                static_cast<unsigned long>(payload_err));
-            append_launch_log(log_dir, reason);
+            append_launch_log(
+                log_dir,
+                "U child " + pid + (image.empty() ? "" : " (" + image + ')') +
+                    " could not get the tracer settings (error " + std::to_string(payload_err) +
+                    ")\n");
         }
 
         ResumeThread(pi.hThread);
