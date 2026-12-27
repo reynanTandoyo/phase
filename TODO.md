@@ -8532,7 +8532,7 @@
 - why: GitHub #55: after cargo clean, after a phase finish that cleans, and in every new worktree all 203 Rust units run, because their test program and the programs they start are compared as files. The README promises that every worktree profits from a pass.
 - summary: After cleaning the build folder, or in a new worktree, only the tests of changed code run.
 - final: Wrong inputs here would skip needed tests
-- depends: T-375
+- depends: T-375,T-399
 - files: src/select/rust_run.rs, src/select/trace.rs, src/cmd/test_changed.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
 - read: src/select/engine.rs, src/select/store.rs
 - steps:
@@ -8599,7 +8599,7 @@
 - why: Release of the milestone.
 - summary: The guides explain what counts as an input and how to share files.
 - final: A release needs four files, all of them small text changes
-- depends: T-370,T-371,T-372,T-373,T-374,T-378,T-394,T-395,T-397
+- depends: T-373,T-394,T-399
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.14.0.
@@ -8996,6 +8996,29 @@
   4. Tests next to those of T-371: the manifest is dropped for each kind, a cached module beside it stays, a _manifest-x.json in another folder stays, a listed .vitest-cache has the same digest with and without the manifest.
 - accept: A trace that names the manifest gives no observation of it, and every other file of the folder is kept.
 - verify: cargo test --test select_trace_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-399 · A file that a build script reads selects the Rust tests built with it
+- status: open
+- owner: —
+- priority: P0 · difficulty: 4 · type: bug
+- milestone: T-369
+- why: Found on 2026-12-27 with phase 1.13.0: a package whose build.rs reads gen.txt (cargo:rerun-if-changed=gen.txt) and whose lib includes the generated file. After a change of gen.txt phase test-changed says 'Nothing to run: all 2 test units are unchanged', --audit reports both as MISSED. The dep-info names only build.rs itself and the generated file, and that one is still the old one when the tests are chosen. This breaks DEC-081. phase itself (tracer/windows/*.cpp), Zephium and MusicDownloader have such build scripts.
+- summary: A changed file that is compiled in through a build script no longer leaves its Rust tests out.
+- final: Decides which tests are needed; a wrong rule leaves tests out
+- files: src/select/rust_run.rs, src/cmd/test_changed.rs, src/select/store.rs, tests/select_rust_run_tests.rs, tests/test_changed_tests.rs
+- read: src/select/rust.rs, src/select/engine.rs, src/select/trace.rs
+- steps:
+  1. rust_run.rs, RustBuild::build: read the build-script-executed messages too (package_id, out_dir; cargo sends them for a fresh build as well). The output of the script is <out_dir>/../run/stdout (cargo 1.100) or <out_dir>/../output (older); take cargo's own rules for its lines, cargo: and cargo::, rerun-if-changed and rerun-if-env-changed, relative paths from the package folder. An output that cannot be found or read makes the units of the package untraceable with a reason, as a missing dep-info does.
+  2. Local packages (path): each rerun-if-changed path is an input of every unit built with the package, as the shared inputs are. A file is read, a folder means every file and folder below it (a new file counts), a missing path is an absent one. A script that prints no rerun-if line at all depends on every file git lists in its package folder and on its folders, which is cargo's rule. Paths in the target folder, in the folder of the script itself or in the git folder are no inputs of this kind.
+  3. Packages from a registry or git: only named paths inside the repository count.
+  4. A variable named by rerun-if-env-changed is part of the environment digest already; one that EnvRule leaves out stays left out. Say so in a comment.
+  5. Put these paths into UnitInputs (files, and new fields for folders and absent paths) and into the observations of the unit, so --explain and the reason name them ('changed: gen.txt') and [test_select] ignore applies to them.
+  6. Records of older versions do not have these inputs: a Rust unit whose package, or a local package it is built with, has a build script and whose record was made without this rule runs once. The record says that it was made with it. Units without any build script keep their pass.
+  7. Doc units and units that run without the tracer stay as they are.
+  8. Tests, with real cargo builds as the others in select_rust_run_tests: a named file, a named folder with a new and a removed file, a script without lines, a missing named path that appears, both forms of the output file, a dependency (path) with the script, an unreadable output, a script that names its own output. In test_changed_tests: gen.txt changed selects the lib unit and the integration test and nothing in another package; an old record runs once and then not again.
+- accept: After a full run, a change of a file that a local build script names selects every Rust unit built with that package, phase test-changed --audit misses none, and a second run without a change selects nothing.
+- verify: cargo test --test select_rust_run_tests --test test_changed_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
