@@ -1314,8 +1314,8 @@ name = "checked"
 test = true
 
 [[bench]]
-name = "disabled"
-test = false
+name = "perf"
+test = true
 "#,
         ),
         ("src/lib.rs", "pub fn two() -> i32 { 2 }\n"),
@@ -1355,7 +1355,7 @@ fn bench_runs_tool() {
 "#,
         ),
         (
-            "benches/disabled.rs",
+            "benches/plain.rs",
             "#[test]\nfn never() { panic!(\"must not run\"); }\n",
         ),
     ];
@@ -1381,7 +1381,7 @@ fn bench_runs_tool() {
         project
             .units
             .iter()
-            .all(|u| u.id != "rust:demo:example:plain" && u.id != "rust:demo:bench:disabled")
+            .all(|u| u.id != "rust:demo:example:plain" && u.id != "rust:demo:bench:plain")
     );
 
     // Untraced run executes both the example and the bench.

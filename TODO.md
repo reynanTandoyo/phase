@@ -1,5 +1,5 @@
 <!-- todo-format: 3 -->
-<!-- todo-tool: 1.12.0 -->
+<!-- todo-tool: 1.12.1 -->
 # phase — Tasks
 
 <!-- todo:begin -->
@@ -7965,8 +7965,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-352 · Rust: every unit test of a library belongs to exactly one unit
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-352-claude
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-351
 - why: GitHub #49: units come from the source text, so tests in a module declared by a macro have no unit and are left out without a word. Seen as well (2026-12-27): a plain #[test] in a file that also has a test module, or in a normal inline module, has no unit. A library whose only tests are such tests is not even built. The issue proposes one remembered unit per found module; one rest unit per library is chosen instead, because it needs no memory, is counted by every --dry-run and can never be out of date.
@@ -7983,11 +7983,14 @@
   6. Tests: the example of GitHub #49, a macro module with a child module that has tests, a top-level #[test] next to a test module, an inline module without cfg(test), nested test modules (each test runs once), a list that is too long, test = false.
 - accept: For each example cargo test and phase test-changed --all run the same library tests, each once, traced and untraced; the run names the tests outside the known modules.
 - verify: cargo test --test select_rust_tests --test select_rust_run_tests --test test_changed_tests
+- commit: 79146c1938530500906df09ed27c1c94d47935a6
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-352-claude): done — Every library with test = true has the rest unit rust:<pkg>:lib; each listed test belongs to one unit; the report names hidden tests and units without tests. Tests written, not run (CODE).
 
 ### T-353 · Rust: programs, examples and benches that cargo test runs get a unit
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-353-antigravity
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-351
 - why: FND-057, found while planning GitHub #49: a bin gets a unit only when its source text shows a test, so a macro hides it; examples and benches with test = true get none at all, although cargo test runs their tests.
@@ -8004,11 +8007,15 @@
   5. Tests: a bin whose tests are behind a macro, an example and a bench with test = true and without, a bin with required-features on and off, a bin without tests (runs once, then is skipped), and phase start in a repository with only such a bin.
 - accept: For a package with all these targets cargo test and phase test-changed --all run the same tests, a target without its required features is left out by both, and a program without tests does not put a repository under the rule.
 - verify: cargo test --test select_rust_tests --test select_rust_run_tests --test test_rule_tests
+- commit: 41362a5b9e67091728b7472661a6b3861d2fbdb7
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-353-antigravity): forced claim (files held by T-354)
+- note (2026-12-27, phase-T-353-antigravity): done — Every bin, example and bench target with test = true and enabled required-features gets a unit; rust_run builds and runs examples and benches (with CARGO_BIN_EXE_ for benches); found_stacks ignores bins without visible tests so phase start stays compatible. Static checks and clippy clean; tests written, not run (CODE).
 
 ### T-354 · JS: test files that only the project's own pattern names are found
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-354-claude
 - priority: P0 · difficulty: 4 · type: bug
 - milestone: T-351
 - why: FND-057, found while planning GitHub #49: units are the files *.test.*, *.spec.* and __tests__/. With test.include = ['checks/**/*.js'] in vitest.config.js the file checks/a.js has no unit and is left out without a word. The config is code, so only the runner knows the answer.
@@ -8026,7 +8033,13 @@
   6. Tests with a fake runner: an extra file, no change (not asked again), a changed config, a new file, a runner that cannot list.
 - accept: With a custom include pattern every file of vitest list has a unit, a second run without changes does not ask again, and a runner that cannot answer gives a clear warning.
 - verify: cargo test --test select_js_tests --test select_js_run_tests --test test_changed_tests
+- attempts: 1
+- commit: d0d9d8cf32c517ec86605d33b56129e0231514ab
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-354-claude): stuck — land conflict: src/select/mod.rs
+- note (2026-12-27, claude-opus-5.5): unblocked — Keep both trait methods (discover_for_rule and list_requests), rebase on main and land again
+- note (2026-12-27, phase-T-354-claude): done — Vitest and Jest are asked for their test files (always with --all/--audit, else when file names, configs, lock files or toolchain changed); each listed file without a unit gets one; the answer is in the pass store and the JS graph reads it there, so phase start and the stamp rule count it. A runner that cannot list is a warning, asked again next run; npx may not install one only to be asked. For T-355: implement StackGraph::list_requests, StackRunner::list_test_files and read store::listed_files in discover. Tests written, not run (CODE); the vitest output format was read in the source of Vitest 4.1.12 and 5.0.2, no real Vitest or Jest was run.
 
 ### T-355 · Python: doctests and other tests that only pytest knows are found
 - status: open

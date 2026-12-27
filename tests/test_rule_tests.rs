@@ -429,11 +429,13 @@ fn start_accepts_a_rust_repo_with_only_bins_without_visible_tests() {
     let fx = Fixture::new(&[plain_bin], &toml("cargo test", ""));
     fx.start().unwrap();
 
-    // A plain example (test = false by default) still does not make it a stack with tests.
+    // A plain example and a plain bench (test = false by default) still do not
+    // make it a stack with tests.
     let with_plain_example: Files = &[
         ("Cargo.toml", manifest),
         ("src/main.rs", "fn main() {}\n"),
         ("examples/demo.rs", "fn main() {}\n"),
+        ("benches/perf.rs", "#[test]\nfn b() {}\n"),
     ];
     let fx = Fixture::new(&[with_plain_example], &toml("cargo test", ""));
     fx.start().unwrap();
@@ -459,9 +461,10 @@ fn start_accepts_a_rust_repo_with_only_bins_without_visible_tests() {
     let err = fx.start().unwrap_err();
     assert_contains(&err.to_string(), &["the tests of rust"]);
 
-    // A bench with test = true (the default) counts as a stack with tests.
+    // A bench with test = true counts as a stack with tests.
+    let bench_manifest = format!("{manifest}\n[[bench]]\nname = \"perf\"\ntest = true\n");
     let with_bench: Files = &[
-        ("Cargo.toml", manifest),
+        ("Cargo.toml", bench_manifest.as_str()),
         ("src/main.rs", "fn main() {}\n"),
         ("benches/perf.rs", "#[test]\nfn b() {}\n"),
     ];

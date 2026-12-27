@@ -1049,8 +1049,8 @@ name = "checked"
 test = true
 
 [[bench]]
-name = "disabled"
-test = false
+name = "perf"
+test = true
 "#,
             ),
             ("src/lib.rs", "pub mod used;\npub mod unused;\n"),
@@ -1069,7 +1069,7 @@ test = false
                 "benches/perf.rs",
                 "#[test]\nfn bench_ok() {\n    let _ = env!(\"CARGO_BIN_EXE_tool\");\n    assert_eq!(demo::used::val(), 1);\n}\n",
             ),
-            ("benches/disabled.rs", "#[test]\nfn never() {}\n"),
+            ("benches/plain.rs", "#[test]\nfn never() {}\n"),
         ],
     );
 
@@ -1077,7 +1077,7 @@ test = false
     assert!(ids.contains(&"rust:demo:example:checked"), "{ids:?}");
     assert!(!ids.contains(&"rust:demo:example:plain"), "{ids:?}");
     assert!(ids.contains(&"rust:demo:bench:perf"), "{ids:?}");
-    assert!(!ids.contains(&"rust:demo:bench:disabled"), "{ids:?}");
+    assert!(!ids.contains(&"rust:demo:bench:plain"), "{ids:?}");
 
     let ex = find_unit(&project, "rust:demo:example:checked");
     assert_eq!(ex.run.kind, "example");
@@ -1145,6 +1145,7 @@ required-features = ["extra"]
 
 [[bench]]
 name = "bench_extra"
+test = true
 required-features = ["extra"]
 "#,
             ),
