@@ -5,35 +5,65 @@
 //! `pytest_plugins` declarations and dotted string literals — statically,
 //! without running Python.
 //!
+//! Other test files (DEC-081): pytest may also collect doctests
+//! (`--doctest-modules`, `--doctest-glob`) or files added by plugins.
+//! `phase test-changed` asks each project of [`StackGraph::list_requests`];
+//! every file in the last answer that does not already have a unit gets one,
+//! with the import graph of a normal Python file (or [`Deps::Global`] for
+//! non-Python files such as `.txt` doctests). When a doctest option is
+//! configured in `addopts` (or the configured runner), the digest that decides
+//! whether to ask again also holds the content of all `.py` files, because
+//! adding a doctest changes no file name; that of the documents that may hold
+//! doctests always counts. A project that shows no use of pytest is not asked.
+//!
 //! Whatever cannot be resolved statically (a non-literal `import_module` or
 //! `__import__`, a dynamic `pytest_plugins`, or a local package whose
 //! submodule cannot be found) marks the test unit [`Deps::Global`] so a needed
 //! test is never skipped (DEC-043).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::error::PhaseError;
+use crate::select::store::listed_files;
 use crate::select::{
-    Deps, FileUniverse, Project, RunSpec, Stack, StackGraph, TestUnit, id_path, in_dir,
-    normalize_dir,
+    Deps, FileUniverse, ListRequest, Project, RunSpec, Stack, StackGraph, TestUnit, id_path,
+    in_dir, is_ignored, normalize_dir,
 };
 
 /// Windows process creation flag that stops a console window from opening.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Filenames that mark a Python project root.
-const PROJECT_MARKERS: [&str; 4] = ["pyproject.toml", "setup.cfg", "setup.py", "pytest.ini"];
+/// The documents in which pytest looks for doctests when no `--doctest-glob` is
+/// configured.
+const DEFAULT_DOCTEST_GLOB: &str = "test*.txt";
 
-/// Exact filenames that belong to a Python project's `global_files`.
-const GLOBAL_FILENAMES: [&str; 8] = [
+/// The variable with options that pytest puts before those of its command line.
+const PYTEST_ADDOPTS: &str = "PYTEST_ADDOPTS";
+
+/// Filenames that mark a Python project root.
+const PROJECT_MARKERS: [&str; 7] = [
     "pyproject.toml",
     "setup.cfg",
     "setup.py",
     "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+];
+
+/// Exact filenames that belong to a Python project's `global_files`.
+const GLOBAL_FILENAMES: [&str; 11] = [
+    "pyproject.toml",
+    "setup.cfg",
+    "setup.py",
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
     "tox.ini",
     "uv.lock",
     "poetry.lock",
@@ -71,27 +101,73 @@ impl PythonGraph {
         self.toolchain_override = Some(toolchain.into());
         self
     }
+
+    fn project_toolchain(&self, universe: &FileUniverse, root: &Path, dir: &str) -> String {
+        match &self.toolchain_override {
+            Some(line) => line.clone(),
+            None => {
+                let has_uv_lock = universe.contains(&join_rel(dir, "uv.lock"));
+                detect_toolchain(
+                    &project_fs_dir(root, dir),
+                    self.python_runner.as_deref(),
+                    has_uv_lock,
+                )
+            }
+        }
+    }
 }
 
 impl StackGraph for PythonGraph {
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> {
         let project_dirs = discover_project_dirs(universe);
-        let mut projects = Vec::with_capacity(project_dirs.len());
+        let mut configs: BTreeMap<String, PytestConfig> = BTreeMap::new();
+        let mut tests_by_dir: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for dir in &project_dirs {
+            let cfg = load_pytest_config(universe, root, dir);
+            let tests: BTreeSet<String> = discover_test_files(universe, dir, &cfg)
+                .into_iter()
+                .collect();
+            configs.insert(dir.clone(), cfg);
+            tests_by_dir.insert(dir.clone(), tests);
+        }
 
+        // Merge files listed by pytest in the pass store (DEC-081) that do not
+        // already have a unit from `python_files`.
+        let known: BTreeSet<String> = tests_by_dir.values().flatten().cloned().collect();
+        let dir_set: BTreeSet<&str> = project_dirs.iter().map(String::as_str).collect();
+        let lists = if project_dirs.is_empty() {
+            BTreeMap::new()
+        } else {
+            listed_files(root, Stack::Python)
+        };
+        let mut listed_owner: BTreeMap<String, String> = BTreeMap::new();
+        for (dir, files) in &lists {
+            if !dir_set.contains(dir.as_str()) {
+                continue;
+            }
+            for file in files {
+                if known.contains(file) || !universe.contains(file) {
+                    continue;
+                }
+                let is_nearer = listed_owner.get(file).is_none_or(|other| {
+                    in_dir(file, dir) && (!in_dir(file, other) || dir.len() > other.len())
+                });
+                if is_nearer {
+                    listed_owner.insert(file.clone(), dir.clone());
+                }
+            }
+        }
+        for (file, dir) in listed_owner {
+            tests_by_dir.entry(dir).or_default().insert(file);
+        }
+
+        let mut projects = Vec::with_capacity(project_dirs.len());
         for dir in project_dirs {
-            let pytest_cfg = load_pytest_config(universe, root, &dir);
+            let pytest_cfg = configs.remove(&dir).unwrap_or_default();
             let roots = collect_import_roots(&dir, &pytest_cfg.pythonpath, &self.python_roots);
-            let test_files = discover_test_files(universe, &dir, &pytest_cfg);
+            let test_files = tests_by_dir.remove(&dir).unwrap_or_default();
             let global_files = collect_global_files(universe, &dir);
-            let has_uv_lock = universe.contains(&join_rel(&dir, "uv.lock"));
-            let toolchain = match &self.toolchain_override {
-                Some(line) => line.clone(),
-                None => detect_toolchain(
-                    &project_fs_dir(root, &dir),
-                    self.python_runner.as_deref(),
-                    has_uv_lock,
-                ),
-            };
+            let toolchain = self.project_toolchain(universe, root, &dir);
 
             let resolver = ModuleResolver::new(universe, &dir, roots);
             let mut parse_cache: HashMap<String, ParsedFile> = HashMap::new();
@@ -135,6 +211,56 @@ impl StackGraph for PythonGraph {
         projects.sort_by(|a, b| a.dir.cmp(&b.dir));
         Ok(projects)
     }
+
+    fn list_requests(
+        &self,
+        universe: &FileUniverse,
+        root: &Path,
+    ) -> Result<Vec<ListRequest>, PhaseError> {
+        let project_dirs = discover_project_dirs(universe);
+        let runner = self.python_runner.as_deref().unwrap_or_default().trim();
+        let env_options = std::env::var(PYTEST_ADDOPTS).unwrap_or_default();
+        Ok(project_dirs
+            .into_iter()
+            .filter(|dir| !runner.is_empty() || uses_pytest(universe, root, dir))
+            .map(|dir| {
+                let toolchain = format!(
+                    "{}\nrunner {runner}\noptions {env_options}",
+                    self.project_toolchain(universe, root, &dir)
+                );
+                let doctest = collect_doctest_options(universe, root, &dir, runner, &env_options);
+                ListRequest {
+                    inputs: list_inputs(universe, &dir, &doctest),
+                    document_patterns: doctest.document_patterns(),
+                    toolchain,
+                    dir,
+                }
+            })
+            .collect())
+    }
+}
+
+/// True when the project in `dir` shows that it uses pytest: a test file, a
+/// `conftest.py`, a document pytest reads by default, a pytest config, or a
+/// manifest that names pytest. Any other Python project is not asked, so a tool
+/// folder without tests gives no warning about a missing pytest.
+fn uses_pytest(universe: &FileUniverse, root: &Path, dir: &str) -> bool {
+    let cfg = load_pytest_config(universe, root, dir);
+    if !discover_test_files(universe, dir, &cfg).is_empty()
+        || ancestor_dirs(dir)
+            .iter()
+            .any(|above| !read_all_pytest_configs(universe, root, above).is_empty())
+    {
+        return true;
+    }
+    let documents = [DEFAULT_DOCTEST_GLOB.to_string()];
+    universe.under(dir).any(|(path, _)| {
+        let name = basename(path);
+        name == "conftest.py"
+            || is_ignored(name, &documents)
+            || (is_global_filename(name)
+                && read_file_lossy(root, path).is_some_and(|text| text.contains("pytest")))
+    })
 }
 
 /// Finds all Python project directories in `universe`. Outermost wins for
@@ -170,61 +296,289 @@ struct PytestConfig {
     testpaths: Vec<String>,
     pythonpath: Vec<String>,
     python_files: Vec<String>,
+    addopts: Vec<String>,
+}
+
+/// Doctest options found in pytest configuration or the configured runner.
+#[derive(Debug, Default)]
+struct DoctestOptions {
+    /// True when any `--doctest-*` option is configured.
+    enabled: bool,
+    /// Patterns passed to `--doctest-glob=<pat>` or `--doctest-glob <pat>`.
+    globs: Vec<String>,
+}
+
+impl DoctestOptions {
+    /// The file names of the documents that may hold doctests. Only the last
+    /// part of a pattern counts, so this matches at least what pytest matches.
+    fn document_patterns(&self) -> Vec<String> {
+        if self.globs.is_empty() {
+            return vec![DEFAULT_DOCTEST_GLOB.to_string()];
+        }
+        self.globs
+            .iter()
+            .filter_map(|glob| glob.rsplit(['/', '\\']).next())
+            .map(str::to_string)
+            .collect()
+    }
 }
 
 /// Loads pytest configuration for `project_dir` following pytest's precedence:
-/// `pytest.ini` > `pyproject.toml` (`[tool.pytest.ini_options]`) >
+/// `pytest.toml` > `.pytest.toml` > `pytest.ini` > `.pytest.ini` >
+/// `pyproject.toml` (`[tool.pytest.ini_options]` or `[tool.pytest]`) >
 /// `tox.ini` (`[pytest]`) > `setup.cfg` (`[tool:pytest]`).
 fn load_pytest_config(universe: &FileUniverse, root: &Path, project_dir: &str) -> PytestConfig {
-    let pytest_ini = join_rel(project_dir, "pytest.ini");
-    if universe.contains(&pytest_ini)
-        && let Some(text) = read_file_lossy(root, &pytest_ini)
-        && let Some(cfg) = parse_ini_pytest(&text, "pytest")
-    {
-        return cfg;
-    }
+    read_all_pytest_configs(universe, root, project_dir)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
 
+/// Reads every pytest config file present in `project_dir` (in pytest's
+/// precedence order).
+fn read_all_pytest_configs(
+    universe: &FileUniverse,
+    root: &Path,
+    project_dir: &str,
+) -> Vec<PytestConfig> {
+    let mut configs = Vec::new();
+    for name in ["pytest.toml", ".pytest.toml"] {
+        let path = join_rel(project_dir, name);
+        if universe.contains(&path)
+            && let Some(text) = read_file_lossy(root, &path)
+            && let Some(cfg) = parse_pytest_toml(&text)
+        {
+            configs.push(cfg);
+        }
+    }
+    for name in ["pytest.ini", ".pytest.ini"] {
+        let path = join_rel(project_dir, name);
+        if universe.contains(&path)
+            && let Some(text) = read_file_lossy(root, &path)
+            && let Some(cfg) = parse_ini_pytest(&text, "pytest")
+        {
+            configs.push(cfg);
+        }
+    }
     let pyproject = join_rel(project_dir, "pyproject.toml");
     if universe.contains(&pyproject)
         && let Some(text) = read_file_lossy(root, &pyproject)
         && let Some(cfg) = parse_pyproject_pytest(&text)
     {
-        return cfg;
+        configs.push(cfg);
     }
-
     let tox_ini = join_rel(project_dir, "tox.ini");
     if universe.contains(&tox_ini)
         && let Some(text) = read_file_lossy(root, &tox_ini)
         && let Some(cfg) = parse_ini_pytest(&text, "pytest")
     {
-        return cfg;
+        configs.push(cfg);
     }
-
     let setup_cfg = join_rel(project_dir, "setup.cfg");
     if universe.contains(&setup_cfg)
         && let Some(text) = read_file_lossy(root, &setup_cfg)
         && let Some(cfg) = parse_ini_pytest(&text, "tool:pytest")
     {
-        return cfg;
+        configs.push(cfg);
     }
-
-    PytestConfig::default()
+    configs
 }
 
-/// Parses `[tool.pytest.ini_options]` from `pyproject.toml`.
+/// Collects doctest options from `addopts` in every pytest config file phase
+/// reads in `project_dir` (and its ancestor directories) as well as from the
+/// configured `[test_select] python_runner` and `PYTEST_ADDOPTS`.
+fn collect_doctest_options(
+    universe: &FileUniverse,
+    root: &Path,
+    project_dir: &str,
+    runner: &str,
+    env_options: &str,
+) -> DoctestOptions {
+    let mut opts = DoctestOptions::default();
+    for dir in ancestor_dirs(project_dir) {
+        for cfg in read_all_pytest_configs(universe, root, &dir) {
+            scan_doctest_tokens(&cfg.addopts, &mut opts);
+        }
+    }
+    scan_doctest_tokens(&split_command(runner), &mut opts);
+    scan_doctest_tokens(&split_addopts(env_options), &mut opts);
+    opts
+}
+
+fn scan_doctest_tokens(tokens: &[String], opts: &mut DoctestOptions) {
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if tok == "--doctest-glob" {
+            opts.enabled = true;
+            if let Some(pat) = tokens.get(i + 1)
+                && !pat.is_empty()
+                && !pat.starts_with('-')
+            {
+                if !opts.globs.contains(pat) {
+                    opts.globs.push(pat.clone());
+                }
+                i += 2;
+                continue;
+            }
+        } else if let Some(pat) = tok.strip_prefix("--doctest-glob=") {
+            opts.enabled = true;
+            if !pat.is_empty() && !opts.globs.iter().any(|g| g == pat) {
+                opts.globs.push(pat.to_string());
+            }
+        } else if tok.starts_with("--doctest-") {
+            opts.enabled = true;
+        }
+        i += 1;
+    }
+}
+
+/// Builds the [`ListRequest::inputs`] map for `project_dir`:
+/// - every file under `project_dir` by name (`""`),
+/// - the content (blob id) of every config, lock, requirements and
+///   `conftest.py` file in `project_dir` and its ancestor directories,
+/// - when a doctest option is configured, the content of every `.py` file
+///   under `project_dir`, because a new doctest changes no file name,
+/// - the content of every document that may hold doctests.
+fn list_inputs(
+    universe: &FileUniverse,
+    project_dir: &str,
+    doctest: &DoctestOptions,
+) -> BTreeMap<String, String> {
+    let documents = doctest.document_patterns();
+    let mut inputs = BTreeMap::new();
+
+    for (path, blob) in universe.under(project_dir) {
+        let name = basename(path);
+        let content_counts = is_global_filename(name)
+            || name == "conftest.py"
+            || (doctest.enabled && path.ends_with(".py"))
+            || is_ignored(name, &documents);
+        let value = if content_counts {
+            blob.to_string()
+        } else {
+            String::new()
+        };
+        inputs.insert(path.to_string(), value);
+    }
+
+    // Config, lock and conftest files in strict ancestor directories above
+    // `project_dir` can still shape collection.
+    for ancestor in ancestor_dirs(project_dir).into_iter().skip(1) {
+        for (path, blob) in universe.iter() {
+            if parent_dir(path) != ancestor {
+                continue;
+            }
+            let name = basename(path);
+            if is_global_filename(name) || name == "conftest.py" {
+                inputs.insert(path.to_string(), blob.to_string());
+            }
+        }
+    }
+
+    inputs
+}
+
+/// Parses `[pytest]` from `pytest.toml` / `.pytest.toml`.
+fn parse_pytest_toml(text: &str) -> Option<PytestConfig> {
+    let doc: toml::Value = toml::from_str(text).ok()?;
+    let table = doc.get("pytest")?.as_table()?;
+    Some(pytest_config_from_toml(table))
+}
+
+/// Parses `[tool.pytest.ini_options]` or native TOML `[tool.pytest]` from
+/// `pyproject.toml`.
 fn parse_pyproject_pytest(text: &str) -> Option<PytestConfig> {
     let doc: toml::Value = toml::from_str(text).ok()?;
-    let table = doc
-        .get("tool")?
-        .get("pytest")?
-        .get("ini_options")?
-        .as_table()?;
+    let pytest = doc.get("tool")?.get("pytest")?;
+    if let Some(table) = pytest.get("ini_options").and_then(toml::Value::as_table) {
+        return Some(pytest_config_from_toml(table));
+    }
+    let table = pytest.as_table()?;
+    if table.keys().any(|key| key != "ini_options") {
+        Some(pytest_config_from_toml(table))
+    } else {
+        None
+    }
+}
 
-    Some(PytestConfig {
+fn pytest_config_from_toml(table: &toml::map::Map<String, toml::Value>) -> PytestConfig {
+    PytestConfig {
         testpaths: toml_string_list(table.get("testpaths")),
         pythonpath: toml_string_list(table.get("pythonpath")),
         python_files: toml_string_list(table.get("python_files")),
-    })
+        addopts: toml_addopts(table.get("addopts")),
+    }
+}
+
+fn toml_addopts(value: Option<&toml::Value>) -> Vec<String> {
+    match value {
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .flat_map(split_addopts)
+            .collect(),
+        Some(toml::Value::String(s)) => split_addopts(s),
+        _ => Vec::new(),
+    }
+}
+
+/// Splits a pytest `addopts` string into arguments, honoring single and double
+/// quotes.
+fn split_addopts(text: &str) -> Vec<String> {
+    split_quoted(text, true)
+}
+
+/// Splits a configured command as `cmd.exe` does, where `'` is no quote and may
+/// be part of a path.
+fn split_command(command: &str) -> Vec<String> {
+    split_quoted(command, false)
+}
+
+/// Splits `text` at white space outside of quotes. A backslash only escapes a
+/// double quote, so Windows paths keep theirs.
+fn split_quoted(text: &str, single_quotes: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            Some('"') => {
+                if ch == '"' {
+                    quote = None;
+                } else if ch == '\\' && chars.peek() == Some(&'"') {
+                    current.push('"');
+                    chars.next();
+                } else {
+                    current.push(ch);
+                }
+            }
+            Some(_) => {}
+            None => match ch {
+                '"' => quote = Some(ch),
+                '\'' if single_quotes => quote = Some(ch),
+                c if c.is_whitespace() => {
+                    if !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(ch),
+            },
+        }
+    }
+    if !current.is_empty() {
+        args.push(current);
+    }
+    args
 }
 
 fn toml_string_list(value: Option<&toml::Value>) -> Vec<String> {
@@ -304,6 +658,7 @@ fn parse_ini_pytest(text: &str, target_section: &str) -> Option<PytestConfig> {
         testpaths: split_list("testpaths"),
         pythonpath: split_list("pythonpath"),
         python_files: split_list("python_files"),
+        addopts: split_addopts(entries.get("addopts").map(String::as_str).unwrap_or("")),
     })
 }
 
@@ -403,19 +758,20 @@ fn discover_test_files(
 }
 
 /// Collects project-level global files: `pyproject.toml`, `setup.cfg`,
-/// `setup.py`, `pytest.ini`, `tox.ini`, `requirements*.txt`, `uv.lock`,
-/// `poetry.lock`, `Pipfile.lock`.
+/// `setup.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`,
+/// `tox.ini`, `requirements*.txt`, `uv.lock`, `poetry.lock`, `Pipfile.lock`.
 fn collect_global_files(universe: &FileUniverse, project_dir: &str) -> BTreeSet<String> {
     let mut globals = BTreeSet::new();
     for (path, _) in universe.under(project_dir) {
-        let name = basename(path);
-        let is_global = GLOBAL_FILENAMES.contains(&name)
-            || (name.starts_with("requirements") && name.ends_with(".txt"));
-        if is_global {
+        if is_global_filename(basename(path)) {
             globals.insert(path.to_string());
         }
     }
     globals
+}
+
+fn is_global_filename(name: &str) -> bool {
+    GLOBAL_FILENAMES.contains(&name) || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
 /// Builds the `<python> --version` argv for the configured runner (or default).
@@ -433,20 +789,23 @@ pub fn python_version_command(runner: Option<&str>, has_uv_lock: bool) -> Vec<St
         };
     };
 
-    let tokens: Vec<&str> = runner.split_whitespace().collect();
-    if tokens.len() >= 2 && matches!(tokens[0], "uv" | "poetry" | "pipenv") && tokens[1] == "run" {
+    let tokens = split_command(runner);
+    if tokens.len() >= 2
+        && matches!(tokens[0].as_str(), "uv" | "poetry" | "pipenv")
+        && tokens[1] == "run"
+    {
         return vec![
-            tokens[0].to_string(),
+            tokens[0].clone(),
             "run".to_string(),
             "python".to_string(),
             "--version".to_string(),
         ];
     }
 
-    if let Some(m_pos) = tokens.iter().position(|t| *t == "-m")
+    if let Some(m_pos) = tokens.iter().position(|t| t == "-m")
         && m_pos > 0
     {
-        let mut cmd: Vec<String> = tokens[..m_pos].iter().map(|s| (*s).to_string()).collect();
+        let mut cmd: Vec<String> = tokens[..m_pos].to_vec();
         cmd.push("--version".to_string());
         return cmd;
     }
@@ -456,7 +815,7 @@ pub fn python_version_command(runner: Option<&str>, has_uv_lock: bool) -> Vec<St
         if name == "pytest" || name == "pytest.exe" {
             return vec!["python".to_string(), "--version".to_string()];
         }
-        return vec![(*first).to_string(), "--version".to_string()];
+        return vec![first.clone(), "--version".to_string()];
     }
 
     vec!["python".to_string(), "--version".to_string()]
@@ -519,6 +878,13 @@ fn resolve_unit_deps(
     resolver: &ModuleResolver<'_>,
     parse_cache: &mut HashMap<String, ParsedFile>,
 ) -> Result<Deps, PhaseError> {
+    // Non-Python test files (such as `.txt` doctests from `--doctest-glob` or
+    // plugin-collected files) cannot have their Python imports resolved
+    // statically, so mark them Global so no needed test is skipped (DEC-043).
+    if !is_python_file(test_path) {
+        return Ok(Deps::Global);
+    }
+
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
 
@@ -1627,6 +1993,20 @@ fn parent_dir(path: &str) -> &str {
         Some((dir, _)) => dir,
         None => "",
     }
+}
+
+/// `dir` and every directory above it, nearest first, ending with `""`.
+fn ancestor_dirs(dir: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = dir.trim_matches('/').to_string();
+    loop {
+        out.push(current.clone());
+        if current.is_empty() {
+            break;
+        }
+        current = parent_dir(&current).to_string();
+    }
+    out
 }
 
 fn join_rel(dir: &str, child: &str) -> String {

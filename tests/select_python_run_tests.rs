@@ -6,9 +6,12 @@ use std::process::{Command, Stdio};
 use phase::config::{CompiledConfig, PhaseConfig};
 use phase::runner::{Echo, RunOutcome};
 use phase::select::python_run::{
-    PythonRunner, build_pytest_command, evaluate_units, parse_junit_xml,
+    PythonRunner, build_list_command, build_pytest_command, evaluate_units, parse_collected_files,
+    parse_junit_xml,
 };
-use phase::select::{Deps, Project, RunSpec, Stack, StackRunner, TestUnit, UnitCommand, registry};
+use phase::select::{
+    Deps, Project, RunSpec, Stack, StackRunner, TestFiles, TestUnit, UnitCommand, registry,
+};
 use tempfile::TempDir;
 
 fn make_unit(project_dir: &str, repo_rel: &str) -> TestUnit {
@@ -368,4 +371,350 @@ fn unit_result_reads_the_units_own_junit_report() {
     fs::write(&report, PASSING_JUNIT).unwrap();
     let crashed = runner.unit_result(&unit, &command, &outcome(3), Echo::Silent);
     assert!(!crashed.passed);
+}
+
+// ---------------------------------------------- the list of test files (T-355, DEC-081)
+
+#[test]
+fn build_list_command_uses_collect_only_quiet_without_cacheprovider() {
+    assert_eq!(
+        build_list_command("python -m pytest"),
+        "python -m pytest -p no:cacheprovider --collect-only --verbosity=-1"
+    );
+    assert_eq!(
+        build_list_command(" uv run pytest "),
+        "uv run pytest -p no:cacheprovider --collect-only --verbosity=-1"
+    );
+}
+
+#[test]
+fn parse_collected_files_extracts_unique_files_before_first_double_colon() {
+    let stdout = "\
+m.py::m.f
+pkg/mod.py::pkg.mod.Cls.method
+docs/guide.txt::guide.txt
+tests/test_a.py::TestA::test_param[a::b]
+tests/test_a.py::test_other
+checks/my test.py::test_space
+
+6 tests collected in 0.02s
+";
+    assert_eq!(
+        parse_collected_files(stdout),
+        vec![
+            "m.py",
+            "pkg/mod.py",
+            "docs/guide.txt",
+            "tests/test_a.py",
+            "checks/my test.py",
+        ]
+    );
+
+    // Warnings summary lines with `::` after the items are ignored.
+    let with_warnings = "\
+m.py::m.f
+tests/test_a.py::test_a
+
+=============================== warnings summary ===============================
+m.py:3: DeprecationWarning: use new::api
+  warnings.warn(\"foo::bar\", DeprecationWarning)
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+2 tests collected, 1 warning in 0.02s
+";
+    assert_eq!(
+        parse_collected_files(with_warnings),
+        vec!["m.py", "tests/test_a.py"]
+    );
+
+    // Double-quiet `-qq` output when `addopts` already includes `-q`.
+    let double_quiet = "m.py: 1\ndocs/guide.txt: 2\ntests/test_a.py: 3\n";
+    assert_eq!(
+        parse_collected_files(double_quiet),
+        vec!["m.py", "docs/guide.txt", "tests/test_a.py"]
+    );
+
+    // Empty or non-item output produces an empty list.
+    for text in [
+        "",
+        "\n",
+        "no tests ran in 0.01s\n",
+        "{\"ok\": true, \"data\": {\"running_version\": \"99.0.0\"}}\n",
+    ] {
+        assert!(parse_collected_files(text).is_empty(), "{text:?}");
+    }
+}
+
+/// Runs `list_test_files` for `project_dir` with a fake pytest script that
+/// writes `stdout` to stdout, `stderr` to stderr and exits with `exit_code`.
+fn list_with(
+    root: &Path,
+    project_dir: &str,
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+) -> TestFiles {
+    let out_file = root.join("pytest_stdout.txt");
+    let err_file = root.join("pytest_stderr.txt");
+    fs::write(&out_file, stdout).unwrap();
+    fs::write(&err_file, stderr).unwrap();
+    let out_str = out_file.to_string_lossy();
+    let err_str = err_file.to_string_lossy();
+    let (script, text, start) = if cfg!(windows) {
+        let mut text = String::from("@echo off\r\n");
+        if !stdout.is_empty() {
+            text.push_str(&format!("type \"{out_str}\"\r\n"));
+        }
+        if !stderr.is_empty() {
+            text.push_str(&format!("type \"{err_str}\" 1>&2\r\n"));
+        }
+        text.push_str(&format!("exit /b {exit_code}\r\n"));
+        ("fake_pytest.cmd", text, "")
+    } else {
+        let mut text = String::new();
+        if !stdout.is_empty() {
+            text.push_str(&format!("cat '{out_str}'\n"));
+        }
+        if !stderr.is_empty() {
+            text.push_str(&format!("cat '{err_str}' >&2\n"));
+        }
+        text.push_str(&format!("exit {exit_code}\n"));
+        ("fake_pytest.sh", text, "sh ")
+    };
+    let script_path = root.join(script);
+    fs::write(&script_path, text).unwrap();
+    if !project_dir.is_empty() {
+        fs::create_dir_all(root.join(project_dir)).unwrap();
+    }
+    PythonRunner::new(Some(format!("{start}\"{}\"", script_path.display())))
+        .list_test_files(root, project_dir)
+        .unwrap()
+}
+
+#[test]
+fn list_test_files_resolves_repo_relative_paths_and_treats_exit_5_as_empty() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let expected =
+        |files: &[&str]| TestFiles::Listed(files.iter().map(ToString::to_string).collect());
+
+    let collected = "\
+m.py::m.f
+docs/guide.txt::guide.txt
+tests/test_a.py::test_ok
+../shared/check.py::test_shared
+
+4 tests collected in 0.01s
+";
+    assert_eq!(
+        list_with(root, "backend", collected, "", 0),
+        expected(&[
+            "backend/docs/guide.txt",
+            "backend/m.py",
+            "backend/tests/test_a.py",
+            "shared/check.py",
+        ])
+    );
+
+    // Exit code 5 means no tests collected.
+    assert_eq!(
+        list_with(root, "backend", "no tests ran in 0.01s\n", "", 5),
+        expected(&[])
+    );
+
+    // Without a config in the project folder pytest prints paths as seen from
+    // the folder above it that has one.
+    fs::create_dir_all(root.join("backend/tests")).unwrap();
+    fs::write(root.join("backend/tests/test_b.py"), "").unwrap();
+    assert_eq!(
+        list_with(root, "backend", "backend/tests/test_b.py::test_b\n", "", 0),
+        expected(&["backend/tests/test_b.py"])
+    );
+
+    // Output that names no file is no proof that there is none.
+    let tree = "<Dir backend>\n  <Module m.py>\n    <Function test_m>\n";
+    let TestFiles::Failed(reason) = list_with(root, "backend", tree, "", 0) else {
+        panic!("expected TestFiles::Failed");
+    };
+    assert!(reason.contains("printed no list of files"), "{reason}");
+
+    // A file outside the repository keeps its absolute path with `/`.
+    let outside = TempDir::new().unwrap();
+    let outside_file = outside.path().join("ext.py").to_string_lossy().into_owned();
+    let TestFiles::Listed(files) = list_with(
+        root,
+        "backend",
+        &format!("{outside_file}::test_ext\n"),
+        "",
+        0,
+    ) else {
+        panic!("expected TestFiles::Listed");
+    };
+    assert_eq!(files, BTreeSet::from([outside_file.replace('\\', "/")]));
+}
+
+#[test]
+fn list_test_files_reports_errors_with_exit_code_and_last_lines_of_pytest() {
+    let tmp = TempDir::new().unwrap();
+    let reason = |stdout: &str, stderr: &str, code: i32| match list_with(
+        tmp.path(),
+        "",
+        stdout,
+        stderr,
+        code,
+    ) {
+        TestFiles::Failed(reason) => reason,
+        other => panic!("expected TestFiles::Failed, got {other:?}"),
+    };
+
+    // Exit code 2: collection error on stdout.
+    let collection_err = "\
+=================================== ERRORS ====================================
+_______________________ ERROR collecting tests/bad.py _________________________
+tests/bad.py:1: in <module>
+    import missing_mod
+E   ModuleNotFoundError: No module named 'missing_mod'
+=========================== short test summary info ===========================
+ERROR tests/bad.py
+!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.05s
+";
+    let r2 = reason(collection_err, "", 2);
+    assert!(r2.contains("ended with exit code 2"), "{r2}");
+    assert!(r2.contains("ModuleNotFoundError"), "{r2}");
+    assert!(r2.contains("ERROR tests/bad.py"), "{r2}");
+    assert!(r2.contains("1 error in 0.05s"), "{r2}");
+
+    // Exit code 3: internal error.
+    let r3 = reason("INTERNALERROR> RuntimeError: boom\n", "", 3);
+    assert!(r3.contains("ended with exit code 3"), "{r3}");
+    assert!(r3.contains("INTERNALERROR> RuntimeError: boom"), "{r3}");
+
+    // Exit code 4: usage error on stderr.
+    let usage_err = "\
+ERROR: usage: pytest [options] [file_or_dir]
+pytest: error: unrecognized arguments: --bogus
+  inifile: /repo/pyproject.toml
+";
+    let r4 = reason("", usage_err, 4);
+    assert!(r4.contains("ended with exit code 4"), "{r4}");
+    assert!(r4.contains("unrecognized arguments: --bogus"), "{r4}");
+
+    // Silent failure still reports the exit code cleanly.
+    let silent = reason("", "", 2);
+    assert!(silent.ends_with("ended with exit code 2"), "{silent}");
+}
+
+#[test]
+fn build_command_and_evaluate_units_handle_doctests_txt_and_outside_paths() {
+    let doc_py = make_unit("", "m.py");
+    let doc_txt = make_unit("", "docs/guide.txt");
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+  <testsuite name="pytest" tests="2" failures="0">
+    <testcase classname="m" name="m.f" file="m.py" line="1" time="0.01" />
+    <testcase classname="docs.guide.txt" name="guide.txt" file="docs/guide.txt" line="0" time="0.02" />
+  </testsuite>
+</testsuites>
+"#;
+    let cases = parse_junit_xml(xml).unwrap();
+    let results = evaluate_units("", &[&doc_py, &doc_txt], &cases, 0);
+    assert!(results[0].passed);
+    assert!(results[1].passed);
+
+    // A listed file outside the project directory gets a `../` relative path.
+    let outside = make_unit("backend", "shared/checks/a.py");
+    let cmd = build_pytest_command(
+        "pytest",
+        Path::new("/repo/.git/phase/test-select/pytest.xml"),
+        "backend",
+        &[&outside],
+    );
+    assert!(cmd.contains("../shared/checks/a.py"), "{cmd}");
+
+    let outside_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="pytest" tests="1">
+  <testcase classname="shared.checks.a" name="test_ok" file="../shared/checks/a.py" time="0.01" />
+</testsuite>
+"#;
+    let outside_cases = parse_junit_xml(outside_xml).unwrap();
+    let outside_results = evaluate_units("backend", &[&outside], &outside_cases, 0);
+    assert!(outside_results[0].passed);
+}
+
+#[test]
+fn end_to_end_pytest_list_and_run_doctests_and_collection_error_when_python_available() {
+    let Some(python) = find_python_with_pytest() else {
+        return;
+    };
+    let runner = PythonRunner::new(Some(format!("{python} -m pytest")));
+
+    // 1. doctest-modules + doctest-glob with .txt + regular python_files test.
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("pyproject.toml"),
+        "[tool.pytest.ini_options]\naddopts = \"-v --doctest-modules --doctest-glob=*.txt\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("m.py"),
+        "def f():\n    \"\"\"\n    >>> f()\n    1\n    \"\"\"\n    return 1\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/guide.txt"), "Example:\n\n>>> 1 + 1\n2\n").unwrap();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("tests/test_ok.py"),
+        "def test_ok():\n    assert True\n",
+    )
+    .unwrap();
+
+    let listed = runner.list_test_files(root, "").unwrap();
+    assert_eq!(
+        listed,
+        TestFiles::Listed(BTreeSet::from([
+            "docs/guide.txt".to_string(),
+            "m.py".to_string(),
+            "tests/test_ok.py".to_string(),
+        ]))
+    );
+
+    let units = vec![
+        make_unit("", "docs/guide.txt"),
+        make_unit("", "m.py"),
+        make_unit("", "tests/test_ok.py"),
+    ];
+    let project = make_project("", units.clone());
+    let unit_refs: Vec<&TestUnit> = units.iter().collect();
+    let results = runner
+        .run(root, &project, &unit_refs, Echo::Silent)
+        .unwrap();
+    assert_eq!(results.len(), 3);
+    assert!(results.iter().all(|r| r.passed), "{results:?}");
+
+    // 2. Collection error -> TestFiles::Failed with exit code 2 and error details.
+    fs::write(root.join("tests/test_broken.py"), "def broken(:\n").unwrap();
+    match runner.list_test_files(root, "").unwrap() {
+        TestFiles::Failed(reason) => {
+            assert!(reason.contains("exit code 2"), "{reason}");
+            assert!(
+                reason.contains("test_broken.py") || reason.contains("SyntaxError"),
+                "{reason}"
+            );
+        }
+        other => panic!("expected collection error failure, got {other:?}"),
+    }
+
+    // 3. Empty project (exit code 5) -> empty list.
+    let empty_tmp = TempDir::new().unwrap();
+    fs::write(
+        empty_tmp.path().join("pyproject.toml"),
+        "[project]\nname = 'empty'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        runner.list_test_files(empty_tmp.path(), "").unwrap(),
+        TestFiles::Listed(BTreeSet::new())
+    );
 }

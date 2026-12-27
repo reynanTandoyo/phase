@@ -396,6 +396,7 @@ impl StackGraph for JsGraph {
             .into_iter()
             .map(|dir| ListRequest {
                 inputs: graph.list_inputs(universe, &dir),
+                document_patterns: Vec::new(),
                 toolchain: toolchain.clone(),
                 dir,
             })

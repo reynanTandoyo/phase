@@ -204,6 +204,10 @@ pub struct ListRequest {
     /// string for a file of which only the name counts. The runner is asked
     /// again when this or `toolchain` changes.
     pub inputs: BTreeMap<String, String>,
+    /// File name patterns (as in `[test_select] ignore`) of documents that may
+    /// hold tests, such as `*.md`. The content of a matching file in the project
+    /// counts too, also when the file is ignored and so not in `inputs`.
+    pub document_patterns: Vec<String>,
     /// The toolchain and the configured runner.
     pub toolchain: String,
 }
@@ -241,7 +245,7 @@ pub trait StackGraph {
     /// The projects whose runner is asked for its test files, sorted by
     /// directory, also those in which [`StackGraph::discover`] finds no test
     /// yet. `universe` holds no ignored file, so a new document does not count
-    /// as a new file name. Starts no runner. The default asks none.
+    /// as a new file name (see [`ListRequest::document_patterns`]). Starts no runner. The default asks none.
     fn list_requests(
         &self,
         _universe: &FileUniverse,

@@ -523,7 +523,15 @@ fn list_tests(
     let user_ignore = config.test_select_ignore();
     let mut listed = Vec::new();
     for entry in entries {
-        for request in entry.graph.list_requests(&visible, root)? {
+        for mut request in entry.graph.list_requests(&visible, root)? {
+            if !request.document_patterns.is_empty() {
+                let documents = universe.under(&request.dir).filter(|(path, _)| {
+                    is_ignored(path, &request.document_patterns) && !is_ignored(path, user_ignore)
+                });
+                for (path, blob) in documents {
+                    request.inputs.insert(path.to_string(), blob.to_string());
+                }
+            }
             let digest = list_digest(&request, user_ignore);
             let last = store.test_list(entry.stack, &request.dir).cloned();
             let mut tests = ListedTests {

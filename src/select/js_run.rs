@@ -313,7 +313,7 @@ fn names_error(line: &str) -> bool {
 }
 
 /// Turns the paths a runner prints into repository-relative ones.
-struct RepoPaths {
+pub(crate) struct RepoPaths {
     cwd: PathBuf,
     /// The repository root as phase knows it and as the file system does; a
     /// runner may print either.
@@ -321,7 +321,7 @@ struct RepoPaths {
 }
 
 impl RepoPaths {
-    fn new(root: &Path, cwd: &Path) -> Self {
+    pub(crate) fn new(root: &Path, cwd: &Path) -> Self {
         let real_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         Self {
             cwd: cwd.to_path_buf(),
@@ -331,7 +331,7 @@ impl RepoPaths {
 
     /// `file` relative to the repository, with `/`; a file outside of it keeps
     /// its absolute path.
-    fn relative(&self, file: &str) -> String {
+    pub(crate) fn relative(&self, file: &str) -> String {
         let path = self.cwd.join(file);
         let text = absolute_text(&path);
         self.below_root(&text)
@@ -645,7 +645,7 @@ fn match_suite_to_unit(suite_name: &str, matchers: &[UnitMatcher]) -> Option<usi
     best.map(|(idx, _)| idx)
 }
 
-fn path_eq(a: &str, b: &str) -> bool {
+pub(crate) fn path_eq(a: &str, b: &str) -> bool {
     if cfg!(windows) {
         a.eq_ignore_ascii_case(b)
     } else {

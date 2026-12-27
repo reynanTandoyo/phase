@@ -8,22 +8,41 @@
 //! Traced (M25, T-204), every test file is one pytest run of its own with the
 //! same base command and its own JUnit file ([`StackRunner::unit_command`]),
 //! so the run's whole process tree belongs to that one unit.
+//!
+//! Test files (DEC-081): `<python_runner> -p no:cacheprovider --collect-only
+//! --verbosity=-1` says which files pytest collects, including doctests (`--doctest-modules`,
+//! `--doctest-glob`) and files collected by plugins
+//! ([`StackRunner::list_test_files`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::config::{DEFAULT_PYTHON_RUNNER, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
+use crate::select::js_run::{RepoPaths, path_eq};
 use crate::select::rust_run::format_step_line;
 use crate::select::trace;
-use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
+use crate::select::{Project, StackRunner, TestFiles, TestUnit, UnitCommand, UnitResult};
 
 /// Pytest exit code when no tests were collected.
 const PYTEST_EXIT_NO_TESTS: i32 = 5;
+
+/// How long pytest may take to collect its test files. It runs no test.
+const LIST_TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// How many trailing non-empty lines of pytest output to include when listing fails.
+const MAX_FAILURE_LINES: usize = 5;
+
+/// The most characters kept from one output line in a listing failure reason.
+const MAX_LINE_CHARS: usize = 160;
+
+/// The most characters of pytest's own message in a listing failure reason.
+const MAX_REASON_CHARS: usize = 500;
 
 /// Relative path under `<phase_dir>` where pytest writes its JUnit XML report.
 const REPORT_SUBDIR: &str = "test-select";
@@ -94,6 +113,44 @@ impl StackRunner for PythonRunner {
         }
 
         Ok(results)
+    }
+
+    /// Asks pytest which files it collects as tests (DEC-081). It runs no
+    /// test; exit code 5 means no tests were collected, and exit codes 2 to 4
+    /// (or any other non-zero failure) report why listing failed with the last
+    /// lines pytest printed.
+    fn list_test_files(&self, root: &Path, project_dir: &str) -> Result<TestFiles, PhaseError> {
+        let cwd = join_dir(root, project_dir);
+        let base_cmd = self.resolve_command(&cwd);
+        let command = build_list_command(&base_cmd);
+        let options = RunOptions::new()
+            .cwd(&cwd)
+            .time_limit(LIST_TIME_LIMIT)
+            .unset("FORCE_COLOR")
+            .unset("PY_COLORS")
+            .env("NO_COLOR", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        let outcome = run_shell(&command, &trace::strip_session_env_options(options))?;
+        if outcome.timed_out || outcome.command_not_found() {
+            return Ok(TestFiles::Failed(list_failure(&command, &outcome)));
+        }
+        if outcome.exit_code == PYTEST_EXIT_NO_TESTS {
+            return Ok(TestFiles::Listed(BTreeSet::new()));
+        }
+        if !outcome.success() {
+            return Ok(TestFiles::Failed(list_failure(&command, &outcome)));
+        }
+        let paths = RepoPaths::new(root, &cwd);
+        let files = parse_collected_files(&outcome.stdout)
+            .into_iter()
+            .map(|file| paths.relative(&collected_path(root, &cwd, &file).to_string_lossy()))
+            .collect::<BTreeSet<String>>();
+        if files.is_empty() {
+            return Ok(TestFiles::Failed(format!(
+                "`{command}` printed no list of files"
+            )));
+        }
+        Ok(TestFiles::Listed(files))
     }
 
     /// One pytest run for `unit` alone: the same base command as
@@ -192,6 +249,169 @@ pub struct JunitTestcase {
     pub passed: bool,
 }
 
+/// Builds the command that makes pytest list every test it collects without
+/// running any test or writing `.pytest_cache`. `--verbosity=-1` is `-q`, but it
+/// also overrides a `-v` or `-q` in `addopts`, with which pytest would print a
+/// tree or only the number of tests.
+pub fn build_list_command(base_cmd: &str) -> String {
+    format!(
+        "{} -p no:cacheprovider --collect-only --verbosity=-1",
+        base_cmd.trim()
+    )
+}
+
+/// Extracts the unique test file paths from `pytest --collect-only -q` output,
+/// in order of first appearance. Each collected item line gives the part
+/// before the first `::`. A runner that sets a lower verbosity makes pytest
+/// print `<file>: <count>` lines instead; those are read as a fallback when no `::`
+/// line appears.
+pub fn parse_collected_files(stdout: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+
+    let mut body_lines = Vec::new();
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if is_pytest_summary_header(line.trim()) {
+            break;
+        }
+        body_lines.push(line);
+    }
+
+    for &line in &body_lines {
+        if line.is_empty() || line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        if let Some((file, rest)) = line.split_once("::")
+            && !file.is_empty()
+            && !rest.trim().is_empty()
+        {
+            push_unique(&mut files, &mut seen, file);
+        }
+    }
+
+    if files.is_empty() {
+        for &line in &body_lines {
+            if line.is_empty() || line.starts_with(char::is_whitespace) {
+                continue;
+            }
+            if let Some(file) = parse_double_quiet_line(line) {
+                push_unique(&mut files, &mut seen, file);
+            }
+        }
+    }
+
+    files
+}
+
+fn push_unique(files: &mut Vec<String>, seen: &mut HashSet<String>, file: &str) {
+    let file = file.trim_end();
+    if !file.is_empty() && seen.insert(file.to_string()) {
+        files.push(file.to_string());
+    }
+}
+
+/// True for a pytest section banner that follows the collected items
+/// (`=== warnings summary ===`, `=== short test summary info ===`,
+/// `=== ERRORS ===`, `=== FAILURES ===`).
+fn is_pytest_summary_header(trimmed: &str) -> bool {
+    if !(trimmed.starts_with("===") && trimmed.ends_with("===")) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("warnings summary")
+        || lower.contains("short test summary")
+        || lower.contains(" errors ")
+        || lower.contains(" failures ")
+}
+
+/// Parses a `-qq` pytest `--collect-only` line (`<file>: <positive-count>`).
+fn parse_double_quiet_line(line: &str) -> Option<&str> {
+    let (file, count) = line.rsplit_once(": ")?;
+    let count: usize = count.trim().parse().ok()?;
+    if count == 0 || file.is_empty() {
+        return None;
+    }
+    if !(file.contains('.') || file.contains('/') || file.contains('\\')) {
+        return None;
+    }
+    if file.contains(": ") {
+        return None;
+    }
+    Some(file)
+}
+
+/// Why `command` could not list the test files: timeout, missing command, or
+/// the exit code with the last non-empty lines pytest printed.
+fn list_failure(command: &str, outcome: &RunOutcome) -> String {
+    if outcome.timed_out {
+        return format!(
+            "`{command}` did not end within {} seconds",
+            LIST_TIME_LIMIT.as_secs()
+        );
+    }
+    if outcome.command_not_found() {
+        return format!("the command of `{command}` was not found");
+    }
+    let mut lines: Vec<&str> = outcome
+        .stdout
+        .lines()
+        .chain(outcome.stderr.lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_section_banner(line))
+        .collect();
+    if lines.len() > MAX_FAILURE_LINES {
+        let start = lines.len() - MAX_FAILURE_LINES;
+        lines.drain(..start);
+    }
+    let mut reason = format!("`{command}` ended with exit code {}", outcome.exit_code);
+    if !lines.is_empty() {
+        let tail = lines
+            .into_iter()
+            .map(|line| {
+                if line.chars().count() > MAX_LINE_CHARS {
+                    let mut shortened: String = line.chars().take(MAX_LINE_CHARS).collect();
+                    shortened.push_str("...");
+                    shortened
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        reason.push_str(": ");
+        reason.extend(tail.chars().take(MAX_REASON_CHARS));
+    }
+    reason
+}
+
+/// True for a decorative rule or section banner such as `=== ERRORS ===` or
+/// `=== short test summary info ===`.
+fn is_section_banner(line: &str) -> bool {
+    let all_rule = line.bytes().all(|b| matches!(b, b'=' | b'-' | b'_'));
+    all_rule
+        || (line.starts_with("===")
+            && line.ends_with("===")
+            && line.len() >= 6
+            && !line.to_ascii_lowercase().contains("error:"))
+}
+
+/// The file that pytest printed as `file`. It prints paths relative to its
+/// `rootdir`, which is the folder of the config it uses: the project folder
+/// `cwd`, or one above it up to the repository `root`.
+fn collected_path(root: &Path, cwd: &Path, file: &str) -> PathBuf {
+    let direct = cwd.join(file);
+    if direct.exists() {
+        return direct;
+    }
+    cwd.ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .map(|dir| dir.join(file))
+        .find(|path| path.exists())
+        .unwrap_or(direct)
+}
+
 /// Builds the full pytest shell command for one project run. The runner is
 /// followed by `-p no:cacheprovider`, so pytest never reads or writes its
 /// `.pytest_cache` (every unit would otherwise see the files of the others),
@@ -213,7 +433,7 @@ pub fn build_pytest_command(
 
     for unit in units {
         let rel = project_relative_path(project_dir, &unit.run.target);
-        parts.push(shell_quote(rel));
+        parts.push(shell_quote(&rel));
         for arg in &unit.run.args {
             parts.push(shell_quote(arg));
         }
@@ -368,14 +588,14 @@ pub fn evaluate_units(
 
 struct UnitMatcher<'a> {
     repo_rel: &'a str,
-    proj_rel: &'a str,
+    proj_rel: String,
     dotted_suffixes: Vec<String>,
 }
 
 impl<'a> UnitMatcher<'a> {
     fn new(project_dir: &str, unit: &'a TestUnit) -> Self {
         let proj_rel = project_relative_path(project_dir, &unit.run.target);
-        let dotted = path_to_dotted(proj_rel);
+        let dotted = path_to_dotted(&proj_rel);
         let mut dotted_suffixes = Vec::new();
         if !dotted.is_empty() {
             dotted_suffixes.push(dotted.clone());
@@ -401,7 +621,7 @@ fn match_testcase_to_unit(tc: &JunitTestcase, matchers: &[UnitMatcher<'_>]) -> O
         let norm = normalize_rel_path(file);
         if let Some(idx) = matchers
             .iter()
-            .position(|m| m.proj_rel == norm || m.repo_rel == norm)
+            .position(|m| path_eq(&m.proj_rel, &norm) || path_eq(m.repo_rel, &norm))
         {
             return Some(idx);
         }
@@ -455,22 +675,36 @@ fn normalize_rel_path(path: &str) -> String {
     s.to_string()
 }
 
-fn project_relative_path<'a>(project_dir: &str, repo_rel: &'a str) -> &'a str {
+fn project_relative_path(project_dir: &str, repo_rel: &str) -> String {
     if project_dir.is_empty() {
-        repo_rel
-    } else {
-        repo_rel
-            .strip_prefix(project_dir)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .unwrap_or(repo_rel)
+        return repo_rel.to_string();
     }
+    if let Some(rest) = repo_rel
+        .strip_prefix(project_dir)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        return rest.to_string();
+    }
+    let from: Vec<&str> = project_dir
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let to: Vec<&str> = repo_rel.split('/').collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec![".."; from.len() - shared];
+    parts.extend(to.iter().skip(shared));
+    parts.join("/")
 }
 
 fn project_cwd(root: &Path, project: &Project) -> PathBuf {
-    if project.dir.is_empty() {
+    join_dir(root, &project.dir)
+}
+
+fn join_dir(root: &Path, project_dir: &str) -> PathBuf {
+    if project_dir.is_empty() {
         root.to_path_buf()
     } else {
-        root.join(&project.dir)
+        root.join(project_dir)
     }
 }
 
