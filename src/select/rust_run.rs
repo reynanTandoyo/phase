@@ -26,14 +26,20 @@
 //! change that alters the test programs would select no test, because the
 //! programs on disk are still the old ones when the tests are chosen.
 //!
+//! A test program that phase starts itself runs as under `cargo test` (T-388):
+//! through the runner of cargo's settings, with the variables of their `[env]`
+//! table ([`CargoSettings`]) and with the folders of the build in front of the
+//! library search path.
+//!
 //! Doc tests (T-357, DEC-082): `cargo test --doc` cannot be traced as one
 //! unit. A run says how many doc tests it ran ([`RunFindings::doc_tests`]), and
 //! [`doc_inputs`] gives the inputs of a doc unit that ran none, or says why it
 //! has to run every time.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -266,17 +272,40 @@ struct PackageBuild {
     /// The programs built with the tests, by package `Cargo.toml` and target
     /// name (as in `Cargo.toml`).
     programs: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
+    /// The folders of the build that `cargo test` puts in front of the library
+    /// search path, see [`library_dirs`].
+    library_dirs: Vec<PathBuf>,
 }
 
 /// The test executables of the selected units of one project, built once,
 /// untraced (M25, T-205).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RustBuild {
     packages: BTreeMap<String, PackageBuild>,
     /// The run-time variables of every package, by its `Cargo.toml`.
     env: BTreeMap<PathBuf, Vec<(OsString, OsString)>>,
     /// The files cargo reads its settings from.
     config: BuildInputs,
+    /// The program and arguments cargo starts a test program with, empty for
+    /// none; or why they are not known.
+    runner: Result<Vec<String>, String>,
+    /// The variables of the `[env]` table that a test program gets.
+    config_env: Vec<(OsString, OsString)>,
+    /// The library folder of the toolchain for the target of the build.
+    toolchain_libs: Option<PathBuf>,
+}
+
+impl Default for RustBuild {
+    fn default() -> Self {
+        Self {
+            packages: BTreeMap::new(),
+            env: BTreeMap::new(),
+            config: BuildInputs::default(),
+            runner: Ok(Vec::new()),
+            config_env: Vec::new(),
+            toolchain_libs: None,
+        }
+    }
 }
 
 impl RustBuild {
@@ -303,6 +332,7 @@ impl RustBuild {
             Echo::Split | Echo::Stderr => Sink::Stderr,
         };
         let mut packages = BTreeMap::new();
+        let mut libs = Vec::new();
         for (pkg, targets) in group_targets(units) {
             let mut args = cargo_test(rust_args);
             args.push("--no-run".to_string());
@@ -320,22 +350,167 @@ impl RustBuild {
             build.collect(&cwd, &artifacts);
             let scripts = read_script_runs(&outcome.stdout);
             build.scripts = script_inputs(root, universe, &artifacts, &scripts);
+            build.library_dirs = library_dirs(&artifacts, &linked_paths(&outcome.stdout));
             if targets.lib {
-                let listed = build.list_lib_tests()?;
-                build.lib_tests = Some(listed.map(|all| LibTests::of_package(all, project, &pkg)));
+                libs.push(pkg.clone());
             }
             packages.insert(pkg, build);
         }
-        let env = if packages.values().any(|build| !build.binaries.is_empty()) {
-            package_env(&cwd, rust_args)?
-        } else {
-            BTreeMap::new()
-        };
-        Ok(Self {
+        let mut build = Self {
             packages,
-            env,
             config: cargo_config(&cwd, rust_args),
-        })
+            ..Self::default()
+        };
+        if build.packages.values().any(|pkg| !pkg.binaries.is_empty()) {
+            build.read_run_settings(&cwd, rust_args)?;
+            if let Err(reason) = &build.runner {
+                let warning = format!(
+                    "warning: {reason}; the Rust tests in {} run through `cargo test` without the tracer\n",
+                    cwd.display()
+                );
+                echo_bytes(echo, &warning, true);
+            }
+        }
+        for pkg in libs {
+            let listed = build.list_lib_tests(&pkg);
+            if let Some(package) = build.packages.get_mut(&pkg) {
+                package.lib_tests =
+                    Some(listed.map(|all| LibTests::of_package(all, project, &pkg)));
+            }
+        }
+        Ok(build)
+    }
+
+    /// Reads how `cargo test` starts a test program in `cwd`: its variables, its
+    /// runner and the libraries of the toolchain.
+    fn read_run_settings(&mut self, cwd: &Path, rust_args: &[String]) -> Result<(), PhaseError> {
+        let sysroot = rustc_output(cwd, &["--print", "sysroot"])
+            .map(|output| PathBuf::from(output.trim()))
+            .filter(|path| path.is_dir());
+        self.env = package_env(cwd, rust_args, &cargo_path(sysroot.as_deref()))?;
+
+        let settings = CargoSettings::read(cwd, rust_args);
+        // The build and the test programs do not see the session variables.
+        let stripped = trace::current_session_env_names();
+        self.config_env = settings.env(|name| {
+            env::var_os(name).is_some() && !stripped.iter().any(|other| is_same_var(other, name))
+        });
+
+        let host = rustc_output(cwd, &["-vV"]).and_then(|output| {
+            let host = output.lines().find_map(|line| line.strip_prefix("host: "));
+            host.map(|host| host.trim().to_string())
+        });
+        let triples = settings.targets(rust_args, env::var("CARGO_BUILD_TARGET").ok().as_deref());
+        let mut triples: Vec<String> = triples
+            .into_iter()
+            .filter_map(|target| match target.as_str() {
+                "host-tuple" => host.clone(),
+                // The file of a custom target.
+                file if file.ends_with(".json") => {
+                    let stem = Path::new(file).file_stem()?;
+                    Some(stem.to_string_lossy().into_owned())
+                }
+                _ => Some(target),
+            })
+            .collect();
+        triples.sort();
+        triples.dedup();
+        if triples.is_empty() {
+            triples.extend(host);
+        }
+        self.runner = match triples.as_slice() {
+            [triple] => {
+                self.toolchain_libs =
+                    sysroot.map(|dir| dir.join("lib/rustlib").join(triple).join("lib"));
+                settings.runner(triple, env::var(runner_var(triple)).ok().as_deref())
+            }
+            [] => Err("rustc did not say which target it builds for".to_string()),
+            _ => Err(format!(
+                "cargo builds the tests for several targets ({})",
+                triples.join(", ")
+            )),
+        };
+        Ok(())
+    }
+
+    /// Why cargo's runner for the test programs is not known; then every unit
+    /// runs through `cargo test`. `None` when it is known or there is none.
+    pub fn unknown_runner(&self) -> Option<&str> {
+        self.runner.as_ref().err().map(String::as_str)
+    }
+
+    /// The variables `cargo test` sets for the test program `binary` of
+    /// `package`, a unit of the kind `kind`. As in cargo, the `[env]` table does
+    /// not replace a variable that cargo sets itself.
+    fn run_env(
+        &self,
+        package: &PackageBuild,
+        binary: &TestBinary,
+        kind: &str,
+    ) -> Vec<(OsString, OsString)> {
+        let mut env = self.env.get(&binary.manifest).cloned().unwrap_or_default();
+        env.push((
+            "CARGO_MANIFEST_DIR".into(),
+            binary.package_dir.clone().into_os_string(),
+        ));
+        let mut dirs = package.library_dirs.clone();
+        dirs.extend(self.toolchain_libs.clone());
+        if let Some(path) = library_path(dirs, env::var_os(LIBRARY_PATH_VAR)) {
+            env.push((LIBRARY_PATH_VAR.into(), path));
+        }
+        if matches!(kind, "test" | "bench") {
+            for (name, program) in package.programs.get(&binary.manifest).into_iter().flatten() {
+                env.push((
+                    format!("CARGO_BIN_EXE_{name}").into(),
+                    program.clone().into_os_string(),
+                ));
+            }
+        }
+        for (name, value) in &self.config_env {
+            if !env.iter().any(|(other, _)| is_same_var(other, name)) {
+                env.push((name.clone(), value.clone()));
+            }
+        }
+        env
+    }
+
+    /// The test names of the lib executable of the package `pkg` (`--list
+    /// --format terse`), or why they could not be listed.
+    fn list_lib_tests(&self, pkg: &str) -> Result<Vec<String>, String> {
+        let runner = self.runner.as_ref().map_err(Clone::clone)?;
+        let key = ("lib".to_string(), String::new());
+        let (package, binary) = self
+            .packages
+            .get(pkg)
+            .and_then(|package| Some((package, package.binaries.get(&key)?)))
+            .ok_or_else(|| "the build reported no lib test executable".to_string())?;
+        let executable = binary.executable.to_string_lossy().into_owned();
+        let mut words = runner.iter().cloned().chain([executable]);
+        let program = PathBuf::from(words.next().unwrap_or_default());
+        let args: Vec<String> = words
+            .chain(["--list", "--format", "terse"].map(str::to_string))
+            .collect();
+        let failed = |why: &str| {
+            format!(
+                "listing the tests of {} failed: {why}",
+                binary.executable.display()
+            )
+        };
+        let env = self.run_env(package, binary, "lib");
+        let outcome = run_program_with_env(
+            &program,
+            &binary.package_dir,
+            &args,
+            Sink::None,
+            Sink::None,
+            true,
+            &env,
+        )
+        .map_err(|error| failed(&error.to_string()))?;
+        if !outcome.success {
+            return Err(failed(outcome.stderr.trim()));
+        }
+        Ok(parse_test_list(&outcome.stdout))
     }
 
     /// How long the failed build of `unit`'s package took; `None` when it
@@ -352,19 +527,23 @@ impl RustBuild {
     }
 
     /// The command that runs `unit`'s test executable directly from its
-    /// package folder. Its environment holds `CARGO`, `CARGO_MANIFEST_DIR`,
-    /// `CARGO_MANIFEST_PATH` and the `CARGO_PKG_*` variables as `cargo test`
-    /// sets them, and for an integration test or bench `CARGO_BIN_EXE_<name>`
-    /// of every program of the package. A lib unit runs only its own tests
+    /// package folder, or through the runner of cargo's settings. Its
+    /// environment holds `CARGO`, `CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH`
+    /// and the `CARGO_PKG_*` variables as `cargo test` sets them, the library
+    /// search path, the variables of cargo's `[env]` table, and for an
+    /// integration test or bench `CARGO_BIN_EXE_<name>` of every program of the
+    /// package. A lib unit runs only its own tests
     /// (see [`LibTests::filter_args`]); the unit's own `args` follow. `None`
-    /// for a doc unit, a failed build, a missing executable or a lib
-    /// executable whose tests could not be listed: such a unit runs through
+    /// for a doc unit, a failed build, a missing executable, a runner that is
+    /// not known ([`RustBuild::unknown_runner`]) or a lib executable whose
+    /// tests could not be listed: such a unit runs through
     /// [`StackRunner::run`].
     pub fn unit_command(&self, unit: &TestUnit) -> Option<UnitCommand> {
         let package = self.packages.get(&unit.run.package)?;
         if package.failed.is_some() {
             return None;
         }
+        let runner = self.runner.as_ref().ok()?;
         let binary = package.binaries.get(&unit_key(unit)?)?;
         let mut args = Vec::new();
         if unit.run.kind == "lib" {
@@ -374,24 +553,11 @@ impl RustBuild {
             args = tests.filter_args(&unit.run.target);
         }
         args.extend(unit.run.args.iter().cloned());
-        let mut env = self.env.get(&binary.manifest).cloned().unwrap_or_default();
-        env.push((
-            "CARGO_MANIFEST_DIR".into(),
-            binary.package_dir.clone().into_os_string(),
-        ));
-        if matches!(unit.run.kind.as_str(), "test" | "bench") {
-            for (name, program) in package.programs.get(&binary.manifest).into_iter().flatten() {
-                env.push((
-                    format!("CARGO_BIN_EXE_{name}").into(),
-                    program.clone().into_os_string(),
-                ));
-            }
-        }
         Some(UnitCommand {
-            command: direct_command(binary, &args),
+            command: direct_command(runner, binary, &args),
             cwd: binary.package_dir.clone(),
             report: None,
-            env,
+            env: self.run_env(package, binary, &unit.run.kind),
         })
     }
 
@@ -512,30 +678,6 @@ impl PackageBuild {
                 }
             }
         }
-    }
-
-    /// The test names of the lib executable (`--list --format terse`), or
-    /// why they could not be listed.
-    fn list_lib_tests(&self) -> Result<Result<Vec<String>, String>, PhaseError> {
-        let Some(binary) = self.binaries.get(&("lib".to_string(), String::new())) else {
-            return Ok(Err("the build reported no lib test executable".to_string()));
-        };
-        let args = ["--list", "--format", "terse"].map(str::to_string);
-        let outcome = run_test_program(
-            &binary.executable,
-            &binary.package_dir,
-            &args,
-            Sink::None,
-            Sink::None,
-        )?;
-        if !outcome.success {
-            return Ok(Err(format!(
-                "listing the tests of {} failed: {}",
-                binary.executable.display(),
-                outcome.stderr.trim()
-            )));
-        }
-        Ok(Ok(parse_test_list(&outcome.stdout)))
     }
 }
 
@@ -932,20 +1074,22 @@ pub fn parse_test_list(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-/// The shell command that runs `binary` with `args`.
-fn direct_command(binary: &TestBinary, args: &[String]) -> String {
-    let mut parts = Vec::with_capacity(args.len() + 1);
+/// The shell command that runs `binary` with `args` through `runner` (empty for
+/// none).
+fn direct_command(runner: &[String], binary: &TestBinary, args: &[String]) -> String {
+    let mut parts: Vec<String> = runner.iter().map(|word| shell_quote(word)).collect();
     parts.push(shell_quote(&binary.executable.to_string_lossy()));
     parts.extend(args.iter().map(|arg| shell_quote(arg)));
     parts.join(" ")
 }
 
 /// The variables `cargo test` sets for the test programs of every workspace
-/// package of `cwd`, by its `Cargo.toml`: `CARGO`, `CARGO_MANIFEST_PATH` and
-/// `CARGO_PKG_*`.
+/// package of `cwd`, by its `Cargo.toml`: `CARGO` (the program `cargo`),
+/// `CARGO_MANIFEST_PATH` and `CARGO_PKG_*`.
 fn package_env(
     cwd: &Path,
     rust_args: &[String],
+    cargo: &OsString,
 ) -> Result<BTreeMap<PathBuf, Vec<(OsString, OsString)>>, PhaseError> {
     let mut args = ["metadata", "--format-version", "1", "--no-deps"]
         .map(str::to_string)
@@ -961,7 +1105,6 @@ fn package_env(
     let metadata: Value = serde_json::from_str(&outcome.stdout).map_err(|error| {
         PhaseError::command_failed(format!("`cargo metadata` printed no JSON: {error}"))
     })?;
-    let cargo = cargo_path(cwd);
     let packages = metadata.get("packages").and_then(Value::as_array);
     Ok(packages
         .into_iter()
@@ -1016,20 +1159,36 @@ fn pkg_vars(package: &Value) -> Vec<(OsString, OsString)> {
     .collect()
 }
 
-/// The cargo program `cargo test` names in `CARGO`: the one of the toolchain
-/// in use in `cwd` (not the rustup proxy), else `cargo`.
-fn cargo_path(cwd: &Path) -> OsString {
-    let args = ["--print", "sysroot"].map(str::to_string);
-    run_program(Path::new("rustc"), cwd, &args, Sink::None, Sink::None)
-        .ok()
-        .filter(|outcome| outcome.success)
-        .map(|outcome| {
-            Path::new(outcome.stdout.trim())
-                .join("bin")
+/// The cargo program `cargo test` names in `CARGO`: the one of the toolchain in
+/// `sysroot` (not the rustup proxy), else `cargo`.
+fn cargo_path(sysroot: Option<&Path>) -> OsString {
+    sysroot
+        .map(|dir| {
+            dir.join("bin")
                 .join(format!("cargo{}", std::env::consts::EXE_SUFFIX))
         })
         .filter(|path| path.is_file())
         .map_or_else(|| "cargo".into(), PathBuf::into_os_string)
+}
+
+/// What the rustc of the toolchain in use in `cwd` prints for `args`; `None`
+/// when it fails.
+fn rustc_output(cwd: &Path, args: &[&str]) -> Option<String> {
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    run_program(Path::new("rustc"), cwd, &args, Sink::None, Sink::None)
+        .ok()
+        .filter(|outcome| outcome.success)
+        .map(|outcome| outcome.stdout)
+}
+
+/// True when both name one environment variable; on Windows letter case does not
+/// count.
+fn is_same_var(a: &OsStr, b: &OsStr) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
 }
 
 /// Quotes one command argument for the platform shell (`cmd /D /S /C` on
@@ -1043,7 +1202,9 @@ fn shell_quote(arg: &str) -> String {
         return arg.to_string();
     }
     if cfg!(windows) {
-        format!("\"{}\"", arg.replace('"', "\\\""))
+        // A `\` before the closing quote would escape it.
+        let end = arg.len() - arg.trim_end_matches('\\').len();
+        format!("\"{}{}\"", arg.replace('"', "\\\""), "\\".repeat(end))
     } else {
         format!("'{}'", arg.replace('\'', "'\\''"))
     }
@@ -1121,6 +1282,94 @@ pub fn read_script_runs(stdout: &str) -> Vec<ScriptRun> {
             })
         })
         .collect()
+}
+
+/// The `linked_paths` of every `build-script-executed` message in the JSON lines
+/// `stdout`: the folders with native libraries, without the kind (`native=`)
+/// that may stand in front.
+pub fn linked_paths(stdout: &str) -> BTreeSet<PathBuf> {
+    let mut paths = BTreeSet::new();
+    for line in stdout.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if value.get("reason").and_then(Value::as_str) != Some("build-script-executed") {
+            continue;
+        }
+        let linked = value.get("linked_paths").and_then(Value::as_array);
+        for path in linked.into_iter().flatten().filter_map(Value::as_str) {
+            let path = match path.split_once('=') {
+                Some(("native" | "crate" | "dependency" | "framework" | "all", path)) => path,
+                _ => path,
+            };
+            paths.insert(PathBuf::from(path));
+        }
+    }
+    paths
+}
+
+/// The variable with the folders the system looks for libraries in.
+const LIBRARY_PATH_VAR: &str = if cfg!(windows) {
+    "PATH"
+} else if cfg!(target_os = "macos") {
+    "DYLD_FALLBACK_LIBRARY_PATH"
+} else {
+    "LD_LIBRARY_PATH"
+};
+
+/// The folders of one build that `cargo test` puts in front of the library
+/// search path, in its order: those of `native` in the profile folder, the
+/// profile folder itself (`<target>/debug`), and the folders the compiler wrote
+/// dynamic libraries to.
+pub fn library_dirs(artifacts: &[Artifact], native: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut add = |dir: &Path| {
+        if !dirs.iter().any(|known| known == dir) {
+            dirs.push(dir.to_path_buf());
+        }
+    };
+    let programs = artifacts
+        .iter()
+        .filter(|artifact| artifact.test)
+        .filter_map(|artifact| artifact.executable.as_deref()?.parent());
+    for folder in programs {
+        // `<profile>/build/<package>/<hash>/out` since cargo 1.100, else
+        // `<profile>/deps` or `<profile>/examples`.
+        let is_out = folder.file_name().is_some_and(|name| name == "out");
+        let Some(profile) = folder.ancestors().nth(if is_out { 4 } else { 1 }) else {
+            continue;
+        };
+        native
+            .iter()
+            .filter(|dir| dir.starts_with(profile))
+            .for_each(|dir| add(dir));
+        add(profile);
+        if !is_out {
+            add(&profile.join("deps"));
+        }
+    }
+    for artifact in artifacts {
+        let is_library = |kind: &String| kind == "dylib" || kind == "cdylib";
+        if !artifact.test && artifact.kinds.iter().any(is_library) {
+            let folders = artifact.filenames.iter().filter_map(|file| file.parent());
+            folders.for_each(&mut add);
+        }
+    }
+    dirs
+}
+
+/// The value of [`LIBRARY_PATH_VAR`] with `dirs` in front of `current`; `None`
+/// when a folder cannot stand in it.
+fn library_path(mut dirs: Vec<PathBuf>, current: Option<OsString>) -> Option<OsString> {
+    let current = current.unwrap_or_default();
+    if !current.is_empty() {
+        dirs.extend(env::split_paths(&current));
+    } else if cfg!(target_os = "macos") {
+        // The folders the system takes when the variable is not set.
+        dirs.extend(env::home_dir().map(|home| home.join("lib")));
+        dirs.extend(["/usr/local/lib", "/usr/lib"].map(PathBuf::from));
+    }
+    env::join_paths(dirs).ok()
 }
 
 /// What a build script with the output folder `out_dir` printed when it last
@@ -1423,15 +1672,9 @@ fn is_missing(error: &io::Error) -> bool {
 /// does not exist is in `absent`, so a new one counts. A file that cannot be read
 /// makes the inputs untraceable, because it may include others.
 pub fn cargo_config(cwd: &Path, rust_args: &[String]) -> BuildInputs {
-    let home = env::var_os("CARGO_HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| cwd.join(home))
-        .or_else(|| env::home_dir().map(|home| home.join(".cargo")));
-    let mut wanted: Vec<PathBuf> = cwd
-        .ancestors()
-        .map(|dir| dir.join(".cargo"))
-        .chain(home)
-        .flat_map(|dir| ["config.toml", "config"].map(|name| dir.join(name)))
+    let mut wanted: Vec<PathBuf> = config_dirs(cwd)
+        .into_iter()
+        .flat_map(|dir| CONFIG_NAMES.map(|name| dir.join(name)))
         .collect();
     // `--config` takes a setting too; cargo looks for a file first.
     let options = cargo_options(rust_args).unwrap_or_default();
@@ -1455,7 +1698,7 @@ pub fn cargo_config(cwd: &Path, rust_args: &[String]) -> BuildInputs {
             read => read.map_err(|error| error.to_string()),
         };
         let folder = path.parent().unwrap_or(cwd);
-        match read.and_then(|text| included_configs(&text)) {
+        match read.and_then(|text| Ok(included_configs(&parse_config(&text)?))) {
             Ok(included) => wanted.extend(included.iter().map(|other| folder.join(other))),
             Err(error) => {
                 let reason = format!(
@@ -1470,17 +1713,307 @@ pub fn cargo_config(cwd: &Path, rust_args: &[String]) -> BuildInputs {
     inputs
 }
 
-/// The files the cargo settings `text` include, as they are written there: each
-/// entry of `include` is a path or a table with one.
-fn included_configs(text: &str) -> Result<Vec<String>, String> {
-    let settings: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
+/// The names of a settings file; cargo reads only the first that exists.
+const CONFIG_NAMES: [&str; 2] = ["config", "config.toml"];
+
+/// The folders cargo looks for a settings file in when it runs in `cwd`: the
+/// nearest first, cargo's home folder last.
+fn config_dirs(cwd: &Path) -> Vec<PathBuf> {
+    let home = env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| cwd.join(home))
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")));
+    cwd.ancestors()
+        .map(|dir| dir.join(".cargo"))
+        .chain(home)
+        .collect()
+}
+
+fn parse_config(text: &str) -> Result<toml::Table, String> {
+    toml::from_str(text).map_err(|error| error.to_string())
+}
+
+/// The files `settings` include, as they are written there: each entry of
+/// `include` is a path or a table with one.
+fn included_configs(settings: &toml::Table) -> Vec<String> {
     let entries = settings.get("include").and_then(toml::Value::as_array);
-    Ok(entries
+    entries
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.as_str().or_else(|| entry.get("path")?.as_str()))
         .map(str::to_string)
-        .collect())
+        .collect()
+}
+
+/// The variable that names cargo's runner for the target `triple`.
+fn runner_var(triple: &str) -> String {
+    let triple = triple.replace(['-', '.'], "_").to_uppercase();
+    format!("CARGO_TARGET_{triple}_RUNNER")
+}
+
+/// One value of cargo's settings and where it comes from.
+#[derive(Debug, Clone)]
+struct Setting {
+    value: SettingValue,
+    /// The folder a relative path in it starts from: the one that holds the
+    /// folder of the file (`.cargo`), else the working folder.
+    root: PathBuf,
+    /// True for `--config`, which wins over an environment variable.
+    from_option: bool,
+}
+
+#[derive(Debug, Clone)]
+enum SettingValue {
+    Table(BTreeMap<String, Setting>),
+    Other(toml::Value),
+}
+
+impl Setting {
+    fn new(value: toml::Value, root: &Path, from_option: bool) -> Self {
+        let value = match value {
+            toml::Value::Table(table) => SettingValue::Table(
+                table
+                    .into_iter()
+                    .map(|(key, value)| (key, Self::new(value, root, from_option)))
+                    .collect(),
+            ),
+            other => SettingValue::Other(other),
+        };
+        Self {
+            value,
+            root: root.to_path_buf(),
+            from_option,
+        }
+    }
+
+    /// Adds what `lower` sets and this does not. Lists are not joined: cargo
+    /// takes a runner from one place only.
+    fn add_lower(&mut self, lower: Self) {
+        let (SettingValue::Table(own), SettingValue::Table(lower)) = (&mut self.value, lower.value)
+        else {
+            return;
+        };
+        for (key, value) in lower {
+            match own.entry(key) {
+                Entry::Occupied(mut entry) => entry.get_mut().add_lower(value),
+                Entry::Vacant(entry) => {
+                    entry.insert(value);
+                }
+            }
+        }
+    }
+
+    fn table(&self) -> Option<&BTreeMap<String, Setting>> {
+        match &self.value {
+            SettingValue::Table(table) => Some(table),
+            SettingValue::Other(_) => None,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Setting> {
+        self.table()?.get(key)
+    }
+
+    fn text(&self) -> Option<&str> {
+        match &self.value {
+            SettingValue::Other(value) => value.as_str(),
+            SettingValue::Table(_) => None,
+        }
+    }
+
+    fn is_true(&self) -> bool {
+        matches!(&self.value, SettingValue::Other(toml::Value::Boolean(true)))
+    }
+
+    /// The strings of a list, or what `split` makes of a string.
+    fn words(&self, split: impl Fn(&str) -> Vec<String>) -> Vec<String> {
+        match &self.value {
+            SettingValue::Other(toml::Value::Array(items)) => {
+                let texts = items.iter().filter_map(toml::Value::as_str);
+                texts.map(str::to_string).collect()
+            }
+            _ => self.text().map(split).unwrap_or_default(),
+        }
+    }
+}
+
+/// Cargo's settings, merged as cargo merges them (T-388): a later `--config` wins
+/// over an earlier one, those over the files, a nearer file over one further up,
+/// and a file over the ones it includes. The files are those of [`cargo_config`].
+#[derive(Debug, Clone)]
+pub struct CargoSettings {
+    cwd: PathBuf,
+    root: Setting,
+    /// Why some settings are not known.
+    unknown: Option<String>,
+}
+
+impl CargoSettings {
+    /// The settings of a cargo call in `cwd` with the options `rust_args`.
+    pub fn read(cwd: &Path, rust_args: &[String]) -> Self {
+        let empty = toml::Value::Table(toml::Table::new());
+        let mut settings = Self {
+            cwd: cwd.to_path_buf(),
+            root: Setting::new(empty, cwd, false),
+            unknown: None,
+        };
+        // From the strongest to the weakest.
+        let options = cargo_options(rust_args).unwrap_or_default();
+        let values = options.iter().filter(|option| option.name == "--config");
+        for value in values.rev().filter_map(|option| option.value) {
+            let path = cwd.join(value);
+            if path.exists() {
+                settings.add_file(&path, true, &mut Vec::new());
+            } else {
+                match parse_config(value) {
+                    Ok(table) => settings.add_table(table, cwd, cwd, true, &mut Vec::new()),
+                    Err(error) => settings.add_unknown(&format!("`--config {value}`"), &error),
+                }
+            }
+        }
+        for dir in config_dirs(cwd) {
+            let files = CONFIG_NAMES.map(|name| dir.join(name));
+            if let Some(file) = files.iter().find(|file| file.exists()) {
+                settings.add_file(file, false, &mut Vec::new());
+            }
+        }
+        settings
+    }
+
+    fn add_unknown(&mut self, place: &str, error: &str) {
+        let reason = format!("the cargo settings in {place} could not be read: {error}");
+        self.unknown = join_reasons(self.unknown.take(), Some(reason));
+    }
+
+    /// Adds the file `path` and those it includes; `above` are the files that
+    /// lead to it.
+    fn add_file(&mut self, path: &Path, from_option: bool, above: &mut Vec<PathBuf>) {
+        // Without `..`, because the folders above it count.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        if above.contains(&path) {
+            return;
+        }
+        let text = fs::read_to_string(&path).map_err(|error| error.to_string());
+        match text.and_then(|text| parse_config(&text)) {
+            Ok(table) => {
+                let folder = path.parent().unwrap_or(&path).to_path_buf();
+                let root = folder.parent().unwrap_or(&folder).to_path_buf();
+                above.push(path);
+                self.add_table(table, &folder, &root, from_option, above);
+                above.pop();
+            }
+            Err(error) => self.add_unknown(&path.display().to_string(), &error),
+        }
+    }
+
+    /// Adds `table`, whose includes are relative to `folder` and whose paths are
+    /// relative to `root`.
+    fn add_table(
+        &mut self,
+        table: toml::Table,
+        folder: &Path,
+        root: &Path,
+        from_option: bool,
+        above: &mut Vec<PathBuf>,
+    ) {
+        let included = included_configs(&table);
+        let table = toml::Value::Table(table);
+        self.root.add_lower(Setting::new(table, root, from_option));
+        // A later one wins. One that is missing is optional, or cargo fails.
+        for path in included.iter().rev().map(|path| folder.join(path)) {
+            if path.exists() {
+                self.add_file(&path, from_option, above);
+            }
+        }
+    }
+
+    /// The targets cargo builds for: those of `--target` in `rust_args`, else of
+    /// `build.target` or `variable`, the value of `CARGO_BUILD_TARGET`. Empty for
+    /// the host.
+    pub fn targets(&self, rust_args: &[String], variable: Option<&str>) -> Vec<String> {
+        let options = cargo_options(rust_args).unwrap_or_default();
+        let named: Vec<String> = options
+            .iter()
+            .filter(|option| option.name == "--target")
+            .filter_map(|option| option.value.map(str::to_string))
+            .collect();
+        if !named.is_empty() {
+            return named;
+        }
+        let setting = self.root.get("build").and_then(|build| build.get("target"));
+        match (setting, variable) {
+            (Some(setting), None) => setting.words(|text| vec![text.to_string()]),
+            (Some(setting), _) if setting.from_option => {
+                setting.words(|text| vec![text.to_string()])
+            }
+            (_, Some(variable)) => vec![variable.to_string()],
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// The program and arguments that cargo puts in front of a test program for
+    /// the target `triple`, empty for none: of `--config`, else of `variable` (the
+    /// value of `CARGO_TARGET_<TRIPLE>_RUNNER`), else of the files. An error when
+    /// that is not known: a settings file cannot be read, or only a `cfg(...)` key
+    /// has a runner, and phase cannot tell whether it matches the target.
+    pub fn runner(&self, triple: &str, variable: Option<&str>) -> Result<Vec<String>, String> {
+        if let Some(reason) = &self.unknown {
+            return Err(reason.clone());
+        }
+        let split = |text: &str| text.split_whitespace().map(str::to_string).collect();
+        let targets = self.root.get("target");
+        let setting = targets
+            .and_then(|targets| targets.get(triple))
+            .and_then(|target| target.get("runner"));
+        let (mut words, root) = match (setting, variable) {
+            (Some(setting), None) => (setting.words(split), &setting.root),
+            (Some(setting), _) if setting.from_option => (setting.words(split), &setting.root),
+            (_, Some(variable)) => (split(variable), &self.cwd),
+            (None, None) => {
+                let mut keys = targets.and_then(Setting::table).into_iter().flatten();
+                let judged = keys.find(|(key, target)| {
+                    key.starts_with("cfg(") && target.get("runner").is_some()
+                });
+                return match judged {
+                    Some((key, _)) => Err(format!(
+                        "the cargo settings have a runner under `target.'{key}'`, and phase cannot tell whether it is used"
+                    )),
+                    None => Ok(Vec::new()),
+                };
+            }
+        };
+        // A name without a folder is looked up in `PATH`.
+        if let Some(program) = words.first_mut()
+            && (program.contains('/') || (cfg!(windows) && program.contains('\\')))
+        {
+            *program = root.join(&*program).to_string_lossy().into_owned();
+        }
+        Ok(words)
+    }
+
+    /// The variables of the `[env]` table. One that `is_set` says is set already
+    /// is left out, unless it has `force = true`.
+    pub fn env(&self, is_set: impl Fn(&OsStr) -> bool) -> Vec<(OsString, OsString)> {
+        let table = self.root.get("env").and_then(Setting::table);
+        table
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, setting)| {
+                let has = |key: &str| setting.get(key).is_some_and(Setting::is_true);
+                if !has("force") && is_set(OsStr::new(name)) {
+                    return None;
+                }
+                let value = setting.get("value").unwrap_or(setting);
+                let text = value.text()?;
+                let text = if has("relative") {
+                    value.root.join(text).into_os_string()
+                } else {
+                    text.into()
+                };
+                Some((name.into(), text))
+            })
+            .collect()
+    }
 }
 
 /// Every `compiler-artifact` message in the JSON lines `stdout`; other lines
@@ -2078,7 +2611,7 @@ fn run_test_program(
     out_sink: Sink,
     err_sink: Sink,
 ) -> Result<CargoOutcome, PhaseError> {
-    run_program_with_env(program, cwd, args, out_sink, err_sink, true)
+    run_program_with_env(program, cwd, args, out_sink, err_sink, true, &[])
 }
 
 /// Runs `program` with `args` in `cwd`, copying its stdout and stderr to the
@@ -2090,9 +2623,11 @@ fn run_program(
     out_sink: Sink,
     err_sink: Sink,
 ) -> Result<CargoOutcome, PhaseError> {
-    run_program_with_env(program, cwd, args, out_sink, err_sink, false)
+    run_program_with_env(program, cwd, args, out_sink, err_sink, false, &[])
 }
 
+/// [`run_program`] with the variables `env`, and without the session variables
+/// when `strip_session` is set.
 fn run_program_with_env(
     program: &Path,
     cwd: &Path,
@@ -2100,6 +2635,7 @@ fn run_program_with_env(
     out_sink: Sink,
     err_sink: Sink,
     strip_session: bool,
+    env: &[(OsString, OsString)],
 ) -> Result<CargoOutcome, PhaseError> {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -2110,6 +2646,7 @@ fn run_program_with_env(
     if strip_session {
         trace::strip_session_env(&mut cmd);
     }
+    cmd.envs(env.iter().map(|(name, value)| (name, value)));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
