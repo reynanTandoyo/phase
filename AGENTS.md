@@ -25,7 +25,7 @@ When a cycle runs in a repository with a `phase.toml`, run tests, builds and the
 - **BUILD**: build through `phase run build`. A failed build returns the cycle to `CODE`.
 - **LIVE_TEST**: run `phase run live-check`. Do not edit source code; file every bug with `todo add`. No probes.
 - **DONE and OFF**: run tests, builds and the live check as plain runs (`phase run test`, `phase run build`, `phase run live-check`). `phase run probe` is refused.
-- **Owner-only** (run only from an interactive terminal; an agent prints the command for the owner): `phase off`, `phase set <phase> --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`, and `phase run test --all` in a cycle.
+- **Commands that loosen a rule** (`phase off`, `phase set <phase> --force`, `phase repair`, `phase config accept`, `phase baseline accept`, `phase hooks uninstall`, `phase queue free-screen`, and `phase run test --all` in a cycle): the orchestrator runs these with `--reason "<why>"`, and a dispatched worker never does.
 
 ## House style
 
