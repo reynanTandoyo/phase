@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -14,10 +14,10 @@ use phase::runner::{RunOptions, RunOutcome};
 use phase::select::FileUniverse;
 use phase::select::trace::{
     ABSENT, CANNOT_SPLIT_REASON, DIR, DigestContext, ENV_VALUE_HASH_LEN, MAX_CONTENT_HASH_BYTES,
-    NoTracer, OUTPUT, Observation, Observed, SplitTrace, TraceLog, TraceRoots, Tracer,
+    NoTracer, Normalizer, OUTPUT, Observation, Observed, SplitTrace, TraceLog, TraceRoots, Tracer,
     changed_env_vars_for, digest, digest_all, digest_matches, env_digest, env_digest_for,
     env_snapshot, env_snapshot_for, env_value_hash, is_run_variable, is_session_variable,
-    normalize, session_env_names_in,
+    normalize, run_state_paths, session_env_names_in,
 };
 
 fn set(paths: &[&str]) -> BTreeSet<String> {
@@ -520,6 +520,100 @@ fn only_written_observations_are_digested_after_the_run() {
     assert!(!read("x").is_outside_repo());
     assert_eq!(absent("x").kind(), "absent");
     assert_eq!(absent("x").path(), "x");
+}
+
+// ---- run state of phase and Dart (DEC-082) -----------------------------
+
+/// An environment for [`run_state_paths`] with exactly these variables set.
+fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+    let vars: BTreeMap<String, OsString> = vars
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), OsString::from(value)))
+        .collect();
+    move |name| vars.get(name).cloned()
+}
+
+/// The two Dart telemetry files under `appdata`.
+fn dart_telemetry(appdata: &str) -> Vec<PathBuf> {
+    let dart_tool = Path::new(appdata).join(".dart-tool");
+    vec![
+        dart_tool.join("dart-flutter-telemetry-session.json"),
+        dart_tool.join("dart-flutter-telemetry.log"),
+    ]
+}
+
+#[test]
+fn run_state_paths_with_both_variables_use_the_localappdata_queue() {
+    let paths = run_state_paths(env_of(&[
+        ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+        ("APPDATA", r"C:\Users\u\AppData\Roaming"),
+    ]));
+    let mut expected = vec![
+        Path::new(r"C:\Users\u\AppData\Local")
+            .join("phase")
+            .join("queue"),
+    ];
+    expected.extend(dart_telemetry(r"C:\Users\u\AppData\Roaming"));
+    assert_eq!(paths, expected);
+}
+
+#[test]
+fn run_state_paths_with_phase_queue_dir_replace_the_localappdata_queue() {
+    let paths = run_state_paths(env_of(&[
+        ("PHASE_QUEUE_DIR", r"D:\phase-queue"),
+        ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+        ("APPDATA", r"C:\Users\u\AppData\Roaming"),
+    ]));
+    let mut expected = vec![PathBuf::from(r"D:\phase-queue")];
+    expected.extend(dart_telemetry(r"C:\Users\u\AppData\Roaming"));
+    assert_eq!(paths, expected);
+}
+
+#[test]
+fn run_state_paths_with_an_empty_queue_dir_fall_back_to_localappdata() {
+    let paths = run_state_paths(env_of(&[
+        ("PHASE_QUEUE_DIR", ""),
+        ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+    ]));
+    assert_eq!(
+        paths,
+        vec![
+            Path::new(r"C:\Users\u\AppData\Local")
+                .join("phase")
+                .join("queue")
+        ]
+    );
+}
+
+#[test]
+fn run_state_paths_with_no_variables_is_empty() {
+    assert!(run_state_paths(env_of(&[])).is_empty());
+}
+
+#[test]
+fn run_state_paths_are_dropped_and_other_app_data_is_kept() {
+    let mut roots = TraceRoots::new(r"C:\Repo").with_windows_rules(true);
+    for path in run_state_paths(env_of(&[
+        ("LOCALAPPDATA", r"C:\Users\u\AppData\Local"),
+        ("APPDATA", r"C:\Users\u\AppData\Roaming"),
+    ])) {
+        roots = roots.with_dropped(path);
+    }
+    let log = opened(&[
+        r"C:\Users\u\AppData\Local\phase\queue\1234.ticket",
+        r"C:\Users\u\AppData\Roaming\.dart-tool\dart-flutter-telemetry-session.json",
+        r"C:\Users\u\AppData\Roaming\.dart-tool\dart-flutter-telemetry.log",
+        r"C:\Users\u\AppData\Local\phase\other.txt",
+        r"C:\Users\u\AppData\Roaming\.dart-tool\package_config.json",
+    ]);
+    let observed = Normalizer::new(&roots, &win_universe()).normalize(&log);
+    assert_eq!(
+        observations(&observed),
+        vec![
+            read(r"abs:C:\Users\u\AppData\Local\phase\other.txt"),
+            read(r"abs:C:\Users\u\AppData\Roaming\.dart-tool\package_config.json"),
+        ]
+    );
 }
 
 // ---- digest ------------------------------------------------------------

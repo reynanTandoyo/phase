@@ -10,7 +10,8 @@
 //! - [`normalize`] (or a reusable [`Normalizer`]) places every raw path:
 //!   paths inside the repository become repository-relative with `/`; paths
 //!   outside stay absolute behind [`ABS_PREFIX`]; paths under the system temp
-//!   folder, the git common folder or the work tree's own `.git` are dropped;
+//!   folder, the git common folder, the work tree's own `.git`, phase's queue
+//!   folder and Dart's two telemetry files ([`run_state_paths`]) are dropped;
 //!   a `__pycache__` `.pyc` read becomes a read of its source (PEP 3147) and
 //!   every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
@@ -59,6 +60,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::PhaseError;
 use crate::git::{Repo, normalize_path};
+use crate::queue::QUEUE_DIR_ENV;
 use crate::runner::{RunOptions, RunOutcome};
 use crate::select::files::FileUniverse;
 
@@ -481,9 +483,12 @@ pub struct TraceRoots {
     /// The repository root and any other spelling of it. A path under one of
     /// them is a repository path.
     pub repo: Vec<PathBuf>,
-    /// Folders whose paths are dropped: the system temp folder and the git
-    /// common folder. When a path lies under a repository root and a dropped
-    /// folder, the more specific (longer) one decides.
+    /// Folders and files whose paths are dropped: the system temp folder, the
+    /// git common folder, and the run state of phase and Dart (phase's queue
+    /// folder and Dart's two telemetry files, see [`run_state_paths`]). A
+    /// path under one of them is dropped, and the file path names exactly
+    /// that file. When a path lies under a repository root and a dropped
+    /// entry, the more specific (longer) one decides.
     pub dropped: Vec<PathBuf>,
     /// Windows path rules: `\` and `/` separate, names compare
     /// case-insensitively, `\\?\` prefixes are removed. Defaults to the
@@ -520,13 +525,23 @@ impl TraceRoots {
     }
 
     /// The roots of `repo`: its work tree root, the system temp folder and
-    /// the git common folder, each also in its canonical spelling.
+    /// the git common folder, each also in its canonical spelling, and the
+    /// run state of phase and Dart (see [`run_state_paths`]). Phase's queue
+    /// folder (`%LOCALAPPDATA%\phase\queue`, or `PHASE_QUEUE_DIR`) changes
+    /// with every phase run, and Dart's telemetry files
+    /// (`%APPDATA%\.dart-tool\dart-flutter-telemetry-session.json` and
+    /// `dart-flutter-telemetry.log`) change with every Flutter run on the PC.
+    /// They only say when something ran and hold no content a test depends
+    /// on (DEC-044, DEC-082), so they are dropped.
     pub fn for_repo(repo: &Repo) -> Self {
         let mut roots = Self::new(repo.root());
         let temp = std::env::temp_dir();
         push_unique(&mut roots.dropped, normalize_path(&temp));
         push_unique(&mut roots.dropped, temp);
         push_unique(&mut roots.dropped, repo.common_dir().to_path_buf());
+        for path in run_state_paths(|name| std::env::var_os(name)) {
+            push_unique(&mut roots.dropped, path);
+        }
         roots
     }
 
@@ -540,6 +555,27 @@ fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
     if !list.contains(&path) {
         list.push(path);
     }
+}
+
+/// The run state of phase and Dart, which is no input of a test (DEC-082):
+/// phase's queue folder (`PHASE_QUEUE_DIR` when set, else
+/// `%LOCALAPPDATA%\phase\queue`, the folder the queue uses), and Dart's two
+/// telemetry files `%APPDATA%\.dart-tool\dart-flutter-telemetry-session.json`
+/// and `%APPDATA%\.dart-tool\dart-flutter-telemetry.log`. `get` reads one
+/// environment variable, such as `std::env::var_os`; an empty value counts as
+/// unset, as it does for the queue itself.
+pub fn run_state_paths(get: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let non_empty = |name: &str| get(name).filter(|value| !value.is_empty());
+    let queue = non_empty(QUEUE_DIR_ENV).map(PathBuf::from).or_else(|| {
+        non_empty("LOCALAPPDATA").map(|base| PathBuf::from(base).join("phase").join("queue"))
+    });
+    let mut paths: Vec<PathBuf> = queue.into_iter().collect();
+    if let Some(appdata) = non_empty("APPDATA") {
+        let dart_tool = PathBuf::from(appdata).join(".dart-tool");
+        paths.push(dart_tool.join("dart-flutter-telemetry-session.json"));
+        paths.push(dart_tool.join("dart-flutter-telemetry.log"));
+    }
+    paths
 }
 
 /// Normalizes `log` (see [`Normalizer::normalize`]).
