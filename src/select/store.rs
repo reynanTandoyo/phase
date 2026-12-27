@@ -10,6 +10,9 @@
 //! The same file keeps the last answer of every project's own test runner about
 //! its test files ([`TestList`], DEC-081).
 //!
+//! With the pass of a Rust unit it also keeps which program ran and what that
+//! program observed ([`ProgramPass`], T-403).
+//!
 //! # Two files (T-382, GitHub #51)
 //!
 //! Units observe thousands of files, and mostly the same ones. `passes.json`,
@@ -274,6 +277,21 @@ impl PassRecord {
     }
 }
 
+/// What a Rust unit ran when it last passed (T-403, DEC-090). While all of this is
+/// the same, the unit need not run, whatever changed in the sources.
+/// [`crate::select::rust_run::CargoOutputs`] makes it and compares it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProgramPass {
+    /// The digest of the test program and of how it was started.
+    pub start: String,
+    /// When the build scripts last ran, for a unit that could see more of what
+    /// they did than `observations` tell.
+    pub scripts: Option<String>,
+    /// What the unit observed while it ran, without what only its build read. The
+    /// files that cargo made have digests of their own here.
+    pub observations: Observations,
+}
+
 /// The last answer of a project's own test runner about its test files
 /// (DEC-081).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,7 +469,8 @@ enum Change {
     },
 }
 
-/// A [`PassRecord`] in a file: its paths and digests are in the tables.
+/// A [`PassRecord`] in a file, with the [`ProgramPass`] of the unit: its paths and
+/// digests are in the tables.
 #[derive(Serialize, Deserialize)]
 struct Entry {
     digest: String,
@@ -460,6 +479,8 @@ struct Entry {
     inputs: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trace: Option<TraceEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<ProgramEntry>,
     at: String,
     sha: String,
 }
@@ -480,27 +501,37 @@ struct TraceEntry {
     build_inputs: bool,
 }
 
+/// A [`ProgramPass`] in a file.
+#[derive(Serialize, Deserialize)]
+struct ProgramEntry {
+    start: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scripts: Option<String>,
+    /// The number of the set with the observations.
+    observations: usize,
+}
+
 impl Entry {
-    /// `record` as an entry; what `tables` does not have yet is added to them.
-    fn new(record: &PassRecord, tables: &mut Tables) -> Self {
+    /// `record` and `program` as an entry; what `tables` does not have yet is added
+    /// to them.
+    fn new(record: &PassRecord, program: Option<&ProgramPass>, tables: &mut Tables) -> Self {
         let inputs = record.inputs.iter();
         Self {
             digest: record.digest.clone(),
             toolchain: record.toolchain.clone(),
             inputs: tables.set(inputs.map(|(path, digest)| (READ, path.as_str(), digest.as_str()))),
-            trace: record.trace.as_ref().map(|trace| {
-                let paths: Vec<Cow<'_, str>> = trace.observations.keys().map(row_path).collect();
-                let facts = trace.observations.iter().zip(&paths);
-                TraceEntry {
-                    observations: tables.set(facts.map(|((observation, digest), path)| {
-                        (kind_of(observation), path.as_ref(), digest.as_str())
-                    })),
-                    ignored: trace.ignored.clone(),
-                    env: trace.env.clone(),
-                    untraceable: trace.untraceable.clone(),
-                    phase_version: trace.phase_version.clone(),
-                    build_inputs: trace.build_inputs,
-                }
+            trace: record.trace.as_ref().map(|trace| TraceEntry {
+                observations: tables.set_of(&trace.observations),
+                ignored: trace.ignored.clone(),
+                env: trace.env.clone(),
+                untraceable: trace.untraceable.clone(),
+                phase_version: trace.phase_version.clone(),
+                build_inputs: trace.build_inputs,
+            }),
+            program: program.map(|program| ProgramEntry {
+                start: program.start.clone(),
+                scripts: program.scripts.clone(),
+                observations: tables.set_of(&program.observations),
             }),
             at: record.at.clone(),
             sha: record.sha.clone(),
@@ -510,7 +541,25 @@ impl Entry {
     /// True when the sets of the entry are among the first `count` sets.
     fn fits(&self, count: usize) -> bool {
         let trace = self.trace.as_ref();
-        self.inputs < count && trace.is_none_or(|trace| trace.observations < count)
+        let program = self.program.as_ref();
+        self.inputs < count
+            && trace.is_none_or(|trace| trace.observations < count)
+            && program.is_none_or(|program| program.observations < count)
+    }
+
+    /// The program of an entry that [`Entry::fits`] `tables`, with `shared` as in
+    /// [`Entry::into_record`].
+    fn take_program(
+        &mut self,
+        tables: &Tables,
+        shared: &mut HashMap<usize, Observations>,
+    ) -> Option<ProgramPass> {
+        let program = self.program.take()?;
+        Some(ProgramPass {
+            start: program.start,
+            scripts: program.scripts,
+            observations: tables.observations(program.observations, shared),
+        })
     }
 
     /// The record of an entry that [`Entry::fits`] `tables`. `shared` holds the
@@ -524,17 +573,7 @@ impl Entry {
                 .map(|(_, path, digest)| (path.to_string(), digest.to_string()))
                 .collect(),
             trace: self.trace.map(|trace| TracedPass {
-                observations: shared
-                    .entry(trace.observations)
-                    .or_insert_with(|| {
-                        tables
-                            .facts(trace.observations)
-                            .map(|(kind, path, digest)| {
-                                (observation(kind, path), digest.to_string())
-                            })
-                            .collect()
-                    })
-                    .clone(),
+                observations: tables.observations(trace.observations, shared),
                 ignored: trace.ignored,
                 env: trace.env,
                 untraceable: trace.untraceable,
@@ -788,6 +827,29 @@ impl Tables {
         }
         self.sets.number(pack(numbers).as_slice())
     }
+
+    /// The number of the set of `observations`; what is new is added.
+    fn set_of(&mut self, observations: &Observations) -> usize {
+        let paths: Vec<Cow<'_, str>> = observations.keys().map(row_path).collect();
+        let facts = observations.iter().zip(&paths);
+        self.set(facts.map(|((observation, digest), path)| {
+            (kind_of(observation), path.as_ref(), digest.as_str())
+        }))
+    }
+
+    /// The observations in the set `number`. `shared` holds those built so far.
+    fn observations(
+        &self,
+        number: usize,
+        shared: &mut HashMap<usize, Observations>,
+    ) -> Observations {
+        let built = shared.entry(number).or_insert_with(|| {
+            self.facts(number)
+                .map(|(kind, path, digest)| (observation(kind, path), digest.to_string()))
+                .collect()
+        });
+        built.clone()
+    }
 }
 
 /// Why a unit is marked serial. A mark of phase 1.13 or older has none.
@@ -822,6 +884,8 @@ pub enum ClashKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Contents {
     records: BTreeMap<String, PassRecord>,
+    /// The programs of the passes in `records`, for the Rust units that have one.
+    programs: BTreeMap<String, ProgramPass>,
     /// Units whose last recorded result was a failure.
     failed: BTreeSet<String>,
     /// Units that must run one at a time (after parallel batches) because they
@@ -836,7 +900,9 @@ struct Contents {
 }
 
 impl Contents {
+    /// Sets the record of `unit`. The program of its last pass goes with that pass.
     fn set_unit(&mut self, unit: &str, record: Option<PassRecord>) {
+        self.programs.remove(unit);
         match record {
             Some(record) => {
                 self.records.insert(unit.to_string(), record);
@@ -869,6 +935,7 @@ impl Contents {
         for (unit, record) in &pending.units {
             self.set_unit(unit, record.clone());
         }
+        self.programs.extend(pending.programs.clone());
         for (unit, (on, cause)) in &pending.serial {
             self.set_serial(unit, *on, cause.clone());
         }
@@ -898,6 +965,8 @@ impl Contents {
 struct Pending {
     /// Records set (`Some`) or removed by a failure (`None`).
     units: BTreeMap<String, Option<PassRecord>>,
+    /// The programs of the records that `units` sets.
+    programs: BTreeMap<String, ProgramPass>,
     /// Serial marks set (`true`, with the cause) or cleared (`false`).
     serial: BTreeMap<String, (bool, Option<SerialCause>)>,
     /// Environments; only those a record refers to are written.
@@ -957,9 +1026,12 @@ impl Files {
             return false;
         }
         match line.change {
-            Change::Pass { unit, record } => {
-                let record = record.into_record(&self.tables, &mut HashMap::new());
+            Change::Pass { unit, mut record } => {
+                let mut shared = HashMap::new();
+                let program = record.take_program(&self.tables, &mut shared);
+                let record = record.into_record(&self.tables, &mut shared);
                 contents.set_unit(&unit, Some(record));
+                contents.programs.extend(program.map(|it| (unit, it)));
             }
             Change::Fail { unit } => contents.set_unit(&unit, None),
             Change::Serial { unit, on, cause } => contents.set_serial(&unit, on, cause),
@@ -1055,6 +1127,7 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
             let old: OldFile = serde_json::from_slice(bytes).ok()?;
             let contents = Contents {
                 records: old.units,
+                programs: BTreeMap::new(),
                 failed: old.failed,
                 serial: old.serial,
                 serial_causes: BTreeMap::new(),
@@ -1074,11 +1147,16 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
         return None;
     }
     let mut shared = HashMap::new();
-    let records = main.units.into_iter();
+    let mut records = BTreeMap::new();
+    let mut programs = BTreeMap::new();
+    for (unit, mut entry) in main.units {
+        let program = entry.take_program(&files.tables, &mut shared);
+        programs.extend(program.map(|it| (unit.clone(), it)));
+        records.insert(unit, entry.into_record(&files.tables, &mut shared));
+    }
     let contents = Contents {
-        records: records
-            .map(|(unit, entry)| (unit, entry.into_record(&files.tables, &mut shared)))
-            .collect(),
+        records,
+        programs,
         failed: main.failed,
         serial: main.serial,
         serial_causes: main.serial_causes,
@@ -1189,6 +1267,12 @@ impl PassStore {
     /// The pass record of unit `id`.
     pub fn get(&self, id: &str) -> Option<&PassRecord> {
         self.contents.records.get(id)
+    }
+
+    /// What unit `id` ran at the pass that [`PassStore::get`] gives. `None` for a
+    /// unit of another stack, and when it is not known.
+    pub fn program(&self, id: &str) -> Option<&ProgramPass> {
+        self.contents.programs.get(id)
     }
 
     /// Every record, sorted by unit id.
@@ -1318,6 +1402,20 @@ impl PassStore {
         self.set_unit(id, Some(record));
     }
 
+    /// Records what unit `id` ran at its last pass, whose record is there already.
+    /// The next record of the unit drops it again.
+    pub fn record_program(&mut self, id: &str, program: ProgramPass) {
+        let Some(record) = self.contents.records.get(id) else {
+            return;
+        };
+        // The record may have been written already, and a program is written with it.
+        let record = Some(record.clone());
+        self.pending.units.insert(id.to_string(), record);
+        for programs in [&mut self.contents.programs, &mut self.pending.programs] {
+            programs.insert(id.to_string(), program.clone());
+        }
+    }
+
     /// Records that unit `id` failed: its pass record is removed and its id is
     /// added to the failed set.
     pub fn record_fail(&mut self, id: &str) {
@@ -1327,6 +1425,7 @@ impl PassStore {
     fn set_unit(&mut self, id: &str, record: Option<PassRecord>) {
         self.contents.set_unit(id, record.clone());
         self.pending.units.insert(id.to_string(), record);
+        self.pending.programs.remove(id);
         self.contents.prune_envs();
     }
 
@@ -1439,10 +1538,11 @@ impl PassStore {
             let unit = unit.clone();
             let sizes = files.tables.sizes();
             let change = match record {
-                Some(record) => Change::Pass {
-                    unit,
-                    record: Entry::new(record, &mut files.tables),
-                },
+                Some(record) => {
+                    let program = self.pending.programs.get(&unit);
+                    let record = Entry::new(record, program, &mut files.tables);
+                    Change::Pass { unit, record }
+                }
                 None => Change::Fail { unit },
             };
             push(files.tables.since(sizes), change)?;
@@ -1466,7 +1566,10 @@ impl PassStore {
         let mut tables = Tables::default();
         let units = contents.records.iter();
         let units = units
-            .map(|(unit, record)| (unit.clone(), Entry::new(record, &mut tables)))
+            .map(|(unit, record)| {
+                let program = contents.programs.get(unit);
+                (unit.clone(), Entry::new(record, program, &mut tables))
+            })
             .collect();
         // Only one run at a time writes, and no write takes less than a
         // microsecond, so this is unique.

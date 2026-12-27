@@ -34,6 +34,12 @@
 //! are no inputs. Everything else in a target folder counts by content, such as a
 //! test's own data and a program that cargo did not report.
 //!
+//! A program that is still the same (T-403, DEC-090): every test program holds the
+//! library, so a changed source selects nearly all of them, but most programs come
+//! out of the build as they were. [`CargoOutputs::program_pass`] notes which program
+//! passed and what it observed while it ran, and [`CargoOutputs::still_same`] tells
+//! after a build whether the unit would run the same again.
+//!
 //! A test program that phase starts itself runs as under `cargo test` (T-388):
 //! through the runner of cargo's settings, with the variables of their `[env]`
 //! table ([`CargoSettings`]) and with the folders of the build in front of the
@@ -51,18 +57,22 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::ops::Range;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::thread::{self, JoinHandle};
-use std::time::{Instant, SystemTime};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::error::PhaseError;
 use crate::git;
 use crate::runner::Echo;
+use crate::select::engine::ignoring_entry;
 use crate::select::rust::{cargo_options, metadata_args};
+use crate::select::store::{Observations, ProgramPass};
 use crate::select::trace::{self, Normalizer, Observation, TraceLog};
 use crate::select::{
     Deps, FileUniverse, Project, Stack, StackRunner, TestUnit, UnitCommand, UnitResult, in_dir,
@@ -210,6 +220,11 @@ pub struct UnitInputs {
     pub folders: BTreeSet<PathBuf>,
     /// Paths that a build script or cargo looks for and that do not exist.
     pub absent: BTreeSet<PathBuf>,
+    /// The folders of the build in front of the library search path, see
+    /// [`library_dirs`].
+    pub library_dirs: Vec<PathBuf>,
+    /// The output folders of the build scripts (`OUT_DIR`).
+    pub out_dirs: BTreeSet<PathBuf>,
     /// Why the inputs are incomplete (a dep-info file or the output of a build
     /// script that could not be found or read); `None` when they are complete.
     pub untraceable: Option<String>,
@@ -704,6 +719,8 @@ impl RustBuild {
         let mut inputs = UnitInputs {
             executable: Some(binary.executable.clone()),
             files,
+            library_dirs: package.library_dirs.clone(),
+            out_dirs: package.out_dirs.clone(),
             untraceable: join_reasons(binary.untraceable.clone(), package.untraceable.clone()),
             ..UnitInputs::default()
         };
@@ -1605,13 +1622,7 @@ fn library_path(mut dirs: Vec<PathBuf>, current: Option<OsString>) -> Option<OsS
 /// else from `output` (older). When the target folder was moved since then, the
 /// output folder is given as it is now.
 pub fn script_output(out_dir: &Path) -> io::Result<Vec<u8>> {
-    let folder = out_dir.parent().unwrap_or(out_dir);
-    let new = folder.join("run").join("stdout");
-    let file = if new.is_file() {
-        new
-    } else {
-        folder.join("output")
-    };
+    let file = script_output_file(out_dir);
     let output = fs::read(&file)?;
     let now = out_dir.to_string_lossy();
     match fs::read_to_string(file.with_file_name("root-output")) {
@@ -1621,6 +1632,17 @@ pub fn script_output(out_dir: &Path) -> io::Result<Vec<u8>> {
             Ok(output.replace(&then, &now).into_bytes())
         }
         _ => Ok(output),
+    }
+}
+
+/// The file with the [`script_output`] of `out_dir`.
+fn script_output_file(out_dir: &Path) -> PathBuf {
+    let folder = out_dir.parent().unwrap_or(out_dir);
+    let new = folder.join("run").join("stdout");
+    if new.is_file() {
+        new
+    } else {
+        folder.join("output")
     }
 }
 
@@ -2714,7 +2736,12 @@ pub struct CargoOutputs<'a> {
     folders: BTreeSet<String>,
     /// The files that cargo keeps for itself.
     own_files: BTreeSet<String>,
+    /// The programs and libraries read so far, each with its time and size then.
+    contents: RefCell<BTreeMap<PathBuf, KnownContent>>,
 }
+
+/// Time and size of a file, and its content if that could be judged.
+type KnownContent = ((SystemTime, u64), Option<Rc<FileContent>>);
 
 /// What the observations of one unit say about the outputs of cargo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2780,6 +2807,7 @@ impl<'a> CargoOutputs<'a> {
             out_dirs: BTreeMap::new(),
             folders: BTreeSet::new(),
             own_files: BTreeSet::new(),
+            contents: RefCell::default(),
         }
     }
 
@@ -3120,6 +3148,379 @@ impl<'a> CargoOutputs<'a> {
         let mut libraries = self.libraries.borrow_mut();
         libraries.insert(path.to_string(), inputs.clone());
         inputs
+    }
+}
+
+// ------------------------------------------- a program that is still the same (T-403)
+
+/// Starts a digest of [`ProgramPass::observations`] of a file that cargo made.
+const MADE: &str = "made:";
+
+/// Starts a digest of [`ProgramPass::observations`] of all names in a folder.
+const NAMES: &str = "names:";
+
+/// SHA-256 as lower-case hex.
+fn sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A Windows program or library (PE file), as far as [`FileContent`] needs it. A
+/// place is an offset in the file. A method gives `None` when the file does not have
+/// the form it should have.
+struct WindowsProgram<'a> {
+    bytes: &'a [u8],
+    /// The place of the header, after its signature.
+    header: usize,
+}
+
+impl<'a> WindowsProgram<'a> {
+    fn read(bytes: &'a [u8]) -> Option<Self> {
+        let signature = Self { bytes, header: 0 }.long(0x3c)?;
+        let header = signature + 4;
+        (bytes.get(signature..header)? == b"PE\0\0").then_some(Self { bytes, header })
+    }
+
+    /// The number in the two bytes at `place`.
+    fn short(&self, place: usize) -> Option<usize> {
+        let bytes = self.bytes.get(place..place + 2)?.try_into().ok()?;
+        Some(u16::from_le_bytes(bytes).into())
+    }
+
+    /// The number in the four bytes at `place`.
+    fn long(&self, place: usize) -> Option<usize> {
+        let bytes = self.bytes.get(place..place + 4)?.try_into().ok()?;
+        usize::try_from(u32::from_le_bytes(bytes)).ok()
+    }
+
+    /// The place of what the system loads at `address`.
+    fn place(&self, address: usize) -> Option<usize> {
+        let sections = self.header + 20 + self.short(self.header + 16)?;
+        (0..self.short(self.header + 2)?).find_map(|index| {
+            let section = sections + 40 * index;
+            let offset = address.checked_sub(self.long(section + 12)?)?;
+            (offset < self.long(section + 16)?).then_some(self.long(section + 20)? + offset)
+        })
+    }
+
+    /// Place and size of the table `index` that the header names; the inner `None`
+    /// when the file has no such table.
+    fn table(&self, index: usize) -> Option<Option<(usize, usize)>> {
+        let header = self.header + 20;
+        let tables = header
+            + match self.short(header)? {
+                0x10b => 96,
+                0x20b => 112,
+                _ => return None,
+            };
+        if index >= self.long(tables - 4)? {
+            return Some(None);
+        }
+        let entry = tables + 8 * index;
+        let (address, size) = (self.long(entry)?, self.long(entry + 4)?);
+        if address == 0 || size == 0 {
+            return Some(None);
+        }
+        Some(Some((self.place(address)?, size)))
+    }
+
+    /// The names of the dynamic libraries that the system loads with this file.
+    fn libraries(&self) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        let Some((mut entry, _)) = self.table(1)? else {
+            return Some(names);
+        };
+        loop {
+            let address = self.long(entry + 12)?;
+            if address == 0 {
+                return Some(names);
+            }
+            let name = self.bytes.get(self.place(address)?..)?;
+            let name = name.split(|byte| *byte == 0).next()?;
+            names.push(String::from_utf8_lossy(name).into_owned());
+            entry += 20;
+        }
+    }
+
+    /// What differs each time the same code is linked (measured with the linker of
+    /// Visual Studio): the time stamps of the header and of every debug entry, and
+    /// the debug entry with the name and the new ID of the `.pdb` file.
+    fn link_marks(&self) -> Option<Vec<Range<usize>>> {
+        const ENTRY_SIZE: usize = 28;
+        const PDB: usize = 2;
+        // In the header and in an entry alike.
+        let time_stamp = |start: usize| start + 4..start + 8;
+        let mut marks = Vec::from([time_stamp(self.header)]);
+        let (entries, size) = self.table(6)?.unwrap_or_default();
+        for index in 0..size / ENTRY_SIZE {
+            let entry = entries + ENTRY_SIZE * index;
+            marks.push(time_stamp(entry));
+            let (size, place) = (self.long(entry + 16)?, self.long(entry + 24)?);
+            if self.long(entry + 12)? == PDB && self.bytes.get(place..place + 4)? == b"RSDS" {
+                marks.push(place..place + size);
+            }
+        }
+        Some(marks)
+    }
+}
+
+/// What a file holds, for the comparison with a later build of it.
+#[derive(Debug)]
+struct FileContent {
+    /// The digest of the file without the [`WindowsProgram::link_marks`].
+    digest: String,
+    /// See [`WindowsProgram::libraries`].
+    libraries: Vec<String>,
+}
+
+impl FileContent {
+    /// `None` when the file cannot be read or is a program of an unknown form.
+    fn read(path: &Path) -> Option<Self> {
+        let mut bytes = fs::read(path).ok()?;
+        let mut libraries = Vec::new();
+        let mut marks = Vec::new();
+        if bytes.starts_with(b"MZ") {
+            let program = WindowsProgram::read(&bytes)?;
+            libraries = program.libraries()?;
+            marks = program.link_marks()?;
+        }
+        for mark in marks {
+            bytes.get_mut(mark)?.fill(0);
+        }
+        Some(Self {
+            digest: sha256(&bytes),
+            libraries,
+        })
+    }
+}
+
+/// The folders in which the system looks for the libraries of a program that runs
+/// with `inputs` and `command`, after the folder of the program. Those of the system
+/// and of the user are left out: no build writes there.
+fn search_folders(inputs: &UnitInputs, command: &UnitCommand) -> Vec<PathBuf> {
+    let folders = [&command.cwd].into_iter().chain(&inputs.library_dirs);
+    folders.cloned().collect()
+}
+
+/// When the build scripts with the output folders `out_dirs` last ran; `None` when
+/// that is not known.
+fn script_times(out_dirs: &BTreeSet<PathBuf>) -> Option<String> {
+    let times = out_dirs.iter().map(|dir| {
+        let time = modified(&script_output_file(dir))?;
+        let time = time.duration_since(UNIX_EPOCH).ok()?;
+        Some(time.as_nanos().to_string())
+    });
+    Some(times.collect::<Option<Vec<_>>>()?.join(" "))
+}
+
+impl CargoOutputs<'_> {
+    /// What the unit with `inputs` and `command` ran when it just passed. `ran` holds
+    /// what it observed while it ran, `recorded` the observations of its new record,
+    /// from which `ignore` left some out. `None` when something cannot be compared
+    /// later; its sources then decide as before.
+    ///
+    /// `recorded` also has what the build read, and says nothing about the files that
+    /// cargo made ([`trace::OUTPUT`]). Here only what the program itself saw counts,
+    /// so these files count by content. Three things count as well that neither a
+    /// trace nor its digests show, and for which the sources stood until now:
+    ///
+    /// - the dynamic libraries that a program is linked with: the system loads them
+    ///   before the tracer starts ([`CargoOutputs::program_digest`]);
+    /// - the names that git ignores in a folder, which a build script or cargo may
+    ///   have made ([`CargoOutputs::names_digest`]);
+    /// - the same names in a folder of the repository that the unit listed as a
+    ///   whole. Other tests may write there at any time, so there it counts whether
+    ///   a build script ran again ([`script_times`]).
+    pub fn program_pass(
+        &self,
+        inputs: &UnitInputs,
+        command: &UnitCommand,
+        ran: &BTreeSet<Observation>,
+        recorded: &BTreeMap<Observation, String>,
+        ignore: &[String],
+    ) -> Option<ProgramPass> {
+        let folders = search_folders(inputs, command);
+        let mut observations = BTreeMap::new();
+        let mut scripts = None;
+        for observation in ran {
+            let path = observation.path();
+            if ignoring_entry(path, ignore).is_some() {
+                continue;
+            }
+            let is_made = self.makers(&one_case(path)).is_some();
+            let in_repository = !observation.is_outside_repo();
+            let digest = match observation {
+                Observation::Listed(_) | Observation::Searched { .. } if is_made => {
+                    self.names_digest(observation)?
+                }
+                Observation::Searched { .. } if in_repository => self.names_digest(observation)?,
+                _ => {
+                    if in_repository && observation.pattern().is_some() {
+                        scripts = Some(script_times(&inputs.out_dirs)?);
+                    }
+                    let digest = recorded.get(observation)?;
+                    let is_read = matches!(observation, Observation::Read(_));
+                    if is_read && digest == trace::OUTPUT {
+                        self.made_digest(path, &folders)?
+                    } else {
+                        digest.clone()
+                    }
+                }
+            };
+            observations.insert(observation.clone(), digest);
+            // A source that the run also wrote is still an input in the record.
+            let read = Observation::Read(path.to_string());
+            if matches!(observation, Observation::Written(_))
+                && let Some(digest) = recorded.get(&read)
+                && digest != trace::OUTPUT
+            {
+                observations.insert(read, digest.clone());
+            }
+        }
+        Some(ProgramPass {
+            start: self.start_digest(inputs, command)?,
+            scripts,
+            observations: observations.into(),
+        })
+    }
+
+    /// Compares `pass` with the build of this run, in which the unit has `inputs` and
+    /// `command`. `None` when the unit would not run the same program in the same
+    /// way, or would find another output of cargo. Else the observations that are
+    /// left to compare: the unit need not run when they hold too.
+    pub fn still_same(
+        &self,
+        pass: &ProgramPass,
+        inputs: &UnitInputs,
+        command: &UnitCommand,
+    ) -> Option<Observations> {
+        if pass.scripts.is_some() && pass.scripts != script_times(&inputs.out_dirs) {
+            return None;
+        }
+        if self.start_digest(inputs, command)? != pass.start {
+            return None;
+        }
+        let folders = search_folders(inputs, command);
+        let mut rest = BTreeMap::new();
+        for (observation, digest) in &pass.observations {
+            let now = if digest.starts_with(NAMES) {
+                self.names_digest(observation)?
+            } else if digest.starts_with(MADE) {
+                self.made_digest(observation.path(), &folders)?
+            } else {
+                rest.insert(observation.clone(), digest.clone());
+                continue;
+            };
+            if now != *digest {
+                return None;
+            }
+        }
+        Some(rest.into())
+    }
+
+    /// The digest of the test program of `inputs` and of how `command` starts it:
+    /// its arguments, its folder and its variables. Paths in the repository count
+    /// from its root, so another worktree gets the same digest.
+    fn start_digest(&self, inputs: &UnitInputs, command: &UnitCommand) -> Option<String> {
+        let folders = search_folders(inputs, command);
+        let program = self.program_digest(inputs.executable.as_ref()?, &folders)?;
+        // With the separators of the system, as cargo writes its paths.
+        let root: PathBuf = self.root.components().collect();
+        let root = format!("{}{MAIN_SEPARATOR}", root.display());
+        // The separator is for a value that is the root itself. No value holds a NUL.
+        let from_root = |value: &OsStr| {
+            let value = format!("{}{MAIN_SEPARATOR}", value.to_string_lossy());
+            value.replace(&root, "\0")
+        };
+        let env = command.env.iter();
+        let env: Vec<_> = env
+            .map(|(name, value)| (name.to_string_lossy(), from_root(value)))
+            .collect();
+        let start = json!({
+            "program": program,
+            "command": from_root(OsStr::new(&command.command)),
+            "folder": from_root(command.cwd.as_os_str()),
+            "env": env,
+        });
+        Some(sha256(start.to_string().as_bytes()))
+    }
+
+    /// The digest of `path` of an observation, which a build of this run made. `None`
+    /// when none did: the file on disk may then be older than its sources.
+    fn made_digest(&self, path: &str, folders: &[PathBuf]) -> Option<String> {
+        if self.makers(&one_case(path))?.is_empty() {
+            // A folder, or a file that cargo keeps for itself.
+            return Some(trace::OUTPUT.to_string());
+        }
+        let on_disk = self.on_disk(path);
+        let digest = if on_disk.is_dir() {
+            trace::DIR.to_string()
+        } else {
+            self.program_digest(&on_disk, folders)?
+        };
+        Some(format!("{MADE}{digest}"))
+    }
+
+    /// The digest of the file `program` and of the dynamic libraries that the system
+    /// loads with it from its own folder or from `folders`, with the libraries that
+    /// these need.
+    fn program_digest(&self, program: &Path, folders: &[PathBuf]) -> Option<String> {
+        let own = program.parent();
+        let mut digests: BTreeMap<String, String> = BTreeMap::new();
+        let mut queue = vec![(String::new(), program.to_path_buf())];
+        while let Some((name, path)) = queue.pop() {
+            let content = self.content(&path)?;
+            digests.insert(name, content.digest.clone());
+            for library in &content.libraries {
+                let library = one_case(library);
+                if digests.contains_key(&library) {
+                    continue;
+                }
+                let places = own.into_iter().chain(folders.iter().map(PathBuf::as_path));
+                let mut places = places.map(|folder| folder.join(&library));
+                if let Some(found) = places.find(|place| place.is_file()) {
+                    queue.push((library, found));
+                }
+            }
+        }
+        Some(sha256(json!(digests).to_string().as_bytes()))
+    }
+
+    /// The content of the file `path`, read again only when it changed.
+    fn content(&self, path: &Path) -> Option<Rc<FileContent>> {
+        let meta = fs::metadata(path).ok()?;
+        let state = (meta.modified().ok()?, meta.len());
+        if let Some((known, content)) = self.contents.borrow().get(path)
+            && *known == state
+        {
+            return content.clone();
+        }
+        let content = FileContent::read(path).map(Rc::new);
+        let mut contents = self.contents.borrow_mut();
+        contents.insert(path.to_path_buf(), (state, content.clone()));
+        content
+    }
+
+    /// The digest of all names that `listed` finds now, also of those that git
+    /// ignores.
+    fn names_digest(&self, listed: &Observation) -> Option<String> {
+        let pattern = listed.pattern()?;
+        let entries = match fs::read_dir(self.on_disk(listed.path())) {
+            Ok(entries) => entries,
+            Err(error) if is_missing(&error) => {
+                return Some(format!("{NAMES}{}", trace::ABSENT));
+            }
+            Err(_) => return None,
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.ok()?;
+            if trace::search_finds(pattern, &entry.path()) {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        Some(format!("{NAMES}{}", sha256(names.join("\0").as_bytes())))
     }
 }
 

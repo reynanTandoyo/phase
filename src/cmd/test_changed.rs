@@ -79,6 +79,15 @@
 //! rest unit that lie in a module, and with `--all` and `--audit` the module
 //! units that no test belongs to.
 //!
+//! Same program (T-403, DEC-090): nearly every source is in every Rust test program,
+//! but a change leaves most programs as they were. After the builds and before a test
+//! starts, a unit that was selected because something changed is skipped when its
+//! program, how it starts and everything it observed while it ran at its last pass
+//! are the same ([`TracedRuns::same_programs`]). Its record then gets the inputs of
+//! the new build, so the next selection skips it without a build. `--dry-run` builds
+//! nothing, so it still names these units as selected. `--audit` runs them, and one
+//! that fails is `MISSED`; `--all` runs them too.
+//!
 //! First run (DEC-054): a unit without a pass record that did not fail runs
 //! only when one of its static inputs changed since the base (the cycle's
 //! start commit, else the merge-base with the target branch); otherwise it is
@@ -172,7 +181,7 @@ use crate::queue::Target;
 use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
 use crate::select::covered::{CheckFiles, Proof, passed_units};
 use crate::select::engine::{
-    NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
+    NoHistoryBase, TraceContext, changed_paths, select_since, select_traced_since, traced_inputs,
 };
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::python::{PytestListings, WITHOUT_TESTS, folders_to_test};
@@ -344,7 +353,7 @@ pub fn run_with_runners(
     let mut report = if args.audit {
         run_audit(&repo, ctx, plan, tracers, untraced, jobs)?
     } else {
-        run_selected(&repo, ctx, &plan, all, tracers, untraced, jobs)?
+        run_selected(&repo, ctx, plan, all, tracers, untraced, jobs)?
     };
     report.data["waited_ms"] = json!(turn.as_ref().map_or(0, |turn| turn.waited_ms));
     Ok(report)
@@ -1765,7 +1774,7 @@ fn normalize_path(raw: &str) -> String {
 fn run_selected(
     repo: &Repo,
     ctx: &Ctx,
-    plan: &Plan,
+    mut plan: Plan,
     all: bool,
     tracers: &TracerFactory,
     untraced: &UntracedRunner,
@@ -1776,19 +1785,35 @@ fn run_selected(
     for warning in plan.warnings() {
         warn_line(ctx, &warning);
     }
-    echo_line(ctx, &selection_text(plan, selection));
+    echo_line(ctx, &selection_text(&plan, selection));
     for choice in &selection.skipped {
         echo_line(ctx, &step_line(&choice.id, "skipped", 0.0));
     }
 
-    let outcome = execute(repo, ctx, plan, tracers, untraced, jobs);
+    let outcome = execute(repo, ctx, &plan, tracers, untraced, jobs);
+    skip_same_programs(&mut plan.selection, &outcome.same_programs);
     if let Some(error) = &outcome.ended_by {
-        return Ok(early_end_report(plan, all, false, &outcome, error));
+        return Ok(early_end_report(&plan, all, false, &outcome, error));
     }
-    leave_mark(ctx, plan, all, false);
-    let mut report = run_report(plan, all, &outcome);
-    report_covered_checks(repo, ctx, plan, &outcome, &mut report);
+    leave_mark(ctx, &plan, all, false);
+    let mut report = run_report(&plan, all, &outcome);
+    report_covered_checks(repo, ctx, &plan, &outcome, &mut report);
     Ok(report)
+}
+
+/// Moves the units of `same`, whose program is the same as at their last pass
+/// ([`TracedRuns::same_programs`]), from the selected units to the skipped ones.
+fn skip_same_programs(selection: &mut Selection, same: &BTreeMap<String, String>) {
+    for (id, sha) in same {
+        let reason = Reason::Unchanged { sha: sha.clone() };
+        let selected = &mut selection.selected;
+        let moved = selected.extract_if(.., |choice| choice.id == *id);
+        selection.skipped.extend(moved.map(|choice| Choice {
+            reason: reason.clone(),
+            ..choice
+        }));
+    }
+    selection.skipped.sort_by(|a, b| a.id.cmp(&b.id));
 }
 
 /// Runs the selected units of `plan` (traced when the tracer works), records
@@ -1819,6 +1844,7 @@ fn execute(
     Executed {
         results: recorder.results,
         failed_once: recorder.failed_once,
+        same_programs: recorder.same_programs,
         warnings: recorder.warnings,
         findings: recorder.findings,
         store: recorder.store,
@@ -1831,6 +1857,8 @@ struct Executed {
     results: Vec<UnitResult>,
     /// The units that failed beside others and had to run again alone.
     failed_once: BTreeSet<String>,
+    /// See [`TracedRuns::same_programs`].
+    same_programs: BTreeMap<String, String>,
     /// The warnings of the run itself: clashes and the retry ladder.
     warnings: Vec<String>,
     /// What the run learned about its Rust lib and doc units.
@@ -1856,7 +1884,7 @@ fn run_audit(
     untraced: &UntracedRunner,
     jobs: usize,
 ) -> Result<Report, PhaseError> {
-    let chosen = plan.selection.clone();
+    let mut chosen = plan.selection.clone();
     for warning in plan.warnings() {
         warn_line(ctx, &warning);
     }
@@ -1868,6 +1896,7 @@ fn run_audit(
     select_skipped(&mut plan.selection, |_| true, &Reason::All);
 
     let outcome = execute(repo, ctx, &plan, tracers, untraced, jobs);
+    skip_same_programs(&mut chosen, &outcome.same_programs);
     if let Some(error) = &outcome.ended_by {
         return Ok(early_end_report(&plan, false, true, &outcome, error));
     }
@@ -2010,6 +2039,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
         "units": plan.unit_count(),
         "selected": choices_json(plan, &outcome.store, &chosen.selected),
         "skipped": choices_json(plan, &outcome.store, &chosen.skipped),
+        "same_program": outcome.same_programs.keys().collect::<Vec<_>>(),
         "results": results.iter().map(|result| json!({
             "id": result.id,
             "passed": result.passed,
@@ -2081,6 +2111,8 @@ struct Recorder {
     results: Vec<UnitResult>,
     /// See [`Executed::failed_once`].
     failed_once: BTreeSet<String>,
+    /// See [`TracedRuns::same_programs`].
+    same_programs: BTreeMap<String, String>,
     warnings: Vec<String>,
     findings: RunFindings,
     /// Unit id -> the folders that only its pytest process listed, for the units
@@ -2099,6 +2131,7 @@ impl Recorder {
             store: plan.store.clone(),
             results: Vec::new(),
             failed_once: BTreeSet::new(),
+            same_programs: BTreeMap::new(),
             warnings: Vec::new(),
             findings: RunFindings::default(),
             pytest_folders: BTreeMap::new(),
@@ -2538,6 +2571,14 @@ fn run_traced(
         outputs,
         untraced: untraced_runner,
     };
+    recorder.same_programs = runs.same_programs(alone.iter().chain(&serial))?;
+    if !plan.whole {
+        let same = &recorder.same_programs;
+        let is_same = |job: &mut TracedJob<'_>| same.contains_key(&job.unit.id);
+        let mut skipped: Vec<TracedJob<'_>> = alone.extract_if(.., is_same).collect();
+        skipped.extend(serial.extract_if(.., is_same));
+        runs.skip(&skipped, recorder);
+    }
     let mut one_by_one: Vec<&TracedJob<'_>> = Vec::new();
     let workers = jobs.clamp(1, (shared.len() + alone.len()).max(1));
     let mut batch: Vec<BatchJob<'_>> = shared.iter().map(BatchJob::Shared).collect();
@@ -2937,6 +2978,166 @@ struct TracedRuns<'a> {
 }
 
 impl TracedRuns<'_> {
+    /// The units of `jobs` that would run the same as at their last pass, each with
+    /// the commit of that pass (T-403, DEC-090): the built program, how it starts and
+    /// everything the unit observed while it ran are unchanged. Only a unit that was
+    /// selected because an input changed can be one. A changed file that matches
+    /// `[test_select] global` runs every unit, so it runs these too.
+    fn same_programs<'j>(
+        &self,
+        jobs: impl Iterator<Item = &'j TracedJob<'j>>,
+    ) -> Result<BTreeMap<String, String>, PhaseError> {
+        let plan = self.plan;
+        // The passes without what only the build read, for the usual selection.
+        let mut passes = PassStore::empty(plan.store.path());
+        let mut projects: BTreeMap<usize, Project> = BTreeMap::new();
+        for job in jobs {
+            let id = &job.unit.id;
+            let (Some(choice), Some(project), Some(record), Some(program)) = (
+                plan.selection.get(id),
+                plan.projects.get(job.project),
+                plan.store.get(id),
+                plan.store.program(id),
+            ) else {
+                continue;
+            };
+            let is_global = |path: &String| is_ignored(path, &plan.user_global);
+            if !matches!(choice.reason, Reason::Changed { .. })
+                || job.inputs.untraceable.is_some()
+                || changed_paths(&record.inputs, &choice.inputs)
+                    .iter()
+                    .any(is_global)
+            {
+                continue;
+            }
+            let left = self.outputs.still_same(program, &job.inputs, &job.command);
+            let (Some(observations), Some(traced)) = (left, &record.trace) else {
+                continue;
+            };
+            let record = PassRecord {
+                digest: choice.digest.clone(),
+                inputs: choice.inputs.clone(),
+                trace: Some(TracedPass {
+                    observations,
+                    ..traced.clone()
+                }),
+                ..record.clone()
+            };
+            passes.record_pass(id, record);
+            let of_project = projects.entry(job.project).or_insert_with(|| Project {
+                units: Vec::new(),
+                ..project.clone()
+            });
+            of_project.units.push(job.unit.clone());
+        }
+        if projects.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let projects: Vec<Project> = projects.into_values().collect();
+        let selection = select_traced_since(
+            &projects,
+            // A build script may have changed a file since the first selection.
+            &FileUniverse::from_git(&plan.root)?,
+            &plan.ignore,
+            &[],
+            &passes,
+            false,
+            TraceContext::with_env(&plan.root, &plan.env),
+            &plan.user_ignore,
+            &plan.user_global,
+            None,
+        )?;
+        let skipped = selection.skipped.into_iter();
+        Ok(skipped
+            .filter_map(|choice| match choice.reason {
+                Reason::Unchanged { sha } => Some((choice.id, sha)),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// Skips the units of `jobs`, which are [`TracedRuns::same_programs`]. Each gets
+    /// the record that a run would give it, with what its program was built from now,
+    /// so the next selection needs no build to skip it. The record still says when the
+    /// unit really passed.
+    fn skip(&self, jobs: &[TracedJob<'_>], recorder: &mut Recorder) {
+        if jobs.is_empty() {
+            return;
+        }
+        let line = format!(
+            "Skipped {} of them after the build: the test program and everything it observed are the same as at its last pass.",
+            jobs.len()
+        );
+        echo_line(self.ctx, &line);
+        let store = &self.plan.store;
+        let passes: Vec<(&TracedJob<'_>, trace::Observed)> = jobs
+            .iter()
+            .map(|job| {
+                let mut observed = observe(&self.normalizer, &TraceLog::default(), job);
+                let program = store.program(&job.unit.id).into_iter();
+                let ran = program.flat_map(|program| program.observations.keys().cloned());
+                observed.observations.extend(ran);
+                (job, observed)
+            })
+            .collect();
+        let marks: Vec<Option<SerialCause>> = jobs
+            .iter()
+            .map(|job| recorder.store.serial_cause(&job.unit.id).cloned())
+            .collect();
+        self.record_passes(&passes, recorder);
+        for (job, mark) in jobs.iter().zip(marks) {
+            let id = &job.unit.id;
+            echo_line(self.ctx, &step_line(id, "skipped", 0.0));
+            // It ran no test, so it says nothing about the tests of its library.
+            recorder.findings.rest.retain(|(unit, _)| unit != id);
+            let (Some(before), Some(program), Some(now)) =
+                (store.get(id), store.program(id), recorder.store.get(id))
+            else {
+                continue;
+            };
+            let mut record = PassRecord {
+                at: before.at.clone(),
+                sha: before.sha.clone(),
+                ..now.clone()
+            };
+            if let (Some(now), Some(before)) = (&mut record.trace, &before.trace) {
+                // What these entries left out of the last run is not known here.
+                now.ignored.extend(before.ignored.iter().cloned());
+            }
+            recorder.store.record_pass(id, record);
+            recorder.store.record_program(id, program.clone());
+            if let Some(cause) = mark {
+                recorder.store.mark_serial_because(id, cause);
+            }
+        }
+    }
+
+    /// Adds to the pass of `job` that was just recorded which program ran and what it
+    /// observed ([`CargoOutputs::program_pass`]). Only for a Rust unit; a pass that
+    /// cannot be trusted gets none.
+    fn record_program(&self, job: &TracedJob<'_>, trace: &SplitTrace, recorder: &mut Recorder) {
+        if job.inputs.executable.is_none() {
+            return;
+        }
+        let ran = self.normalizer.normalize(&trace.whole()).observations;
+        let record = recorder.store.get(&job.unit.id);
+        let program = record
+            .and_then(|record| record.trace.as_ref())
+            .filter(|traced| traced.untraceable.is_none())
+            .and_then(|traced| {
+                self.outputs.program_pass(
+                    &job.inputs,
+                    &job.command,
+                    &ran,
+                    &traced.observations,
+                    &self.plan.user_ignore,
+                )
+            });
+        if let Some(program) = program {
+            recorder.store.record_program(&job.unit.id, program);
+        }
+    }
+
     /// Runs `batch` on `workers` threads and records every pass. Two units
     /// whose traces clash are both marked serial. A unit that did not pass
     /// then goes through the retry ladder:
@@ -3171,6 +3372,7 @@ impl TracedRuns<'_> {
         echo_output(echo, outcome);
         echo_line(self.ctx, &format_step_line(&result));
         self.record_passes(&files.passes, recorder);
+        self.record_program(job, trace, recorder);
         recorder.results.push(result);
         Vec::new()
     }
@@ -3386,6 +3588,7 @@ impl TracedRuns<'_> {
             echo_line(self.ctx, &format_step_line(&result));
             self.note_pytest_folders(job, recorder);
             self.record_passes(&files.passes, recorder);
+            self.record_program(job, &trace, recorder);
             if let Some(cause) = cause {
                 recorder.store.mark_serial_because(&job.unit.id, cause);
             }
@@ -4477,6 +4680,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
         "units": plan.unit_count(),
         "selected": choices_json(plan, &outcome.store, &selection.selected),
         "skipped": choices_json(plan, &outcome.store, &selection.skipped),
+        "same_program": outcome.same_programs.keys().collect::<Vec<_>>(),
         "results": results.iter().map(|result| json!({
             "id": result.id,
             "passed": result.passed,
