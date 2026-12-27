@@ -9986,13 +9986,16 @@
 - note (2026-12-27, claude-opus-5.5): done — Every printed command can be run as it is, and the warning about marked Vitest files always comes
 
 ### T-440 · [M58] GitHub #72: Flutter's own notes about build hooks select no test
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · type: milestone
 - goal: A flutter call outside phase selects no Flutter test again when only Flutter's own notes in .dart_tool/hooks_runner changed. A real change of a build hook or of the library it builds still does. Released as 2.3.1.
 - why: All 177 Flutter test files of a project ran again after each flutter call outside phase, 4 to 5 minutes each time.
 - summary: Flutter tests no longer run again only because Flutter rewrote its own notes.
+- commit: fb7099c
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — Released and installed as 2.3.1: a flutter call outside phase no longer selects every Flutter test again.
 
 ### T-441 · Flutter's notes about build hooks are no input of a test
 - status: done
