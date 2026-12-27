@@ -8,15 +8,15 @@ M49: GitHub #47, #48, #56, #58 and #64: runs after a small change are fast, free
 - The Windows devices `\Device\DfsClient` and `PhysicalDrive<n>` opened without access to its data are no inputs; a raw read of a disk still counts (T-347, #47, DEC-082).
 - A unit that fails only under the tracer runs once per run, untraced, and is tried under the tracer again with `--all`, `--audit`, after a phase update and when its own test file or executable changed (T-348, #47).
 - The tracer follows Git Bash and what it starts, and a reason about a lost process names its program (T-349, #47).
-- A Rust doc unit that ran no doc tests is skipped until something it depends on changes (T-357, #47, DEC-082).
+- A Rust doc unit that ran no doc tests is skipped until something it depends on changes (T-357, #47, #56, DEC-082).
 - Up to four projects share the compute lane when CPU and memory allow it (T-358, #48, DEC-083).
 - `phase status` names every neighbour, and the help texts fit up to four runs (T-359, #48).
 - `phase test-changed` takes a known memory peak into the queue, and tests run three real projects side by side (T-360, #48).
 - Playbooks and the phase skill say that up to four projects share the compute lane (T-361, #48).
 - `phase test-changed` with nothing to run does not wait in the queue (T-368, #56).
 - npm's log folder `_logs` is no input of a test (T-392, #47).
-- Features that a dependency turns on count for `required-features`, as cargo itself counts them, so these Rust test targets have a unit again (T-393, #58, #64).
-- A line names the Rust targets left out because a required feature is off (T-390, #64).
+- Features that a dependency turns on count for `required-features`, as cargo itself counts them, so these Rust test targets have a unit again (T-393, #64).
+- A line names the Rust targets left out because a required feature is off (T-390, #58, #64).
 
 ## 1.11.0 (2026-12-27)
 
