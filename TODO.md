@@ -9478,10 +9478,8 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-419 · The live check compares phase with cargo test --workspace
-- status: claimed
+- status: done
 - owner: phase-T-419-claude
-- claimed: 2026-12-27T15:39+01:00
-- session: 1d503159-363e-44c5-ba9e-56cc97689846
 - priority: P1 · difficulty: 2 · type: chore
 - milestone: T-414
 - why: The live check had only single packages, so it could not find GitHub #67.
@@ -9494,7 +9492,10 @@
   3. Do not run the live check; check the syntax only.
 - accept: The case fails with phase 2.1.1 and passes with 2.2.0 (checked in LIVE_TEST).
 - verify: python -m compileall -q live
+- commit: 0a012fa555bcc571d3b509409e106fff41d27b3b
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-419-claude): done — Added sample ws and case ws to the live check; syntax checked only, not run
 
 ### T-420 · README, CHANGELOG and version 2.2.0: features of the workspace
 - status: claimed
@@ -9513,6 +9514,61 @@
   4. src/assets/tests.md, section Rust: add the line '- In a workspace phase builds each package with the features that cargo test --workspace gives it. A test for the build without a feature needs a package, or a rust_args setting, that leaves it off.'
 - accept: The four texts are there and cargo check passes.
 - verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-421 · Opening an existing folder with write rights is no write
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-414
+- why: GitHub #68: one Rust test that opens the user folder this way made 853 units run one at a time.
+- summary: The tracer logs it as an open; what a test creates in the folder is logged with its own path anyway.
+- final: One place plus its tests
+- files: tracer/windows/hook.cpp, tests/
+- read: src/select/trace_windows.rs, tests/select_trace_windows_node_disk_tests.rs, tests/support/select_trace_windows.rs
+- steps:
+  1. In tracer/windows/hook.cpp, Hook_NtCreateFile and Hook_NtOpenFile: when the kind would be 'W', use 'O' if all of these hold: the handle is a folder (GetFileInformationByHandleEx with FileStandardInfo, field Directory), this call did not create it (IoStatusBlock->Information is not kFileCreatedInfo; the disposition is not kFileCreate or kFileSupersede), DELETE and GENERIC_ALL are not in the desired access, and kFileDeleteOnClose is not in the options. Put the rule in one helper with a comment that names GitHub #68. If the query fails, keep 'W'.
+  2. Write tests/select_trace_windows_folder_write_rights_tests.rs with a traced Python that calls CreateFileW with FILE_FLAG_BACKUP_SEMANTICS, as in select_trace_windows_node_disk_tests: an existing folder opened with 0x00120089 | 0x00120116 is in opened and not in written; the same open with DELETE (0x00010000) added is in written; os.mkdir of a new folder is in written; a file created in the folder is in written with its own path.
+- accept: The four cases hold.
+- verify: cargo test --test select_trace_windows_folder_write_rights_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-422 · Old one-at-a-time marks because of a folder are tried in parallel once
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-414
+- why: GitHub #68: 853 units are marked already, and the marks must go away by themselves.
+- summary: A mark that phase 2.1.1 or older set because of a folder has no effect any more.
+- final: One place plus its tests
+- files: src/select/store.rs, src/cmd/test_changed.rs, tests/
+- read: tests/test_changed_clash_detection_retry_tests.rs, tests/support/test_changed_3.rs
+- steps:
+  1. In src/select/store.rs give SerialCause::Clash a field rule: u8 with serde default 0: the version of the rules that found the clash. Add a pub const CLASH_RULE: u8 = 1 with a doc comment (1: opening an existing folder with write rights is no write, GitHub #68). New marks get CLASH_RULE; update every place that builds or matches the variant, also wrote() in tests/support/test_changed_3.rs.
+  2. In Plan::serial_cause of src/cmd/test_changed.rs: a Clash with a rule below CLASH_RULE whose path is a folder on disk now (repository-relative below the root, or absolute behind ABS_PREFIX) and whose kind is not Listed counts as no cause. A clash that is found again gets the new rule and stays.
+  3. Add tests/test_changed_folder_marks_tests.rs: an old mark (JSON without the field) for a folder is lifted, one for a file and one of kind listed stay, and a new mark for a folder stays in the next run.
+- accept: The cases hold and test_changed_clash_detection_retry_tests still pass.
+- verify: cargo test --test test_changed_folder_marks_tests --test test_changed_clash_detection_retry_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-423 · The device path of a volume opened without access to its data is no input
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: bug
+- milestone: T-414
+- why: GitHub #69: a unit always runs because of it.
+- summary: Same rule as for PhysicalDrive, plus the texts for #68 and #69.
+- final: One place plus its tests
+- depends: T-420
+- files: tracer/windows/hook.cpp, tests/select_trace_windows_node_disk_tests.rs, README.md, CHANGELOG.md
+- read: tracer/windows/hook.cpp
+- steps:
+  1. In is_known_device_name of tracer/windows/hook.cpp also accept, without regard to case, a name that starts with \??\ or \\?\ or \\.\ followed by STORAGE#Volume# and ends exactly with #{53f5630d-b6bf-11d0-94f2-00a0c91efb8b} (GUID_DEVINTERFACE_VOLUME), with no backslash after the prefix: a path below the volume is a file. Such a name counts only with the same check of kDataAccessMask as PhysicalDrive. Extend the comment above the function (GitHub #69).
+  2. In tests/select_trace_windows_node_disk_tests.rs add a test: the traced Python finds the volume interface paths with SetupDiGetClassDevsW / SetupDiEnumDeviceInterfaces / SetupDiGetDeviceInterfaceDetailW, or with CM_Get_Device_Interface_ListW of cfgmgr32 (simpler), opens the first one with access 0 and the trace is not untraceable. When there is none, the test returns early like the others.
+  3. README.md, paragraph 'Not inputs (DEC-082)': name the volume interface path beside PhysicalDrive.
+  4. CHANGELOG.md, list of 2.2.0: '- A test that opens an existing folder with write rights no longer makes other tests run one at a time, and old marks for this reason go away by themselves (T-421, T-422, #68).' and '- The device path of a volume, opened without access to its data, no longer makes a test always run (T-423, #69).' Change the first line of the section to 'GitHub #67, #68 and #69.' and keep the note behind it.
+- accept: The new test passes and the texts are there.
+- verify: cargo test --test select_trace_windows_node_disk_tests
 - note (2026-12-27, claude-opus-5.5): added
 
 ## Ideas
