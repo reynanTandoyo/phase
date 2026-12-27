@@ -13,7 +13,9 @@
 //! - [`StackRunner`]: runs selected units of one project and reports a
 //!   [`UnitResult`] per unit, or gives the command that runs one unit alone
 //!   ([`UnitCommand`]) so `phase test-changed` can trace it (M25), or several
-//!   units in one call ([`SharedCommand`], DEC-078).
+//!   units in one call ([`SharedCommand`], DEC-078). Where only the runner knows
+//!   which process ran which unit, it splits the trace of the call itself
+//!   ([`StackRunner::split_shared`], DEC-084).
 //!
 //! Test files that only the project's own runner knows (DEC-081): the graph
 //! names the projects to ask ([`StackGraph::list_requests`]), the runner answers
@@ -308,6 +310,48 @@ pub struct SharedCommand<'a> {
     pub command: UnitCommand,
 }
 
+/// A shared call as its runner splits it (DEC-084). Each unit of the call is in
+/// one of `passed`, `failed` and `alone`. Paths are absolute OS paths, with
+/// either separator.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SharedSplit {
+    /// Unit id -> the pass of the unit and what it observed.
+    pub passed: BTreeMap<String, PassedUnit>,
+    /// Unit id -> what the own processes of a unit that failed observed; empty
+    /// when that is not known.
+    pub failed: BTreeMap<String, trace::TraceLog>,
+    /// Unit id -> why the unit has to run alone: the call does not say what it
+    /// observed, or did not run it.
+    pub alone: BTreeMap<String, String>,
+    /// What the processes observed that belong to no unit. It belongs to every
+    /// unit, except the files in `divided`.
+    pub shared: trace::TraceLog,
+    /// Files that belong only to the units that used them: the sources that the
+    /// runner loaded for a test, and the test files.
+    pub divided: BTreeSet<String>,
+}
+
+impl SharedSplit {
+    /// Says that each of `units` has to run alone because of `reason`.
+    pub fn run_alone(&mut self, units: &[&TestUnit], reason: &str) {
+        let units = units.iter();
+        self.alone
+            .extend(units.map(|unit| (unit.id.clone(), reason.to_string())));
+    }
+}
+
+/// A unit that passed in a shared call ([`SharedSplit`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PassedUnit {
+    /// The unit's result.
+    pub result: UnitResult,
+    /// What the unit's own processes observed.
+    pub own: trace::TraceLog,
+    /// The files that the runner loaded for the unit, also when the trace does
+    /// not show that they were read.
+    pub used: BTreeSet<String>,
+}
+
 /// Runs selected units of one stack.
 pub trait StackRunner {
     /// Runs `units` (all from `project`) and reports one result per unit.
@@ -389,6 +433,36 @@ pub trait StackRunner {
     ) -> Option<Vec<UnitResult>> {
         let _ = (units, command, outcome, echo);
         None
+    }
+
+    /// Makes the shared `command` write its reports into `dir`, the folder of
+    /// this one call, and returns the files it needs there, each with its text.
+    /// They are written right before the call starts, because `dir` is emptied
+    /// first. The default changes nothing.
+    fn shared_files(
+        &self,
+        _command: &mut UnitCommand,
+        _dir: &Path,
+    ) -> Vec<(PathBuf, &'static str)> {
+        Vec::new()
+    }
+
+    /// Splits the shared `command` for `units`, which ran with `outcome`, by
+    /// unit, for a runner whose tests run in numbered worker processes: `trace`
+    /// is split by worker number ([`trace::Tracer::run_split_by_worker`]). A unit
+    /// runs alone when anything about it is not clear, so the default says that
+    /// of each.
+    fn split_shared(
+        &self,
+        units: &[&TestUnit],
+        _command: &UnitCommand,
+        _outcome: &RunOutcome,
+        _trace: trace::SplitTrace,
+        _echo: Echo,
+    ) -> SharedSplit {
+        let mut split = SharedSplit::default();
+        split.run_alone(units, "this runner does not name its worker processes");
+        split
     }
 }
 
@@ -504,7 +578,8 @@ pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
     entries.push(StackEntry::new(
         Stack::Js,
         js::JsGraph::new().with_runner(config.raw.test_select.js_runner.clone()),
-        js_run::JsRunner::new(config.raw.test_select.js_runner.clone()),
+        js_run::JsRunner::new(config.raw.test_select.js_runner.clone())
+            .with_shared_calls(config.vitest_batch()),
     ));
 
     entries.push(StackEntry::new(

@@ -29,6 +29,16 @@
 //! out. A file that fails runs again alone; a file marked serial never joins a
 //! call.
 //!
+//! Shared Vitest calls (T-364, DEC-084): the Vitest files of a project share a
+//! call too, split by worker process ([`Tracer::run_split_by_worker`]) and by
+//! what Vitest itself says about its files ([`StackRunner::split_shared`]). A
+//! source that Vitest loaded for some test files belongs to exactly those,
+//! everything else that the call observed belongs to every file of it. A file
+//! about which the call does not say this (browser mode, threads, no isolation)
+//! gets no record from it and runs in a call of its own afterwards; one line per
+//! reason says how many do. While a shared Vitest call runs, no other call of its
+//! project does, since each one already uses every core.
+//!
 //! One at a time (T-378): two units of the parallel batch that used one path,
 //! which at least one of them wrote, are marked serial with that path, and a
 //! warning names it. What `[test_select] ignore` or `shared_files` matches, the
@@ -148,6 +158,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::accepted;
+use crate::atomic::write_atomic_str;
 use crate::cli::TestChangedArgs;
 use crate::cmd::run::{TEST_ALL_VAR, take_turn};
 use crate::cmd::version::VERSION;
@@ -177,9 +188,9 @@ use crate::select::trace::{
     Tracer,
 };
 use crate::select::{
-    self, Choice, Deps, FileUniverse, ListRequest, Project, Reason, Selection, SharedCommand,
-    Stack, StackEntry, TestFiles, TestUnit, UnitCommand, UnitResult, default_ignore, digest,
-    in_dir, is_ignored, is_left_out,
+    self, Choice, Deps, FileUniverse, ListRequest, PassedUnit, Project, Reason, Selection,
+    SharedCommand, Stack, StackEntry, TestFiles, TestUnit, UnitCommand, UnitResult, default_ignore,
+    digest, in_dir, is_ignored, is_left_out,
 };
 use crate::state::{CycleState, PhaseKind, StateStore};
 
@@ -2303,12 +2314,25 @@ struct SharedCall<'a> {
     command: UnitCommand,
     /// The folder of the call, see [`TracedJob::dir`].
     dir: PathBuf,
+    /// The files the command needs in `dir`, each with its text.
+    files: Vec<(PathBuf, &'static str)>,
+}
+
+impl SharedCall<'_> {
+    /// True when the call is split by worker process and by what its runner says
+    /// ([`StackRunner::split_shared`]): a Vitest call.
+    fn is_split_by_worker(&self) -> bool {
+        self.jobs
+            .first()
+            .is_some_and(|job| job.unit.stack == Stack::Js)
+    }
 }
 
 /// One traced command of the parallel batch.
+#[derive(Clone, Copy)]
 enum BatchJob<'a> {
-    Alone(TracedJob<'a>),
-    Shared(SharedCall<'a>),
+    Alone(&'a TracedJob<'a>),
+    Shared(&'a SharedCall<'a>),
 }
 
 impl BatchJob<'_> {
@@ -2326,13 +2350,21 @@ impl BatchJob<'_> {
         }
     }
 
-    /// The project of a [`Stack::Dart`] job, `None` for every other stack.
-    fn dart_project(&self) -> Option<usize> {
-        let (project, unit) = match self {
-            BatchJob::Alone(job) => (job.project, job.unit),
-            BatchJob::Shared(call) => (call.project, call.jobs.first()?.unit),
+    /// The project of a job that cannot run beside every other job of the same
+    /// project, and whether it must be the only one. Two `flutter test` or `dart
+    /// test` processes race on the package's `build/` folder. A shared Vitest
+    /// call starts a worker for each core; the files that have a call of their
+    /// own run side by side.
+    fn project_use(&self) -> Option<(usize, bool)> {
+        let (project, unit, is_shared) = match self {
+            BatchJob::Alone(job) => (job.project, job.unit, false),
+            BatchJob::Shared(call) => (call.project, call.jobs.first()?.unit, true),
         };
-        (unit.stack == Stack::Dart).then_some(project)
+        match unit.stack {
+            Stack::Dart => Some((project, true)),
+            Stack::Js => Some((project, is_shared)),
+            Stack::Rust | Stack::Python => None,
+        }
     }
 }
 
@@ -2342,6 +2374,26 @@ struct Retry<'a> {
     /// True when the unit itself failed beside other units, so a pass alone
     /// shows that it clashed. False when its whole call failed.
     failed_itself: bool,
+}
+
+/// A unit of a shared call that has no result from it, with the reason: it has
+/// to run in a call of its own, as if it had not been in the shared one.
+type Unshared<'a> = (&'a TracedJob<'a>, String);
+
+/// What a job of the batch leaves to do.
+#[derive(Default)]
+struct Again<'a> {
+    retries: Vec<Retry<'a>>,
+    unshared: Vec<Unshared<'a>>,
+}
+
+impl<'a> From<Vec<Retry<'a>>> for Again<'a> {
+    fn from(retries: Vec<Retry<'a>>) -> Self {
+        Self {
+            retries,
+            unshared: Vec::new(),
+        }
+    }
 }
 
 /// What one traced run of a unit gave back.
@@ -2447,18 +2499,21 @@ fn run_traced(
             .filter(|job| !job.untraced)
             .map(|job| job.unit)
             .collect();
-        for SharedCommand { units, command } in
+        for SharedCommand { units, mut command } in
             entry.runner.shared_commands(root, project, &units)?
         {
             let (jobs, rest) = parallel
                 .into_iter()
                 .partition(|job| units.iter().any(|unit| unit.id == job.unit.id));
             parallel = rest;
+            let dir = next_dir();
+            let files = entry.runner.shared_files(&mut command, &dir);
             shared.push(SharedCall {
                 project: index,
                 jobs,
                 command,
-                dir: next_dir(),
+                dir,
+                files,
             });
         }
         alone.extend(parallel);
@@ -2477,21 +2532,31 @@ fn run_traced(
         listings: PytestListings::new(root, &plan.universe, &plan.projects),
         untraced: untraced_runner,
     };
+    let mut one_by_one: Vec<&TracedJob<'_>> = Vec::new();
     let workers = jobs.clamp(1, (shared.len() + alone.len()).max(1));
-    let mut batch: Vec<BatchJob<'_>> = shared.into_iter().map(BatchJob::Shared).collect();
+    let mut batch: Vec<BatchJob<'_>> = shared.iter().map(BatchJob::Shared).collect();
     if workers > 1 {
-        batch.extend(alone.drain(..).map(BatchJob::Alone));
+        batch.extend(alone.iter().map(BatchJob::Alone));
+    } else {
+        one_by_one.extend(&alone);
     }
-    if !batch.is_empty() {
+    let unshared = runs.run_batch(&batch, workers, tracers, recorder)?;
+    runs.warn_unshared(&unshared, recorder);
+    let workers = jobs.clamp(1, unshared.len().max(1));
+    let unshared = unshared.into_iter().map(|(job, _)| job);
+    if workers > 1 {
+        let batch: Vec<BatchJob<'_>> = unshared.map(BatchJob::Alone).collect();
         runs.run_batch(&batch, workers, tracers, recorder)?;
+    } else {
+        one_by_one.extend(unshared);
     }
 
     // Serial units run after the batch, one at a time. So do the units that
     // run alone when there is only one worker: nothing runs beside them.
-    alone.extend(serial);
-    if !alone.is_empty() {
+    one_by_one.extend(&serial);
+    if !one_by_one.is_empty() {
         let tracer = tracers();
-        for job in &alone {
+        for job in one_by_one {
             runs.run_alone(tracer.as_ref(), job, false, recorder)?;
         }
     }
@@ -2657,11 +2722,10 @@ fn own_file(normalizer: &Normalizer, job: &TracedJob<'_>) -> Option<Observation>
 struct PoolQueue {
     /// Indices of jobs not yet started, in submission order.
     pending: VecDeque<usize>,
-    /// Projects of [`Stack::Dart`] jobs currently running; at most one Dart
-    /// job (a shared call is one job) per project runs at a time so parallel
-    /// `flutter test` / `dart test` processes never race on the package's
-    /// `build/` folder.
-    busy_dart_projects: BTreeSet<usize>,
+    /// Projects whose running jobs keep others of the same project away
+    /// ([`BatchJob::project_use`]): how many run, and whether that is one that
+    /// must be the only one.
+    busy_projects: BTreeMap<usize, (usize, bool)>,
     /// Set when the receiver asks the pool to stop starting new jobs.
     stop: bool,
 }
@@ -2670,38 +2734,49 @@ impl PoolQueue {
     fn new(len: usize) -> Self {
         Self {
             pending: (0..len).collect(),
-            busy_dart_projects: BTreeSet::new(),
+            busy_projects: BTreeMap::new(),
             stop: false,
         }
     }
 
-    /// Takes the next runnable job index, skipping any `Stack::Dart` job whose
-    /// project already has a job running.
+    /// Takes the next job index that can run beside the jobs that are running.
     fn take_runnable(&mut self, jobs: &[BatchJob<'_>]) -> Option<usize> {
-        let pos = self.pending.iter().position(|&index| {
-            jobs.get(index).is_some_and(|job| {
-                job.dart_project()
-                    .is_none_or(|project| !self.busy_dart_projects.contains(&project))
+        let may_start = |job: &BatchJob<'_>| {
+            job.project_use().is_none_or(|(project, only_one)| {
+                self.busy_projects
+                    .get(&project)
+                    .is_none_or(|(_, one_runs)| !only_one && !one_runs)
             })
-        })?;
+        };
+        let pos = self
+            .pending
+            .iter()
+            .position(|&index| jobs.get(index).is_some_and(may_start))?;
         let index = self.pending.remove(pos)?;
-        if let Some(project) = jobs.get(index).and_then(BatchJob::dart_project) {
-            self.busy_dart_projects.insert(project);
+        if let Some((project, only_one)) = jobs.get(index).and_then(BatchJob::project_use) {
+            let (count, one_runs) = self.busy_projects.entry(project).or_default();
+            *count += 1;
+            *one_runs = only_one;
         }
         Some(index)
     }
 
     fn finish(&mut self, job: &BatchJob<'_>) {
-        if let Some(project) = job.dart_project() {
-            self.busy_dart_projects.remove(&project);
+        if let Some((project, _)) = job.project_use()
+            && let Some((count, _)) = self.busy_projects.get_mut(&project)
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.busy_projects.remove(&project);
+            }
         }
     }
 }
 
 /// Runs `jobs` on `workers` threads, each with its own tracer from `tracers`,
 /// and hands every outcome to `done` on this thread as soon as it is there.
-/// Jobs of [`Stack::Dart`] that share a project run one at a time, while units
-/// of other stacks and other Dart projects still run in parallel.
+/// Jobs that would disturb each other in one project do not run at the same time
+/// ([`BatchJob::project_use`]); all others do.
 /// When `done` returns `false` no further job starts; the running ones
 /// finish and are handed over too.
 fn run_pool(
@@ -2782,6 +2857,14 @@ fn run_batch_job(
     let log_dir = fresh_log_dir(job.dir())?;
     let command = job.command();
     let options = run_options(command, Echo::Silent);
+    if let BatchJob::Shared(call) = job
+        && call.is_split_by_worker()
+    {
+        for (path, text) in &call.files {
+            write_atomic_str(path, text)?;
+        }
+        return tracer.run_split_by_worker(&command.command, &options, &log_dir);
+    }
     tracer.run_split(&command.command, &options, &log_dir)
 }
 
@@ -2863,40 +2946,46 @@ impl TracedRuns<'_> {
     /// A unit whose command cannot be started fails at once, and the units of a
     /// shared call that cannot be started run alone. Any other error ends the
     /// run.
-    fn run_batch(
+    ///
+    /// Returns the units that a shared call says nothing about, in the order of
+    /// the batch: they are still to run.
+    fn run_batch<'j>(
         &self,
-        batch: &[BatchJob<'_>],
+        batch: &[BatchJob<'j>],
         workers: usize,
         tracers: &TracerFactory,
         recorder: &mut Recorder,
-    ) -> Result<(), PhaseError> {
+    ) -> Result<Vec<Unshared<'j>>, PhaseError> {
         let mut failure: Option<PhaseError> = None;
         let mut traces: Vec<(&str, trace::Observed)> = Vec::new();
-        let mut retries: Vec<(usize, Vec<Retry<'_>>)> = Vec::new();
+        let mut todo: Vec<(usize, Again<'j>)> = Vec::new();
         run_pool(batch, workers, tracers, self.untraced, |index, outcome| {
-            let Some(job) = batch.get(index) else {
+            let Some(&job) = batch.get(index) else {
                 return true;
             };
             let again = match outcome {
                 Ok((outcome, trace)) => Ok(match job {
-                    BatchJob::Alone(job) => {
-                        self.finish_unit(job, &outcome, &trace, &mut traces, recorder)
+                    BatchJob::Alone(job) => self
+                        .finish_unit(job, &outcome, &trace, &mut traces, recorder)
+                        .into(),
+                    BatchJob::Shared(call) if call.is_split_by_worker() => {
+                        self.finish_split_call(call, &outcome, trace, &mut traces, recorder)
                     }
-                    BatchJob::Shared(call) => {
-                        self.finish_call(call, &outcome, &trace, &mut traces, recorder)
-                    }
+                    BatchJob::Shared(call) => self
+                        .finish_call(call, &outcome, &trace, &mut traces, recorder)
+                        .into(),
                 }),
                 Err(error) => match runner::start_failure(&error) {
-                    Some(failure) => Ok(self.finish_not_started(job, &failure, recorder)),
+                    Some(failure) => Ok(self.finish_not_started(job, &failure, recorder).into()),
                     None => Err(error),
                 },
             };
-            let done = again.and_then(|again| {
-                let failed = again.iter().filter(|retry| retry.failed_itself);
+            let done = again.and_then(|again: Again<'j>| {
+                let failed = again.retries.iter().filter(|retry| retry.failed_itself);
                 recorder
                     .failed_once
                     .extend(failed.map(|retry| retry.job.unit.id.clone()));
-                retries.push((index, again));
+                todo.push((index, again));
                 recorder.save_now_and_then()
             });
             let _ = fs::remove_dir_all(job.dir());
@@ -2927,22 +3016,49 @@ impl TracedRuns<'_> {
                 .mark_serial_because(&id, SerialCause::Clash { path, kind });
         }
 
-        retries.sort_unstable_by_key(|(index, _)| *index);
-        let retries: Vec<Retry<'_>> = retries.into_iter().flat_map(|(_, again)| again).collect();
+        todo.sort_unstable_by_key(|(index, _)| *index);
+        let (mut retries, mut unshared) = (Vec::new(), Vec::new());
+        for (_, again) in todo {
+            retries.extend(again.retries);
+            unshared.extend(again.unshared);
+        }
         if !retries.is_empty() {
             let tracer = tracers();
             for Retry { job, failed_itself } in retries {
                 self.run_alone(tracer.as_ref(), job, failed_itself, recorder)?;
             }
         }
-        Ok(())
+        Ok(unshared)
+    }
+
+    /// Says how many Vitest files run in a call of their own although their
+    /// project has shared ones: one line for each reason.
+    fn warn_unshared(&self, unshared: &[Unshared<'_>], recorder: &mut Recorder) {
+        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (job, reason) in unshared {
+            *counts.entry((&job.unit.project_dir, reason)).or_default() += 1;
+        }
+        for ((dir, reason), count) in counts {
+            let project = if dir.is_empty() {
+                String::new()
+            } else {
+                format!(" of {dir}")
+            };
+            let files = match count {
+                1 => format!("1 Vitest file{project} runs in a call of its own"),
+                count => format!("{count} Vitest files{project} run in calls of their own"),
+            };
+            let warning = format!("warning: {files}: {reason}");
+            warn_line(self.ctx, &warning);
+            recorder.warnings.push(warning);
+        }
     }
 
     /// Handles a job of the batch whose command could not be started: a unit
     /// alone failed, the units of a shared call are returned to run alone.
     fn finish_not_started<'j>(
         &self,
-        job: &'j BatchJob<'j>,
+        job: BatchJob<'j>,
         failure: &StartFailure,
         recorder: &mut Recorder,
     ) -> Vec<Retry<'j>> {
@@ -3113,6 +3229,93 @@ impl TracedRuns<'_> {
             recorder.results.push(result.clone());
         }
         failed.into_iter().map(retry(true)).collect()
+    }
+
+    /// Records the pass of every unit of a shared call that its runner splits
+    /// ([`StackRunner::split_shared`]), and returns the others: a unit that
+    /// failed for another run, and one the call says nothing about for a call of
+    /// its own. What each unit's own processes observed joins `traces`.
+    ///
+    /// A unit that passed observed what its own processes did, the files its
+    /// runner loaded for it, and what the shared processes observed. Only the
+    /// files of the repository that the runner loaded for other units alone are
+    /// left out.
+    fn finish_split_call<'j>(
+        &self,
+        call: &'j SharedCall<'j>,
+        outcome: &RunOutcome,
+        trace: SplitTrace,
+        traces: &mut Vec<(&'j str, trace::Observed)>,
+        recorder: &mut Recorder,
+    ) -> Again<'j> {
+        let mut again = Again::default();
+        let Some(entry) = owner(self.plan, call.project) else {
+            return again;
+        };
+        let units: Vec<&TestUnit> = call.jobs.iter().map(|job| job.unit).collect();
+        let echo = self.ctx.echo();
+        let mut split = entry
+            .runner
+            .split_shared(&units, &call.command, outcome, trace, echo);
+
+        let normalizer = &self.normalizer;
+        let shared = normalizer.normalize(&split.shared);
+        // The units of a call mostly use the same files.
+        let mut known: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut place = |file: String| -> Option<String> {
+            known
+                .entry(file)
+                .or_insert_with_key(|file| normalized_read(normalizer, Path::new(file)))
+                .clone()
+        };
+        let divided: BTreeSet<String> = std::mem::take(&mut split.divided)
+            .into_iter()
+            .filter_map(&mut place)
+            .filter(|path| !path.starts_with(trace::ABS_PREFIX))
+            .map(|path| clash_key(&path))
+            .collect();
+
+        let mut passes: Vec<(&TracedJob<'_>, trace::Observed)> = Vec::new();
+        let mut results: Vec<UnitResult> = Vec::new();
+        for job in &call.jobs {
+            let id = job.unit.id.as_str();
+            if let Some(PassedUnit { result, own, used }) = split.passed.remove(id) {
+                let own = observe(normalizer, &own, job);
+                let mut of_unit = own.clone();
+                let used = used.into_iter().filter_map(&mut place);
+                of_unit.observations.extend(used.map(Observation::Read));
+                let kept: BTreeSet<String> = of_unit
+                    .observations
+                    .iter()
+                    .map(|observation| clash_key(observation.path()))
+                    .collect();
+                let mut observed = shared.joined(&of_unit);
+                observed.observations.retain(|observation| {
+                    let path = clash_key(observation.path());
+                    !divided.contains(&path) || kept.contains(&path)
+                });
+                keep_own_inputs(normalizer, &mut observed, job);
+                passes.push((job, observed));
+                traces.push((id, own));
+                results.push(result);
+            } else if let Some(own) = split.failed.remove(id) {
+                traces.push((id, observe(normalizer, &own, job)));
+                again.retries.push(Retry {
+                    job,
+                    failed_itself: true,
+                });
+            } else {
+                let reason = split.alone.remove(id);
+                let reason = reason.unwrap_or_else(|| "the shared call left it out".to_string());
+                again.unshared.push((job, reason));
+            }
+        }
+        self.record_passes(&passes, recorder);
+        for result in results {
+            echo_line(self.ctx, &format_step_line(&result));
+            recorder.results.push(result);
+        }
+        again
     }
 
     /// Runs one unit alone under `tracer`; if it passes, records the traced
@@ -3421,9 +3624,11 @@ impl TracedRuns<'_> {
             );
             // New observations lift a serial mark. Which Dart sources the
             // compiler reads depends on the other files of the call, though, so
-            // they say nothing about the unit.
+            // they say nothing about the unit. Neither does any other path that
+            // a Vitest file observed in a shared call and not alone.
             if let Some((cause, before)) = marked
-                && before == observed_besides_dart(&recorder.store, id)
+                && (before == observed_besides_dart(&recorder.store, id)
+                    || (job.unit.stack == Stack::Js && still_uses(observed, &cause)))
             {
                 recorder.store.mark_serial_because(id, cause);
             }
@@ -3441,6 +3646,24 @@ fn observed_besides_dart(store: &PassStore, id: &str) -> Option<BTreeSet<Observa
             .cloned()
             .collect(),
     )
+}
+
+/// True when `observed` has the path of the clash that is the `cause` of a mark,
+/// or lists its folder.
+fn still_uses(observed: &trace::Observed, cause: &SerialCause) -> bool {
+    let SerialCause::Clash { path, .. } = cause else {
+        return false;
+    };
+    let folder = parent_dir(path).map(|folder| clash_key(&folder));
+    let path = clash_key(path);
+    observed.observations.iter().any(|observation| {
+        let seen = clash_key(observation.path());
+        let lists = matches!(
+            observation,
+            Observation::Listed(_) | Observation::Searched { .. }
+        );
+        seen == path || (lists && Some(&seen) == folder.as_ref())
+    })
 }
 
 fn is_dart_source(path: &str) -> bool {

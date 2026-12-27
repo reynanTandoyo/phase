@@ -781,6 +781,37 @@ impl Observed {
     pub fn after_run(&self) -> impl Iterator<Item = &Observation> {
         self.observations.iter().filter(|obs| obs.after_run())
     }
+
+    /// What this and `other`, the observations of two logs, are together: the
+    /// same as [`Normalizer::normalize`] of the merged logs. With it, what all
+    /// test files of a call share is normalized once.
+    pub fn joined(&self, other: &Observed) -> Observed {
+        let all = || self.observations.iter().chain(&other.observations);
+        let (mut written, mut listed) = (BTreeSet::new(), BTreeSet::new());
+        let (mut searched, mut read) = (BTreeSet::new(), BTreeSet::new());
+        for observation in all() {
+            match observation {
+                Observation::Written(path) => written.insert(path),
+                Observation::Listed(path) => listed.insert(path),
+                Observation::Searched { folder, .. } => searched.insert(folder),
+                Observation::Read(path) => read.insert(path),
+                Observation::Absent(_) => false,
+            };
+        }
+        let is_known = |path: &String| {
+            written.contains(path) || listed.contains(path) || searched.contains(path)
+        };
+        let stays = |observation: &&Observation| match observation {
+            Observation::Written(_) | Observation::Listed(_) => true,
+            Observation::Searched { folder, .. } => !listed.contains(folder),
+            Observation::Read(path) => !is_known(path),
+            Observation::Absent(path) => !is_known(path) && !read.contains(path),
+        };
+        Observed {
+            observations: all().filter(stays).cloned().collect(),
+            untraceable: join_reasons(self.untraceable.clone(), other.untraceable.clone()),
+        }
+    }
 }
 
 /// The folders [`normalize`] needs: the repository root (and other spellings
@@ -2586,5 +2617,36 @@ mod tests {
         let fresh_ctx = DigestContext::new(tmp.path(), &uni);
         assert!(!digest_matches(&recorded, "ignored.bin", &fresh_ctx));
         assert_eq!(fresh_ctx.content_hashes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn joined_observations_are_those_of_both_logs_together() {
+        let root = if cfg!(windows) { "C:/repo" } else { "/repo" };
+        let kinds = 7;
+        let (mut one, mut other) = (TraceLog::default(), TraceLog::default());
+        // Every pair of kinds has a path of its own.
+        for (first, second) in (0..kinds).flat_map(|a| (0..kinds).map(move |b| (a, b))) {
+            let path = format!("{root}/path_{first}_{second}");
+            for (log, kind) in [(&mut one, first), (&mut other, second)] {
+                match kind {
+                    0 => log.opened.insert(path.clone()),
+                    1 => log.written.insert(path.clone()),
+                    2 => log.listed.insert(path.clone()),
+                    3 => log.absent.insert(path.clone()),
+                    4 => log.searched.insert((path.clone(), "a.txt".to_string())),
+                    5 => log.searched.insert((path.clone(), "b.txt".to_string())),
+                    _ => false,
+                };
+            }
+        }
+        one.untraceable = Some("one".to_string());
+        other.untraceable = Some("other".to_string());
+        let nothing: [(&str, &str); 0] = [];
+        let universe = FileUniverse::from_entries(nothing);
+        let normalizer = Normalizer::new(&TraceRoots::new(root), &universe);
+        let (first, second) = (normalizer.normalize(&one), normalizer.normalize(&other));
+        let both = normalizer.normalize(&TraceLog::merged([one, other]));
+        assert_eq!(first.joined(&second), both);
+        assert_eq!(second.joined(&first).observations, both.observations);
     }
 }
