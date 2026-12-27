@@ -13,13 +13,21 @@
 //! --verbosity=-1` says which files pytest collects, including doctests (`--doctest-modules`,
 //! `--doctest-glob`) and files collected by plugins
 //! ([`StackRunner::list_test_files`]).
+//!
+//! Runs of named test files load the small plugin `src/assets/phase_pytest.py`
+//! (T-374), which keeps pytest from looking at the files next to them. A
+//! runner whose pytest cannot load it runs without it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::atomic::write_atomic_str;
 use crate::config::{DEFAULT_PYTHON_RUNNER, UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER};
 use crate::error::PhaseError;
 use crate::git::Repo;
@@ -48,17 +56,61 @@ const MAX_REASON_CHARS: usize = 500;
 const REPORT_SUBDIR: &str = "test-select";
 const REPORT_FILENAME: &str = "pytest.xml";
 
+/// The plugin that keeps pytest away from files it was not asked to run.
+const PLUGIN_SOURCE: &str = include_str!("../assets/phase_pytest.py");
+const PLUGIN_MODULE: &str = "phase_pytest";
+
+/// The plugin's folder under `<phase_dir>/test-select`. The folder of a single
+/// unit run is emptied right before the run, so the plugin has its own.
+const PLUGIN_SUBDIR: &str = "pytest-plugin";
+
+/// Names the file the plugin writes when phase only asks whether it loads.
+const PLUGIN_PROBE_VAR: &str = "PHASE_PYTEST_PROBE";
+
+/// How long pytest may take to load the plugin.
+const PLUGIN_TIME_LIMIT: Duration = Duration::from_secs(60);
+
+const PYTHONPATH: &str = "PYTHONPATH";
+
+/// Gives every question about the plugin its own answer file.
+static PROBES: AtomicU64 = AtomicU64::new(0);
+
 /// Runs selected Python test units using pytest and a JUnit xunit1 XML report.
 #[derive(Debug, Clone, Default)]
 pub struct PythonRunner {
     /// Configured pytest runner from `[test_select] python_runner`.
     pub python_runner: Option<String>,
+    /// The plugin folder for each base command and project folder asked so
+    /// far; `None` when its pytest cannot load the plugin.
+    plugins: Arc<Mutex<PluginFolders>>,
 }
+
+type PluginFolders = HashMap<(String, PathBuf), Option<PathBuf>>;
 
 impl PythonRunner {
     /// Creates a runner with an optional `[test_select] python_runner` override.
     pub fn new(python_runner: Option<String>) -> Self {
-        Self { python_runner }
+        Self {
+            python_runner,
+            plugins: Arc::default(),
+        }
+    }
+
+    /// The base command for `cwd` and its environment for a run of named test
+    /// files: with the plugin when this pytest can load it, else unchanged.
+    fn file_run_command(&self, root: &Path, cwd: &Path) -> (String, Vec<(OsString, OsString)>) {
+        let base_cmd = self.resolve_command(cwd);
+        let folder = self
+            .plugins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((base_cmd.clone(), cwd.to_path_buf()))
+            .or_insert_with(|| loadable_plugin(root, cwd, &base_cmd))
+            .clone();
+        match folder {
+            Some(folder) => (with_plugin(&base_cmd), plugin_env(&folder)),
+            None => (base_cmd, Vec::new()),
+        }
     }
 
     /// Resolves the base pytest command for a project directory:
@@ -102,9 +154,12 @@ impl StackRunner for PythonRunner {
         // invocation cannot accidentally reuse old results.
         let _ = fs::remove_file(&report_path);
 
-        let base_cmd = self.resolve_command(&cwd);
+        let (base_cmd, env) = self.file_run_command(root, &cwd);
         let command = build_pytest_command(&base_cmd, &report_path, &project.dir, units);
         let options = trace::strip_session_env_options(RunOptions::new().cwd(&cwd).echo(echo));
+        let options = env
+            .into_iter()
+            .fold(options, |options, (key, value)| options.env(key, value));
         let outcome = run_shell(&command, &options)?;
         let results = report_results(&project.dir, units, &report_path, &outcome, echo);
 
@@ -164,13 +219,13 @@ impl StackRunner for PythonRunner {
     ) -> Result<Option<UnitCommand>, PhaseError> {
         let cwd = project_cwd(root, project);
         let report = report_dir.join(REPORT_FILENAME);
-        let base_cmd = self.resolve_command(&cwd);
+        let (base_cmd, env) = self.file_run_command(root, &cwd);
         let command = build_pytest_command(&base_cmd, &report, &project.dir, &[unit]);
         Ok(Some(UnitCommand {
             command,
             cwd,
             report: Some(report),
-            env: Vec::new(),
+            env,
         }))
     }
 
@@ -194,6 +249,59 @@ impl StackRunner for PythonRunner {
             seconds: outcome.duration_ms as f64 / 1000.0,
         })
     }
+}
+
+/// `base_cmd` with the option that loads the plugin.
+fn with_plugin(base_cmd: &str) -> String {
+    format!("{} -p {PLUGIN_MODULE}", base_cmd.trim())
+}
+
+/// The environment in which Python finds the plugin in `folder`. The plugin
+/// takes the folder out of `PYTHONPATH` again when it is loaded.
+fn plugin_env(folder: &Path) -> Vec<(OsString, OsString)> {
+    let mut value = folder.as_os_str().to_os_string();
+    if let Some(inherited) = std::env::var_os(PYTHONPATH).filter(|value| !value.is_empty()) {
+        value.push(PATH_LIST_SEPARATOR);
+        value.push(inherited);
+    }
+    vec![(OsString::from(PYTHONPATH), value)]
+}
+
+/// What separates the folders in `PYTHONPATH`.
+const PATH_LIST_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
+/// Writes the plugin and asks the pytest of `base_cmd` to load it. Returns the
+/// plugin's folder, or `None` when any of this fails: the tests then run
+/// without the plugin, as they always could.
+fn loadable_plugin(root: &Path, cwd: &Path, base_cmd: &str) -> Option<PathBuf> {
+    let folder = junit_report_path(root).parent()?.join(PLUGIN_SUBDIR);
+    if folder.to_string_lossy().contains(PATH_LIST_SEPARATOR) {
+        return None;
+    }
+    let file = folder.join(format!("{PLUGIN_MODULE}.py"));
+    // Runs in other worktrees share the folder: write only what differs.
+    if fs::read(&file).ok().as_deref() != Some(PLUGIN_SOURCE.as_bytes()) {
+        write_atomic_str(&file, PLUGIN_SOURCE).ok()?;
+    }
+    let number = PROBES.fetch_add(1, Ordering::Relaxed);
+    let answer = folder.with_file_name(format!(
+        "{PLUGIN_SUBDIR}-{}-{number}.answer",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&answer);
+    // `--help` runs no test, also when the runner ignores `-p`.
+    let command = format!("{} --help", with_plugin(base_cmd));
+    let options = plugin_env(&folder)
+        .into_iter()
+        .fold(
+            RunOptions::new().cwd(cwd).time_limit(PLUGIN_TIME_LIMIT),
+            |options, (key, value)| options.env(key, value),
+        )
+        .env(PLUGIN_PROBE_VAR, answer.as_os_str());
+    let asked = run_shell(&command, &trace::strip_session_env_options(options));
+    let loaded = asked.is_ok() && fs::read(&answer).is_ok_and(|text| !text.is_empty());
+    let _ = fs::remove_file(&answer);
+    loaded.then_some(folder)
 }
 
 /// The results of `units` from the JUnit report at `report_path` after a
