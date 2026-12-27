@@ -79,6 +79,7 @@ fn record(observations: Observations) -> PassRecord {
             env: "env-1".to_string(),
             untraceable: None,
             phase_version: None,
+            build_inputs: false,
         }),
         at: AT.to_string(),
         sha: SHA.to_string(),

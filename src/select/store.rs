@@ -141,6 +141,11 @@ pub struct TracedPass {
     /// with [`TRACER_ONLY_FAILURE_REASON`] (T-348). `None` in older records.
     #[serde(default)]
     pub phase_version: Option<String>,
+    /// For Rust units: `observations` hold what the build scripts read and the
+    /// files cargo reads its settings from (T-399). False in older records, which
+    /// do not say when one of these changed.
+    #[serde(default)]
+    pub build_inputs: bool,
 }
 
 /// Inputs for recording a traced pass of a unit (M25, T-199).
@@ -228,6 +233,7 @@ impl PassRecord {
                 env: input.env,
                 untraceable,
                 phase_version,
+                build_inputs: input.unit.stack == Stack::Rust,
             }),
             at: at.to_string(),
             sha: sha.to_string(),
@@ -470,6 +476,8 @@ struct TraceEntry {
     untraceable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     phase_version: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    build_inputs: bool,
 }
 
 impl Entry {
@@ -491,6 +499,7 @@ impl Entry {
                     env: trace.env.clone(),
                     untraceable: trace.untraceable.clone(),
                     phase_version: trace.phase_version.clone(),
+                    build_inputs: trace.build_inputs,
                 }
             }),
             at: record.at.clone(),
@@ -530,6 +539,7 @@ impl Entry {
                 env: trace.env,
                 untraceable: trace.untraceable,
                 phase_version: trace.phase_version,
+                build_inputs: trace.build_inputs,
             }),
             at: self.at,
             sha: self.sha,

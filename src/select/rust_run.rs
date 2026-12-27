@@ -19,12 +19,20 @@
 //! build scripts), their `Cargo.toml` files and the workspace's `Cargo.toml`
 //! and `Cargo.lock`.
 //!
+//! Two kinds of inputs stand in no dep-info file (T-399). What a build script
+//! reads: cargo reports each script it ran, also in a build that had nothing to
+//! do, and [`script_inputs`] takes the paths from what the script printed. And
+//! the files cargo reads its settings from ([`cargo_config`]). Without them a
+//! change that alters the test programs would select no test, because the
+//! programs on disk are still the old ones when the tests are chosen.
+//!
 //! Doc tests (T-357, DEC-082): `cargo test --doc` cannot be traced as one
 //! unit. A run says how many doc tests it ran ([`RunFindings::doc_tests`]), and
 //! [`doc_inputs`] gives the inputs of a doc unit that ran none, or says why it
 //! has to run every time.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -36,16 +44,22 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::error::PhaseError;
+use crate::git;
 use crate::runner::Echo;
-use crate::select::rust::metadata_args;
+use crate::select::rust::{cargo_options, metadata_args};
 use crate::select::trace;
-use crate::select::{Deps, FileUniverse, Project, StackRunner, TestUnit, UnitCommand, UnitResult};
+use crate::select::{
+    Deps, FileUniverse, Project, StackRunner, TestUnit, UnitCommand, UnitResult, in_dir,
+};
 
 /// The longest list of exact lib test names (in bytes, with separators) a
 /// lib unit passes on its command line; [`LibTests::filter_args`] replaces a
 /// longer list, so the command stays below the 8191-character limit of
 /// `cmd.exe`.
 pub const MAX_EXACT_FILTER_LEN: usize = 6000;
+
+/// The tag file cargo writes into every target folder.
+const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
 
 /// Windows process creation flag that stops a console window from opening.
 #[cfg(windows)]
@@ -92,7 +106,16 @@ impl StackRunner for RustRunner {
         if unit_key(unit).is_none() {
             return Ok(None);
         }
-        let build = RustBuild::build(root, project, &[unit], &self.rust_args, Echo::Silent)?;
+        // The files git lists only matter for the inputs, which nobody asks for.
+        let universe = FileUniverse::default();
+        let build = RustBuild::build(
+            root,
+            project,
+            &[unit],
+            &universe,
+            &self.rust_args,
+            Echo::Silent,
+        )?;
         Ok(build.unit_command(unit))
     }
 }
@@ -164,18 +187,44 @@ impl RustRunner {
 pub struct UnitInputs {
     /// The test executable the unit runs.
     pub executable: Option<PathBuf>,
-    /// Every source and manifest file the executable was compiled from.
+    /// Every source and manifest file the executable was compiled from, what
+    /// the build scripts read and cargo's settings files.
     pub files: BTreeSet<PathBuf>,
-    /// Why the inputs are incomplete (a dep-info file that could not be
-    /// found or read); `None` when they are complete.
+    /// Every folder a build script reads: a new file in it is a change.
+    pub folders: BTreeSet<PathBuf>,
+    /// Paths that a build script or cargo looks for and that do not exist.
+    pub absent: BTreeSet<PathBuf>,
+    /// Why the inputs are incomplete (a dep-info file or the output of a build
+    /// script that could not be found or read); `None` when they are complete.
     pub untraceable: Option<String>,
 }
 
 impl UnitInputs {
-    /// True when there is no executable, no file and no untraceable reason.
+    /// True when there is no executable, no path and no untraceable reason.
     pub fn is_empty(&self) -> bool {
-        self.executable.is_none() && self.files.is_empty() && self.untraceable.is_none()
+        *self == Self::default()
     }
+
+    fn add(&mut self, inputs: &BuildInputs) {
+        self.files.extend(inputs.files.iter().cloned());
+        self.folders.extend(inputs.folders.iter().cloned());
+        self.absent.extend(inputs.absent.iter().cloned());
+        self.untraceable = join_reasons(self.untraceable.take(), inputs.untraceable.clone());
+    }
+}
+
+/// Inputs of a build that no dep-info file lists (T-399): what build scripts
+/// read ([`script_inputs`]) or cargo's settings ([`cargo_config`]). The paths
+/// are absolute OS paths.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildInputs {
+    pub files: BTreeSet<PathBuf>,
+    /// Folders whose entries count.
+    pub folders: BTreeSet<PathBuf>,
+    /// Paths that do not exist.
+    pub absent: BTreeSet<PathBuf>,
+    /// Why more inputs may exist; `None` when these are all.
+    pub untraceable: Option<String>,
 }
 
 /// One test executable from the build.
@@ -208,6 +257,9 @@ struct PackageBuild {
     shared: BTreeSet<PathBuf>,
     /// Why `shared` is incomplete; `None` when it is complete.
     untraceable: Option<String>,
+    /// What the build scripts behind the test executables read. Every
+    /// executable of the package shares it.
+    scripts: BuildInputs,
     /// The tests of the lib executable by unit, or why listing them failed;
     /// `None` when no lib unit was built.
     lib_tests: Option<Result<LibTests, String>>,
@@ -223,21 +275,25 @@ pub struct RustBuild {
     packages: BTreeMap<String, PackageBuild>,
     /// The run-time variables of every package, by its `Cargo.toml`.
     env: BTreeMap<PathBuf, Vec<(OsString, OsString)>>,
+    /// The files cargo reads its settings from.
+    config: BuildInputs,
 }
 
 impl RustBuild {
     /// Builds the selected non-doc targets of `units` (all from `project`)
     /// once per package with `cargo test --no-run
     /// --message-format=json-render-diagnostics` (the package and target
-    /// flags of [`StackRunner::run`]) and reads every test executable and
-    /// dep-info file. Compiler errors are printed to stderr as `echo` says;
-    /// a failed build fails every selected unit of its package
-    /// ([`RustBuild::failed`]). `rust_args` are the cargo options of
-    /// `[test_select] rust_args`.
+    /// flags of [`StackRunner::run`]) and reads every test executable, every
+    /// dep-info file and what every build script printed. Compiler errors are
+    /// printed to stderr as `echo` says; a failed build fails every selected
+    /// unit of its package ([`RustBuild::failed`]). `universe` holds the files
+    /// git lists in the repository at `root`, `rust_args` are the cargo options
+    /// of `[test_select] rust_args`.
     pub fn build(
         root: &Path,
         project: &Project,
         units: &[&TestUnit],
+        universe: &FileUniverse,
         rust_args: &[String],
         echo: Echo,
     ) -> Result<Self, PhaseError> {
@@ -260,7 +316,10 @@ impl RustBuild {
                 packages.insert(pkg, build);
                 continue;
             }
-            build.collect(&cwd, &read_artifacts(&outcome.stdout));
+            let artifacts = read_artifacts(&outcome.stdout);
+            build.collect(&cwd, &artifacts);
+            let scripts = read_script_runs(&outcome.stdout);
+            build.scripts = script_inputs(root, universe, &artifacts, &scripts);
             if targets.lib {
                 let listed = build.list_lib_tests()?;
                 build.lib_tests = Some(listed.map(|all| LibTests::of_package(all, project, &pkg)));
@@ -272,7 +331,11 @@ impl RustBuild {
         } else {
             BTreeMap::new()
         };
-        Ok(Self { packages, env })
+        Ok(Self {
+            packages,
+            env,
+            config: cargo_config(&cwd, rust_args),
+        })
     }
 
     /// How long the failed build of `unit`'s package took; `None` when it
@@ -347,9 +410,10 @@ impl RustBuild {
     }
 
     /// The compile-time inputs of `unit`: its executable, every file its
-    /// dep-info lists, the inputs its package's test executables share and
-    /// its package's `Cargo.toml`. Untraceable when the unit has no
-    /// executable or a dep-info file could not be read.
+    /// dep-info lists, the inputs its package's test executables share (with
+    /// what the build scripts read), its package's `Cargo.toml` and cargo's
+    /// settings. Untraceable when the unit has no executable or some of its
+    /// inputs are unknown.
     pub fn unit_inputs(&self, unit: &TestUnit) -> UnitInputs {
         let Some(package) = self.packages.get(&unit.run.package) else {
             return UnitInputs {
@@ -369,11 +433,15 @@ impl RustBuild {
         let mut files = binary.sources.clone();
         files.extend(package.shared.iter().cloned());
         files.insert(binary.manifest.clone());
-        UnitInputs {
+        let mut inputs = UnitInputs {
             executable: Some(binary.executable.clone()),
             files,
             untraceable: join_reasons(binary.untraceable.clone(), package.untraceable.clone()),
-        }
+            ..UnitInputs::default()
+        };
+        inputs.add(&package.scripts);
+        inputs.add(&self.config);
+        inputs
     }
 }
 
@@ -666,13 +734,17 @@ pub struct DocInputs {
     pub folders: BTreeSet<String>,
     /// The `Cargo.toml` of the unit's package, one of `files`.
     pub manifest: String,
+    /// The files cargo reads its settings from, which can turn on code with doc
+    /// tests. They may lie outside the repository.
+    pub config: BuildInputs,
 }
 
 /// The inputs of the doc unit `unit`, which passed with `doc_tests` doc tests
 /// (`None`: unknown), or why it has to run every time: it ran a doc test, its
-/// static dependencies are not known, or a local package it uses has a build
-/// script or lies outside the files git lists. The build script of a package
-/// from a registry does not count: it cannot change the docs of a local one.
+/// static dependencies or cargo's settings are not known, or a local package it
+/// uses has a build script or lies outside the files git lists. The build script
+/// of a package from a registry does not count: it cannot change the docs of a
+/// local one.
 pub fn doc_inputs(
     root: &Path,
     project: &Project,
@@ -697,7 +769,15 @@ pub fn doc_inputs(
     let cwd = project_cwd(root, project);
     let manifests = local_manifests(&cwd, &unit.run.package, rust_args)?;
 
-    let mut inputs = DocInputs::default();
+    let config = cargo_config(&cwd, rust_args);
+    if let Some(reason) = config.untraceable {
+        return Err(reason);
+    }
+
+    let mut inputs = DocInputs {
+        config,
+        ..DocInputs::default()
+    };
     add_folder(&mut inputs, universe, &project.dir);
     for manifest in &manifests {
         let folder = manifest
@@ -1014,6 +1094,393 @@ impl Artifact {
             Some(("lib".to_string(), String::new()))
         }
     }
+}
+
+/// One `build-script-executed` message of `cargo --message-format=json`. Cargo
+/// sends it for every build script behind the build, also when the script did not
+/// have to run again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptRun {
+    /// The package of the script, as in [`Artifact::package_id`].
+    pub package_id: String,
+    /// The folder the script writes to (`OUT_DIR`).
+    pub out_dir: PathBuf,
+}
+
+/// Every `build-script-executed` message in the JSON lines `stdout`; other lines
+/// are skipped.
+pub fn read_script_runs(stdout: &str) -> Vec<ScriptRun> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let value: Value = serde_json::from_str(line.trim()).ok()?;
+            let text = |key: &str| value.get(key).and_then(Value::as_str);
+            (text("reason")? == "build-script-executed").then(|| ScriptRun {
+                package_id: text("package_id").unwrap_or_default().to_string(),
+                out_dir: PathBuf::from(text("out_dir").unwrap_or_default()),
+            })
+        })
+        .collect()
+}
+
+/// What a build script with the output folder `out_dir` printed when it last
+/// ran, as cargo reads it: from `run/stdout` beside that folder (cargo 1.100),
+/// else from `output` (older). When the target folder was moved since then, the
+/// output folder is given as it is now.
+pub fn script_output(out_dir: &Path) -> io::Result<Vec<u8>> {
+    let folder = out_dir.parent().unwrap_or(out_dir);
+    let new = folder.join("run").join("stdout");
+    let file = if new.is_file() {
+        new
+    } else {
+        folder.join("output")
+    };
+    let output = fs::read(&file)?;
+    let now = out_dir.to_string_lossy();
+    match fs::read_to_string(file.with_file_name("root-output")) {
+        Ok(then) if !then.is_empty() && then != now => {
+            // Only the lines with UTF-8 count, see `rerun_paths`.
+            let output = String::from_utf8_lossy(&output);
+            Ok(output.replace(&then, &now).into_bytes())
+        }
+        _ => Ok(output),
+    }
+}
+
+/// The paths a build script names in the `rerun-if-changed` lines of its
+/// `output`, by cargo's rules: `cargo:` and `cargo::` begin a line for cargo, and
+/// a line that is no UTF-8 is skipped. `None` when it has no `rerun-if` line at
+/// all: cargo then runs the script again when any file of its package changes.
+pub fn rerun_paths(output: &[u8]) -> Option<Vec<String>> {
+    let mut paths = None;
+    for line in output.split(|byte| *byte == b'\n') {
+        let line = std::str::from_utf8(line).unwrap_or_default().trim();
+        let rule = line
+            .strip_prefix("cargo::")
+            .or_else(|| line.strip_prefix("cargo:"))
+            .unwrap_or_default();
+        if let Some(path) = rule.strip_prefix("rerun-if-changed=") {
+            paths.get_or_insert_with(Vec::new).push(path.to_string());
+        } else if rule.starts_with("rerun-if-env-changed=") {
+            // The variable is part of the environment digest that every record
+            // has. One that the digest leaves out stays left out: those of a
+            // session, which the build does not see either
+            // (`trace::SESSION_ENV_RULES`), and those of phase itself
+            // (`trace::RUN_ENV_PREFIX`).
+            paths.get_or_insert_with(Vec::new);
+        }
+    }
+    paths
+}
+
+/// What the build scripts of one build read (T-399): `runs` and `artifacts` are
+/// cargo's messages about it, `universe` the files git lists in the repository
+/// at `root`.
+///
+/// A script of a local package depends on every path it names with
+/// `rerun-if-changed`; a folder stands for everything in it, except new files
+/// that git ignores, as for every listed folder. A script that prints no
+/// `rerun-if` line depends on its whole package ([`InputFinder::add_package`]).
+/// Of a package from a registry or from git only the named paths inside the
+/// repository count: its own files change only with `Cargo.lock`. The output of a
+/// script that cannot be read makes the inputs untraceable.
+pub fn script_inputs(
+    root: &Path,
+    universe: &FileUniverse,
+    artifacts: &[Artifact],
+    runs: &[ScriptRun],
+) -> BuildInputs {
+    let mut inputs = BuildInputs::default();
+    let mut unknown = |package_id: &str, why: &str| {
+        let name = package_name(package_id).unwrap_or(package_id);
+        let reason = format!("what the build script of `{name}` reads is unknown: {why}");
+        inputs.untraceable = join_reasons(inputs.untraceable.take(), Some(reason));
+    };
+    let mut found = Vec::new();
+    for run in runs {
+        let package = artifacts
+            .iter()
+            .find(|artifact| artifact.package_id == run.package_id);
+        let Some((package, dir)) = package.and_then(|p| Some((p, p.manifest_path.parent()?)))
+        else {
+            unknown(&run.package_id, "cargo did not say where the package is");
+            continue;
+        };
+        match script_output(&run.out_dir) {
+            Ok(output) => found.push((package.is_local(), dir, run, rerun_paths(&output))),
+            Err(error) => {
+                let folder = run.out_dir.display();
+                unknown(
+                    &run.package_id,
+                    &format!("its output beside {folder} could not be read: {error}"),
+                );
+            }
+        }
+    }
+    let is_script = |artifact: &&Artifact| {
+        artifact.is_local() && artifact.kinds.iter().any(|kind| kind == "custom-build")
+    };
+    for script in artifacts.iter().filter(is_script) {
+        if !runs.iter().any(|run| run.package_id == script.package_id) {
+            unknown(&script.package_id, "cargo did not say where its output is");
+        }
+    }
+    for (is_local, dir, run, paths) in found {
+        let mut finder = InputFinder::new(root, dir, &run.out_dir, &mut inputs);
+        match paths {
+            Some(paths) => {
+                for path in paths {
+                    // Cargo takes a relative path from the package folder.
+                    let path = dir.join(path);
+                    if is_local || finder.is_in_repository(&path) {
+                        finder.add(&path);
+                    }
+                }
+            }
+            None if is_local => finder.add_package(universe, dir),
+            None => {}
+        }
+    }
+    inputs
+}
+
+/// Adds the paths one build script reads to `inputs`.
+struct InputFinder<'a> {
+    root: &'a Path,
+    /// Folders that hold no input, as by [`place_of`]: the one of the script
+    /// itself and the target folder.
+    skipped: Vec<PathBuf>,
+    /// The folders whose entries were added.
+    walked: BTreeSet<PathBuf>,
+    inputs: &'a mut BuildInputs,
+}
+
+impl<'a> InputFinder<'a> {
+    /// For a script of the package in `package_dir` with the output folder
+    /// `out_dir`.
+    fn new(
+        root: &'a Path,
+        package_dir: &Path,
+        out_dir: &Path,
+        inputs: &'a mut BuildInputs,
+    ) -> Self {
+        let folders = [out_dir.parent(), target_dir(package_dir, out_dir)];
+        Self {
+            root,
+            skipped: folders.into_iter().flatten().map(place_of).collect(),
+            walked: BTreeSet::new(),
+            inputs,
+        }
+    }
+
+    fn is_in_repository(&self, path: &Path) -> bool {
+        place_of(path).starts_with(place_of(self.root))
+    }
+
+    /// Adds `path`; of a folder, everything in it.
+    fn add(&mut self, path: &Path) {
+        // Without `..`, so equal paths are equal.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        self.add_below(path, &mut Vec::new());
+    }
+
+    /// [`InputFinder::add`] for a path found in the folders `above`.
+    fn add_below(&mut self, path: PathBuf, above: &mut Vec<PathBuf>) {
+        let place = place_of(&path);
+        let in_git = place.components().any(|part| part.as_os_str() == ".git");
+        if in_git || self.skipped.iter().any(|dir| place.starts_with(dir)) {
+            return;
+        }
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                self.inputs.folders.insert(path.clone());
+                // A link can lead back to a folder above it.
+                if above.contains(&place) || !self.walked.insert(path.clone()) {
+                    return;
+                }
+                above.push(place);
+                // The digest of a folder that cannot be read says so.
+                for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
+                    let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+                    if is_file && entry.file_name() != ".git" {
+                        self.inputs.files.insert(entry.path());
+                    } else {
+                        self.add_below(entry.path(), above);
+                    }
+                }
+                above.pop();
+            }
+            Err(error) if is_missing(&error) => {
+                self.inputs.absent.insert(path);
+            }
+            Ok(_) | Err(_) => {
+                self.inputs.files.insert(path);
+            }
+        }
+    }
+
+    /// Adds the package in `dir`, by cargo's rule for a script without a
+    /// `rerun-if` line: every file git lists in it, without the packages below
+    /// it, and the folders that hold them. When git does not list the package,
+    /// everything in its folder except `target`.
+    fn add_package(&mut self, universe: &FileUniverse, dir: &Path) {
+        let listed = repo_relative(self.root, dir).filter(|folder| {
+            universe.contains(format!("{folder}/Cargo.toml").trim_start_matches('/'))
+        });
+        let Some(folder) = listed else {
+            self.skipped.push(place_of(&dir.join("target")));
+            self.add(dir);
+            return;
+        };
+        let mut left_out: Vec<String> = self
+            .skipped
+            .iter()
+            .filter_map(|skipped| repo_relative(self.root, skipped))
+            .collect();
+        left_out.extend(
+            universe
+                .under(&folder)
+                .filter_map(|(path, _)| path.strip_suffix("/Cargo.toml"))
+                .filter(|package| *package != folder)
+                .map(str::to_string),
+        );
+        let mut folders = BTreeSet::from([folder.as_str()]);
+        for (path, _) in universe.under(&folder) {
+            // Of a folder that is left out only its own place counts.
+            let outside = left_out
+                .iter()
+                .filter(|dir| in_dir(path, dir))
+                .min_by_key(|dir| dir.len());
+            let mut entry = outside.map_or(path, String::as_str);
+            if outside.is_none() {
+                let file = self.root.join(path);
+                if file.is_dir() {
+                    // A submodule.
+                    self.add(&file);
+                } else {
+                    self.inputs.files.insert(file);
+                }
+            }
+            while let Some((parent, _)) = entry.rsplit_once('/') {
+                if parent == folder || !folders.insert(parent) {
+                    break;
+                }
+                entry = parent;
+            }
+        }
+        let folders = folders.into_iter().map(|folder| self.root.join(folder));
+        self.inputs.folders.extend(folders);
+    }
+}
+
+/// The target folder that holds the output folder `out_dir` of the build script
+/// of the package in `package_dir`: the nearest one above it with cargo's tag.
+/// Cargo does not tag a folder that existed before; then it is the one with
+/// `<profile>/build` in it. A folder that holds the package too is the target
+/// folder of another project.
+fn target_dir<'p>(package_dir: &Path, out_dir: &'p Path) -> Option<&'p Path> {
+    let package = place_of(package_dir);
+    let above: Vec<&Path> = out_dir
+        .ancestors()
+        .take_while(|dir| !package.starts_with(place_of(dir)))
+        .collect();
+    let is_build = |dir: &&Path| dir.file_name().is_some_and(|name| name == "build");
+    above
+        .iter()
+        .find(|dir| dir.join(CACHEDIR_TAG).is_file())
+        .or_else(|| above.get(above.iter().position(is_build)? + 2))
+        .copied()
+}
+
+/// `path` in one spelling, to compare it with others: links are followed as far
+/// as it exists, and on Windows it is in lower case.
+fn place_of(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let known = path.ancestors().find(|dir| dir.exists());
+    let place = match known.and_then(|dir| Some((dir, path.strip_prefix(dir).ok()?))) {
+        Some((dir, rest)) => git::normalize_path(dir).join(rest),
+        None => path,
+    };
+    if cfg!(windows) {
+        PathBuf::from(place.to_string_lossy().to_lowercase())
+    } else {
+        place
+    }
+}
+
+/// True when nothing is at the path that gave `error`.
+fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The files cargo reads its settings from when it runs in `cwd` with the
+/// options `rust_args` (T-399): `config.toml` and `config` in the `.cargo` folder
+/// of `cwd` and of every folder above it and in cargo's home folder, the files
+/// that `--config` names, and those that one of these files includes. One that
+/// does not exist is in `absent`, so a new one counts. A file that cannot be read
+/// makes the inputs untraceable, because it may include others.
+pub fn cargo_config(cwd: &Path, rust_args: &[String]) -> BuildInputs {
+    let home = env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| cwd.join(home))
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")));
+    let mut wanted: Vec<PathBuf> = cwd
+        .ancestors()
+        .map(|dir| dir.join(".cargo"))
+        .chain(home)
+        .flat_map(|dir| ["config.toml", "config"].map(|name| dir.join(name)))
+        .collect();
+    // `--config` takes a setting too; cargo looks for a file first.
+    let options = cargo_options(rust_args).unwrap_or_default();
+    let values = options.iter().filter(|option| option.name == "--config");
+    wanted.extend(
+        values
+            .filter_map(|option| Some(cwd.join(option.value?)))
+            .filter(|path| path.exists()),
+    );
+
+    let mut inputs = BuildInputs::default();
+    while let Some(path) = wanted.pop() {
+        if inputs.files.contains(&path) || inputs.absent.contains(&path) {
+            continue;
+        }
+        let read = match fs::read_to_string(&path) {
+            Err(error) if is_missing(&error) => {
+                inputs.absent.insert(path);
+                continue;
+            }
+            read => read.map_err(|error| error.to_string()),
+        };
+        let folder = path.parent().unwrap_or(cwd);
+        match read.and_then(|text| included_configs(&text)) {
+            Ok(included) => wanted.extend(included.iter().map(|other| folder.join(other))),
+            Err(error) => {
+                let reason = format!(
+                    "the cargo settings in {} could not be read: {error}",
+                    path.display()
+                );
+                inputs.untraceable = join_reasons(inputs.untraceable.take(), Some(reason));
+            }
+        }
+        inputs.files.insert(path);
+    }
+    inputs
+}
+
+/// The files the cargo settings `text` include, as they are written there: each
+/// entry of `include` is a path or a table with one.
+fn included_configs(text: &str) -> Result<Vec<String>, String> {
+    let settings: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
+    let entries = settings.get("include").and_then(toml::Value::as_array);
+    Ok(entries
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str().or_else(|| entry.get("path")?.as_str()))
+        .map(str::to_string)
+        .collect())
 }
 
 /// Every `compiler-artifact` message in the JSON lines `stdout`; other lines

@@ -46,7 +46,9 @@
 //! untraced ([`RustBuild::build`]); each unit then runs its test executable
 //! directly under the tracer. A compiled test binary reads no source files,
 //! so the files its dep-info lists (with its executable and the manifests,
-//! [`RustBuild::unit_inputs`]) are added to its trace as read. A failed build
+//! [`RustBuild::unit_inputs`]) are added to its trace as read, and so are what
+//! the build scripts read and cargo's settings files (T-399). A record without
+//! these is of an older phase, and its unit runs once. A failed build
 //! fails every selected unit of its package. Doc tests run untraced; a doc unit
 //! that ran none is recorded with the files of its workspace as its inputs, and
 //! any other one always runs ([`doc_inputs`], T-357). Every
@@ -179,6 +181,12 @@ pub const TRACE_DIR: &str = "trace";
 /// Why a unit runs although the tracer works: its last pass was not traced,
 /// so nothing it observed is known (DEC-044).
 pub const NOT_TRACED_REASON: &str = "its last pass was not traced";
+
+/// Why a Rust unit runs although nothing in its record changed: an older phase
+/// made the record, without what the build scripts read and cargo's settings
+/// files (T-399). The new record has them.
+pub const NO_BUILD_INPUTS_REASON: &str =
+    "its last pass was recorded without the inputs of build scripts and cargo's settings";
 
 /// Note printed when every unit is selected because older pass records lack a
 /// stored environment variable map and carry a different digest (T-340).
@@ -777,6 +785,7 @@ impl Plan {
                     no_history.as_ref(),
                 )?;
                 run_untraced_passes(&mut selection, &store);
+                run_passes_without_build_inputs(&mut selection, &store);
                 selection
             }
             Tracing::Off(reason) => {
@@ -956,6 +965,22 @@ fn run_untraced_passes(selection: &mut Selection, store: &PassStore) {
                     .is_none_or(|record| record.trace.is_none())
         },
         &Reason::Untraceable(NOT_TRACED_REASON.to_string()),
+    );
+}
+
+/// Selects every skipped Rust unit whose record does not hold the inputs of its
+/// build ([`TracedPass::build_inputs`]): nothing tells whether one changed.
+fn run_passes_without_build_inputs(selection: &mut Selection, store: &PassStore) {
+    select_skipped(
+        selection,
+        |choice| {
+            choice.stack == Stack::Rust
+                && store
+                    .get(&choice.id)
+                    .and_then(|record| record.trace.as_ref())
+                    .is_some_and(|trace| !trace.build_inputs)
+        },
+        &Reason::Untraceable(NO_BUILD_INPUTS_REASON.to_string()),
     );
 }
 
@@ -2184,7 +2209,8 @@ fn run_traced(
         };
         // Rust units run their test executables, built once per project.
         let rust_build = if project.stack == Stack::Rust {
-            let build = RustBuild::build(root, project, &units, &plan.rust_args, echo)?;
+            let build =
+                RustBuild::build(root, project, &units, &plan.universe, &plan.rust_args, echo)?;
             recorder.findings.extend(build.lib_findings(&units));
             Some(build)
         } else {
@@ -2298,7 +2324,7 @@ fn run_traced(
                     Err(String::new()) // A failure records no inputs.
                 } else if unit.stack == Stack::Rust && unit.run.kind == "doc" {
                     let count = recorder.findings.doc_tests.get(&unit.id).copied();
-                    doc_observations(repo, plan, project, unit, count)
+                    doc_observations(repo, plan, &runs.normalizer, project, unit, count)
                 } else {
                     Err(format!(
                         "the {} runner cannot run one unit alone under the tracer yet",
@@ -2347,6 +2373,7 @@ fn run_traced(
 fn doc_observations(
     repo: &Repo,
     plan: &Plan,
+    normalizer: &Normalizer,
     project: &Project,
     unit: &TestUnit,
     doc_tests: Option<usize>,
@@ -2373,6 +2400,11 @@ fn doc_observations(
         .filter(|pattern| !plan.user_ignore.contains(pattern))
         .cloned()
         .collect();
+    let config = TraceLog {
+        opened: raw_paths(&inputs.config.files),
+        absent: raw_paths(&inputs.config.absent),
+        ..TraceLog::default()
+    };
     let included = |path: &String| matches!(&unit.deps, Deps::Files(deps) if deps.contains(path));
     inputs
         .files
@@ -2385,6 +2417,7 @@ fn doc_observations(
         .into_iter()
         .map(Observation::Read)
         .chain(inputs.folders.into_iter().map(Observation::Listed))
+        .chain(normalizer.normalize(&config).observations)
         .collect();
     let digests = observation_digests(repo, plan, &observations)
         .map_err(|error| format!("its inputs could not be digested: {error}"))?;
@@ -2793,7 +2826,16 @@ impl TracedRuns<'_> {
         );
         if files.own.is_empty() {
             let id = job.unit.id.as_str();
-            traces.extend(files.passes.iter().map(|(_, all)| (id, all.clone())));
+            traces.extend(files.passes.iter().map(|(_, all)| {
+                // What a Rust unit was built from does not say that it used the
+                // path while it ran.
+                let ran = if job.inputs.is_empty() {
+                    all.clone()
+                } else {
+                    self.normalizer.normalize(&trace.whole())
+                };
+                (id, ran)
+            }));
         } else {
             traces.extend(files.own);
         }
@@ -3034,12 +3076,21 @@ impl TracedRuns<'_> {
                 .executable
                 .as_deref()
                 .and_then(|exe| normalized_read(&self.normalizer, exe));
+            let missing = missing_for_build(&self.normalizer, job);
             let (observations, digest_error) = match &digests {
                 Ok(digests) => (
                     digests
                         .iter()
                         .filter(|(observation, _)| observed.observations.contains(observation))
-                        .map(|(observation, digest)| (observation.clone(), digest.clone()))
+                        .map(|(observation, digest)| {
+                            // Also when a test created it since the build.
+                            let digest = if missing.contains(observation) {
+                                trace::ABSENT.to_string()
+                            } else {
+                                digest.clone()
+                            };
+                            (observation.clone(), digest)
+                        })
                         .collect(),
                     None,
                 ),
@@ -3435,41 +3486,63 @@ fn parent_dir(path: &str) -> Option<String> {
 }
 
 /// The normalized observations of a traced run: what `log` reports plus the
-/// unit's `inputs` (its executable and compile-time files, read before the
+/// unit's `inputs` (its executable and what it was built from, read before the
 /// run), untraceable when the inputs are incomplete.
 ///
 /// The unit's own inputs stay reads even when the run writes them (T-228): its
-/// test file, and for Rust its executable and dep-info files. Every other path
-/// the run wrote is an output ([`trace::OUTPUT`]), see [`observation_digests`].
+/// test file, and for Rust its executable and what it was built from. A path
+/// that was missing for the build stays absent. Every other path the run wrote
+/// is an output ([`trace::OUTPUT`]), see [`observation_digests`].
 fn observe(normalizer: &Normalizer, log: &TraceLog, job: &TracedJob<'_>) -> trace::Observed {
-    let inputs = &job.inputs;
-    let mut observed = if inputs.is_empty() {
+    let mut observed = if job.inputs.is_empty() {
         normalizer.normalize(log)
     } else {
         let mut log = log.clone();
-        let files = inputs.files.iter().chain(inputs.executable.iter());
-        log.opened
-            .extend(files.map(|path| path.to_string_lossy().into_owned()));
-        if let Some(reason) = &inputs.untraceable {
-            log.mark_untraceable(reason.clone());
-        }
+        log.add(&input_log(&job.inputs));
         normalizer.normalize(&log)
     };
     keep_own_inputs(normalizer, &mut observed, job);
     observed
 }
 
-/// Puts back the reads of the unit's own inputs that the run also wrote: the
-/// normalizer reports a path that was written as written only, and the self
-/// check of `trace_contains_unit` needs the test file (or the executable) as a
-/// read.
+/// The `inputs` of a unit as a log of the build.
+fn input_log(inputs: &UnitInputs) -> TraceLog {
+    TraceLog {
+        opened: raw_paths(inputs.files.iter().chain(&inputs.executable)),
+        listed: raw_paths(&inputs.folders),
+        absent: raw_paths(&inputs.absent),
+        untraceable: inputs.untraceable.clone(),
+        ..TraceLog::default()
+    }
+}
+
+/// `paths` as a [`TraceLog`] holds them.
+fn raw_paths<'p>(paths: impl IntoIterator<Item = &'p PathBuf>) -> BTreeSet<String> {
+    let paths = paths.into_iter();
+    paths
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The paths that did not exist when the unit of `job` was built, although a
+/// build script or cargo looked for them.
+fn missing_for_build(normalizer: &Normalizer, job: &TracedJob<'_>) -> BTreeSet<Observation> {
+    let log = TraceLog {
+        absent: raw_paths(&job.inputs.absent),
+        ..TraceLog::default()
+    };
+    normalizer.normalize(&log).observations
+}
+
+/// Puts back the unit's own inputs that the run also wrote: the normalizer
+/// reports a path that was written as written only, and the self check of
+/// `trace_contains_unit` needs the test file (or the executable) as a read.
 fn keep_own_inputs(normalizer: &Normalizer, observed: &mut trace::Observed, job: &TracedJob<'_>) {
-    let mut own = TraceLog::default();
-    let files = job.inputs.files.iter().chain(job.inputs.executable.iter());
-    own.opened
-        .extend(files.map(|path| path.to_string_lossy().into_owned()));
+    observed
+        .observations
+        .extend(missing_for_build(normalizer, job));
     let keep: BTreeSet<String> = normalizer
-        .normalize(&own)
+        .normalize(&input_log(&job.inputs))
         .observations
         .into_iter()
         .filter_map(|obs| match obs {
