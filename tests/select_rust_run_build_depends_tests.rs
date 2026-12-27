@@ -39,6 +39,7 @@ fn script_messages(root: &Path, dir: &str, source: &str, output: &str) -> (Artif
     let run = ScriptRun {
         package_id: artifact.package_id.clone(),
         out_dir: root.join(build).join("out"),
+        env: Vec::new(),
     };
     (artifact, run)
 }
@@ -374,6 +375,7 @@ fn read_script_runs_reads_build_script_messages_only() {
     let run = ScriptRun {
         package_id: "path+file:///d#demo@0.1.0".to_string(),
         out_dir: PathBuf::from("C:\\d\\out"),
+        env: Vec::new(),
     };
     assert_eq!(read_script_runs(stdout), [run]);
 }

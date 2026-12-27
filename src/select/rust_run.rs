@@ -242,6 +242,8 @@ pub struct TestBinary {
     pub package_dir: PathBuf,
     /// The package's `Cargo.toml`.
     pub manifest: PathBuf,
+    /// The package id of the test's package, as in [`Artifact::package_id`].
+    pub package_id: String,
     /// The executable's dep-info file, when it could be read.
     pub dep_info: Option<PathBuf>,
     /// Every file the dep-info lists, as absolute paths.
@@ -266,6 +268,9 @@ struct PackageBuild {
     /// What the build scripts behind the test executables read. Every
     /// executable of the package shares it.
     scripts: BuildInputs,
+    /// The variables each build script set for its package, by package id,
+    /// see [`script_env`].
+    script_env: BTreeMap<String, Vec<(OsString, OsString)>>,
     /// The tests of the lib executable by unit, or why listing them failed;
     /// `None` when no lib unit was built.
     lib_tests: Option<Result<LibTests, String>>,
@@ -351,6 +356,7 @@ impl RustBuild {
             let scripts = read_script_runs(&outcome.stdout);
             build.scripts = script_inputs(root, universe, &artifacts, &scripts);
             build.library_dirs = library_dirs(&artifacts, &linked_paths(&outcome.stdout));
+            build.script_env = script_env(&scripts);
             if targets.lib {
                 libs.push(pkg.clone());
             }
@@ -440,24 +446,31 @@ impl RustBuild {
     }
 
     /// The variables `cargo test` sets for the test program `binary` of
-    /// `package`, a unit of the kind `kind`. As in cargo, the `[env]` table does
-    /// not replace a variable that cargo sets itself.
+    /// `package`, a unit of the kind `kind`, in the order cargo gives them: the
+    /// library search path, the variables the build script of the package set
+    /// (only its own, never a dependency's), then cargo's own variables, which
+    /// win over a script variable with the same name. As in cargo, the `[env]`
+    /// table comes last and does not replace a variable that is set already.
     fn run_env(
         &self,
         package: &PackageBuild,
         binary: &TestBinary,
         kind: &str,
     ) -> Vec<(OsString, OsString)> {
-        let mut env = self.env.get(&binary.manifest).cloned().unwrap_or_default();
-        env.push((
-            "CARGO_MANIFEST_DIR".into(),
-            binary.package_dir.clone().into_os_string(),
-        ));
+        let mut env = Vec::new();
         let mut dirs = package.library_dirs.clone();
         dirs.extend(self.toolchain_libs.clone());
         if let Some(path) = library_path(dirs, env::var_os(LIBRARY_PATH_VAR)) {
             env.push((LIBRARY_PATH_VAR.into(), path));
         }
+        if let Some(vars) = package.script_env.get(&binary.package_id) {
+            env.extend(vars.iter().cloned());
+        }
+        env.extend(self.env.get(&binary.manifest).cloned().unwrap_or_default());
+        env.push((
+            "CARGO_MANIFEST_DIR".into(),
+            binary.package_dir.clone().into_os_string(),
+        ));
         if matches!(kind, "test" | "bench") {
             for (name, program) in package.programs.get(&binary.manifest).into_iter().flatten() {
                 env.push((
@@ -528,9 +541,10 @@ impl RustBuild {
 
     /// The command that runs `unit`'s test executable directly from its
     /// package folder, or through the runner of cargo's settings. Its
-    /// environment holds `CARGO`, `CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH`
-    /// and the `CARGO_PKG_*` variables as `cargo test` sets them, the library
-    /// search path, the variables of cargo's `[env]` table, and for an
+    /// environment holds the library search path, the variables its build
+    /// script set, `CARGO`, `CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH` and the
+    /// `CARGO_PKG_*` variables as `cargo test` sets them, the variables of
+    /// cargo's `[env]` table, and for an
     /// integration test or bench `CARGO_BIN_EXE_<name>` of every program of the
     /// package. A lib unit runs only its own tests
     /// (see [`LibTests::filter_args`]); the unit's own `args` follow. `None`
@@ -646,6 +660,7 @@ impl PackageBuild {
                     executable: executable.clone(),
                     package_dir,
                     manifest: artifact.manifest_path.clone(),
+                    package_id: artifact.package_id.clone(),
                     dep_info,
                     sources,
                     untraceable,
@@ -1266,6 +1281,9 @@ pub struct ScriptRun {
     pub package_id: String,
     /// The folder the script writes to (`OUT_DIR`).
     pub out_dir: PathBuf,
+    /// The variables the script sets for its package (`cargo::rustc-env`), as
+    /// the `[name, value]` pairs of the message's `env`.
+    pub env: Vec<(String, String)>,
 }
 
 /// Every `build-script-executed` message in the JSON lines `stdout`; other lines
@@ -1279,9 +1297,46 @@ pub fn read_script_runs(stdout: &str) -> Vec<ScriptRun> {
             (text("reason")? == "build-script-executed").then(|| ScriptRun {
                 package_id: text("package_id").unwrap_or_default().to_string(),
                 out_dir: PathBuf::from(text("out_dir").unwrap_or_default()),
+                env: message_env(&value),
             })
         })
         .collect()
+}
+
+/// The `[name, value]` pairs of the `env` field of a `build-script-executed`
+/// message; a missing field is empty, and a pair that is not two strings is
+/// skipped.
+fn message_env(message: &Value) -> Vec<(String, String)> {
+    let pairs = message.get("env").and_then(Value::as_array);
+    pairs
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| {
+            let [name, value] = pair.as_array()?.as_slice() else {
+                return None;
+            };
+            Some((name.as_str()?.to_string(), value.as_str()?.to_string()))
+        })
+        .collect()
+}
+
+/// The run-time variables of each package's build script, by package id. A
+/// variable that is named twice keeps its first value; `OUT_DIR` is left out,
+/// as cargo leaves it out at run time.
+fn script_env(runs: &[ScriptRun]) -> BTreeMap<String, Vec<(OsString, OsString)>> {
+    let mut by_package: BTreeMap<String, Vec<(OsString, OsString)>> = BTreeMap::new();
+    for run in runs {
+        let vars = by_package.entry(run.package_id.clone()).or_default();
+        for (name, value) in &run.env {
+            let known = vars
+                .iter()
+                .any(|(other, _)| is_same_var(other, OsStr::new(name)));
+            if name != "OUT_DIR" && !known {
+                vars.push((name.into(), value.into()));
+            }
+        }
+    }
+    by_package
 }
 
 /// The `linked_paths` of every `build-script-executed` message in the JSON lines
