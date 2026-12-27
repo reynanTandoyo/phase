@@ -2912,7 +2912,9 @@ struct FileTraces<'a> {
 /// and a unit without an import graph ([`Deps::Global`]) keeps everything.
 ///
 /// A unit without a process of its own ran no test: its file did not compile,
-/// or it is skipped as a whole. When the tracer could not split the run, or a
+/// or it is skipped as a whole. The exception is a unit that is the only one of
+/// its call, as every file of `dart test`: it keeps all the call observed. When
+/// the tracer could not split the run, or a
 /// process ran a file that is no unit of the call, some observations could be
 /// missing from their unit, so every unit gets everything the call observed.
 /// Dart sources are still left out as above, but none that any test program of
@@ -2970,7 +2972,11 @@ fn trace_files<'a>(
             .is_some()
             .then(|| TraceLog::merged(trace.files.values().cloned())),
     };
-    let divides = not_split.is_none() || testers.is_some();
+    // A file that ran alone and has no process of its own in the trace, such as
+    // in `dart test`, where one process compiles and runs it: nothing tells what
+    // the test read while it ran from what was compiled.
+    let is_alone_unknown = jobs.len() == 1 && logs.is_empty();
+    let divides = !is_alone_unknown && (not_split.is_none() || testers.is_some());
     // What `job` observed of `log`, without the Dart sources that only other
     // units import.
     let divided = |job: &TracedJob<'_>, log: &TraceLog| {
@@ -3531,7 +3537,7 @@ mod tests {
     use crate::select::RunSpec;
 
     #[test]
-    fn a_unit_without_an_import_graph_keeps_every_dart_source_of_its_call() {
+    fn a_unit_without_an_import_graph_or_a_process_of_its_own_keeps_every_dart_source() {
         let root = Path::new(if cfg!(windows) { r"C:\repo" } else { "/repo" });
         let paths = ["lib/a.dart", "test/a_test.dart", "test/b_test.dart"];
         let universe = FileUniverse::from_entries(paths.map(|path| (path, "blob")));
@@ -3558,7 +3564,7 @@ mod tests {
             },
             unusable: None,
         };
-        let reads_of_b = |deps: Deps| -> Vec<String> {
+        let reads_of_b = |deps: Deps, trace: &SplitTrace, alone: bool| -> Vec<String> {
             let units = [
                 unit(
                     "test/a_test.dart",
@@ -3582,18 +3588,26 @@ mod tests {
                     untraced: false,
                 })
                 .collect();
-            let files = trace_files(&normalizer, &units, &jobs, &[&jobs[1]], &trace);
+            let call = if alone { &jobs[1..] } else { &jobs[..] };
+            let files = trace_files(&normalizer, &units, call, &[&jobs[1]], trace);
             assert_eq!(files.not_split, None);
             let (_, observed) = &files.passes[0];
             let reads = observed.observations.iter();
             reads.map(|read| read.path().to_string()).collect()
         };
 
-        assert_eq!(
-            reads_of_b(imports(&["test/b_test.dart"])),
-            ["test/b_test.dart"]
-        );
-        assert_eq!(reads_of_b(Deps::Global), paths);
+        let own = || imports(&["test/b_test.dart"]);
+        assert_eq!(reads_of_b(own(), &trace, false), ["test/b_test.dart"]);
+        assert_eq!(reads_of_b(Deps::Global, &trace, false), paths);
+
+        // `dart test` has no process per file, so b may have read the others.
+        let dart_test = SplitTrace {
+            files: BTreeMap::new(),
+            ..trace
+        };
+        assert_eq!(reads_of_b(own(), &dart_test, true), paths);
+        // A file without a process in a call of several ran no test.
+        assert_eq!(reads_of_b(own(), &dart_test, false), ["test/b_test.dart"]);
     }
 
     #[test]
