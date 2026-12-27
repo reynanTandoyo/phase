@@ -9114,12 +9114,15 @@
 - note (2026-12-27, phase-T-399-claude): done — What build scripts read (rerun-if-changed, or the whole package without such lines) and cargo's settings files (.cargo/config.toml and config up to the root, CARGO_HOME, --config, include) are inputs of the Rust units; every Rust record of an older phase runs once. Checked with cargo check and clippy only; the new tests run in TEST.
 
 ### T-400 · [M55] The tests of phase are small, fast and fit the test picker
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - type: milestone
 - goal: No test file has more than 500 lines. A change of one source file runs only the test programs that it changes. A full run takes less than 3 minutes on the owner's PC. Every removed test is on a list with its reason. Done without a phase cycle, which the owner allowed for this once on 2026-12-27. M51 goes on after it.
 - summary: The tests of phase itself are small and fast, so a full test run takes little time.
+- commit: bf0eb84
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — The tests of phase are split and fit the test picker. The goal of a full run under 3 minutes was dropped by the owner.
 
 ### T-401 · Every test file over 500 lines is split by topic
 - status: done
@@ -9139,7 +9142,7 @@
 - note (2026-12-27, claude-opus-5.5): done — Split into small files; helper processes moved next to the code that starts them. Full run 278 of 278 passed.
 
 ### T-402 · The ten slowest test files run in seconds
-- status: open
+- status: dropped
 - owner: —
 - priority: P0 · difficulty: 4 · type: chore
 - milestone: T-400
@@ -9156,6 +9159,7 @@
 - note (2026-12-27, claude-opus-5.5): Removed tests and why: tests/prereq_tests.rs: todo_1_8_0_passes_the_version_check, todo_without_running_version_is_refused, both_uninitialized_list_both_fixes_in_order, both_missing_from_path_give_both_install_hints, exit_zero_with_ok_false_is_not_ready: the same answer is checked by the unit tests of src/prereq.rs; each one compiled two programs  src/cmd/hooks.rs: install_twice_changes_nothing_the_second_time, install_keeps_existing_hooks_and_other_keys, user_level_group_install_keeps_other_groups_and_is_idempotent: the same check runs through the command in hooks_install_status_tests  tests/skill_tests.rs: skill_text_describes_the_machine_queue, skill_text_mentions_phase_history, skill_text_describes_plain_runs_and_probes, skill_text_states_the_single_test_selection_rule: the skill holds both playbooks word for word (first test there), and next_help_tests checks their text  tests/todo_cli_verify_wave_tests.rs: verify_wave_only_parses_failing_envelope_on_exit_one, retry_given_back_only_parses_passed_and_failed_envelope: the same parser as without --only; the arguments of --only have a test of their own  tests/accepted_select_loosens_tests.rs: test_select_separate_addition_refuses_start_until_owner_accepts, test_select_ignore_addition_refuses_start_until_owner_accepts, test_select_stricter_and_neutral_changes_are_accepted_at_start, probe_limit_raise_refuses_start_and_lower_is_accepted_automatically: phase start handles every key with the same code (loosening_change_refuses_start...); the kind of each key has a classify test  tests/accepted_start_automatically_tests.rs: turning_retry_failed_alone_on_needs_the_owner_and_off_does_not, clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts, max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically, test_scope_all_refuses_start_and_changed_is_accepted_automatically, max_test_minutes_changes_are_accepted_automatically: as above  tests/config_stage_change_tests.rs: a_test_stages_change_refuses_phase_start_until_the_owner_accepts, unchanged_test_stages_are_no_change: as above; unchanged stages are in the one test for unchanged configs  tests/accepted_classify_loosening_tests.rs: classify_max_build_cache_gb_unchanged_reports_nothing, classify_deferred_checks_unchanged_reports_nothing, classify_test_scope_unchanged_reports_nothing: one test compares a config with every key set with itself  tests/accepted_select_loosens_tests.rs: classify_test_select_unchanged_reports_nothing: as above  tests/accepted_start_automatically_tests.rs: classify_max_test_minutes_unchanged_reports_nothing: as above  tests/config_live_ignore_tests.rs: accessors_report_the_defaults, default_config_is_the_same_as_an_empty_file_plus_live_check: minimal_config_gets_every_default checks the same values  tests/git_paths_stamp_tests.rs: main_and_linked_worktree_share_one_common_dir, head_sha_is_the_full_sha_and_follows_commits, current_branch_follows_checkouts_and_detached_head, clean_ignore_is_exact_not_a_substring: git_files_tests compares the same answers with git; the exact match of clean_ignore has a unit test in src/git.rs  tests/guard_cmd_denies_allows_tests.rs: build_denies_a_release_build_after_a_failed_test_run, live_test_still_allows_todo_md_with_the_default_allowlist: the rule is checked in guard_rules_paths_live_tests, the way through the command by the test next to it  tests/guard_parse_shell_tools_tests.rs: claude_bash_is_shell_command, claude_powershell_is_shell_command: hook_compat_* parses recorded payloads of the same tools  tests/queue_compute_lane_tests.rs: probe_waits_in_compute_lane_behind_a_test: targets_choose_their_lane says that a probe is in the compute lane; probe_compute_queue_exe_tests waits in it with the real program  tests/load_tests.rs: non_windows_calls_return_none: never runs: phase is for Windows only (DEC-046)  tests/runner_command_keep_tests.rs: multi_line_command_runs_every_line_on_unix: never runs: phase is for Windows only (DEC-046)
 - note (2026-12-27, claude-opus-5.5): Second round, 2026-12-27: fake programs are compiled once and shared (tests/support/fake_program.rs), the test build of phase is optimized (rebuild 30 s, was 42 s), test_changed_covered and test_changed_clash_detection_retry are split; no test removed. Full run with a changed program: 274 passed, 21 skipped as the same program, 0 failed, 310 s. The 3 min 37 s from before was one run of 278 files under other conditions, so no gain is proven. Goal of 3 minutes not reached.
 - note (2026-12-27, claude-opus-5.5): Full run with 2.1.1: 295 of 295 passed in 521 s while other projects used the PC, so the time does not count. The goal of 3 minutes is not proven.
+- note (2026-12-27, claude-opus-5.5): dropped — Dropped by the owner: after a normal change only part of the tests run, so a faster full run is not worth the work.
 
 ### T-403 · A Rust test whose built program is the same is skipped
 - status: done
