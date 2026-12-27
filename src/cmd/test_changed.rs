@@ -2437,8 +2437,8 @@ fn doc_observations(
 }
 
 /// True when `job` runs without the tracer (T-348): its last pass failed only
-/// under the tracer of this version of phase, and its own test file or test
-/// executable is still the same. Never with `--all` and `--audit`.
+/// under the tracer of this version of phase, and its own file ([`own_file`])
+/// is still the same. Never with `--all` and `--audit`.
 fn skips_tracer(plan: &Plan, normalizer: &Normalizer, job: &TracedJob<'_>) -> bool {
     if plan.whole {
         return false;
@@ -2463,11 +2463,20 @@ fn skips_tracer(plan: &Plan, normalizer: &Normalizer, job: &TracedJob<'_>) -> bo
     })
 }
 
-/// The file that is the unit of `job` itself, as a read: its test executable
-/// (Rust) or its test file. `None` when the normalizer drops it.
+/// The file that is the unit of `job` itself, as a read. For Rust that is the
+/// file `tests/<target>.rs`, or the test executable when there is none: the
+/// executable changes with every source file. `None` when the normalizer drops it.
 fn own_file(normalizer: &Normalizer, job: &TracedJob<'_>) -> Option<Observation> {
     match &job.inputs.executable {
-        Some(executable) => normalized_read(normalizer, executable),
+        Some(executable) => {
+            let test_file = Path::new("tests").join(format!("{}.rs", job.unit.run.target));
+            let source = job
+                .inputs
+                .files
+                .iter()
+                .find(|file| file.ends_with(&test_file));
+            normalized_read(normalizer, source.unwrap_or(executable))
+        }
         None => select::engine::unit_test_file(job.unit),
     }
     .map(Observation::Read)

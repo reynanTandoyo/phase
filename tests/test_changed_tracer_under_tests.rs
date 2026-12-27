@@ -365,7 +365,7 @@ fn tracer_only_units_run_side_by_side_and_one_that_clashes_becomes_serial() {
 }
 
 #[test]
-fn a_rust_unit_that_fails_only_under_the_tracer_is_tried_again_with_a_new_executable() {
+fn a_rust_unit_that_fails_only_under_the_tracer_is_tried_again_when_its_test_file_changed() {
     let project = Project::new();
     let root = project.root();
     let tracer = FakeTracer::new(FakeState {
@@ -389,7 +389,14 @@ fn a_rust_unit_that_fails_only_under_the_tracer_is_tried_again_with_a_new_execut
     };
     assert!(run());
     assert!(!run());
+    // Every change in `src` gives a new executable.
     write(root, "src/a.rs", &module(7));
+    assert!(!run());
+    write(
+        root,
+        "tests/a_test.rs",
+        "#[test]\nfn uses_a() {\n    assert!(demo::a::run() > 1);\n}\n",
+    );
     assert!(run());
     assert!(!run());
 }

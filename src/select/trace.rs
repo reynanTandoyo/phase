@@ -865,8 +865,11 @@ fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
 }
 
 /// The files in which Cargo notes when it last used which package, with those
-/// SQLite puts next to them. Every start of Cargo writes them.
-const CARGO_LAST_USE: [&str; 4] = [
+/// SQLite puts next to them, and its two empty lock files. Every start of Cargo
+/// opens them for writing.
+const CARGO_LAST_USE: [&str; 6] = [
+    ".package-cache",
+    ".package-cache-mutate",
     ".global-cache",
     ".global-cache-journal",
     ".global-cache-wal",

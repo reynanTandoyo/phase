@@ -141,6 +141,8 @@ fn run_state_paths_with_both_variables_use_the_localappdata_queue() {
 #[test]
 fn run_state_paths_hold_the_last_use_notes_of_cargo() {
     let names = [
+        ".package-cache",
+        ".package-cache-mutate",
         ".global-cache",
         ".global-cache-journal",
         ".global-cache-wal",
