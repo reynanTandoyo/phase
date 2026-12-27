@@ -18,6 +18,10 @@
 //! unit of the crate. Unresolvable constructs (non-literal `include*!`,
 //! `#[ctor]`, `inventory::`, `linkme`, unparseable files) mark affected units
 //! as [`Deps::Global`].
+//!
+//! A source file of a member package that no target reaches (such as a module a
+//! macro declares) is in the project's `global_files`, so it counts for every
+//! unit without a trace.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -742,12 +746,15 @@ fn enabled_features<'a>(pkg: &'a MetaPackage, cli: &CargoFeatures) -> BTreeSet<&
     active
 }
 
-/// True when every feature in `target.required_features` is in `enabled`.
+/// True when every feature in `target.required_features` is in `enabled`. A
+/// feature written as `dep/feature` cannot be judged from the package's own
+/// feature table, so it counts as switched on: the target gets a unit and cargo
+/// itself reports when the feature is off.
 fn has_required_features(target: &MetaTarget, enabled: &BTreeSet<&str>) -> bool {
     target
         .required_features
         .iter()
-        .all(|feat| enabled.contains(feat.as_str()))
+        .all(|feat| feat.contains('/') || enabled.contains(feat.as_str()))
 }
 
 fn analyze_workspace(
@@ -880,6 +887,15 @@ fn analyze_workspace(
             ws_deps,
         });
     }
+
+    collect_unreached_files(
+        root,
+        universe,
+        &member_pkgs,
+        &dir_to_idx,
+        &pkg_graphs,
+        &mut global_files,
+    );
 
     // Precompute full closures for bin targets (used when a test runs a binary).
     let mut bin_closures: Vec<Vec<(String, Deps)>> = Vec::with_capacity(pkg_graphs.len());
@@ -1044,6 +1060,62 @@ fn analyze_workspace(
         global_files,
         toolchain: toolchain.to_string(),
     })
+}
+
+/// Adds to `out` every `.rs` file of a member package that no target reaches:
+/// it is in no walked module tree and no include, and is no target's root. The
+/// source does not show who uses it, so it may matter to any unit.
+fn collect_unreached_files(
+    root: &Path,
+    universe: &FileUniverse,
+    member_pkgs: &[&MetaPackage],
+    member_dirs: &BTreeMap<String, usize>,
+    pkg_graphs: &[PackageGraph],
+    out: &mut BTreeSet<String>,
+) {
+    // Targets without a unit have no graph, but their root is still a known file.
+    let mut reached: BTreeSet<String> = member_pkgs
+        .iter()
+        .flat_map(|pkg| &pkg.targets)
+        .filter_map(|target| relativize(root, Path::new(&target.src_path)))
+        .collect();
+    for pkg in pkg_graphs {
+        let graphs = pkg
+            .lib
+            .iter()
+            .chain(pkg.bins.iter().map(|(_, _, graph)| graph))
+            .chain(pkg.examples.iter().map(|(_, graph)| graph))
+            .chain(pkg.benches.iter().map(|(_, graph)| graph))
+            .chain(pkg.tests.iter().map(|(_, graph)| graph))
+            .chain(pkg.build_script.iter());
+        for graph in graphs {
+            for (file, analysis) in &graph.files {
+                reached.insert(file.clone());
+                reached.extend(analysis.included_files.iter().cloned());
+            }
+        }
+    }
+
+    let package_dirs: BTreeSet<String> = universe
+        .iter()
+        .map(|(path, _)| path)
+        .filter(|path| *path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
+        .map(parent_dir)
+        .collect();
+
+    for (path, _) in universe.iter() {
+        if !path.ends_with(".rs") || reached.contains(path) {
+            continue;
+        }
+        // The nearest folder with a `Cargo.toml` owns the file.
+        let mut dir = parent_dir(path);
+        while !dir.is_empty() && !package_dirs.contains(&dir) {
+            dir = parent_dir(&dir);
+        }
+        if member_dirs.contains_key(&dir) {
+            out.insert(path.to_string());
+        }
+    }
 }
 
 fn is_lib_target(target: &MetaTarget) -> bool {

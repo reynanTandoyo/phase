@@ -1323,3 +1323,92 @@ fn discover_for_rule_omits_bins_without_visible_tests() {
     let for_rule = graph.discover_for_rule(&universe, root).unwrap();
     assert!(for_rule[0].units.is_empty(), "{:?}", for_rule[0].units);
 }
+
+// ----------------- files that no target reaches (T-367)
+
+#[test]
+fn files_no_target_reaches_are_global_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = discover_one(
+        tmp.path(),
+        &[
+            (
+                "Cargo.toml",
+                r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+exclude = ["nested"]
+
+[features]
+extra = []
+
+[[bin]]
+name = "off"
+path = "src/bin/off.rs"
+required-features = ["extra"]
+"#,
+            ),
+            (
+                "src/lib.rs",
+                "pub mod normal;\nmacro_rules! declare { ($n:ident) => { mod $n; } }\ndeclare!(hidden);\n",
+            ),
+            ("src/normal.rs", "pub fn ok() {}\n"),
+            ("src/hidden.rs", "pub fn ok() {}\n"),
+            (
+                "src/bin/tool/main.rs",
+                "macro_rules! declare { ($n:ident) => { mod $n; } }\ndeclare!(secret);\nfn main() {}\n",
+            ),
+            ("src/bin/tool/secret.rs", "pub fn ok() {}\n"),
+            ("src/bin/off.rs", "fn main() {}\n"),
+            ("examples/plain.rs", "fn main() {}\n"),
+            (
+                "nested/Cargo.toml",
+                "[package]\nname = \"nested\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            ("nested/src/stray.rs", "pub fn ok() {}\n"),
+            ("nested/src/lib.rs", "pub fn ok() {}\n"),
+        ],
+    );
+
+    let global = &project.global_files;
+    assert!(global.contains("src/hidden.rs"), "{global:?}");
+    assert!(global.contains("src/bin/tool/secret.rs"), "{global:?}");
+    for reached in [
+        "src/lib.rs",
+        "src/normal.rs",
+        "src/bin/off.rs",
+        "examples/plain.rs",
+        "nested/src/stray.rs",
+        "nested/src/lib.rs",
+    ] {
+        assert!(!global.contains(reached), "{reached}: {global:?}");
+    }
+}
+
+#[test]
+fn a_dependency_feature_required_by_a_bin_counts_as_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = format!(
+        "{}\n[dependencies]\ndep = {{ path = \"dep\" }}\n\n[workspace]\nexclude = [\"dep\"]\n\n[[bin]]\nname = \"needs\"\npath = \"src/main.rs\"\nrequired-features = [\"dep/feat\"]\n",
+        package_manifest("app")
+    );
+    let universe = write_crate(
+        tmp.path(),
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/main.rs", "fn main() {}\n"),
+            (
+                "dep/Cargo.toml",
+                "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\nfeat = []\n",
+            ),
+            ("dep/src/lib.rs", "pub fn ok() {}\n"),
+        ],
+    );
+    let projects = RustGraph::default()
+        .discover(&universe, tmp.path())
+        .unwrap();
+    assert_eq!(unit_ids(&projects[0]), ["rust:app:bin:needs"]);
+}
