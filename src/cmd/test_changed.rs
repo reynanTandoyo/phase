@@ -915,9 +915,11 @@ impl Plan {
                 .iter()
                 .any(|(pattern, _)| is_ignored(&file.to_lowercase(), &[pattern.to_lowercase()]))
             || is_python_env_lock(&self.root, file)
+            || is_cargo_own(&self.root, file)
             || is_uv_cache(file)
             || trace::is_run_state(file)
             || trace::is_vitest_own(file)
+            || is_vite_cache(file)
     }
 
     /// True when `path` (of an observation) is a folder on disk now.
@@ -4166,6 +4168,30 @@ fn is_python_env_lock(root: &Path, file: &str) -> bool {
             .is_some_and(|dir| root.join(dir).join("pyvenv.cfg").is_file())
 }
 
+/// The locks that cargo keeps for itself in a profile folder such as `target/debug`.
+const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
+/// True when `file` (repository-relative or absolute) is a lock of cargo, or a
+/// dependency file (`.d`) in a folder that cargo locks. cargo guards those folders
+/// with these locks itself, and every start of cargo writes them (GitHub #70).
+fn is_cargo_own(root: &Path, file: &str) -> bool {
+    let path = Path::new(file);
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    // This includes `.cargo-lock` itself.
+    if name.starts_with(".cargo-") && name.ends_with("-lock") {
+        return true;
+    }
+    // The folder of the file and the two folders above it may hold the locks.
+    path.extension() == Some(OsStr::new("d"))
+        && path.ancestors().skip(1).take(3).any(|dir| {
+            CARGO_LOCKS
+                .iter()
+                .any(|lock| root.join(dir).join(lock).is_file())
+        })
+}
+
 /// True when `file` lies in the package cache of uv, or is the lock of the Python
 /// versions that uv installs. Every start of uv writes some of these files, and uv
 /// locks them itself (GitHub #60).
@@ -4178,6 +4204,21 @@ fn is_uv_cache(file: &str) -> bool {
         patterns.push("%UV_CACHE_DIR%".to_string());
     }
     config::is_shared_file(file, &patterns)
+}
+
+/// True when `file` lies in a cache that Vite or one of its plugins keeps in
+/// `node_modules/.vite`, such as the results of Vitest. Each start writes the same
+/// content there (GitHub #71). The optimizer folder `.vite/deps` is no such cache:
+/// Vite renames it, and tests in a browser may load from it.
+fn is_vite_cache(file: &str) -> bool {
+    let lower = file.to_lowercase();
+    let parts: Vec<&str> = lower
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.windows(3).any(|three| {
+        three[0] == "node_modules" && three[1] == ".vite" && !three[2].starts_with("deps")
+    })
 }
 
 /// `path` of an observation as a person writes it in `phase.toml`: without
