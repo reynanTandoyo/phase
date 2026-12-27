@@ -2,7 +2,9 @@
 
 ## 1.13.0 (2026-12-27)
 
-M53: GitHub #51 and #62: choosing the tests takes seconds, also with a long history, and the pass store stays small.
+M53: GitHub #51 and #62: choosing the tests takes seconds, also with a long history, and the pass store stays small. **Note:** after the update every test runs once, because tests now start without the variables that the shell sets.
+
+Measured with 200 tests that each read about 5400 files, 1.12.0 against 1.13.0: the pass store shrank from 233 MB to 0.6 MB, choosing the tests from 16 s to 1.2 s, and the peak memory of a full run from 1137 MB to 433 MB, with the same tests picked.
 
 - Each path outside git is looked up once per run, on several threads, instead of once for every unit. Measured on a made-up store of 300 units that share 6000 paths: the selection takes 0.6 to 0.8 s instead of 33 s (T-381, #62).
 - The pass store keeps each path and digest once, and a run adds finished tests to a second file, `passes.added.jsonl`, instead of writing the whole store again each time. A store written by an earlier version is still read (T-382, #51).
