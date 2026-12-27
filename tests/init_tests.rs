@@ -412,6 +412,7 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
     let uncommented = text
         .replace("# [test_select]", "[test_select]")
         .replace("# ignore = ", "ignore = ")
+        .replace("# shared_files = ", "shared_files = ")
         .replace("# global = ", "global = ")
         .replace("# python_runner = ", "python_runner = ")
         .replace("# rust_args = ", "rust_args = ")
@@ -425,6 +426,10 @@ fn test_select_example_sits_above_agents_and_uncomments_to_valid_values() {
     let config = PhaseConfig::from_toml(&uncommented, "phase.toml")
         .expect("the uncommented [test_select] example should parse");
     assert_eq!(config.test_select.ignore, vec!["docs/**".to_string()]);
+    assert_eq!(
+        config.test_select.shared_files,
+        vec!["debug.log".to_string()]
+    );
     assert_eq!(config.test_select.global, vec!["schema/**".to_string()]);
     assert_eq!(
         config.test_select.python_runner.as_deref(),

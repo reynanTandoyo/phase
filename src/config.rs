@@ -293,6 +293,10 @@ pub struct TestSelectConfig {
     pub enforce: bool,
     /// Glob-like path patterns that never trigger tests, added to the built-in ignore list.
     pub ignore: Vec<String>,
+    /// Patterns of files that tests may write at the same time. A pattern
+    /// matches a repository path as `ignore` does; one that starts with a drive
+    /// letter or `%VAR%` matches an absolute path without regard to case.
+    pub shared_files: Vec<String>,
     /// Glob-like path patterns whose change triggers every test of the project.
     pub global: Vec<String>,
     /// The command that runs the Python tests. Unset picks [`UV_PYTHON_RUNNER`]
@@ -330,6 +334,7 @@ impl Default for TestSelectConfig {
         Self {
             enforce: true,
             ignore: Vec::new(),
+            shared_files: Vec::new(),
             global: Vec::new(),
             python_runner: None,
             rust_args: Vec::new(),
@@ -343,6 +348,44 @@ impl Default for TestSelectConfig {
             exception: Vec::new(),
         }
     }
+}
+
+/// True when `path` matches one of the `[test_select] shared_files` patterns.
+///
+/// `path` is repository-relative, or absolute for a file outside the
+/// repository. An absolute pattern (a drive letter or a leading `%VAR%`)
+/// matches only absolute paths, without regard to case; every other pattern
+/// matches only repository paths, as `ignore` does. A pattern whose variable is
+/// not set matches nothing.
+pub fn is_shared_file(path: &str, patterns: &[String]) -> bool {
+    let path = path.replace('\\', "/");
+    let absolute_path = path.starts_with('/') || starts_with_drive(&path);
+    patterns.iter().any(|pattern| {
+        let pattern = pattern.trim();
+        if starts_with_drive(pattern) || pattern.starts_with('%') && pattern[1..].contains('%') {
+            absolute_path
+                && expand_leading_variable(pattern).is_some_and(|expanded| {
+                    let expanded = expanded.replace('\\', "/").to_lowercase();
+                    crate::select::is_ignored(&path.to_lowercase(), &[expanded])
+                })
+        } else {
+            !absolute_path && crate::select::is_ignored(&path, &[pattern.to_string()])
+        }
+    })
+}
+
+fn starts_with_drive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Replaces a leading `%VAR%` with the variable's value; `None` when it is unset.
+fn expand_leading_variable(pattern: &str) -> Option<String> {
+    let Some((name, rest)) = pattern.strip_prefix('%').and_then(|p| p.split_once('%')) else {
+        return Some(pattern.to_string());
+    };
+    let value = std::env::var(name).ok()?;
+    Some(format!("{}{rest}", value.trim_end_matches(['\\', '/'])))
 }
 
 /// One `[[test_stages]]` table (DEC-064): a named command that `phase run test`
@@ -707,6 +750,7 @@ impl PhaseConfig {
         let select = &self.test_select;
         for (key, list) in [
             ("ignore", &select.ignore),
+            ("shared_files", &select.shared_files),
             ("global", &select.global),
             ("python_roots", &select.python_roots),
             ("separate", &select.separate),
@@ -1243,6 +1287,12 @@ impl CompiledConfig {
     /// top of the built-in list.
     pub fn test_select_ignore(&self) -> &[String] {
         &self.raw.test_select.ignore
+    }
+
+    /// The `[test_select] shared_files` patterns: files that tests may write at
+    /// the same time.
+    pub fn test_select_shared_files(&self) -> &[String] {
+        &self.raw.test_select.shared_files
     }
 
     /// The `[test_select] global` patterns: a change to a matching path triggers every test.

@@ -10,8 +10,8 @@ use phase::config::{
     AgentSpec, CompiledConfig, DEFAULT_CLEAN_IGNORE, DEFAULT_LAUNCH_TEMPLATE,
     DEFAULT_PROBE_MINUTES, DEFAULT_PROBES_PER_CYCLE, DEFAULT_PYTHON_RUNNER, DeferredChecks, Effort,
     LAUNCH_PLACEHOLDERS, PhaseConfig, Runner, TestScope, TestSelectConfig, TestStage, TracerMode,
-    UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER, default_test_jobs, discover_config, is_valid_stage_name,
-    load_config, load_discovered,
+    UV_LOCK_FILE_NAME, UV_PYTHON_RUNNER, default_test_jobs, discover_config, is_shared_file,
+    is_valid_stage_name, load_config, load_discovered,
 };
 use phase::error::{EXIT_USAGE, PhaseError};
 use phase::git::Repo;
@@ -1769,6 +1769,39 @@ fn test_select_table_is_read_field_by_field() {
 }
 
 #[test]
+fn test_select_shared_files_defaults_to_empty_and_is_read() {
+    assert!(ok(MINIMAL).test_select_shared_files().is_empty());
+    let config = ok(&format!(
+        "{MINIMAL}[test_select]\nshared_files = [\"debug.log\", \"%TEMP%/x/**\"]\n"
+    ));
+    assert_eq!(
+        config.test_select_shared_files(),
+        strings(&["debug.log", "%TEMP%/x/**"])
+    );
+}
+
+#[test]
+fn shared_files_patterns_match_repository_and_absolute_paths() {
+    let relative = strings(&["debug.log", "out/*.bin"]);
+    assert!(is_shared_file("a/debug.log", &relative));
+    assert!(is_shared_file("out\\x.bin", &relative));
+    assert!(!is_shared_file("a/out/x.bin", &relative));
+    assert!(!is_shared_file("C:/a/debug.log", &relative));
+
+    let drive = strings(&["C:\\ProgramData\\Vendor\\**"]);
+    assert!(is_shared_file("c:/programdata/VENDOR/Drs/a.bin", &drive));
+    assert!(!is_shared_file("D:/ProgramData/Vendor/a.bin", &drive));
+    assert!(!is_shared_file("ProgramData/Vendor/a.bin", &drive));
+
+    // Cargo sets CARGO_MANIFEST_DIR for the test process.
+    let variable = strings(&["%CARGO_MANIFEST_DIR%/logs/*"]);
+    let inside = format!("{}/LOGS/a.log", env!("CARGO_MANIFEST_DIR"));
+    assert!(is_shared_file(&inside, &variable));
+    let unset = strings(&["%PHASE_NO_SUCH_VARIABLE%/logs/*"]);
+    assert!(!is_shared_file(&inside, &unset));
+}
+
+#[test]
 fn python_runner_defaults_to_uv_only_when_the_project_has_a_uv_lock() {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let config = ok(MINIMAL);
@@ -1795,6 +1828,7 @@ fn configured_runners_win_over_the_defaults_and_are_trimmed() {
 fn test_select_rejects_an_empty_entry_with_its_line() {
     for (key, value) in [
         ("ignore", "[\"docs/\", \" \"]"),
+        ("shared_files", "[\"debug.log\", \" \"]"),
         ("global", "[\"\"]"),
         ("python_roots", "[\" \"]"),
         ("separate", "[\"mobile/\", \"\"]"),

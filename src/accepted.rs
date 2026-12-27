@@ -542,6 +542,17 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         "added ignore pattern",
         "removed ignore pattern",
     );
+    // A shared file no longer keeps the tests that write it apart.
+    classify_set_diff(
+        &mut changes,
+        "test_select.shared_files",
+        &old.test_select.shared_files,
+        &new.test_select.shared_files,
+        ChangeKind::Loosening,
+        ChangeKind::Neutral,
+        "added shared file pattern",
+        "removed shared file pattern",
+    );
     classify_set_diff(
         &mut changes,
         "test_select.global",

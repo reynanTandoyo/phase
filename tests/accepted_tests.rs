@@ -817,6 +817,27 @@ fn classify_test_select_ignore_added_loosens_and_removed_tightens() {
 }
 
 #[test]
+fn classify_test_select_shared_files_added_loosens_and_removed_is_neutral() {
+    let old = base_config();
+
+    let mut added = old.clone();
+    added.test_select.shared_files.push("debug.log".to_string());
+    let changes = classify(&old, &added);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, "test_select.shared_files");
+    assert_eq!(changes[0].kind, ChangeKind::Loosening);
+    assert_eq!(changes[0].summary, "added shared file pattern `debug.log`");
+
+    let changes = classify(&added, &old);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Neutral);
+    assert_eq!(
+        changes[0].summary,
+        "removed shared file pattern `debug.log`"
+    );
+}
+
+#[test]
 fn classify_test_select_global_added_tightens_and_removed_loosens() {
     let old = base_config();
 
