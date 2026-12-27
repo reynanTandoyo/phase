@@ -249,13 +249,23 @@ impl Proof<'_> {
             .iter()
             .map(|unit| unit.run.package.as_str())
             .collect();
-        let packages = if call.workspace {
-            known
+        // A `-p` list is never the whole workspace, not even one of all packages.
+        let (packages, whole) = if call.workspace {
+            (known, true)
         } else if call.packages.is_empty() {
             default_packages(&self.root.join(manifest), known)?
         } else {
-            call.packages
+            (call.packages, false)
         };
+        // phase built with the features of the whole workspace, a smaller call
+        // builds such a package without them and so runs other tests.
+        if !whole
+            && packages
+                .iter()
+                .any(|package| project.workspace_features.contains_key(*package))
+        {
+            return None;
+        }
         // Built together, packages can turn on the features of each other, and
         // then cargo also runs the targets that phase left out.
         let has_left_out = project
@@ -701,8 +711,12 @@ struct ManifestWorkspace {
 
 /// The packages that `cargo test` takes when it is started beside `manifest` and
 /// no package is named: the one of the manifest, or all `known` ones when it is
-/// only a workspace. `None` when `default-members` decides, or without a unit.
-fn default_packages<'a>(manifest: &Path, known: BTreeSet<&'a str>) -> Option<BTreeSet<&'a str>> {
+/// only a workspace, and then true for the whole workspace. `None` when
+/// `default-members` decides, or without a unit.
+fn default_packages<'a>(
+    manifest: &Path,
+    known: BTreeSet<&'a str>,
+) -> Option<(BTreeSet<&'a str>, bool)> {
     let manifest: Manifest = toml::from_str(&fs::read_to_string(manifest).ok()?).ok()?;
     let has_default_members = manifest
         .workspace
@@ -714,8 +728,8 @@ fn default_packages<'a>(manifest: &Path, known: BTreeSet<&'a str>) -> Option<BTr
     match manifest.package {
         Some(package) => known
             .get(package.name.as_str())
-            .map(|name| BTreeSet::from([*name])),
-        None => manifest.workspace.is_some().then_some(known),
+            .map(|name| (BTreeSet::from([*name]), false)),
+        None => manifest.workspace.is_some().then_some((known, true)),
     }
 }
 
