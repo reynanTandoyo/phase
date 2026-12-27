@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.14.0 (2026-12-27)
+
+M52: GitHub #52, #59, #60, #61, #63, #65 and #66: a change reruns only what it can affect. **Note:** after the update every traced unit whose record has the old form runs once. Rust units with a build script are among them.
+
+- A process ID that Windows uses twice no longer stops the split of a shared `flutter test` call; a process that stays unclear counts only for the test files it can belong to (T-370, #61).
+- Cargo's `.rustc_info.json` in a target folder is no input of a test, so running clippy before the tests no longer makes them run again (T-371, #61).
+- A Flutter call that cannot be split still leaves out the Dart sources that only other tests of the package import (T-372, #61).
+- A program that a test ends before it began no longer makes that test run every time (T-373, #63).
+- Runs of named pytest files load a small plugin that ignores the files next to them, so a change in one test file or in a README no longer selects nearly all Python tests (T-374, #59).
+- New `[test_select] shared_files` names files that tests may write at the same time without disturbing each other; adding an entry needs `phase config accept` (T-377, #52).
+- Units run one at a time only when they really disturb each other: paths in `ignore` or `shared_files`, the `.lock` of a Python environment and two known driver and browser files do not count, and a warning names the file. Old marks without a path are tried side by side again (T-378, #52, #60).
+- A search for a program through `PATH` depends only on the names it asked for, so installing another program into a `PATH` folder selects no test (T-394, #65).
+- A unit that cannot be started fails alone and the run goes on; a run that ends early says which selected units have no result (T-395, #66).
+- A Dart file that a test reads while it runs stays an input after a Flutter call that could not be split, and in every run of `dart test`. In `dart test` this was wrong since 1.9.0, so a test could be skipped although such a file had changed (T-397).
+- A file or folder that a local build script names with `rerun-if-changed` (every file of the package when it names none) is an input of the Rust tests built with it. Before, such a change selected no test. Cargo's settings files are inputs too. Rust units with a build script run once after the update (T-399).
+
 ## 1.13.0 (2026-12-27)
 
 M53: GitHub #51 and #62: choosing the tests takes seconds, also with a long history, and the pass store stays small. **Note:** after the update every test runs once, because tests now start without the variables that the shell sets.
