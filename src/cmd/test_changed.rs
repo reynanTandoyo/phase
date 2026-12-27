@@ -85,6 +85,11 @@
 //!   selected, <m> skipped)`.
 //!
 
+//! Queue (T-368): a run selects before it takes its turn in the machine-wide
+//! queue. With no unit selected and every list of test files up to date it starts
+//! nothing, so it reports without waiting; `--all` and `--audit` always queue.
+//! After a wait everything is read and selected again.
+//!
 //! Mark (DEC-079): a run that starts tests appends what it picked to the file
 //! in [`SELECTION_PATH_VAR`], when `phase run test` set it, see
 //! [`select::mark`]. An audit also writes [`LastAudit`]. A file that cannot be
@@ -217,55 +222,68 @@ pub fn run_with_runners(
         let config = load_config(&repo, state.phase)?;
         Ok((state, config))
     };
-    let (mut state, mut config) = load()?;
-    // Only a run that starts tests queues (DEC-068). A refused run never waits;
-    // after the wait everything is read again, because it may have changed.
-    let turn = if runs_tests {
-        let turn = take_turn(ctx, &repo, &store, Target::TestChanged, args.no_wait)?;
-        (state, config) = load()?;
-        Some(turn)
-    } else {
-        None
+    let build = |state: &CycleState, config: &CompiledConfig, all: bool, asking: Asking| {
+        let no_history = if all {
+            None
+        } else {
+            no_history_base(&repo, state, config)
+        };
+        let left_out = accepted_exceptions(&repo, state, config);
+        let tracing = Tracing::decide(config, tracers);
+        Plan::build(&repo, config, all, asking, tracing, no_history, left_out)
     };
-    let tracing = Tracing::decide(&config, tracers);
+    // A refused run never waits.
+    let (state, config) = load()?;
     let all = requests_all(args, std::env::var_os(TEST_ALL_VAR).as_deref());
-    let no_history = if all {
-        None
-    } else {
-        no_history_base(&repo, &state, &config)
-    };
-    let left_out = accepted_exceptions(&repo, &state, &config);
-    let asking = if !runs_tests {
-        Asking::Never
-    } else if all || args.audit {
-        Asking::Always
-    } else {
-        Asking::WhenChanged
-    };
-    let plan = Plan::build(&repo, &config, all, asking, tracing, no_history, left_out)?;
+    if !runs_tests {
+        let plan = build(&state, &config, all, Asking::Never)?;
+        return Ok(if explaining {
+            explain_report(&plan, &args.explain)
+        } else {
+            dry_run_report(&plan, all)
+        });
+    }
 
-    if explaining {
-        return Ok(explain_report(&plan, &args.explain));
-    }
-    if args.dry_run {
-        return Ok(dry_run_report(&plan, all));
-    }
-    let mut report = if args.audit {
-        run_audit(&repo, ctx, plan, tracers, untraced, config.test_jobs())?
+    let take_turn = || take_turn(ctx, &repo, &store, Target::TestChanged, args.no_wait);
+    // Only a run that starts something queues (DEC-083, T-368). After the turn
+    // everything is read again, because it may have changed during the wait.
+    // `turn` holds the seat until the report is done.
+    let (plan, jobs, turn) = if all || args.audit {
+        let turn = take_turn()?;
+        let (state, config) = load()?;
+        let plan = build(&state, &config, all, Asking::Always)?;
+        (plan, config.test_jobs(), Some(turn))
     } else {
-        run_selected(
-            &repo,
-            ctx,
-            &plan,
-            all,
-            tracers,
-            untraced,
-            config.test_jobs(),
-        )?
+        let head = repo.head_sha().ok();
+        let first = build(&state, &config, all, Asking::Never)?;
+        if first.has_nothing_to_run() {
+            (first, config.test_jobs(), None)
+        } else {
+            let turn = take_turn()?;
+            let (new_state, new_config) = load()?;
+            // A unit can also depend on files that git does not list. Nothing
+            // here compares those, so a run that waited always selects again.
+            let is_same = turn.waited_ms == 0
+                && first.lists_are_current()
+                && repo.head_sha().ok() == head
+                && new_state == state
+                && new_config.raw == config.raw
+                && first.has_same_files(&repo)?;
+            let plan = if is_same {
+                first
+            } else {
+                build(&new_state, &new_config, all, Asking::WhenChanged)?
+            };
+            (plan, new_config.test_jobs(), Some(turn))
+        }
     };
-    if let Some(turn) = &turn {
-        report.data["waited_ms"] = json!(turn.waited_ms);
-    }
+
+    let mut report = if args.audit {
+        run_audit(&repo, ctx, plan, tracers, untraced, jobs)?
+    } else {
+        run_selected(&repo, ctx, &plan, all, tracers, untraced, jobs)?
+    };
+    report.data["waited_ms"] = json!(turn.as_ref().map_or(0, |turn| turn.waited_ms));
     Ok(report)
 }
 
@@ -413,7 +431,8 @@ fn merge_base(repo: &Repo, head: &str, target: &str) -> Option<String> {
 /// When the runners of the projects are asked for their test files (DEC-081).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asking {
-    /// `--dry-run` and `--explain`: the last answer has to do.
+    /// `--dry-run`, `--explain` and the selection before the turn in the queue:
+    /// the last answer has to do.
     Never,
     /// When something the last answer depends on changed since.
     WhenChanged,
@@ -780,6 +799,24 @@ impl Plan {
             no_history,
             whole: asking == Asking::Always,
         })
+    }
+
+    /// True when no unit is selected and no runner has to be asked for its test
+    /// files, so a run starts nothing.
+    fn has_nothing_to_run(&self) -> bool {
+        self.selection.selected.is_empty() && self.lists_are_current()
+    }
+
+    /// True when every known list of test files fits the project as it is now.
+    fn lists_are_current(&self) -> bool {
+        self.listed.iter().all(|tests| tests.is_current)
+    }
+
+    /// True when the files git lists and the pass store are still those this
+    /// plan was built from.
+    fn has_same_files(&self, repo: &Repo) -> Result<bool, PhaseError> {
+        Ok(FileUniverse::from_git(repo.root())? == self.universe
+            && PassStore::load(&repo.phase_dir())? == self.store)
     }
 
     fn unit_count(&self) -> usize {

@@ -812,7 +812,7 @@ fn no_wait_exits_with_3_when_the_lane_is_taken() {
         (PhaseKind::Test, &["run", "test", "--no-wait"][..]),
         (PhaseKind::Build, &["run", "build", "--no-wait"]),
         (PhaseKind::Code, &["baseline", "--no-wait"]),
-        (PhaseKind::Test, &["test-changed", "--no-wait"]),
+        (PhaseKind::Test, &["test-changed", "--all", "--no-wait"]),
         (PhaseKind::LiveTest, &["run", "live-check", "--no-wait"]),
         (PhaseKind::Build, &["advance", "--no-wait"]),
         (PhaseKind::Done, &["run", "test", "--no-wait"]),
