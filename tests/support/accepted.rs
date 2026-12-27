@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use phase::accepted::{
-    OWNER_ACCEPT_COMMAND, accept_for_start, accepted_path, diff_working, write_accepted_bytes,
+    ACCEPT_COMMAND, accept_for_start, accepted_path, diff_working, write_accepted_bytes,
 };
 use phase::config::PhaseConfig;
 use phase::error::PhaseError;
@@ -63,7 +63,7 @@ pub fn assert_first_file_needs_owner(toml: &str, key: &str) {
     let err = accept_for_start(&repo).expect_err("a weakened first file must refuse");
     assert!(matches!(err, PhaseError::GateRefused { .. }));
     assert!(err.to_string().contains(key), "missing {key}: {err}");
-    assert_eq!(err.fixes(), [OWNER_ACCEPT_COMMAND]);
+    assert_eq!(err.fixes(), [ACCEPT_COMMAND]);
     assert!(!accepted_path(&repo).exists());
 
     let diff = diff_working(&repo).expect("diff");

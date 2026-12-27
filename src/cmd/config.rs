@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use crate::accepted::{self, Change, OWNER_ACCEPT_COMMAND};
+use crate::accepted::{self, ACCEPT_COMMAND, Change};
 use crate::cli::{ConfigAction, ConfigArgs};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
@@ -28,7 +28,7 @@ fn run_accept(reason: Option<&str>, ctx: &Ctx) -> Result<Report, PhaseError> {
         Some(acc) => (false, accepted::classify(&acc.raw, &working.raw)),
     };
 
-    let permit = owner::authorize("config accept", OWNER_ACCEPT_COMMAND, &ctx.dir, reason)?;
+    let permit = owner::authorize("config accept", "phase config accept", &ctx.dir, reason)?;
     let store = StateStore::from_repo(&repo);
     let has_state = store.state_path().exists();
     accepted::write_accepted_bytes(&repo, &bytes)?;
@@ -77,7 +77,7 @@ fn run_diff(ctx: &Ctx) -> Result<Report, PhaseError> {
     if !report.has_accepted {
         if report.has_loosening {
             human.push_str(
-                "No accepted phase.toml yet; the owner must accept the working phase.toml with `phase config accept`, because it weakens the test rule:\n",
+                "No accepted phase.toml yet; accept the working phase.toml with `phase config accept --reason \"<why>\"`, because it weakens the test rule:\n",
             );
             append_changes(&mut human, &report.changes);
         } else if report.has_working {
@@ -105,7 +105,7 @@ fn run_diff(ctx: &Ctx) -> Result<Report, PhaseError> {
 
     let mut out = Report::new("config diff", data, human);
     if report.has_loosening {
-        out = out.with_next(vec![OWNER_ACCEPT_COMMAND.to_string()]);
+        out = out.with_next(vec![ACCEPT_COMMAND.to_string()]);
     }
     Ok(out)
 }

@@ -32,7 +32,7 @@ fn start_refuses_a_whole_suite_test_cmd_and_changes_nothing() {
         &[
             "[[test_stages]]",
             "[[test_select.exception]]",
-            "phase config accept",
+            "phase config accept --reason \"<why>\"",
         ],
     );
     assert_eq!(fx.state(), CycleState::default());

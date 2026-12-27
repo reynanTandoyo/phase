@@ -246,9 +246,6 @@ fn protection_rules_still_run_in_off_and_done() {
     for phase in [PhaseKind::Off, PhaseKind::Done] {
         let dir = cycle(phase);
 
-        let owner_only = denied_reason(&guard(&bash(dir.path(), "phase off")));
-        assert!(owner_only.contains("phase off"), "{owner_only}");
-
         let state = text(&dir.path().join(".git/phase/state.json"));
         denied_reason(&guard(&edit(dir.path(), &state)));
         denied_reason(&guard(&bash(dir.path(), "cat .git/phase/state.json")));
@@ -311,8 +308,11 @@ fn phase_toml_is_editable_between_cycles_and_frozen_during_one() {
 fn protection_rules_run_before_the_phase_rules() {
     // In CODE both rules object to this command; the protection refusal wins.
     let dir = cycle(PhaseKind::Code);
-    let reason = denied_reason(&guard(&bash(dir.path(), "phase off && cargo test")));
-    assert!(reason.contains("phase off"), "{reason}");
+    let reason = denied_reason(&guard(&bash(
+        dir.path(),
+        "cat .git/phase/state.json && cargo test",
+    )));
+    assert!(reason.contains(".git/phase"), "{reason}");
 }
 
 // ---------------------------------------------------------------------------

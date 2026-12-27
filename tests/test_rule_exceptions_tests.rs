@@ -45,12 +45,15 @@ fn an_expired_exception_of_a_stack_with_tests_stops_the_start() {
         let err = fx.start().unwrap_err();
         assert_eq!(err.code(), "gate_refused");
         assert_contains(&err.to_string(), &[&ended]);
-        assert_eq!(err.fixes(), ["phase config accept"]);
+        assert_eq!(err.fixes(), ["phase config accept --reason \"<why>\""]);
 
         let fx = Fixture::new(&[JS], &toml("npm test", &expired));
         let err = fx.start().unwrap_err();
         assert_contains(&err.to_string(), &["neither test_cmd nor", &ended]);
-        assert_eq!(err.fixes(), [TEST_CMD_LINE, "phase config accept"]);
+        assert_eq!(
+            err.fixes(),
+            [TEST_CMD_LINE, "phase config accept --reason \"<why>\""]
+        );
 
         let fx = Fixture::new(
             &[JS],
@@ -140,7 +143,11 @@ fn a_run_without_a_mark_for_a_stack_gets_no_stamp() {
     );
     assert_eq!(
         err.fixes(),
-        [TEST_CMD_LINE, "phase config accept", "phase run test"]
+        [
+            TEST_CMD_LINE,
+            "phase config accept --reason \"<why>\"",
+            "phase run test"
+        ]
     );
     let state = fx.state();
     assert_eq!(state.phase, PhaseKind::Test);

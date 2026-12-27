@@ -16,7 +16,7 @@ use std::path::Path;
 
 use chrono::Local;
 
-use crate::accepted::OWNER_ACCEPT_COMMAND;
+use crate::accepted::ACCEPT_COMMAND;
 use crate::config::{CompiledConfig, TestSelectException};
 use crate::error::PhaseError;
 use crate::guard::{shell, whole_suite};
@@ -29,7 +29,7 @@ use crate::state::TestRule;
 pub const TEST_CMD_LINE: &str = "test_cmd = \"phase test-changed\"";
 
 /// How to get to [`TEST_CMD_LINE`], and what to do when a stack cannot.
-const HINT: &str = "test_cmd holds only the tests: move lint and format commands to [[test_stages]]; for a stack that cannot use `phase test-changed`, the owner accepts a [[test_select.exception]] (stack, reason, until) with `phase config accept`";
+const HINT: &str = "test_cmd holds only the tests: move lint and format commands to [[test_stages]]; for a stack that cannot use `phase test-changed`, add a [[test_select.exception]] (stack, reason, until) and accept it with `phase config accept --reason \"<why>\"`";
 
 /// The flags of `phase test-changed` that run every test, so none is chosen.
 const WHOLE_FLAGS: [&str; 2] = ["--all", "--audit"];
@@ -160,8 +160,8 @@ pub fn check_start(root: &Path, config: &CompiledConfig) -> Result<Option<TestRu
             .filter(|exception| found.iter().any(|found| found.stack == exception.stack));
         for exception in ended {
             problems.push(expired_text(exception));
-            if !fixes.contains(&OWNER_ACCEPT_COMMAND) {
-                fixes.push(OWNER_ACCEPT_COMMAND);
+            if !fixes.contains(&ACCEPT_COMMAND) {
+                fixes.push(ACCEPT_COMMAND);
             }
         }
     }
@@ -178,7 +178,7 @@ pub fn check_start(root: &Path, config: &CompiledConfig) -> Result<Option<TestRu
 
 fn expired_text(exception: &TestSelectException) -> String {
     format!(
-        "the [[test_select.exception]] for {} has ended (until {}, reason: {}); remove it, or the owner accepts a later until with `{OWNER_ACCEPT_COMMAND}`",
+        "the [[test_select.exception]] for {} has ended (until {}, reason: {}); remove it, or set a later until and accept it with `{ACCEPT_COMMAND}`",
         exception.stack, exception.until, exception.reason
     )
 }
@@ -312,7 +312,7 @@ pub fn run_refusal(problem: &str) -> PhaseError {
 /// fixes that `error` has already.
 pub fn with_cycle_fixes(error: PhaseError) -> PhaseError {
     let own = format!(
-        "a script can be changed at once; phase.toml is frozen in a cycle, so the owner changes it and runs `{OWNER_ACCEPT_COMMAND}`; {HINT}"
+        "a script can be changed at once; phase.toml is frozen in a cycle, so change it and run `{ACCEPT_COMMAND}`; {HINT}"
     );
     let hint = match error.hint() {
         Some(hint) => format!("{hint}; {own}"),
@@ -321,7 +321,7 @@ pub fn with_cycle_fixes(error: PhaseError) -> PhaseError {
     error
         .with_hint(hint)
         .with_fix(TEST_CMD_LINE)
-        .with_fix(OWNER_ACCEPT_COMMAND)
+        .with_fix(ACCEPT_COMMAND)
 }
 
 /// The line of `phase test-changed` about the stacks it leaves out, `None` when

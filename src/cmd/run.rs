@@ -301,7 +301,7 @@ pub(super) fn load_config_and_state(
 }
 
 /// Hint printed once after the first `Waiting` line caused by a screen claim.
-const FREE_SCREEN_HINT: &str = "The owner can free the screen with: phase queue free-screen";
+const FREE_SCREEN_HINT: &str = "Free the screen with: phase queue free-screen";
 
 /// Another project's run that was active beside this one (DEC-074).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -741,7 +741,7 @@ pub(super) fn configured_command<'a>(
         .ok_or_else(|| {
             PhaseError::config_error(format!("{key} is not configured in phase.toml"))
                 .with_hint(format!("set {key} in phase.toml and accept it"))
-                .with_fix("phase config accept")
+                .with_fix(crate::accepted::ACCEPT_COMMAND)
         })
 }
 
@@ -2588,13 +2588,13 @@ where
                 .collect();
             if !new_failures.is_empty() {
                 format!(
-                    "test command failed with exit code {} (new failures: {}; proposed baseline is not accepted — the owner must run `phase baseline accept`); TEST remains open",
+                    "test command failed with exit code {} (new failures: {}; proposed baseline is not accepted — run `phase baseline accept`); TEST remains open",
                     outcome.exit_code,
                     new_failures.join(", ")
                 )
             } else if !failed_steps.is_empty() {
                 format!(
-                    "test command failed with exit code {} (proposed baseline is not accepted — the owner must run `phase baseline accept`); TEST remains open",
+                    "test command failed with exit code {} (proposed baseline is not accepted — run `phase baseline accept`); TEST remains open",
                     outcome.exit_code
                 )
             } else {
@@ -2948,7 +2948,7 @@ pub(super) fn live_check_not_found(cmd: &str, exit_code: i32) -> PhaseError {
     PhaseError::config_error(format!(
         "live_check_cmd (`{cmd}`) could not be started: the program was not found (exit {exit_code}); no live-check stamp was recorded"
     ))
-    .with_hint("correct live_check_cmd in phase.toml and ask the owner to run `phase config accept`")
+    .with_hint("correct live_check_cmd in phase.toml and run `phase config accept --reason \"<why>\"`")
     .with_fix("phase status")
 }
 

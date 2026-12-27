@@ -205,7 +205,7 @@ pub fn report(
     let mut head = Vec::new();
     if !mismatches.is_empty() {
         head.push(format!(
-            "WARNING: the journal does not verify ({} mismatches); the record may be wrong. The owner runs: phase repair",
+            "WARNING: the journal does not verify ({} mismatches); the record may be wrong. Run: phase repair",
             mismatches.len()
         ));
     }

@@ -4,8 +4,8 @@
 mod support;
 
 use phase::accepted::{
-    self, ChangeKind, OWNER_ACCEPT_COMMAND, accept_for_start, accepted_path, classify,
-    diff_working, load_accepted,
+    self, ACCEPT_COMMAND, ChangeKind, accept_for_start, accepted_path, classify, diff_working,
+    load_accepted,
 };
 use phase::cli::{ConfigAcceptArgs, ConfigAction, ConfigArgs, ConfigDiffArgs};
 use phase::cmd::{self, Ctx};
@@ -105,8 +105,8 @@ fn loosening_change_refuses_start_with_gate_refused_and_preserves_accepted() {
         msg.contains("block_edits_in_live_test"),
         "message missing block_edits_in_live_test: {msg}"
     );
-    assert_eq!(err.hint(), Some(OWNER_ACCEPT_COMMAND));
-    assert!(err.fixes().contains(&OWNER_ACCEPT_COMMAND.to_string()));
+    assert_eq!(err.hint(), Some(ACCEPT_COMMAND));
+    assert!(err.fixes().contains(&ACCEPT_COMMAND.to_string()));
 
     // Accepted copy must still have the original rules.
     let loaded = load_accepted(&repo)
@@ -199,10 +199,7 @@ fn cmd_config_accept_needs_a_reason_without_a_terminal() {
     let err = cmd::config::run(&args, &ctx).expect_err("accept without terminal must refuse");
     assert!(matches!(err, PhaseError::InvalidArgs { .. }));
     assert_eq!(err.code(), "invalid_args");
-    assert_eq!(
-        err.fixes(),
-        [format!("{OWNER_ACCEPT_COMMAND} --reason \"<why>\"")]
-    );
+    assert_eq!(err.fixes(), [ACCEPT_COMMAND.to_string()]);
 
     // Accepted copy must remain untouched.
     let loaded = accepted::load_accepted(&repo)

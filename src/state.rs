@@ -330,7 +330,7 @@ impl RunRecords {
 /// Failures already present on the cycle's start commit (T-172, GitHub #5).
 ///
 /// Recorded by `phase baseline` as proposed (`accepted_at` is `None`), then
-/// accepted by the owner with `phase baseline accept` (T-173).
+/// accepted with `phase baseline accept` (T-173).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Baseline {
     /// Full git SHA of the cycle's start commit that was tested.
@@ -696,7 +696,7 @@ impl StateStore {
                 "corrupt phase state file '{}': {err}",
                 self.state_path.display()
             ))
-            .with_hint("run `phase repair` from an interactive owner terminal to recover state")
+            .with_hint("run `phase repair --reason \"<why>\"` to recover state")
         })
     }
 

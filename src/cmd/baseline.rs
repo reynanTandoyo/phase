@@ -93,7 +93,9 @@ fn accept_proposed(cycle: &mut CycleState, accepted_at: &str) -> Result<Baseline
             "the baseline at {} was already accepted at {when}",
             short_sha(&baseline.sha)
         ))
-        .with_hint("`phase baseline` records a new proposal, which the owner must accept again")
+        .with_hint(
+            "`phase baseline` records a new proposal, accept it again with `phase baseline accept`",
+        )
         .with_fix("phase status"));
     }
     baseline.accepted_at = Some(accepted_at.to_owned());
@@ -147,7 +149,7 @@ fn start_sha_and_command(repo: &Repo, store: &StateStore) -> Result<(String, Str
         .ok_or_else(|| {
             PhaseError::config_error("test_cmd is not configured in phase.toml")
                 .with_hint("set test_cmd in phase.toml and accept it")
-                .with_fix("phase config accept")
+                .with_fix(crate::accepted::ACCEPT_COMMAND)
         })?;
 
     Ok((start_sha.to_owned(), cmd.to_owned()))
@@ -182,7 +184,7 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
             "test_cmd reports no steps, so a baseline cannot name the failures; print PHASE-STEP lines (README)",
         )
         .with_hint("update test_cmd to print `PHASE-STEP <name> <ok|failed|skipped> <seconds>` lines")
-        .with_fix("phase config accept"));
+        .with_fix(crate::accepted::ACCEPT_COMMAND));
     }
 
     let failed_steps = parsed.failed_names();
@@ -227,7 +229,7 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
         }
         (
             format!(
-                "Recorded proposed baseline at {short} ({} of {} steps failed) in {} ms: {}.\nAsk the owner to accept it with `phase baseline accept`, and file each failure with `todo add`.",
+                "Recorded proposed baseline at {short} ({} of {} steps failed) in {} ms: {}.\nAccept it with `phase baseline accept`, and file each failure with `todo add`.",
                 baseline.failed_steps.len(),
                 baseline.step_count,
                 baseline.duration_ms,

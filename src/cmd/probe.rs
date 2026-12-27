@@ -155,7 +155,7 @@ pub fn run(
             outcome.exit_code
         ))
         .with_hint(
-            "shorten the measurement command or ask the owner to raise probe_minutes in phase.toml (`phase config accept`)",
+            "shorten the measurement command or raise probe_minutes in phase.toml (`phase config accept --reason \"<why>\"`)",
         )
         .with_fix("phase status"));
     }
@@ -356,7 +356,7 @@ fn check_limits(config: &CompiledConfig, probes_used: u32) -> Result<Duration, P
             "probes are switched off in phase.toml (probe_minutes = 0)",
         )
         .with_hint(
-            "set probe_minutes to a positive value in phase.toml and ask the owner to run `phase config accept`",
+            "set probe_minutes to a positive value in phase.toml and run `phase config accept --reason \"<why>\"`",
         )
         .with_fix("phase status"));
     };
@@ -366,7 +366,7 @@ fn check_limits(config: &CompiledConfig, probes_used: u32) -> Result<Duration, P
             "probes are switched off in phase.toml (probes_per_cycle = 0)",
         )
         .with_hint(
-            "set probes_per_cycle to a positive value in phase.toml and ask the owner to run `phase config accept`",
+            "set probes_per_cycle to a positive value in phase.toml and run `phase config accept --reason \"<why>\"`",
         )
         .with_fix("phase status"));
     }
@@ -375,7 +375,7 @@ fn check_limits(config: &CompiledConfig, probes_used: u32) -> Result<Duration, P
             "probe limit reached for this cycle ({probes_used} of {max} used)"
         ))
         .with_hint(
-            "no probes remain in this cycle; the owner can raise probes_per_cycle in phase.toml for the next cycle (`phase config accept`)",
+            "no probes remain in this cycle; raise probes_per_cycle in phase.toml for the next cycle (`phase config accept --reason \"<why>\"`)",
         )
         .with_fix("phase status"));
     }

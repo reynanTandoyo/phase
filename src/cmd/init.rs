@@ -1,6 +1,6 @@
 //! `phase init`: detects the project stacks at the repository root and writes
 //! a commented phase.toml (DEC-004). It names no worker models: they
-//! are built into phase (DEC-067). `live_check_cmd` is left empty until the owner sets it
+//! are built into phase (DEC-067). `live_check_cmd` is left empty until it is set
 //! (DEC-018).
 
 use std::path::Path;
@@ -65,16 +65,16 @@ live_check_cmd = ""
 # max_test_minutes = 30
 # retry_failed_alone: true lets phase run test run the failed steps of test_cmd once more, without another test or
 # build beside them. Steps that pass only then count as passed and are listed. test_cmd must print PHASE-STEP lines
-# and, when PHASE_RETRY_ALONE is 1, run only the steps in PHASE_RERUN_STEPS. The owner accepts the change (DEC-075).
+# and, when PHASE_RETRY_ALONE is 1, run only the steps in PHASE_RERUN_STEPS. Accept the change with `phase config accept` (DEC-075).
 # retry_failed_alone = false
 # probe_minutes: time limit in minutes for each `phase run probe` in CODE or TEST; 0 switches probes off (DEC-076).
 # probe_minutes = 10
-# probes_per_cycle: maximum number of `phase run probe` runs in one cycle; raising either limit needs the owner (DEC-076).
+# probes_per_cycle: maximum number of `phase run probe` runs in one cycle; raising either limit needs `phase config accept` (DEC-076).
 # probes_per_cycle = 5
 
 # Test selection for `phase test-changed` (M23). Uncomment the header and the keys you need.
 # [test_select]
-# enforce = true  # a cycle gets no test stamp unless phase test-changed ran for every stack with tests; only the owner accepts false (DEC-079)
+# enforce = true  # a cycle gets no test stamp unless phase test-changed ran for every stack with tests; false needs `phase config accept` (DEC-079)
 # ignore = ["docs/**"]  # extra paths that never trigger tests, added to the built-in list
 # shared_files = ["debug.log"]  # files that tests may write at the same time; also absolute, such as "%LOCALAPPDATA%/cache/**"
 # global = ["schema/**"]  # paths whose change triggers every test of the project
@@ -89,7 +89,7 @@ live_check_cmd = ""
 # tracer = "auto"  # "auto" traces each run where the system has a tracer (Windows); "off" runs every unit
 # jobs = 1  # units run at the same time, at least 1; default: the number of logical CPUs
 # An exception lets one stack run its tests without phase test-changed for a while. All three keys are required,
-# one block per stack; the owner accepts a new or a longer one, and an expired one stops the next phase start (DEC-079).
+# one block per stack; accept a new or a longer one with `phase config accept`, and an expired one stops the next phase start (DEC-079).
 # [[test_select.exception]]
 # stack = "js"  # rust, python, js or dart
 # reason = "<why phase test-changed cannot run these tests>"
@@ -98,7 +98,7 @@ live_check_cmd = ""
 # Test stages for `phase run test` (DEC-064). The stages run one after another, in the order written,
 # before test_cmd and the deferred task checks, with test_cmd's environment plus PHASE_STAGE=<name>.
 # The first failing stage stops the run, so quick checks fail fast before the long suites in test_cmd.
-# Names use letters, digits, '-' and '_'. Uncomment a block per stage; a change needs the owner's accept.
+# Names use letters, digits, '-' and '_'. Uncomment a block per stage; a change needs `phase config accept`.
 {lint_stages}
 
 # Workers per todo difficulty level. The models are built into phase, so a phase update changes
@@ -108,7 +108,7 @@ live_check_cmd = ""
 enforce = true
 
 # Only to use other models in this repository: list every worker of the level.
-# It replaces the built-in list of that level. The owner accepts the change.
+# It replaces the built-in list of that level. Accept the change with `phase config accept`.
 # [[agents.levels.2]]
 # runner = "claude"
 # model = "<model id>"

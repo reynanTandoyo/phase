@@ -751,7 +751,7 @@ fn state_folder_refusal(what: &str) -> Decision {
         format!(
             "{what} the phase state folder (.git/phase) is not allowed; the state and journal are written only by phase commands"
         ),
-        "Use phase commands instead (phase status, phase log); to repair a damaged state, ask the owner to run: phase repair",
+        "Use phase commands instead (phase status, phase log); to repair a damaged state, run: phase repair --reason \"<why>\"",
     )
 }
 
@@ -788,7 +788,7 @@ fn file_edit(path: &str, edit: &EditContent, ctx: &ProtectContext<'_>) -> Decisi
     if removes_hook_guard(&absolute, &targets, edit) {
         return Decision::block(
             "this edit would remove the phase guard hook from a harness hook config",
-            "Keep the `phase guard` PreToolUse entry in the file; other hooks and settings can still be edited. Only the owner removes it, with: phase hooks uninstall",
+            "Keep the `phase guard` PreToolUse entry in the file; other hooks and settings can still be edited. To remove it, run: phase hooks uninstall --reason \"<why>\"",
         );
     }
     Decision::Allow

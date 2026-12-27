@@ -65,7 +65,7 @@ fn queue_names_the_project_that_has_the_screen() -> TestResult {
         (
             true,
             true,
-            "Live: Zephium (live-test, running 12 min; live-check running 40 s)\n  1. phase (live-test, waiting 15 s)\n  The owner can free the screen with: phase queue free-screen",
+            "Live: Zephium (live-test, running 12 min; live-check running 40 s)\n  1. phase (live-test, waiting 15 s)\n  Free the screen with: phase queue free-screen",
         ),
     ];
     for (check, waiters, live) in cases {

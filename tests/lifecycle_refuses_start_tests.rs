@@ -191,7 +191,11 @@ fn start_refuses_a_loosening_config_change_until_the_owner_accepts_it() {
 
     let err = start(&fx, &todo, &[], &[]).unwrap_err();
     assert_refused(&err, "gate_refused");
-    assert!(err.fixes().iter().any(|fix| fix == "phase config accept"));
+    assert!(
+        err.fixes()
+            .iter()
+            .any(|fix| fix == "phase config accept --reason \"<why>\"")
+    );
     assert_eq!(fx.state().phase, PhaseKind::Done);
 }
 

@@ -160,7 +160,7 @@ fn shell_denial_says_nothing_ran_and_keeps_long_heredoc_under_700_chars() {
     );
 
     // Protection-rule shell refusals also say nothing ran.
-    let protect_reason = denied_reason(&guard(&bash(dir.path(), "phase off")));
+    let protect_reason = denied_reason(&guard(&bash(dir.path(), "cat .git/phase/state.json")));
     assert!(
         protect_reason.contains("Nothing in this command was run."),
         "{protect_reason}"

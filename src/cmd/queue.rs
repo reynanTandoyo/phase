@@ -18,7 +18,7 @@ use crate::owner;
 use crate::queue::{Entry, LaneSnapshot, Queue, Snapshot, Target, WaitReason, spoken_duration};
 use crate::state::{JournalEntry, StateStore};
 
-/// The command the owner runs to free the screen.
+/// The command that frees the screen.
 pub const FREE_SCREEN_COMMAND: &str = "phase queue free-screen";
 
 /// One running or waiting command in the machine-wide queue.
@@ -243,9 +243,7 @@ fn render_lane(label: &str, lane: &LaneView) -> Vec<String> {
     }
     // The waiters are waiting for the claim, which has no time limit.
     if lane.claim.is_some() && !lane.waiting.is_empty() {
-        lines.push(format!(
-            "  The owner can free the screen with: {FREE_SCREEN_COMMAND}"
-        ));
+        lines.push(format!("  Free the screen with: {FREE_SCREEN_COMMAND}"));
     }
     lines
 }

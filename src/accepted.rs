@@ -9,8 +9,8 @@
 //! working `phase.toml` and classifies every difference as `Stricter`,
 //! `Neutral`, or `Loosening`. Stricter and neutral changes are accepted
 //! automatically; any loosening change refuses with `GateRefused` until the
-//! owner runs `phase config accept` in an interactive terminal. Without an
-//! accepted copy, only a weakened test rule needs the owner (DEC-079).
+//! `phase config accept` accepts them. Without an
+//! accepted copy, only a weakened test rule needs that command (DEC-079).
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -32,8 +32,8 @@ use crate::select::rust::CargoFeatures;
 /// File name of the frozen accepted configuration inside `<git-common-dir>/phase/`.
 pub const ACCEPTED_CONFIG_FILE: &str = "config.accepted.toml";
 
-/// Owner command printed when loosening changes require manual acceptance.
-pub const OWNER_ACCEPT_COMMAND: &str = "phase config accept";
+/// Command printed when loosening changes require acceptance.
+pub const ACCEPT_COMMAND: &str = "phase config accept --reason \"<why>\"";
 
 /// Classification of a single configuration change under DEC-017.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +43,7 @@ pub enum ChangeKind {
     Stricter,
     /// Does not weaken enforcement; accepted automatically at the next `phase start`.
     Neutral,
-    /// Weakens or alters a gate or agent rule; requires owner `phase config accept`.
+    /// Weakens or alters a gate or agent rule; requires `phase config accept`.
     Loosening,
 }
 
@@ -92,7 +92,7 @@ pub struct DiffReport {
     /// True when any classified change is `Loosening`.
     pub has_loosening: bool,
     /// Classified changes from accepted to working. Without an accepted copy,
-    /// what the owner must accept in the working file ([`weakened_test_rule`]).
+    /// what must be accepted in the working file ([`weakened_test_rule`]).
     pub changes: Vec<Change>,
 }
 
@@ -679,7 +679,7 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
 }
 
 /// What a first `phase.toml`, with no accepted copy to compare against, holds
-/// that only the owner accepts (DEC-079): `[test_select] enforce = false` and
+/// that need `phase config accept` (DEC-079): `[test_select] enforce = false` and
 /// every `[[test_select.exception]]`. All of them are `Loosening`.
 pub fn weakened_test_rule(config: &PhaseConfig) -> Vec<Change> {
     let mut changes = Vec::new();
@@ -705,11 +705,11 @@ fn refuse_loosening(changes: &[Change]) -> Result<(), PhaseError> {
         return Ok(());
     }
     Err(PhaseError::gate_refused(format!(
-        "phase.toml has loosening changes that require owner acceptance: {}",
+        "phase.toml has loosening changes that require acceptance: {}",
         loosening_keys.join(", ")
     ))
-    .with_hint(OWNER_ACCEPT_COMMAND)
-    .with_fix(OWNER_ACCEPT_COMMAND))
+    .with_hint(ACCEPT_COMMAND)
+    .with_fix(ACCEPT_COMMAND))
 }
 
 /// Accepts `phase.toml` at `phase start` time:

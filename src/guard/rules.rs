@@ -46,7 +46,7 @@
 //! quoting, where a backtick pair is a command substitution.
 //!
 //! A bare `phase` invocation with no shell operators is always allowed; the
-//! owner-only subcommands are refused earlier by `guard::protect` (T-038).
+//! protections of `guard::protect` run earlier (T-038).
 //! `phase test-changed` is not bare: it runs tests, so it is judged like any
 //! other command (T-189).
 //! Subagent launches and other tools are never blocked here.
@@ -167,7 +167,7 @@ fn code_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
             &with_advance_hint(
                 "write the tests now but run them in TEST: finish the code, then `phase advance`; \
                  a generator that a test target runs (an exact command) can be listed in \
-                 allowed_in_code in phase.toml, which the owner accepts (`phase config accept`)",
+                 allowed_in_code in phase.toml, accept it with `phase config accept --reason \"<why>\"`",
                 matched.after_phase_advance,
             ),
         ),
@@ -214,7 +214,7 @@ fn test_rule(action: &HookAction, config: &CompiledConfig) -> Decision {
                     snippet(start)
                 ),
                 &with_advance_hint(
-                    "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); the owner can set test_scope = \"all\"",
+                    "run the tests of the changed files and of the code that uses them (phase run test gives test_cmd PHASE_CHANGED_FILES); you can set test_scope = \"all\"",
                     has_phase_advance(&starts[..index]),
                 ),
             );

@@ -22,7 +22,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::accepted::{self, Change, ChangeKind, OWNER_ACCEPT_COMMAND};
+use crate::accepted::{self, ACCEPT_COMMAND, Change, ChangeKind};
 use crate::build_cache::{build_cache_status, format_bytes, format_gb};
 use crate::cli::StatusArgs;
 use crate::cmd::lifecycle::{
@@ -151,7 +151,7 @@ pub struct StatusData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audit_hint: Option<String>,
     /// The failures already present on the cycle's start commit (T-172): proposed
-    /// until the owner accepts them (T-173). `None` when none was recorded.
+    /// until they are accepted (T-173). `None` when none was recorded.
     pub baseline: Option<Baseline>,
     /// The highest todo task ID when LIVE_TEST began.
     pub live_start_max_task_id: Option<u32>,
@@ -437,7 +437,7 @@ pub struct ConfigStatus {
     pub has_accepted: bool,
     /// A working phase.toml exists.
     pub has_working: bool,
-    /// Some change loosens the rules and needs `phase config accept` by the owner.
+    /// Some change loosens the rules and needs `phase config accept`.
     pub has_loosening: bool,
     /// Every classified change from accepted to working.
     pub changes: Vec<Change>,
@@ -1710,7 +1710,7 @@ fn integrity_lines(integrity: &IntegrityStatus) -> Vec<String> {
         return vec!["Integrity: ok".to_owned()];
     }
     let mut lines = vec![format!(
-        "Integrity: {} mismatch(es); the owner runs `phase repair`",
+        "Integrity: {} mismatch(es); run `phase repair`",
         integrity.mismatches.len()
     )];
     for mismatch in &integrity.mismatches {
@@ -1830,7 +1830,7 @@ fn baseline_lines(baseline: Option<&Baseline>) -> Vec<String> {
     let verdict = if baseline.accepted_at.is_some() {
         "accepted"
     } else {
-        "not accepted (owner: phase baseline accept)"
+        "not accepted (accept it with: phase baseline accept)"
     };
     vec![
         format!("Baseline at {short}: {verdict}"),
@@ -2023,9 +2023,7 @@ fn short_config_lines(config: &ConfigStatus) -> Vec<String> {
                 config.changes.len()
             );
             if config.has_loosening {
-                head.push_str(&format!(
-                    "; loosening changes need the owner to run `{OWNER_ACCEPT_COMMAND}`"
-                ));
+                head.push_str(&format!("; loosening changes need `{ACCEPT_COMMAND}`"));
             }
             lines.push(head);
             for change in &config.changes {
@@ -2068,9 +2066,7 @@ fn config_lines(config: &ConfigStatus) -> Vec<String> {
                 config.changes.len()
             );
             if config.has_loosening {
-                head.push_str(&format!(
-                    "; loosening changes need the owner to run `{OWNER_ACCEPT_COMMAND}`"
-                ));
+                head.push_str(&format!("; loosening changes need `{ACCEPT_COMMAND}`"));
             }
             lines.push(head);
             for change in &config.changes {

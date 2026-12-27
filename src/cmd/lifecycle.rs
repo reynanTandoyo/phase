@@ -43,7 +43,7 @@ pub const ORCHESTRATOR_ACTOR: &str = "orchestrator";
 /// Journal actor for the owner-only commands.
 pub const OWNER_ACTOR: &str = "owner";
 
-/// The command the owner runs to pause enforcement.
+/// The command that pauses enforcement.
 pub const OFF_OWNER_COMMAND: &str = "phase off";
 
 /// One lifecycle command with its parsed arguments.
@@ -391,7 +391,7 @@ fn refuse_active_cycle(state: &CycleState) -> Result<(), PhaseError> {
             "a cycle is already active in {}; its scope and accepted phase.toml stay frozen until it reaches DONE",
             state.phase
         ))
-        .with_hint("finish the cycle with `phase advance`, or the owner stops it with `phase off`")
+        .with_hint("finish the cycle with `phase advance`, or stop it with `phase off`")
         .with_fix("phase status"));
     }
     Ok(())
@@ -709,7 +709,7 @@ fn refuse_without_cycle(phase: PhaseKind) -> Result<(), PhaseError> {
 fn cycle_config(repo: &Repo) -> Result<CompiledConfig, PhaseError> {
     accepted::load_accepted(repo)?.ok_or_else(|| {
         PhaseError::config_error("no accepted phase.toml; the cycle has no frozen config")
-            .with_hint("the owner stops this cycle with `phase off`, then run `phase start`")
+            .with_hint("stop this cycle with `phase off`, then run `phase start`")
             .with_fix("phase start")
     })
 }
@@ -940,7 +940,7 @@ pub fn claim_screen_for_forced_live_test(
     }
 }
 
-/// The exact command the owner runs for `args`.
+/// The exact command for `args`.
 pub fn set_owner_command(args: &SetArgs) -> String {
     let phase = match args.phase {
         PhaseName::Code => "code",
@@ -1055,7 +1055,7 @@ where
     drop(screen);
 
     let mut human = format!(
-        "Forced {} -> {} (forced).\nReason: {}",
+        "Forced {} -> {}.\nReason: {}",
         data.from, data.to, data.reason
     );
     for note in &data.warnings {
@@ -1331,7 +1331,7 @@ fn render_log_cycles(data: &LogCyclesData, entries: &[JournalEntry]) -> String {
         lines.push("Integrity: ok".to_owned());
     } else {
         lines.push(format!(
-            "Integrity: {} mismatch(es); the owner runs `phase repair`:",
+            "Integrity: {} mismatch(es); run `phase repair`:",
             data.mismatches.len()
         ));
         for mismatch in &data.mismatches {
@@ -1393,7 +1393,7 @@ fn render_log(data: &LogData) -> String {
         lines.push("Integrity: ok".to_owned());
     } else {
         lines.push(format!(
-            "Integrity: {} mismatch(es); the owner runs `phase repair`:",
+            "Integrity: {} mismatch(es); run `phase repair`:",
             data.mismatches.len()
         ));
         for mismatch in &data.mismatches {

@@ -10,7 +10,7 @@
 //! `state.json` records the latest entry's `hash` in `journal_head`.
 //!
 //! Every gate calls [`verify`] so tampered or corrupted state/journal fails
-//! closed until the owner runs `phase repair`. The fast-path guard uses
+//! closed until `phase repair` runs. The fast-path guard uses
 //! [`StateStore::read_unlocked`] directly and never calls [`verify`], so it
 //! continues to fail open (DEC-009).
 
@@ -256,9 +256,7 @@ fn diagnose_parts(state: &CycleState, entries: &[JournalEntry]) -> Result<Vec<St
 
 fn integrity_err(reason: String) -> PhaseError {
     PhaseError::integrity_error(reason)
-        .with_hint(
-            "run `phase repair` from an interactive owner terminal to rebuild the hash chain",
-        )
+        .with_hint("run `phase repair --reason \"<why>\"` to rebuild the hash chain")
         .with_fix("phase repair")
 }
 

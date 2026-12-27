@@ -63,7 +63,7 @@ fn loosening_phase_toml_refuses_next_start() -> TestResult {
     assert_eq!(body["ok"], false, "{body}");
     assert_eq!(body["error"]["code"], "gate_refused", "{body}");
     assert_eq!(
-        body["error"]["hint"], "phase config accept",
+        body["error"]["hint"], "phase config accept --reason \"<why>\"",
         "expected owner accept hint: {body}"
     );
 

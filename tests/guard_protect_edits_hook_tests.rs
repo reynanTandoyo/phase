@@ -241,8 +241,8 @@ fn a_linked_worktree_is_protected_like_the_main_checkout() {
         // The shared state folder, by absolute path.
         assert!(evaluate_protect(&path_edit(&state_text), &ctx).is_block());
         assert!(evaluate_protect(&shell(&format!("cat {state_text}")), &ctx).is_block());
-        // Owner-only commands do not depend on the checkout.
-        assert!(evaluate_protect(&shell("phase off"), &ctx).is_block());
+        // Former owner-only commands are allowed from a worktree too.
+        assert!(evaluate_protect(&shell("phase off"), &ctx).is_allow());
         assert!(evaluate_protect(&shell("phase status"), &ctx).is_allow());
     }
     for phase in ACTIVE_PHASES {
