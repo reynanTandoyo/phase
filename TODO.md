@@ -8551,8 +8551,10 @@
 - note (2026-12-27, phase-T-375-claude): done — A folder on the way to a Python test file that only the pytest process listed is digested without the names of other test files (digest starts with without-tests:), unless the own code could look into a folder; the same listing is no clash. The pytest process is known from the raw tracer logs: it wrote the JUnit report. Beyond the brief: repository modules that only the trace shows (tests/helpers.py) are searched for the words too, the name of a test file that the code names still counts, a pattern search by another program (cmd looks for python.*) counts only for names it finds, and --explain leaves out what the digest leaves out. Known limit (DEC-085 word list): code that lists a folder without one of the nine words, such as shutil.copytree or py.path visit, is not seen; --audit would show it. Tests not run yet (CODE); one test uses real pytest and the real tracer.
 
 ### T-376 · A missing target folder does not select every Rust test
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-376-claude
+- claimed: 2026-12-27T11:12+01:00
+- session: 180a6835-0998-4143-b08b-e1da827e8e52
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #55: after cargo clean, after a phase finish that cleans, and in every new worktree all 203 Rust units run, because their test program and the programs they start are compared as files. The README promises that every worktree profits from a pass.
@@ -8571,6 +8573,7 @@
 - accept: A dry run without target/ selects what it selects with it, and a change in the source of a started program still selects its tests.
 - verify: cargo test --test 'select_rust_run_*' --test test_changed_no_target_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-376-claude): forced claim (files held by T-364)
 
 ### T-377 · [test_select] shared_files names files that tests may write at the same time
 - status: done
@@ -9224,10 +9227,8 @@
 - note (2026-12-27, phase-T-407-claude): done — Traced Rust tests get the build script variables of their own package; ScriptRun.env, run_env order, two literal fixes in the depends test file
 
 ### T-408 · Covered task checks work with the settings and commands that projects really use
-- status: claimed
+- status: done
 - owner: phase-T-408-claude
-- claimed: 2026-12-27T11:12+01:00
-- session: 63bf1283-94aa-4e31-9c3e-29e737119b87
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-362
 - why: GitHub #50 is not solved by T-386 alone. Counted on the real checks: every cargo check is refused in Zephium, todo and dossier where rust_args has an option that the check does not repeat (rust_args --all-features, check cargo test --test output), every JS and Python check where js_runner or python_runner is set (Zephium, MusicDownloader), and cargo test --test 'select_js_run_*' here. DEC-087 only asks that every unit the check names ran and passed; the accepted phase.toml says how a project runs its tests.
@@ -9246,7 +9247,10 @@
   7. Tests: tests/select_covered_tests.rs has 499 lines and 500 is the limit, so move its struct Run and helpers to tests/support/covered.rs and put the new cases into tests/select_covered_projects_tests.rs, with one test per step, each with accepted and refused commands. Change the old tests that expect the stricter rules. In tests/test_changed_covered_tests.rs one run with rust_args set and a check that does not repeat them.
 - accept: With the settings of Zephium, MusicDownloader, todo, dossier and phase, their plain checks on whole targets or files are covered after a green run, and a check with an option, a filter or a target that phase did not run still runs.
 - verify: cargo test --test select_covered_tests --test select_covered_projects_tests --test test_changed_covered_tests
+- commit: fe730141142b18225144777779f12403557c3e87
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-408-claude): done — Covered checks accept: a subset of rust_args, configured runners that name the program, vitest --project, pytest -q/-v/-x, uv run --extra, pnpm --dir/-C, cargo --manifest-path, quoted target patterns. Everything else still runs. Tests written, not run yet (CODE).
 
 ## Ideas
 
