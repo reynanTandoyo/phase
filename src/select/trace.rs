@@ -243,6 +243,20 @@ pub const SESSION_ENV_RULES: &[EnvRule] = &[
     EnvRule::Exact("PWD"),
     EnvRule::Exact("OLDPWD"),
     EnvRule::Exact("_"),
+    // What the shell that starts phase sets: Git Bash, PowerShell and cmd.exe
+    // differ in these (T-396). `HOME` is handled by [`home_is_user_folder`].
+    EnvRule::Exact("SHELL"),
+    EnvRule::Exact("EXEPATH"),
+    EnvRule::Exact("MSYSTEM"),
+    EnvRule::Exact("PLINK_PROTOCOL"),
+    EnvRule::Exact("TERM"),
+    EnvRule::Exact("COLORTERM"),
+    EnvRule::Exact("GIT_ASKPASS"),
+    EnvRule::Exact("SSH_ASKPASS"),
+    EnvRule::Exact("GCM_INTERACTIVE"),
+    EnvRule::Exact("GIT_TERMINAL_PROMPT"),
+    EnvRule::Prefix("POWERSHELL_"),
+    EnvRule::Exact("!EXITCODE"),
     // The prompt text that cmd.exe sets for everything it starts.
     EnvRule::Exact("PROMPT"),
     // Electron / Chromium host process handles.
@@ -1561,7 +1575,8 @@ pub fn env_value_hash(value: &str) -> String {
 /// case-insensitive variable names) or Unix (`windows = false`, case-sensitive)
 /// rules. Phase's own run variables ([`RUN_ENV_PREFIX`]), session/terminal/agent
 /// variables ([`SESSION_ENV_RULES`]) and names that are empty or contain `=`
-/// (such as Windows' hidden per-drive `=C:` variables) are left out.
+/// (such as Windows' hidden per-drive `=C:` variables) are left out, and so is
+/// a `HOME` that is the same folder as `USERPROFILE` ([`home_is_user_folder`]).
 pub fn env_snapshot_for<I, K, V>(vars: I, windows: bool) -> EnvSnapshot
 where
     I: IntoIterator<Item = (K, V)>,
@@ -1584,6 +1599,12 @@ where
             name.to_string()
         };
         entries.insert(key, value.as_ref().to_string());
+    }
+    // On Windows the keys are upper case, so these find any spelling.
+    if let (Some(home), Some(profile)) = (entries.get("HOME"), entries.get("USERPROFILE"))
+        && home_is_user_folder(home, profile, windows)
+    {
+        entries.remove("HOME");
     }
     let mut hasher = Sha256::new();
     for (name, value) in &entries {
@@ -1624,8 +1645,9 @@ pub fn current_env_snapshot() -> EnvSnapshot {
 /// over the sorted `NAME=VALUE` pairs, each ended by NUL. Phase's own run
 /// variables ([`RUN_ENV_PREFIX`], any case), session/terminal/agent variables
 /// ([`SESSION_ENV_RULES`], any case) and names with `=` (such as the hidden
-/// per-drive `=C:` variables of Windows) are left out. On Windows variable
-/// names compare without case.
+/// per-drive `=C:` variables of Windows) are left out, and so is a `HOME` that
+/// is the same folder as `USERPROFILE`. On Windows variable names compare
+/// without case.
 pub fn env_digest<I, K, V>(vars: I) -> String
 where
     I: IntoIterator<Item = (K, V)>,
@@ -1706,6 +1728,22 @@ pub fn is_session_variable(name: &str) -> bool {
     SESSION_ENV_RULES.iter().any(|rule| rule.matches(name))
 }
 
+/// True when `HOME` names the same folder as `USERPROFILE`, as Git Bash sets it
+/// (T-396). Either slash and a trailing slash count as equal, and on Windows
+/// letter case does too. Any other `HOME` is an input of the tests.
+fn home_is_user_folder(home: &str, profile: &str, windows: bool) -> bool {
+    let fold = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/');
+        if windows {
+            path.to_lowercase()
+        } else {
+            path.to_string()
+        }
+    };
+    !home.is_empty() && fold(home) == fold(profile)
+}
+
 /// Returns every name from `names` that matches [`SESSION_ENV_RULES`], keeping
 /// its exact OS spelling so [`Command::env_remove`] removes it on any platform.
 pub fn session_env_names_in<I>(names: I) -> Vec<OsString>
@@ -1719,9 +1757,24 @@ where
 }
 
 /// Names of every session, terminal or agent variable currently set in this
-/// process's environment, in their exact OS spelling.
+/// process's environment, in their exact OS spelling, and `HOME` when it is the
+/// same folder as `USERPROFILE`.
 pub fn current_session_env_names() -> Vec<OsString> {
-    session_env_names_in(std::env::vars_os().map(|(name, _)| name))
+    let mut names = session_env_names_in(std::env::vars_os().map(|(name, _)| name));
+    if let (Some(home), Some(profile)) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+        && home_is_user_folder(
+            &home.to_string_lossy(),
+            &profile.to_string_lossy(),
+            cfg!(windows),
+        )
+    {
+        names.extend(
+            std::env::vars_os()
+                .map(|(name, _)| name)
+                .filter(|name| name.eq_ignore_ascii_case("HOME")),
+        );
+    }
+    names
 }
 
 /// Removes every session, terminal or agent variable from `cmd` so a test run

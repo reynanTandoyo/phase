@@ -531,7 +531,7 @@ Tests are chosen by `phase test-changed`. Never write your own selection and nev
 
 1. Move lint and format commands out of `test_cmd` into `[[test_stages]]`.
 2. Set `test_cmd = "phase test-changed"`.
-3. Run `phase test-changed --all` once in DONE, from the same kind of shell the cycles use (Git Bash and PowerShell give tests a different environment, so a change between them runs every test again).
+3. Run `phase test-changed --all` once in DONE, from the same kind of shell the cycles use (Git Bash and PowerShell have a different `PATH`, so a change between them runs every test again).
 4. Compare the number of tests that ran with the number the old way ran (`cargo test`, `vitest list`, `pytest --collect-only`). Fewer means that a test was left out.
 5. Run `phase test-changed --audit` once.
 6. Have the owner run `phase config accept`.
@@ -543,7 +543,7 @@ A test unit is one independently runnable group of tests: a Rust test target, bi
 - it has no pass record, because it never passed or failed the last time it ran (`new`, `failed last run`); a unit that never ran is judged by [the first run](#the-first-run) below;
 - its last pass was not traced, or its trace could not be trusted (`always runs: <reason>`); it runs, and the rules below apply from its next traced pass;
 - the toolchain line of its project changed, such as the output of `rustc -V`, `python --version`, `node --version` or the Dart or Flutter version (`toolchain changed`);
-- the environment changed (`environment changed: <vars>`): every variable of the run except phase's own `PHASE_*` run variables and session, terminal and agent variables, which are taken out of the test runs and do not count; the reason names the variables that changed (up to five before `and N more`, T-340);
+- the environment changed (`environment changed: <vars>`): every variable of the run except phase's own `PHASE_*` run variables and session, terminal and agent variables, which are taken out of the test runs and do not count (among them what the shell that starts phase sets: `SHELL`, `EXEPATH`, `MSYSTEM`, `PLINK_PROTOCOL`, `TERM`, `COLORTERM`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GCM_INTERACTIVE`, `GIT_TERMINAL_PROMPT`, `POWERSHELL_*` and `!EXITCODE`, and `HOME` when it is the same folder as `USERPROFILE`; `PATH` does count and Git Bash puts its own folders in front of it, so start phase for a project from one kind of shell); the reason names the variables that changed (up to five before `and N more`, T-340);
 - something it observed changed (`changed: <paths>`): a file it opened or wrote, a folder it listed, a path it looked for while missing, or a static dependency of its graph.
 
 Otherwise the unit is skipped (`unchanged since it passed at <sha>`). Repository files are compared by git blob id, so a rebase or a revert that leaves the content as it was gives the same answer. A skipped unit still prints `PHASE-STEP <id> skipped 0`, so `phase run test` sees every unit.

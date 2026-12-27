@@ -4516,7 +4516,7 @@ fn install_fake_prereqs(tools_dir: &Path) {
 
 /// Representative session variables covering every group in
 /// `SESSION_ENV_RULES`.
-const SESSION_GROUP_SAMPLES: [(&str, &str, &str); 22] = [
+const SESSION_GROUP_SAMPLES: [(&str, &str, &str); 34] = [
     ("CLAUDE_CODE_SESSION_ID", "claude-a", "claude-b"),
     ("CLAUDECODE", "1", "2"),
     ("AI_AGENT", "claude", "antigravity"),
@@ -4539,6 +4539,18 @@ const SESSION_GROUP_SAMPLES: [(&str, &str, &str); 22] = [
     ("VSCODE_IPC_HOOK_CLI", "vs-a", "vs-b"),
     ("SESSIONNAME", "sess-a", "sess-b"),
     ("FPS_BROWSER_APP_PROFILE_STRING", "fps-a", "fps-b"),
+    ("SHELL", "shell-a", "shell-b"),
+    ("EXEPATH", "exe-a", "exe-b"),
+    ("MSYSTEM", "MINGW64", "MSYS"),
+    ("PLINK_PROTOCOL", "ssh", "telnet"),
+    ("TERM", "xterm", "dumb"),
+    ("COLORTERM", "truecolor", "24bit"),
+    ("GIT_ASKPASS", "ask-a", "ask-b"),
+    ("SSH_ASKPASS", "ssh-a", "ssh-b"),
+    ("GCM_INTERACTIVE", "never", "auto"),
+    ("GIT_TERMINAL_PROMPT", "0", "1"),
+    ("POWERSHELL_DISTRIBUTION_CHANNEL", "ps-a", "ps-b"),
+    ("!EXITCODE", "00000000", "00000001"),
 ];
 
 fn path_with_prefix(dir: &Path) -> std::ffi::OsString {
@@ -4570,6 +4582,8 @@ fn subprocess_rust_builds_and_tests_do_not_see_session_vars_and_keep_phase_vars(
     let forbidden_list: String = SESSION_GROUP_SAMPLES
         .iter()
         .map(|(name, _, _)| format!("{name:?}"))
+        // On Windows a HOME equal to USERPROFILE is removed too (T-396).
+        .chain(cfg!(windows).then(|| format!("{:?}", "HOME")))
         .collect::<Vec<_>>()
         .join(", ");
     let check_fn = r#"const FORBIDDEN: &[&str] = &[__FORBIDDEN__];
@@ -4660,6 +4674,15 @@ fn assert_clean_env(where_from: &str) {
             cmd.env_remove("PATH").env("Path", joined_path);
         } else {
             cmd.env("PATH", joined_path);
+        }
+        if cfg!(windows) {
+            let profile = std::env::var("USERPROFILE").expect("USERPROFILE");
+            let home = if use_second {
+                profile.replace('\\', "/")
+            } else {
+                profile
+            };
+            cmd.env("HOME", home);
         }
         for (name, first, second) in SESSION_GROUP_SAMPLES {
             cmd.env(name, if use_second { second } else { first });

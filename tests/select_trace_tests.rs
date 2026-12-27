@@ -1235,6 +1235,20 @@ fn session_variables_of_every_group_are_left_out_case_insensitively() {
         ("OLDPWD", "/prev"),
         ("_", "/usr/bin/phase"),
         ("PROMPT", "$P$G"),
+        ("SHELL", "C:/Program Files/Git/bin/bash.exe"),
+        ("Shell", "C:/Program Files/Git/usr/bin/bash.exe"),
+        ("EXEPATH", r"C:\Program Files\Git"),
+        ("MSYSTEM", "MINGW64"),
+        ("PLINK_PROTOCOL", "ssh"),
+        ("TERM", "xterm"),
+        ("COLORTERM", "truecolor"),
+        ("GIT_ASKPASS", "askpass"),
+        ("SSH_ASKPASS", "askpass"),
+        ("GCM_INTERACTIVE", "never"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("POWERSHELL_DISTRIBUTION_CHANNEL", "MSI"),
+        ("powershell_telemetry_optout", "1"),
+        ("!EXITCODE", "00000000"),
         ("EFC_12345", "1"),
         ("efc_pipe", "p"),
         ("CHROME_CRASHPAD_PIPE_NAME", r"\\.\pipe\crashpad_1"),
@@ -1280,7 +1294,9 @@ fn session_variables_of_every_group_are_left_out_case_insensitively() {
         "DOSSIER_DIR",
         "MY_PWD",
         "_EXTRA",
-        "GIT_TERMINAL_PROMPT",
+        "SHELL_X",
+        "TERMINFO",
+        "HOME",
         "EFC",
         "VSCODE",
         "FPS_BROWSER",
@@ -1318,6 +1334,41 @@ fn session_variables_of_every_group_are_left_out_case_insensitively() {
     assert_eq!(
         stripped,
         ["Claude_Pid", "ORCA_AGENT_SESSION_ID", "wt_session"].map(OsString::from)
+    );
+}
+
+#[test]
+fn env_digest_leaves_out_home_only_when_it_is_the_user_folder() {
+    let profile = ("USERPROFILE", r"C:\Users\me");
+    let base = env_digest_for([profile], true);
+    for home in [
+        r"C:\Users\me",
+        "C:/Users/me",
+        "c:/users/ME/",
+        r"C:\Users\me\",
+    ] {
+        assert_eq!(
+            env_digest_for([profile, ("HOME", home)], true),
+            base,
+            "{home}"
+        );
+        assert_eq!(
+            env_digest_for([("Home", home), profile], true),
+            base,
+            "{home}"
+        );
+    }
+    for home in [r"C:\Users\other", "C:/Users/me/sub", "/c/Users/me", ""] {
+        assert_ne!(
+            env_digest_for([profile, ("HOME", home)], true),
+            base,
+            "{home}"
+        );
+    }
+    // Without USERPROFILE, HOME is an input.
+    assert_ne!(
+        env_digest_for([("HOME", "/home/me")], false),
+        env_digest_for(Vec::<(&str, &str)>::new(), false)
     );
 }
 
