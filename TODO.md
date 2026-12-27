@@ -8329,8 +8329,10 @@
 - note (2026-12-27, phase-T-365-claude): done — vitest_batch added: unset is on, off with js_runner; explicit value counts; accepted change is Neutral. cargo check and clippy clean; tests deferred to TEST.
 
 ### T-366 · README, CHANGELOG and version 2.0.0: shared Vitest call, runners and task checks
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-366-claude
+- claimed: 2026-12-27T11:56+01:00
+- session: b125f554-288c-441a-a949-e4e65d46ed81
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-362
 - why: Release of the milestone.
