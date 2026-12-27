@@ -8251,7 +8251,7 @@
 - status: open
 - owner: —
 - type: milestone
-- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file.  It also has the tasks of M54: a new Python test file runs only itself (#59), a missing target folder or a new worktree selects no Rust test by itself (#55), tests for node:test and cargo's runner work (#53, #54), covered task checks do not run twice (#50), the skill file has one kind of line ending (#57). Released as v1.15.0, after M52.
+- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file.  It also has the tasks of M54: a new Python test file runs only itself (#59), a missing target folder or a new worktree selects no Rust test by itself (#55), tests for node:test and cargo's runner work (#53, #54), covered task checks do not run twice (#50), the skill file has one kind of line ending (#57). A Rust test whose built program is the same is skipped (T-403). Released as v2.0.0.
 - summary: Projects with many Vitest files test them in seconds instead of minutes.
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8280,17 +8280,15 @@
 - note (2026-12-27, phase-T-363-claude): done — For T-364: Tracer::run_split_by_worker(command, options, log_dir) gives a SplitTrace whose files are keyed by the worker number ("1", "2"); then SplitTrace::by_test_file(&BTreeMap<test file, BTreeSet<worker number>>) puts the test files in. Pass every selected file, also one without a number (empty set), and all numbers of a file that several Vitest projects have. It is not split, with a reason, when a file has no process (threads, browser), two files share a process (no isolation) or a worker ran none of the files. run_split keeps its signature, because test_changed.rs and the fake tracer use it; the fake tracer of T-364 must add run_split_by_worker, the default is not split. NotSplit.testers is None for Vitest: which processes ran tests is not known then. Stricter than the brief: two workers with one number are never split, also one after the other, because Vitest kills its workers and the log has no end time; Vitest 5.1.2 gives no number twice in one run (read in its source). Other than for Flutter: a worker that is surely below another worker comes from a vitest call that a test made (it counts from 1 again), so it belongs only to the outer worker. A test that sets VITEST_WORKER_ID itself to another value makes the call not split. The tests, also those with Node, compile and are not run: they run in TEST.
 
 ### T-364 · Vitest files that were selected run in one call, each with its own record
-- status: claimed
-- owner: phase-T-364-claude
-- claimed: 2026-12-27T08:34+01:00
-- session: 9c34f310-2641-448b-9fc8-c0f2210b831f
+- status: open
+- owner: —
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #47, comment of 2026-12-26. The vitest process reads and transforms the source files for all test files, so the tracer alone cannot say which file belongs to which test; the module graph of Vitest can. Checked on 2026-12-27: walking importedModules from the test file in viteEnvironment.moduleGraph gives the files each test really used, also one loaded with import(`../src/${n}.js`).
 - summary: The selected Vitest files of a project run together, and phase still knows for each one what it depends on.
 - final: Splitting reads wrongly would skip a needed test
 - depends: T-363,T-365,T-398
-- files: src/select/js_run.rs, src/assets/vitest-reporter.mjs, src/cmd/test_changed.rs, tests/select_js_run_tests.rs, tests/test_changed_tests.rs
+- files: src/select/js_run.rs, src/select/mod.rs, src/select/trace.rs, src/assets/vitest-reporter.mjs, src/cmd/test_changed.rs, tests/select_js_run_batch_tests.rs, tests/test_changed_vitest_batch_tests.rs
 - read: src/select/dart_run.rs, src/select/trace.rs, src/select/mod.rs, src/select/js.rs
 - steps:
   1. src/assets/vitest-reporter.mjs, embedded like the playbooks and written to the report folder of the call: at the end of the run it writes for each test module its file, workerId, the pool, isolate, and the files of its module graph (from viteEnvironment.moduleGraph, all importedModules, with cycles). It adds nothing to the output and never fails the run.
@@ -8300,9 +8298,10 @@
   5. A file that fails in the shared call runs again alone; a file marked serial never joins one (as for Flutter). Vitest calls of one project never run at the same time.
   6. Tests with a fake vitest and the fake tracer: split, a shared source file, a file only one test uses, a config change, threads, no reporter file, a failing file, a long list. One #[ignore] test with a real Vitest project (npm install): all files in one call, a change of one source selects only its tests, a second --dry-run selects nothing.
 - accept: With a real Vitest project all selected files run in one call, a changed source selects exactly the tests that use it, and whenever the call cannot be split each file runs alone as before.
-- verify: cargo test --test select_js_run_tests --test test_changed_tests
+- verify: cargo test --test 'select_js_run_*' --test test_changed_vitest_batch_tests
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-364-claude): Paused on 2026-12-27 at the coordinator's request, claim kept. Done: only reading (js_run.rs, dart_run.rs, trace.rs, mod.rs, trace_windows.rs, test_changed.rs and the tests). No code is written and there is no commit; branch reynanTandoyo/t-364 is clean at 60481df. Missing: all six steps. Found while reading: (1) src/select/mod.rs is not in the file list but must change: registry() builds JsRunner::new(js_runner) and never passes config.vitest_batch(), so vitest_batch = false would have no effect. (2) test_changed.rs: run_batch_job calls run_split for every job; a shared Vitest call needs run_split_by_worker and then by_test_file with the worker numbers from the reporter. (3) trace_files divides only .dart sources; Vitest needs its own rule by module graph, and NotSplit.testers is None there. (4) PoolQueue keeps only Dart calls of one project apart (dart_project); Vitest calls need the same. (5) A call that is not split gives every file everything today; for Vitest the brief wants one call per file instead. (6) The fake tracer in tests/test_changed_tests.rs needs run_split_by_worker and must write the reporter's file. If that file is split, the files and verify lines of T-364 need the new names.
+- note (2026-12-27, claude-opus-5.5): forced release (owner was phase-T-364-claude)
 
 ### T-365 · [test_select] vitest_batch switches the shared Vitest call off
 - status: done
@@ -8326,7 +8325,7 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-365-claude): done — vitest_batch added: unset is on, off with js_runner; explicit value counts; accepted change is Neutral. cargo check and clippy clean; tests deferred to TEST.
 
-### T-366 · README, CHANGELOG and version 1.15.0: shared Vitest call, runners and task checks
+### T-366 · README, CHANGELOG and version 2.0.0: shared Vitest call, runners and task checks
 - status: open
 - owner: —
 - priority: P1 · difficulty: 2 · type: docs
@@ -8338,12 +8337,12 @@
 - files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
 - read: src/select/js_run.rs, src/assets/vitest-reporter.mjs
 - steps:
-  1. Cargo.toml and Cargo.lock: version 1.15.0.
-  2. CHANGELOG.md: a section ## 1.15.0 in the style of 1.14.0, with GitHub #47. Say that vitest_batch = false switches the shared call off and that a project with its own js_runner keeps one call per file.
+  1. Cargo.toml and Cargo.lock: version 2.0.0.
+  2. CHANGELOG.md: a section ## 2.0.0 in the style of 1.14.0, with GitHub #47. Say that vitest_batch = false switches the shared call off and that a project with its own js_runner keeps one call per file.
   3. README.md, Test selection: the shared Vitest call next to the Flutter part: which input belongs to which file, when files run alone (threads, no isolation, browser mode, js_runner), vitest_batch in the config table and the example.
-  4. CHANGELOG.md: the same section ## 1.15.0, one line per task, with GitHub #50, #53, #55, #59, #54 and #57.
+  4. CHANGELOG.md: the same section ## 2.0.0, one line per task, with GitHub #50, #53, #55, #59, #54 and #57. Also the changes since 1.14.0 that have no task here: git show aaf914c, ab908bc and the T-402 commits after them (fewer starts of git, cargo and PowerShell files that are no inputs, when the tracer is tried again), and T-403.
   5. README.md: what a new Python test file selects, build outputs of cargo are judged by their sources, covered checks without a script, node:test files, the runner and the [env] table of the cargo config. orchestrator.md: the sentence about test_cmd and covered checks.
-- accept: The version is 1.15.0, the README says when Vitest files share a call and explains each other point.
+- accept: The version is 2.0.0, the README says when Vitest files share a call and explains each other point.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -9150,12 +9149,13 @@
 - milestone: T-400
 - why: So the files do not grow again.
 - summary: Large test files cannot come back.
-- files: tests/test_size_tests.rs
+- files: tests/test_size_tests.rs, tests/
 - steps:
   1. A test counts the lines of every file in tests and names those over 500.
 - accept: The test fails for a file with 501 lines.
 - verify: cargo check --all-targets
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): files added: tests/ — the same commit holds the split of T-401
 
 ## Ideas
 

@@ -2,7 +2,7 @@
 # DEC-088 · One release for M51 and M54, tests of phase first
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-27T08:36:19+01:00
 - author: reyna
 - via: reyna - claude
@@ -10,8 +10,11 @@
 - valid-from: 2026-12-27T08:36:19+01:00
 - task: T-362
 - topic: testing
+- valid-until: 2026-12-27T10:53:00+01:00
+- superseded-by: DEC-092
 - history: 2026-12-27T08:36:19+01:00 reyna via reyna - claude: created
 - history: 2026-12-27T08:36:19+01:00 reyna via reyna - claude: approved
+- history: 2026-12-27T10:53:00+01:00 reyna via reyna - claude: superseded — by DEC-092
 
 ## Decision
 
