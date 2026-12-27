@@ -9391,6 +9391,121 @@
 - note (2026-12-27, claude-opus-5.5): files added: tracer/windows/hook.cpp, CHANGELOG.md, Cargo.toml, Cargo.lock, src/cmd/test_changed.rs, src/select/rust_run.rs — one commit for both bugs of 2.1.1
 - note (2026-12-27, claude-opus-5.5): done — 24 tests with 20 kills each under load: 2.1.0 selected 4 again, 2.1.1 none (one run of each, 480 kills). Live check green. Released in 2.1.1.
 
+### T-414 · [M56] GitHub #67: Rust tests behind a feature that the workspace turns on really run
+- status: open
+- owner: —
+- priority: P0 · type: milestone
+- goal: phase test-changed builds each package of a Cargo workspace with the features that cargo test --workspace gives it, and says so. No Rust test is left out without a word. Released as 2.2.0.
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-415 · phase knows which features the workspace turns on for each package
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: bug
+- milestone: T-414
+- why: GitHub #67: a test behind such a feature is left out without a warning.
+- summary: Asks cargo once per workspace which features it gives each package.
+- files: src/select/mod.rs, src/select/rust.rs, src/select/python.rs, src/select/js.rs, src/select/dart.rs, src/cmd/test_changed.rs, tests/
+- read: src/select/rust.rs, tests/select_rust_args_tests.rs, tests/support/select_rust.rs
+- steps:
+  1. Add to Project in src/select/mod.rs, with doc comments: pub workspace_features: BTreeMap<String, Vec<String>> (package name -> its features that cargo test --workspace turns on and that the package has not on by itself, sorted; packages without one are left out) and pub workspace_features_unknown: Option<String> (why they are not known). Fill both with the empty value in every other place that builds a Project, also in the tests.
+  2. In analyze_workspace (src/select/rust.rs), before the loop over the members: when there are two or more members and one of them has a feature that enabled_features does not turn on, run once in the workspace root: cargo tree --workspace --depth 0 --prefix none --format '{p}|{f}' --edges no-build,no-proc-macro --locked --offline plus tree_args(rust_args). The package name is the first word of a line. Keep only names from the package's own feature table.
+  3. For a package with more features there than enabled_features gives, subtract also what features_from_cargo says, because a dev-dependency on itself is no work of the workspace (GitHub #64).
+  4. Add the workspace features to 'enabled' of that package, so that a target with such a required feature gets a unit and is not in left_out_targets.
+  5. When cargo tree fails and a member depends on another member by path, set workspace_features_unknown to the first line of its error output.
+  6. When workspace_features is not empty, add it to the toolchain line, for example ' workspace features core (parallel)', so that records from an older phase run once more. Without such features the line stays exactly as it is.
+  7. Write tests/select_rust_workspace_features_tests.rs with real cargo: a dependency with features, a feature of another member (fast = ["core/parallel"]), a dev-dependency, a build-dependency only (does not count), --all-features (nothing extra), a target with a required feature that only the workspace turns on, and a workspace without Cargo.lock (unknown).
+- accept: All cases of the new test file hold, and a project without such features keeps its toolchain line and starts cargo tree no more often than before, except once per workspace with an unused feature.
+- verify: cargo test --test select_rust_workspace_features_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-416 · Every cargo test call of a package gets the features of the workspace
+- status: open
+- owner: —
+- priority: P0 · difficulty: 2 · type: bug
+- milestone: T-414
+- why: GitHub #67: the tests must be compiled as cargo test --workspace compiles them.
+- summary: Passes the features when phase builds and runs Rust tests.
+- depends: T-415
+- files: src/select/rust_run.rs, tests/
+- read: src/select/mod.rs, tests/support/select_rust_run.rs
+- steps:
+  1. In src/select/rust_run.rs every call that names a package goes through push_pkg (six places: PackageTargets::args, run_unit for test/bin/example/bench and for doc, and the two of the lib units). Give push_pkg the Project and let it add --features with the names of project.workspace_features for that package, joined with commas, after -p. Nothing is added for a package that is not in the map.
+  2. Hand the project through where it is missing (PackageTargets::args, build_selected_targets).
+  3. Write tests/select_rust_run_workspace_features_tests.rs with a real workspace: core has an optional feature parallel, app depends on core with it. Of core/tests/g.rs the test behind cfg(feature) runs and the one behind cfg(not(feature)) does not, both traced (RustBuild) and untraced (StackRunner::run). The same for a unit test module in core/src/lib.rs and a doc test.
+- accept: The new tests pass and rust_args with --features of its own still count too.
+- verify: cargo test --test select_rust_run_workspace_features_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-417 · phase test-changed names the features that the workspace turns on
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-414
+- why: GitHub #67 asks that nothing about features is silent.
+- summary: One line in the report, and a warning when cargo does not tell.
+- depends: T-415
+- files: src/cmd/test_changed.rs, tests/
+- read: src/select/mod.rs, tests/support/test_changed_1.rs, tests/test_changed_no_target_tests.rs
+- steps:
+  1. Beside report_left_out_targets add report_workspace_features: --json always has the key workspace_features (a list of {package, features}); --all, --audit and --dry-run also print 'Built with features that the workspace turns on: core (parallel)'.
+  2. When a project has workspace_features_unknown, add the warning 'warning: cargo does not tell which features the workspace turns on (<reason>): a Rust test behind one of them may be left out; name them in [test_select] rust_args'. Use the list of warnings that is there already.
+  3. Write tests/test_changed_workspace_features_tests.rs: the line and the key for a workspace with such a feature, neither line nor warning without one, and the warning for a workspace without Cargo.lock.
+- accept: The three cases hold in the human report and in JSON.
+- verify: cargo test --test test_changed_workspace_features_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-418 · A task check that names one package is not covered by a run with the workspace's features
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-414
+- why: cargo test -p core builds core without these features, so it runs other tests than phase did.
+- summary: Such a check runs by itself instead of being counted as done.
+- depends: T-415
+- files: src/select/covered.rs, tests/
+- read: src/select/mod.rs, tests/select_covered_tests.rs, tests/support/covered.rs
+- steps:
+  1. In src/select/covered.rs, where the packages of a cargo test call are known: return None when the call does not take the whole workspace and one of its packages is in project.workspace_features. It takes the whole workspace with --workspace, or without -p beside a manifest that is only a workspace without default-members (default_packages). A -p list never counts as the whole workspace, not even when it names all packages.
+  2. Add the cases to a new file tests/select_covered_workspace_features_tests.rs: --workspace and a plain cargo test in a virtual workspace are covered; -p core, -p core -p app and a plain cargo test beside a root package are not; -p app is covered when only core is in the map.
+- accept: The cases hold and the existing select_covered tests pass unchanged.
+- verify: cargo test --test select_covered_workspace_features_tests --test select_covered_tests
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-419 · The live check compares phase with cargo test --workspace
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: chore
+- milestone: T-414
+- why: The live check had only single packages, so it could not find GitHub #67.
+- summary: A small workspace joins the samples of the live check.
+- files: live/same_projects.py, live/same_tests.py
+- read: live/run.py
+- steps:
+  1. In live/same_projects.py add the sample ws: a workspace with core (optional feature parallel; an integration test file with one test behind cfg(feature = "parallel"), one behind cfg(not(...)) and one plain; a lib test behind the feature) and app (depends on core with features = ["parallel"], one lib test). Each test notes its name like in the sample rust.
+  2. In live/same_tests.py add the case ws with the runner cargo test --workspace. The checks that are only for the samples rust and rust0 (#64, #58) do not apply to it, and it has no runner that phase asks for test files.
+  3. Do not run the live check; check the syntax only.
+- accept: The case fails with phase 2.1.1 and passes with 2.2.0 (checked in LIVE_TEST).
+- verify: python -m compileall -q live
+- note (2026-12-27, claude-opus-5.5): added
+
+### T-420 · README, CHANGELOG and version 2.2.0: features of the workspace
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: chore
+- milestone: T-414
+- why: Users must know how Rust features count.
+- summary: Texts and version of the release.
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/tests.md
+- steps:
+  1. Cargo.toml: version = "2.2.0"; then run cargo check, which changes Cargo.lock.
+  2. CHANGELOG.md: above 2.1.1 add '## 2.2.0 (2026-12-27)' and the text: 'GitHub #67. **Note:** in a workspace where this applies, every Rust unit runs once more after the update.' Then the list: '- Rust tests are built with the features that cargo test --workspace gives each package. Before, a test behind a feature that only another member turns on was left out without a word (T-415, T-416).' '- phase test-changed names these features, and warns when cargo does not tell them (T-417).' '- A task check such as cargo test -p core is no longer counted as covered when phase built core with features of the workspace (T-418).'
+  3. README.md: in the paragraph that starts with 'As with cargo test, a target whose required-features', add after 'such as a dev-dependency of a crate on itself': ', and in a workspace the features that other members turn on, as with cargo test --workspace'. After the sentence about left_out_targets add: 'The same reports print Built with features that the workspace turns on: ..., and --json lists them in workspace_features.'
+  4. src/assets/tests.md, section Rust: add the line '- In a workspace phase builds each package with the features that cargo test --workspace gives it. A test for the build without a feature needs a package, or a rust_args setting, that leaves it off.'
+- accept: The four texts are there and cargo check passes.
+- verify: cargo check --all-targets
+- note (2026-12-27, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
