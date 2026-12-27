@@ -9637,13 +9637,16 @@
 - note (2026-12-27, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit e7e8883d329eaf051f1f93837165bb29e960e66c
 
 ### T-425 · [M57] No owner-only commands, and tests wait for each other only when needed (GitHub #70, #71)
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · type: milestone
 - goal: Agents run every command of phase themselves, with a reason that is recorded and shown. Files that cargo and Vite manage themselves make no test unit run one at a time, one warning names every clashing file, and a Vitest file joins the shared call again when its clash came only from separate Vitest calls. Released as 2.3.0.
 - why: Following the advice of phase takes several full runs and accepts by the owner (#70), and a project that switched its Vitest pool to forks took 1653 s instead of 214 s (#71).
 - summary: Nobody has to type commands of phase by hand any more, and tests no longer wait for each other without need.
+- commit: 839f361
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): done — Released and installed as 2.3.0: agents run every command of phase with a recorded reason, and tests wait for each other only when they disturb each other.
 
 ### T-426 · Files that cargo and Vite manage themselves are no clash
 - status: done
