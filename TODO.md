@@ -8560,8 +8560,8 @@
 - note (2026-12-27, phase-T-375-claude): done — A folder on the way to a Python test file that only the pytest process listed is digested without the names of other test files (digest starts with without-tests:), unless the own code could look into a folder; the same listing is no clash. The pytest process is known from the raw tracer logs: it wrote the JUnit report. Beyond the brief: repository modules that only the trace shows (tests/helpers.py) are searched for the words too, the name of a test file that the code names still counts, a pattern search by another program (cmd looks for python.*) counts only for names it finds, and --explain leaves out what the digest leaves out. Known limit (DEC-085 word list): code that lists a folder without one of the nine words, such as shutil.copytree or py.path visit, is not seen; --audit would show it. Tests not run yet (CODE); one test uses real pytest and the real tracer.
 
 ### T-376 · A missing target folder does not select every Rust test
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #55: after cargo clean, after a phase finish that cleans, and in every new worktree all 203 Rust units run, because their test program and the programs they start are compared as files. The README promises that every worktree profits from a pass.
@@ -8580,11 +8580,13 @@
 - accept: A dry run without target/ selects what it selects with it, and a change in the source of a started program still selects its tests.
 - verify: cargo test --test 'select_rust_run_*' --test test_changed_no_target_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: a33107648b9bfa29982c0764b23f2868d579e018
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-376-claude): forced claim (files held by T-364)
 - note (2026-12-27, phase-T-376-claude): done — Files that cargo reported in this run (programs, libraries, .d/.pdb, hard links, OUT_DIR) are recorded as outputs, and a test that opened one gets the inputs of its build (DEC-086); folders cargo made are no inputs, so a missing target folder or a new worktree selects nothing. A test's own data and programs cargo did not report still count by content. A unit of another stack that loads a Rust library gets its sources from cargo metadata and dep-info, unless the library is older than one of them or something is unknown: then by content as before. Old records keep the content of the programs, so after the update each Rust unit runs once more when target is missing. Tests written, not run yet (CODE); one uses the real tracer.
 - note (2026-12-27, phase): stuck — verify failed after done: a_test_program_finds_the_dll_of_a_workspace_library | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.13s | error: test failed, to rerun pass `--test select_rust_run_cargo_config_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-377 · [test_select] shared_files names files that tests may write at the same time
 - status: done
@@ -8824,8 +8826,8 @@
 - note (2026-12-27, phase-T-387-claude): done — node:test files run alone with node --test; a missing Vitest or Jest is one error that names the runner, the project and js_runner
 
 ### T-388 · Runner and variables from the cargo config are used under the tracer
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-362
 - why: GitHub #54: cargo test starts test programs through target.<triple>.runner. The traced run starts them directly, so the same test runs differently with and without the tracer.
@@ -8843,10 +8845,12 @@
 - accept: A test that only passes with the runner, a variable of [env] or a DLL that cargo test finds passes traced and untraced, and a runner phase cannot judge gives a warning.
 - verify: cargo test --test 'select_rust_run_*'
 - attempts: 1
+- verified: 2026-12-27
 - commit: 43191588c11f3a8ac2053ba12b5febb56d188a04
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-388-claude): done — Traced Rust units start as under cargo test: with cargo's runner, the [env] variables and the library folders of the build in front of PATH. As in cargo, --config wins over the runner variable, build.target counts, and [env] never replaces a variable cargo sets. A runner under a cfg key, unreadable settings or several targets: one warning per project, and the units run through cargo test. Checked with cargo check and clippy only; the new tests run in TEST. Not covered: rustc-env variables of the package's own build script, which cargo test also gives to test programs.
 - note (2026-12-27, phase): stuck — verify failed after done: a_test_program_finds_the_dll_of_a_workspace_library | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.21s | error: test failed, to rerun pass `--test select_rust_run_cargo_config_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-389 · The skill file is written with one kind of line ending
 - status: done
@@ -9148,8 +9152,8 @@
 - note (2026-12-27, claude-opus-5.5): Removed tests and why: tests/prereq_tests.rs: todo_1_8_0_passes_the_version_check, todo_without_running_version_is_refused, both_uninitialized_list_both_fixes_in_order, both_missing_from_path_give_both_install_hints, exit_zero_with_ok_false_is_not_ready: the same answer is checked by the unit tests of src/prereq.rs; each one compiled two programs  src/cmd/hooks.rs: install_twice_changes_nothing_the_second_time, install_keeps_existing_hooks_and_other_keys, user_level_group_install_keeps_other_groups_and_is_idempotent: the same check runs through the command in hooks_install_status_tests  tests/skill_tests.rs: skill_text_describes_the_machine_queue, skill_text_mentions_phase_history, skill_text_describes_plain_runs_and_probes, skill_text_states_the_single_test_selection_rule: the skill holds both playbooks word for word (first test there), and next_help_tests checks their text  tests/todo_cli_verify_wave_tests.rs: verify_wave_only_parses_failing_envelope_on_exit_one, retry_given_back_only_parses_passed_and_failed_envelope: the same parser as without --only; the arguments of --only have a test of their own  tests/accepted_select_loosens_tests.rs: test_select_separate_addition_refuses_start_until_owner_accepts, test_select_ignore_addition_refuses_start_until_owner_accepts, test_select_stricter_and_neutral_changes_are_accepted_at_start, probe_limit_raise_refuses_start_and_lower_is_accepted_automatically: phase start handles every key with the same code (loosening_change_refuses_start...); the kind of each key has a classify test  tests/accepted_start_automatically_tests.rs: turning_retry_failed_alone_on_needs_the_owner_and_off_does_not, clean_cmd_and_installed_check_changes_refuse_start_until_owner_accepts, max_build_cache_gb_raise_refuses_start_and_lower_is_accepted_automatically, test_scope_all_refuses_start_and_changed_is_accepted_automatically, max_test_minutes_changes_are_accepted_automatically: as above  tests/config_stage_change_tests.rs: a_test_stages_change_refuses_phase_start_until_the_owner_accepts, unchanged_test_stages_are_no_change: as above; unchanged stages are in the one test for unchanged configs  tests/accepted_classify_loosening_tests.rs: classify_max_build_cache_gb_unchanged_reports_nothing, classify_deferred_checks_unchanged_reports_nothing, classify_test_scope_unchanged_reports_nothing: one test compares a config with every key set with itself  tests/accepted_select_loosens_tests.rs: classify_test_select_unchanged_reports_nothing: as above  tests/accepted_start_automatically_tests.rs: classify_max_test_minutes_unchanged_reports_nothing: as above  tests/config_live_ignore_tests.rs: accessors_report_the_defaults, default_config_is_the_same_as_an_empty_file_plus_live_check: minimal_config_gets_every_default checks the same values  tests/git_paths_stamp_tests.rs: main_and_linked_worktree_share_one_common_dir, head_sha_is_the_full_sha_and_follows_commits, current_branch_follows_checkouts_and_detached_head, clean_ignore_is_exact_not_a_substring: git_files_tests compares the same answers with git; the exact match of clean_ignore has a unit test in src/git.rs  tests/guard_cmd_denies_allows_tests.rs: build_denies_a_release_build_after_a_failed_test_run, live_test_still_allows_todo_md_with_the_default_allowlist: the rule is checked in guard_rules_paths_live_tests, the way through the command by the test next to it  tests/guard_parse_shell_tools_tests.rs: claude_bash_is_shell_command, claude_powershell_is_shell_command: hook_compat_* parses recorded payloads of the same tools  tests/queue_compute_lane_tests.rs: probe_waits_in_compute_lane_behind_a_test: targets_choose_their_lane says that a probe is in the compute lane; probe_compute_queue_exe_tests waits in it with the real program  tests/load_tests.rs: non_windows_calls_return_none: never runs: phase is for Windows only (DEC-046)  tests/runner_command_keep_tests.rs: multi_line_command_runs_every_line_on_unix: never runs: phase is for Windows only (DEC-046)
 
 ### T-403 · A Rust test whose built program is the same is skipped
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: DEC-090. A change in test_changed.rs left 11 of 12 test programs byte for byte the same, but all of them ran.
@@ -9163,11 +9167,13 @@
 - accept: A change that leaves a test program the same runs none of its tests, and --audit misses none.
 - verify: cargo test --test 'select_rust_run_*' --test test_changed_same_program_tests
 - attempts: 1
+- verified: 2026-12-27
 - commit: 1b4c3cb477f3968bcdc5cc7343384808e4b5a8ed
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): Approved: claim with --force if T-364 still holds src/cmd/test_changed.rs; no need to ask. Keep the edits there small, whoever lands second rebases.
 - note (2026-12-27, phase-T-403-claude): done — After the builds, a Rust unit selected because of a change is skipped when its program (without time stamps and .pdb entry), how it starts and all it observed while running are as at its last pass; its record gets the new build inputs, so the next selection needs no build. --audit runs it and reports MISSED; --all runs it. Also compared, since no trace shows them: DLLs a program is linked with, names git ignores in searched or cargo folders, and for a listed repo folder whether a build script ran again. Report key same_program. Old records run once more at the next change. Tests written, not run yet (CODE). 3 of 5 probes used: a changed function body leaves other programs the same, a new module can change them. phase guard blocks test-changed --explain in CODE although the playbook allows it.
 - note (2026-12-27, phase): stuck — verify failed after done: a_test_program_finds_the_dll_of_a_workspace_library | test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.07s | error: test failed, to rerun pass `--test select_rust_run_cargo_config_tests`
+- note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-404 · The live checks with real projects are part of the repository
 - status: open
