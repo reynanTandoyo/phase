@@ -25,7 +25,7 @@ use phase::cmd::{Ctx, Report};
 use phase::error::PhaseError;
 use phase::git::Repo;
 use phase::queue::{Queue, QueueGuard, Request, Target};
-use phase::runner::{RunOptions, RunOutcome};
+use phase::runner::{RunOptions, RunOutcome, run_shell, start_failure};
 use phase::select::Stack;
 use phase::select::dart_run::MAX_COMMAND_CHARS;
 use phase::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR, root_key};
@@ -562,6 +562,12 @@ struct FakeState {
     failing: BTreeSet<String>,
     /// A command that holds this text fails.
     failing_command: Option<String>,
+    /// Test files whose command cannot be started, alone or in a call.
+    not_startable: BTreeSet<String>,
+    /// A call with several test files cannot be started.
+    shared_not_startable: bool,
+    /// Test files whose run ends with another error, as when the disk is full.
+    broken: BTreeSet<String>,
     /// Test files whose run fails only when another unit runs concurrently.
     fail_when_concurrent: BTreeSet<String>,
     /// Test files that fail only in a call with other test files.
@@ -700,6 +706,18 @@ impl Tracer for FakeTracer {
 
         let files = Self::test_files(command);
         let shared = files.len() > 1;
+        let has = |set: &BTreeSet<String>| files.iter().any(|file| set.contains(file));
+        let error = if (shared && state.shared_not_startable) || has(&state.not_startable) {
+            Some(start_error())
+        } else if has(&state.broken) {
+            Some(disk_full())
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            state.active.fetch_sub(1, Ordering::SeqCst);
+            return Err(error);
+        }
         let file_failed = |file: &str| {
             state.failing.contains(file)
                 || (concurrent && state.fail_when_concurrent.contains(file))
@@ -787,6 +805,17 @@ impl Tracer for FakeTracer {
         };
         Ok((outcome, split))
     }
+}
+
+/// The real error of a command that is too long for the system.
+fn start_error() -> PhaseError {
+    let error = run_shell(&"x".repeat(200_000), &RunOptions::new()).expect_err("too long");
+    assert!(start_failure(&error).is_some(), "{error:?}");
+    error
+}
+
+fn disk_full() -> PhaseError {
+    PhaseError::from(std::io::Error::other("the disk is full"))
 }
 
 /// What a run of `files` prints: the JSON event stream of `dart test` and
@@ -5900,4 +5929,188 @@ fn a_save_that_takes_long_is_followed_by_a_long_pause() {
     assert_eq!(pause_after_save(Duration::from_millis(5)), seconds(2));
     assert_eq!(pause_after_save(Duration::from_millis(100)), seconds(2));
     assert_eq!(pause_after_save(seconds(17)), seconds(340));
+}
+
+// ------------------ a command that cannot be started (GitHub #66, T-395)
+
+const PY_C: &str = "python:tests/test_c.py";
+const PY_D: &str = "python:tests/test_d.py";
+const ONE_JOB: &str = "live_check_cmd = \"true\"\n\n[test_select]\njobs = 1\n";
+const TWO_JOBS: &str = "live_check_cmd = \"true\"\n\n[test_select]\njobs = 2\n";
+
+/// The only warning that names `id`.
+fn warning_about(report: &Report, id: &str) -> String {
+    let warnings = report.data["warnings"].as_array().expect("warnings");
+    let found: Vec<&str> = warnings
+        .iter()
+        .filter_map(|warning| warning.as_str())
+        .filter(|warning| warning.contains(id))
+        .collect();
+    assert_eq!(found.len(), 1, "{warnings:?}");
+    found[0].to_string()
+}
+
+fn without_result(report: &Report) -> Vec<&str> {
+    report.data["units_without_result"]
+        .as_array()
+        .expect("units_without_result")
+        .iter()
+        .filter_map(|id| id.as_str())
+        .collect()
+}
+
+#[test]
+fn only_a_command_that_cannot_be_started_is_a_start_failure() {
+    let failure = start_failure(&start_error()).expect("a start failure");
+    if cfg!(windows) {
+        assert!(failure.reason.contains("206"), "{}", failure.reason);
+    }
+    assert!(start_failure(&disk_full()).is_none());
+    assert!(start_failure(&PhaseError::command_failed(failure.reason)).is_none());
+}
+
+#[test]
+fn a_unit_that_cannot_be_started_fails_alone_and_the_run_goes_on() {
+    for toml in [ONE_JOB, TWO_JOBS] {
+        let project = PyProject::new(&["c", "d"], Some(toml));
+        let tracer = FakeTracer::new(FakeState {
+            root: project.repo.root().to_path_buf(),
+            failing: BTreeSet::from(["tests/test_c.py".to_string()]),
+            not_startable: BTreeSet::from(["tests/test_b.py".to_string()]),
+            ..FakeState::default()
+        });
+        let untraced = FakeUntraced::new(&["tests/test_c.py"]);
+
+        let report = project
+            .run_with(&args(), &tracer.factory(), &untraced.runner())
+            .expect("the run goes on");
+        assert!(report.failed.is_some(), "{}", report.human);
+        assert!(results_passed(&report, PY_A));
+        assert!(!results_passed(&report, PY_B));
+        assert!(!results_passed(&report, PY_C));
+        assert!(results_passed(&report, PY_D));
+        assert_eq!(ids(&report, "results").len(), 4, "{}", report.data);
+        assert!(without_result(&report).is_empty(), "{}", report.data);
+        // test_c had its second try, test_b needs none.
+        assert_eq!(untraced.calls().len(), 1, "{:?}", untraced.calls());
+
+        let warning = warning_about(&report, PY_B);
+        assert!(warning.contains("could not be started"), "{warning}");
+        let shown = warning.split('`').nth(1).expect("the command");
+        assert!(shown.chars().count() <= 203, "{shown}");
+
+        let store = project.store();
+        assert!(store.is_failed(PY_B) && store.is_failed(PY_C));
+        assert!(!store.is_failed(PY_A) && !store.is_failed(PY_D));
+    }
+}
+
+#[test]
+fn a_second_try_that_cannot_be_started_fails_the_unit() {
+    let project = PyProject::new(&[], Some(TWO_JOBS));
+    let tracer = project.tracer(&["tests/test_b.py"], Duration::ZERO);
+    let untraced =
+        |_: &str, _: &RunOptions| -> Result<RunOutcome, PhaseError> { Err(start_error()) };
+
+    let report = project
+        .run_with(&args(), &tracer.factory(), &untraced)
+        .expect("the run goes on");
+    assert!(results_passed(&report, PY_A));
+    assert!(!results_passed(&report, PY_B));
+    assert_eq!(ids(&report, "results").len(), 2, "{}", report.data);
+    assert!(warning_about(&report, PY_B).contains("could not be started"));
+}
+
+#[test]
+fn a_shared_call_that_cannot_be_started_runs_its_files_one_by_one() {
+    let names = ["a", "b", "c"];
+    let project = FlutterProject::new(&names, "jobs = 4");
+    let tracer = FakeTracer::new(FakeState {
+        shared_not_startable: true,
+        not_startable: files_of(&["b"]),
+        ..project.state(&names)
+    });
+
+    let report = project.run(&args(), &tracer, &FakeUntraced::new(&[]));
+    assert_eq!(calls_of(&tracer), ["a b c", "a", "b", "c"]);
+    assert!(results_passed(&report, &dart_id("a")));
+    assert!(!results_passed(&report, &dart_id("b")));
+    assert!(results_passed(&report, &dart_id("c")));
+    assert_eq!(ids(&report, "results").len(), 3, "{}", report.data);
+    assert_eq!(project.serial(), Vec::<String>::new());
+    assert!(warning_about(&report, "a call of 3 test units").contains("one at a time"));
+}
+
+#[test]
+fn a_project_without_the_tracer_whose_command_is_too_long_fails_its_units() {
+    // Longer than a command line can be, so neither run can be started.
+    let command = "x".repeat(40_000);
+    let toml = format!(
+        "live_check_cmd = \"true\"\n\n[test_select]\ntracer = \"off\"\npython_runner = \"{command}\"\n"
+    );
+    let project = PyProject::new(&[], Some(&toml));
+
+    let report = project.run(&args(), &no_tracer).expect("the run goes on");
+    assert!(!results_passed(&report, PY_A));
+    assert!(!results_passed(&report, PY_B));
+    assert!(warning_about(&report, "a call of 2 test units").contains("one at a time"));
+    let warning = warning_about(&report, PY_A);
+    assert!(warning.len() < 500, "{warning}");
+}
+
+#[test]
+fn another_error_ends_the_run_and_names_what_has_no_result() {
+    let project = PyProject::new(&["c", "d"], Some(ONE_JOB));
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        failing: BTreeSet::from(["tests/test_b.py".to_string()]),
+        broken: BTreeSet::from(["tests/test_c.py".to_string()]),
+        ..FakeState::default()
+    });
+    let untraced = FakeUntraced::new(&["tests/test_b.py"]);
+
+    let report = project
+        .run_with(&args(), &tracer.factory(), &untraced.runner())
+        .expect("a report");
+    let failure = report.failed.as_deref().expect("a failed run");
+    assert!(failure.contains("the disk is full"), "{failure}");
+    assert_eq!(report.data["ok"], false);
+    assert_eq!(report.data["error"]["code"], "io_error");
+    assert_eq!(without_result(&report), [PY_C, PY_D]);
+    assert_eq!(ids(&report, "results"), [PY_A, PY_B]);
+    let last: Vec<&str> = report.human.lines().rev().take(2).collect();
+    assert_eq!(last[0], format!("  failed {PY_B}"));
+    assert_eq!(
+        last[1],
+        format!(
+            "The run ended early: 1 passed, 1 failed, 2 of 4 selected test units have no result: {PY_C}, {PY_D}"
+        )
+    );
+    // The pass is saved.
+    assert!(project.store().get(PY_A).is_some());
+}
+
+#[test]
+fn an_early_end_names_the_units_that_waited_for_their_second_try() {
+    let project = PyProject::new(&[], Some(TWO_JOBS));
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        failing: BTreeSet::from(["tests/test_a.py".to_string()]),
+        broken: BTreeSet::from(["tests/test_b.py".to_string()]),
+        meet_first: 2,
+        ..FakeState::default()
+    });
+
+    let report = project
+        .run_with(&args(), &tracer.factory(), &FakeUntraced::new(&[]).runner())
+        .expect("a report");
+    assert_eq!(without_result(&report), [PY_A, PY_B]);
+    assert_eq!(report.data["failed_once"], json!([PY_A]));
+    assert!(
+        report.human.ends_with(&format!(
+            "  failed {PY_A} beside other tests; its second try did not run"
+        )),
+        "{}",
+        report.human
+    );
 }

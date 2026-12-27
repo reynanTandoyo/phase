@@ -138,7 +138,7 @@ use crate::config::{self, CompiledConfig, PhaseConfig, TestSelectException, Trac
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::queue::Target;
-use crate::runner::{self, Echo, RunOptions, RunOutcome};
+use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
 use crate::select::engine::{
     NoHistoryBase, TraceContext, select_since, select_traced_since, traced_inputs,
 };
@@ -195,6 +195,9 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// main file again, and this keeps that at about 5 percent of a run at most
 /// (GitHub #51). A run that is stopped loses the passes since the last addition.
 const SAVE_PAUSE_FACTOR: u32 = 20;
+
+/// How many characters of a command that could not be started are shown.
+const MAX_COMMAND_SHOWN: usize = 200;
 
 /// Makes the tracer that traces the unit runs. It is called once for the
 /// check and once in every thread that runs units, so a tracer need not be
@@ -1605,13 +1608,17 @@ fn run_selected(
         echo_line(ctx, &step_line(&choice.id, "skipped", 0.0));
     }
 
-    let outcome = execute(repo, ctx, plan, tracers, untraced, jobs)?;
+    let outcome = execute(repo, ctx, plan, tracers, untraced, jobs);
+    if let Some(error) = &outcome.ended_by {
+        return Ok(early_end_report(plan, all, false, &outcome, error));
+    }
     leave_mark(ctx, plan, all, false);
     Ok(run_report(plan, all, &outcome))
 }
 
 /// Runs the selected units of `plan` (traced when the tracer works), records
-/// every result in the pass store and returns what the run gave back.
+/// every result in the pass store and returns what the run gave back. An error
+/// that ended the run early is in [`Executed::ended_by`].
 fn execute(
     repo: &Repo,
     ctx: &Ctx,
@@ -1619,37 +1626,44 @@ fn execute(
     tracers: &TracerFactory,
     untraced: &UntracedRunner,
     jobs: usize,
-) -> Result<Executed, PhaseError> {
+) -> Executed {
     let mut recorder = Recorder::new(repo, plan);
     let outcome = if plan.tracing.traced() {
         run_traced(repo, ctx, plan, tracers, untraced, jobs, &mut recorder)
     } else {
         run_untraced(repo, ctx, plan, &mut recorder)
     };
-    if let Err(error) = outcome {
-        // Keep the passes recorded so far, in the main file as after every
-        // other run; the original error is the one to report.
-        let _ = recorder.store.save();
-        return Err(error);
+    // An early end keeps the passes recorded so far, in the main file as after
+    // every other run; the original error is the one that ended the run.
+    let saved = recorder.store.save();
+    if let (Err(_), Err(error)) = (&outcome, &saved) {
+        recorder.warnings.push(format!(
+            "warning: the passes of this run could not be saved: {error}"
+        ));
     }
-    recorder.store.save()?;
-    Ok(Executed {
+    Executed {
         results: recorder.results,
+        failed_once: recorder.failed_once,
         warnings: recorder.warnings,
         findings: recorder.findings,
         store: recorder.store,
-    })
+        ended_by: outcome.and(saved).err(),
+    }
 }
 
 /// What a run of the selected units gave back.
 struct Executed {
     results: Vec<UnitResult>,
+    /// The units that failed beside others and had to run again alone.
+    failed_once: BTreeSet<String>,
     /// The warnings of the run itself: clashes and the retry ladder.
     warnings: Vec<String>,
     /// What the run learned about its Rust lib and doc units.
     findings: RunFindings,
     /// The pass store after the run.
     store: PassStore,
+    /// The error that ended the run before every unit had a result.
+    ended_by: Option<PhaseError>,
 }
 
 // ---------------------------------------------------------------- audit
@@ -1678,7 +1692,10 @@ fn run_audit(
     );
     select_skipped(&mut plan.selection, |_| true, &Reason::All);
 
-    let outcome = execute(repo, ctx, &plan, tracers, untraced, jobs)?;
+    let outcome = execute(repo, ctx, &plan, tracers, untraced, jobs);
+    if let Some(error) = &outcome.ended_by {
+        return Ok(early_end_report(&plan, false, true, &outcome, error));
+    }
     leave_mark(ctx, &plan, false, true);
     let missed = missed_units(&chosen, &outcome.results);
     let audit = LastAudit {
@@ -1775,6 +1792,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
         })).collect::<Vec<_>>(),
         "passed": passed,
         "failed": results.len() - passed,
+        "units_without_result": [],
         "missed": missed,
         "failed_selected": failed_selected,
         "ok": missed.is_empty() && failed_selected.is_empty(),
@@ -1836,6 +1854,8 @@ fn owner(plan: &Plan, index: usize) -> Option<&StackEntry> {
 struct Recorder {
     store: PassStore,
     results: Vec<UnitResult>,
+    /// See [`Executed::failed_once`].
+    failed_once: BTreeSet<String>,
     warnings: Vec<String>,
     findings: RunFindings,
     sha: String,
@@ -1850,6 +1870,7 @@ impl Recorder {
         Self {
             store: plan.store.clone(),
             results: Vec::new(),
+            failed_once: BTreeSet::new(),
             warnings: Vec::new(),
             findings: RunFindings::default(),
             sha: repo.head_sha().unwrap_or_default(),
@@ -1889,7 +1910,8 @@ fn run_untraced(
         let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
             continue;
         };
-        for result in run_project(repo, ctx, plan, entry, project, &units, recorder)? {
+        let (results, error) = run_project(repo, ctx, plan, entry, project, &units, recorder);
+        for result in results {
             if let Some(choice) = plan.selection.get(&result.id) {
                 recorder
                     .store
@@ -1897,16 +1919,109 @@ fn run_untraced(
             }
             recorder.results.push(result);
         }
+        if let Some(error) = error {
+            return Err(error);
+        }
         // After every project, so a later crash keeps the passes.
         recorder.store.add()?;
     }
     Ok(())
 }
 
+/// Runs `units` of `project` without the tracer, all in one go. When a command
+/// of that run cannot be started, the units run one at a time instead, and one
+/// whose own command cannot be started fails. Any other error ends the run: it
+/// is returned with the results so far.
+fn run_project(
+    repo: &Repo,
+    ctx: &Ctx,
+    plan: &Plan,
+    entry: &StackEntry,
+    project: &Project,
+    units: &[&TestUnit],
+    recorder: &mut Recorder,
+) -> (Vec<UnitResult>, Option<PhaseError>) {
+    if units.len() > 1 {
+        match run_units(repo, ctx, plan, entry, project, units, recorder) {
+            Ok(results) => return (results, None),
+            Err(error) => match runner::start_failure(&error) {
+                Some(failure) => {
+                    let command = failure.command.as_deref();
+                    call_not_started(ctx, units.len(), &failure, command, recorder);
+                }
+                None => return (Vec::new(), Some(error)),
+            },
+        }
+    }
+    let mut results = Vec::with_capacity(units.len());
+    for unit in units {
+        match run_units(repo, ctx, plan, entry, project, &[*unit], recorder) {
+            Ok(result) => results.extend(result),
+            Err(error) => match runner::start_failure(&error) {
+                Some(failure) => {
+                    let command = failure.command.as_deref();
+                    results.push(unit_not_started(ctx, unit, &failure, command, recorder));
+                }
+                None => return (results, Some(error)),
+            },
+        }
+    }
+    (results, None)
+}
+
+/// Why `command` could not be started, in short: the error of the system and
+/// the first [`MAX_COMMAND_SHOWN`] characters of the command.
+fn start_reason(failure: &StartFailure, command: Option<&str>) -> String {
+    let Some(command) = command else {
+        return failure.reason.clone();
+    };
+    let mut shown: String = command.chars().take(MAX_COMMAND_SHOWN).collect();
+    if shown.len() < command.len() {
+        shown.push_str("...");
+    }
+    format!("{}: `{shown}`", failure.reason)
+}
+
+/// Says that the command of `unit` could not be started and returns its failed
+/// result.
+fn unit_not_started(
+    ctx: &Ctx,
+    unit: &TestUnit,
+    failure: &StartFailure,
+    command: Option<&str>,
+    recorder: &mut Recorder,
+) -> UnitResult {
+    let warning = format!(
+        "warning: {} failed, because its command could not be started: {}",
+        unit.id,
+        start_reason(failure, command)
+    );
+    warn_line(ctx, &warning);
+    recorder.warnings.push(warning);
+    missing_result(unit, ctx)
+}
+
+/// Says that a call of `count` units could not be started, so they run one at
+/// a time.
+fn call_not_started(
+    ctx: &Ctx,
+    count: usize,
+    failure: &StartFailure,
+    command: Option<&str>,
+    recorder: &mut Recorder,
+) {
+    let warning = format!(
+        "warning: a call of {count} test units could not be started, so they run one at a time: {}",
+        start_reason(failure, command)
+    );
+    warn_line(ctx, &warning);
+    recorder.warnings.push(warning);
+}
+
 /// Runs `units` of `project` with the runner of `entry` in one go and returns
 /// one result per unit, in the order of `units`. What a Rust run learned about
 /// its lib and doc units goes to `recorder`.
-fn run_project(
+fn run_units(
     repo: &Repo,
     ctx: &Ctx,
     plan: &Plan,
@@ -2159,7 +2274,8 @@ fn run_traced(
         let (Some(project), Some(entry)) = (plan.projects.get(index), owner(plan, index)) else {
             continue;
         };
-        for result in run_project(repo, ctx, plan, entry, project, &units, recorder)? {
+        let (results, error) = run_project(repo, ctx, plan, entry, project, &units, recorder);
+        for result in results {
             if let Some(unit) = units.iter().find(|unit| unit.id == result.id) {
                 let known = if !result.passed {
                     Err(String::new()) // A failure records no inputs.
@@ -2195,6 +2311,9 @@ fn run_traced(
                 );
             }
             recorder.results.push(result);
+        }
+        if let Some(error) = error {
+            return Err(error);
         }
         recorder.store.add()?;
     }
@@ -2497,6 +2616,10 @@ impl TracedRuns<'_> {
     /// A unit that ran without the tracer skips (a): when it fails beside other
     /// units it runs alone once more, untraced, and is marked serial when it
     /// passes, since it clashed.
+    ///
+    /// A unit whose command cannot be started fails at once, and the units of a
+    /// shared call that cannot be started run alone. Any other error ends the
+    /// run.
     fn run_batch(
         &self,
         batch: &[BatchJob<'_>],
@@ -2511,15 +2634,25 @@ impl TracedRuns<'_> {
             let Some(job) = batch.get(index) else {
                 return true;
             };
-            let done = outcome.and_then(|(outcome, trace)| {
-                let again = match job {
+            let again = match outcome {
+                Ok((outcome, trace)) => Ok(match job {
                     BatchJob::Alone(job) => {
                         self.finish_unit(job, &outcome, &trace, &mut traces, recorder)
                     }
                     BatchJob::Shared(call) => {
                         self.finish_call(call, &outcome, &trace, &mut traces, recorder)
                     }
-                };
+                }),
+                Err(error) => match runner::start_failure(&error) {
+                    Some(failure) => Ok(self.finish_not_started(job, &failure, recorder)),
+                    None => Err(error),
+                },
+            };
+            let done = again.and_then(|again| {
+                let failed = again.iter().filter(|retry| retry.failed_itself);
+                recorder
+                    .failed_once
+                    .extend(failed.map(|retry| retry.job.unit.id.clone()));
                 retries.push((index, again));
                 recorder.save_now_and_then()
             });
@@ -2558,6 +2691,45 @@ impl TracedRuns<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Handles a job of the batch whose command could not be started: a unit
+    /// alone failed, the units of a shared call are returned to run alone.
+    fn finish_not_started<'j>(
+        &self,
+        job: &'j BatchJob<'j>,
+        failure: &StartFailure,
+        recorder: &mut Recorder,
+    ) -> Vec<Retry<'j>> {
+        match job {
+            BatchJob::Alone(job) => {
+                self.record_not_started(job, failure, recorder);
+                Vec::new()
+            }
+            BatchJob::Shared(call) => {
+                let command = Some(call.command.command.as_str());
+                call_not_started(self.ctx, call.jobs.len(), failure, command, recorder);
+                let retry = |job| Retry {
+                    job,
+                    failed_itself: false,
+                };
+                call.jobs.iter().map(retry).collect()
+            }
+        }
+    }
+
+    /// Records the failure of a unit whose command could not be started.
+    fn record_not_started(
+        &self,
+        job: &TracedJob<'_>,
+        failure: &StartFailure,
+        recorder: &mut Recorder,
+    ) {
+        // The tracer wraps the command, so the error may name another one.
+        let command = Some(job.command.command.as_str());
+        let result = unit_not_started(self.ctx, job.unit, failure, command, recorder);
+        recorder.store.record_fail(&job.unit.id);
+        recorder.results.push(result);
     }
 
     /// Records the pass of a unit that ran alone in the batch, and returns it
@@ -2694,7 +2866,8 @@ impl TracedRuns<'_> {
     /// the tracer, retries it alone without the tracer: a pass is recorded as
     /// untraceable (`fails only under the tracer`) with a warning and counted
     /// as passed; a failure is a real failure. A unit that is known to fail
-    /// only under the tracer goes straight to the run without it.
+    /// only under the tracer goes straight to the run without it. A unit whose
+    /// command cannot be started, with or without the tracer, fails.
     fn run_alone(
         &self,
         tracer: &dyn Tracer,
@@ -2719,7 +2892,17 @@ impl TracedRuns<'_> {
             return recorder.save_now_and_then();
         }
         let echo = self.ctx.echo();
-        let (outcome, log) = run_job(tracer, job, echo)?;
+        let (outcome, log) = match run_job(tracer, job, echo) {
+            Ok(done) => done,
+            Err(error) => {
+                let Some(failure) = runner::start_failure(&error) else {
+                    return Err(error);
+                };
+                self.record_not_started(job, &failure, recorder);
+                let _ = fs::remove_dir_all(&job.dir);
+                return recorder.save_now_and_then();
+            }
+        };
         let result = entry
             .runner
             .unit_result(job.unit, &job.command, &outcome, echo);
@@ -2755,7 +2938,16 @@ impl TracedRuns<'_> {
             return Ok(false);
         };
         let echo = self.ctx.echo();
-        let outcome = run_job_untraced(self.untraced, job, echo)?;
+        let outcome = match run_job_untraced(self.untraced, job, echo) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let Some(failure) = runner::start_failure(&error) else {
+                    return Err(error);
+                };
+                self.record_not_started(job, &failure, recorder);
+                return Ok(false);
+            }
+        };
         let result = entry
             .runner
             .unit_result(job.unit, &job.command, &outcome, echo);
@@ -3349,8 +3541,9 @@ fn echo_output(echo: Echo, outcome: &RunOutcome) {
     }
 }
 
-/// The failed result of a unit the runner did not report (a runner bug); its
-/// `PHASE-STEP` line is printed here, since the runner did not print one.
+/// The failed result of a unit the runner did not report (a runner bug, or its
+/// command could not be started); its `PHASE-STEP` line is printed here, since
+/// the runner did not print one.
 fn missing_result(unit: &TestUnit, ctx: &Ctx) -> UnitResult {
     echo_line(ctx, &step_line(&unit.id, "failed", 0.0));
     UnitResult {
@@ -3410,6 +3603,102 @@ fn short_list(names: &[String]) -> String {
         text.push_str(&format!(" and {} more", names.len() - MAX_NAMES));
     }
     text
+}
+
+/// The report of a run that `error` ended before every selected unit had a
+/// result: what has a result, what failed so far and what has none.
+fn early_end_report(
+    plan: &Plan,
+    all: bool,
+    audit: bool,
+    outcome: &Executed,
+    error: &PhaseError,
+) -> Report {
+    let results = &outcome.results;
+    let selection = &plan.selection;
+    let done: BTreeSet<&str> = results.iter().map(|result| result.id.as_str()).collect();
+    let without_result: Vec<String> = selection
+        .selected
+        .iter()
+        .map(|choice| choice.id.clone())
+        .filter(|id| !done.contains(id.as_str()))
+        .collect();
+    let failed: Vec<&str> = results
+        .iter()
+        .filter(|result| !result.passed)
+        .map(|result| result.id.as_str())
+        .collect();
+    let failed_once: Vec<&String> = without_result
+        .iter()
+        .filter(|id| outcome.failed_once.contains(*id))
+        .collect();
+    let passed = results.len() - failed.len();
+
+    let mut warnings = plan.warnings();
+    warnings.extend(outcome.warnings.iter().cloned());
+    let mut lines = warnings.clone();
+    lines.push(format!("error[{}]: {error}", error.code()));
+    if let Some(hint) = error.hint() {
+        lines.push(format!("  hint: {hint}"));
+    }
+    lines.extend(error.fixes().iter().map(|fix| format!("  fix: {fix}")));
+    let mut summary = format!(
+        "The run ended early: {passed} passed, {} failed, {} of {} selected test units have no result",
+        failed.len(),
+        without_result.len(),
+        selection.selected.len()
+    );
+    if !without_result.is_empty() {
+        summary.push_str(&format!(": {}", short_list(&without_result)));
+    }
+    lines.push(summary);
+    lines.extend(failed.iter().map(|id| format!("  failed {id}")));
+    lines.extend(
+        failed_once
+            .iter()
+            .map(|id| format!("  failed {id} beside other tests; its second try did not run")),
+    );
+
+    let mut data = json!({
+        "dry_run": false,
+        "all": all,
+        "traced": plan.tracing.traced(),
+        "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
+        "warnings": warnings,
+        "units": plan.unit_count(),
+        "selected": choices_json(plan, &outcome.store, &selection.selected),
+        "skipped": choices_json(plan, &outcome.store, &selection.skipped),
+        "results": results.iter().map(|result| json!({
+            "id": result.id,
+            "passed": result.passed,
+            "seconds": result.seconds,
+        })).collect::<Vec<_>>(),
+        "passed": passed,
+        "failed": failed.len(),
+        "units_without_result": without_result,
+        "failed_once": failed_once,
+        "error": {
+            "code": error.code(),
+            "message": error.to_string(),
+            "hint": error.hint(),
+            "fixes": error.fixes(),
+        },
+        "ok": false,
+    });
+    if audit {
+        data["audit"] = json!(true);
+    }
+    let again = if audit {
+        "phase test-changed --audit"
+    } else {
+        "phase test-changed"
+    };
+    Report::new(COMMAND, data, lines.join("\n"))
+        .with_next(vec![again.to_string()])
+        .with_failure(format!(
+            "the run ended early, {} selected test unit(s) have no result: {error}",
+            without_result.len()
+        ))
 }
 
 fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
@@ -3479,6 +3768,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
         })).collect::<Vec<_>>(),
         "passed": passed,
         "failed": failed.len(),
+        "units_without_result": [],
         "ok": failed.is_empty(),
     });
     if let Some(line) = old_env_note {

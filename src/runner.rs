@@ -35,7 +35,9 @@
 //! survivor never keeps the caller's output pipe (an agent's shell tool, a
 //! PowerShell capture) open after phase exits.
 
+use std::error::Error;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -47,7 +49,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::PhaseError;
+use crate::error::{Details, PhaseError};
 
 /// Exit code `cmd.exe` reports when a command is not found.
 #[cfg(windows)]
@@ -228,7 +230,8 @@ pub fn capture(command: &str) -> Result<RunOutcome, PhaseError> {
 /// A non-zero exit, including a command the shell cannot find, is an `Ok`
 /// outcome; check [`RunOutcome::success`]. An `Err` means the command could
 /// not be run at all: it is empty, it spans several lines on Windows, or the
-/// shell could not be started (for example a missing working directory).
+/// shell could not be started (for example a missing working directory or a
+/// command that is too long, which [`start_failure`] tells from the others).
 pub fn run_shell(command: &str, options: &RunOptions) -> Result<RunOutcome, PhaseError> {
     validate(command)?;
 
@@ -573,17 +576,84 @@ fn shell_command(command: &str) -> Command {
 }
 
 fn spawn_error(command: &str, options: &RunOptions, err: &io::Error) -> PhaseError {
-    let error = PhaseError::command_failed(format!(
+    let message = format!(
         "could not start `{}` for `{command}`: {err}",
         shell_display()
-    ));
-    match &options.cwd {
-        Some(cwd) if !cwd.is_dir() => error.with_hint(format!(
+    );
+    // Not the command is wrong here but its folder, so this is no StartError.
+    if let Some(cwd) = &options.cwd
+        && !cwd.is_dir()
+    {
+        return PhaseError::command_failed(message).with_hint(format!(
             "the working directory {} does not exist",
             cwd.display()
-        )),
-        _ => error.with_hint("check that the shell is installed and the command is valid"),
+        ));
     }
+    PhaseError::Io {
+        details: Details {
+            message,
+            hint: Some("check that the shell is installed and the command is valid".to_string()),
+            fixes: Vec::new(),
+        },
+        source: io::Error::new(
+            err.kind(),
+            StartError {
+                command: command.to_string(),
+                reason: err.to_string(),
+            },
+        ),
+    }
+}
+
+/// The source of the error [`run_shell`] returns when the system could not
+/// start the command, for example because it is too long. [`start_failure`]
+/// finds it.
+#[derive(Debug)]
+struct StartError {
+    command: String,
+    reason: String,
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl Error for StartError {}
+
+/// Why a command could not be started, see [`start_failure`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailure {
+    /// The text of the system with the error number.
+    pub reason: String,
+    /// The command, when the error knows it.
+    pub command: Option<String>,
+}
+
+/// Windows error 206, `ERROR_FILENAME_EXCED_RANGE`: the command line is too long.
+const COMMAND_TOO_LONG: i32 = 206;
+
+/// Tells the error of a command that could not be started from every other
+/// one; `None` for the others, also for a missing working directory. Programs that phase starts without
+/// [`run_shell`] (cargo) are known by the Windows error for a too long command.
+pub fn start_failure(error: &PhaseError) -> Option<StartFailure> {
+    let PhaseError::Io { source, .. } = error else {
+        return None;
+    };
+    let start = source
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<StartError>());
+    if let Some(start) = start {
+        return Some(StartFailure {
+            reason: start.reason.clone(),
+            command: Some(start.command.clone()),
+        });
+    }
+    (cfg!(windows) && source.raw_os_error() == Some(COMMAND_TOO_LONG)).then(|| StartFailure {
+        reason: source.to_string(),
+        command: None,
+    })
 }
 
 enum WaitResult {
