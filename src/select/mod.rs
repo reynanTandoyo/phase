@@ -15,6 +15,13 @@
 //!   ([`UnitCommand`]) so `phase test-changed` can trace it (M25), or several
 //!   units in one call ([`SharedCommand`], DEC-078).
 //!
+//! Test files that only the project's own runner knows (DEC-081): the graph
+//! names the projects to ask ([`StackGraph::list_requests`]), the runner answers
+//! ([`StackRunner::list_test_files`]) and `phase test-changed` keeps the answer
+//! in the pass store ([`store::TestList`]). [`StackGraph::discover`] reads it
+//! there ([`store::listed_files`]), so everything that looks for tests finds the
+//! same units, and only `phase test-changed` starts a runner.
+//!
 //! [`engine`] turns units into inputs, digests and a [`engine::Selection`];
 //! [`store`] keeps the record of every unit's last pass; [`mark`] tells
 //! `phase run test` what was picked, and [`rule`] judges by it whether a cycle
@@ -45,7 +52,7 @@ pub mod jsonc;
 pub mod dart;
 pub mod dart_run;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -58,7 +65,7 @@ use crate::runner::{Echo, RunOutcome};
 
 pub use engine::{Choice, Reason, Selection, digest, select, unit_inputs};
 pub use files::{FileUniverse, default_ignore, is_ignored};
-pub use store::{PassRecord, PassStore};
+pub use store::{PassRecord, PassStore, TestList};
 
 /// A language stack whose tests `phase test-changed` can select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -187,6 +194,32 @@ pub struct Project {
     pub toolchain: String,
 }
 
+/// A project whose own runner can say which files it runs as tests (DEC-081).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRequest {
+    /// The project directory, as in [`Project::dir`].
+    pub dir: String,
+    /// Everything in the repository the answer depends on: path -> blob id for
+    /// a file whose content counts (configs, lock files), and path -> an empty
+    /// string for a file of which only the name counts. The runner is asked
+    /// again when this or `toolchain` changes.
+    pub inputs: BTreeMap<String, String>,
+    /// The toolchain and the configured runner.
+    pub toolchain: String,
+}
+
+/// The answer to [`StackRunner::list_test_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestFiles {
+    /// Every test file the runner sees, repository-relative with `/`; a file
+    /// outside the repository keeps its absolute path.
+    Listed(BTreeSet<String>),
+    /// The runner cannot list its test files, for this reason.
+    Failed(String),
+    /// phase does not ask the runners of this stack.
+    NotSupported,
+}
+
 /// Finds the projects and test units of one stack.
 pub trait StackGraph {
     /// Every project of this stack in `universe`, with its units and their
@@ -203,6 +236,18 @@ pub trait StackGraph {
         root: &Path,
     ) -> Result<Vec<Project>, PhaseError> {
         self.discover(universe, root)
+    }
+
+    /// The projects whose runner is asked for its test files, sorted by
+    /// directory, also those in which [`StackGraph::discover`] finds no test
+    /// yet. `universe` holds no ignored file, so a new document does not count
+    /// as a new file name. Starts no runner. The default asks none.
+    fn list_requests(
+        &self,
+        _universe: &FileUniverse,
+        _root: &Path,
+    ) -> Result<Vec<ListRequest>, PhaseError> {
+        Ok(Vec::new())
     }
 
     /// The shortest import path from `unit` to `target` (repository-relative
@@ -254,6 +299,13 @@ pub trait StackRunner {
         units: &[&TestUnit],
         echo: Echo,
     ) -> Result<Vec<UnitResult>, PhaseError>;
+
+    /// Asks the runner of the project in `project_dir` (from
+    /// [`StackGraph::list_requests`]) which files it runs as tests. It runs no
+    /// test.
+    fn list_test_files(&self, _root: &Path, _project_dir: &str) -> Result<TestFiles, PhaseError> {
+        Ok(TestFiles::NotSupported)
+    }
 
     /// The command that runs `unit` (of `project`) alone, so its whole
     /// process tree belongs to that one unit and can be traced. `report_dir`
@@ -430,7 +482,7 @@ pub fn registry(config: &CompiledConfig) -> Vec<StackEntry> {
 
     entries.push(StackEntry::new(
         Stack::Js,
-        js::JsGraph::new(),
+        js::JsGraph::new().with_runner(config.raw.test_select.js_runner.clone()),
         js_run::JsRunner::new(config.raw.test_select.js_runner.clone()),
     ));
 

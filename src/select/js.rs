@@ -14,6 +14,13 @@
 //!   every JS/TS file under a `__tests__/` directory. A unit is one test
 //!   file, id `js:<path>`, run spec `kind = "file"` with the path relative to
 //!   the project directory in `target`.
+//! - **Other test files** (DEC-081): a project may name its test files in its
+//!   own way (`test.include`, `testMatch`), and its config is code, so only
+//!   Vitest or Jest knows them. `phase test-changed` asks the projects of
+//!   [`StackGraph::list_requests`]; each file of the last answer that has no
+//!   unit yet gets one like the others. It belongs to the nearest project whose
+//!   runner listed it, because only that runner is known to run it. A file that
+//!   phase finds by its name keeps its unit whatever the runner says.
 //! - **Parser**: a small lexer skips comments, strings, template text and
 //!   regular expressions, then finds static `import`/`export ... from`,
 //!   side-effect `import 'x'`, `require('x')`, `require.resolve('x')`,
@@ -60,13 +67,17 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde_json::Value;
 
 use crate::error::PhaseError;
 use crate::select::files::FileUniverse;
-use crate::select::{Deps, Project, RunSpec, Stack, StackGraph, TestUnit, id_path, jsonc};
+use crate::select::store::listed_files;
+use crate::select::{
+    Deps, ListRequest, Project, RunSpec, Stack, StackGraph, TestUnit, id_path, in_dir, jsonc,
+};
 
 /// Windows process creation flag that stops a console window from opening.
 #[cfg(windows)]
@@ -134,6 +145,15 @@ const CONFIG_PREFIXES: [&str; 14] = [
 
 /// Exact file names of test tool configs.
 const CONFIG_NAMES: [&str; 3] = [".babelrc", ".swcrc", "jest.config"];
+
+/// The test runners that can list their test files, as `package.json` names
+/// them.
+const RUNNERS: [&str; 2] = ["vitest", "jest"];
+
+/// The Vitest option that makes sources with tests inside them test files, and
+/// the text by which Vitest knows such a source.
+const IN_SOURCE_OPTION: &str = "includeSource";
+const IN_SOURCE_MARK: &str = "import.meta.vitest";
 
 /// Words in a config file that mean it may map specifiers to files.
 const ALIAS_WORDS: [&str; 5] = [
@@ -306,7 +326,8 @@ pub const NODE_UNAVAILABLE: &str = "node (not found)";
 /// The JS/TS [`StackGraph`].
 #[derive(Debug, Clone, Default)]
 pub struct JsGraph {
-    toolchain: Option<String>,
+    toolchain: OnceLock<String>,
+    js_runner: Option<String>,
 }
 
 impl JsGraph {
@@ -319,46 +340,79 @@ impl JsGraph {
     /// already know it.
     pub fn with_toolchain(toolchain: impl Into<String>) -> Self {
         Self {
-            toolchain: Some(toolchain.into()),
+            toolchain: OnceLock::from(toolchain.into()),
+            js_runner: None,
         }
+    }
+
+    /// Sets the configured `[test_select] js_runner`: another runner may list
+    /// other test files.
+    #[must_use]
+    pub fn with_runner(mut self, js_runner: Option<String>) -> Self {
+        self.js_runner = js_runner;
+        self
+    }
+
+    fn toolchain(&self, root: &Path) -> &str {
+        self.toolchain.get_or_init(|| node_version(root))
     }
 }
 
 impl StackGraph for JsGraph {
     fn discover(&self, universe: &FileUniverse, root: &Path) -> Result<Vec<Project>, PhaseError> {
         let read = |path: &str| read_text(root, path);
-        let mut projects = discover_with(universe, &read);
+        let mut graph = Graph::new(universe, &read);
+        let asked = graph.runner_dirs();
+        let mut lists = if asked.is_empty() {
+            BTreeMap::new()
+        } else {
+            listed_files(root, Stack::Js)
+        };
+        lists.retain(|dir, _| asked.contains(dir));
+        let mut projects = graph.projects(universe, &lists);
         if !projects.is_empty() {
-            let line = self.toolchain.clone().unwrap_or_else(|| node_version(root));
+            let line = self.toolchain(root);
             for project in &mut projects {
-                project.toolchain = line.clone();
+                project.toolchain = line.to_string();
             }
         }
         Ok(projects)
     }
+
+    fn list_requests(
+        &self,
+        universe: &FileUniverse,
+        root: &Path,
+    ) -> Result<Vec<ListRequest>, PhaseError> {
+        let read = |path: &str| read_text(root, path);
+        let mut graph = Graph::new(universe, &read);
+        let dirs = graph.runner_dirs();
+        if dirs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runner = self.js_runner.as_deref().unwrap_or_default();
+        let toolchain = format!("{}\nrunner {}", self.toolchain(root), runner.trim());
+        Ok(dirs
+            .into_iter()
+            .map(|dir| ListRequest {
+                inputs: graph.list_inputs(universe, &dir),
+                toolchain: toolchain.clone(),
+                dir,
+            })
+            .collect())
+    }
 }
 
-/// Every JS/TS project of `universe` with its units, reading file contents
-/// through `read` (repository-relative path -> text, `None` when the file
-/// cannot be read). The toolchain line of each project is left empty; the
-/// [`StackGraph`] implementation fills it in.
+/// Every JS/TS project of `universe` with a unit for each test file that phase
+/// knows by its name, reading file contents through `read`
+/// (repository-relative path -> text, `None` when the file cannot be read).
+/// The toolchain line of each project is left empty; the [`StackGraph`]
+/// implementation fills it in and adds the files that the runners listed.
 pub fn discover_with(
     universe: &FileUniverse,
     read: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<Project> {
-    let mut graph = Graph::new(universe, read);
-    let mut tests: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for path in &graph.files {
-        if is_test_file(path)
-            && let Some(owner) = graph.owner_of(path)
-        {
-            tests.entry(owner).or_default().push(path.clone());
-        }
-    }
-    tests
-        .into_iter()
-        .map(|(dir, files)| graph.project(&dir, &files))
-        .collect()
+    Graph::new(universe, read).projects(universe, &BTreeMap::new())
 }
 
 /// True when `path` is a JS/TS test file: `*.test.<ext>` or `*.spec.<ext>`,
@@ -969,6 +1023,21 @@ struct Package {
     local: BTreeMap<String, String>,
 }
 
+impl Package {
+    /// True when the package itself uses one of the [`RUNNERS`]: as a
+    /// (development) dependency, or with a `jest` config in its manifest.
+    fn names_runner(&self) -> bool {
+        let Some(json) = &self.json else {
+            return false;
+        };
+        json.get("jest").is_some()
+            || ["dependencies", "devDependencies"]
+                .iter()
+                .filter_map(|key| json.get(key)?.as_object())
+                .any(|deps| RUNNERS.iter().any(|runner| deps.contains_key(*runner)))
+    }
+}
+
 /// `compilerOptions.paths`: pattern -> target patterns.
 type PathMap = Vec<(String, Vec<String>)>;
 
@@ -1205,9 +1274,141 @@ impl<'a> Graph<'a> {
         dirs
     }
 
+    // -- the test files -----------------------------------------------------
+
+    /// The test files that phase knows by their name, by owning project.
+    fn named_tests(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for path in &self.files {
+            if is_test_file(path)
+                && let Some(owner) = self.owner_of(path)
+            {
+                tests.entry(owner).or_default().insert(path.clone());
+            }
+        }
+        tests
+    }
+
+    /// Every project with its units: one for each test file known by its name,
+    /// and one for each other file in `lists` (project directory -> the files
+    /// its runner listed) that is in `universe`.
+    fn projects(
+        &mut self,
+        universe: &FileUniverse,
+        lists: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Vec<Project> {
+        let mut tests = self.named_tests();
+        let known: BTreeSet<&String> = tests.values().flatten().collect();
+        // Listed file -> the nearest project whose runner listed it.
+        let mut listed: BTreeMap<&String, &String> = BTreeMap::new();
+        for (dir, files) in lists {
+            for file in files {
+                if known.contains(file) || !universe.contains(file) {
+                    continue;
+                }
+                let is_nearer = listed.get(file).is_none_or(|other| {
+                    in_dir(file, dir) && (!in_dir(file, other) || dir.len() > other.len())
+                });
+                if is_nearer {
+                    listed.insert(file, dir);
+                }
+            }
+        }
+        for (file, dir) in listed {
+            tests.entry(dir.clone()).or_default().insert(file.clone());
+        }
+        tests
+            .into_iter()
+            .map(|(dir, files)| self.project(&dir, &files))
+            .collect()
+    }
+
+    /// The projects whose runner is asked for its test files: those with a test
+    /// file that phase knows by its name, and those that name Vitest or Jest in
+    /// their `package.json` or have a config of one of them.
+    fn runner_dirs(&self) -> BTreeSet<String> {
+        let mut dirs: BTreeSet<String> = self.named_tests().into_keys().collect();
+        for (dir, package) in &self.packages {
+            if package.names_runner() {
+                dirs.insert(dir.clone());
+            }
+        }
+        for (owner, configs) in &self.configs {
+            let Some(owner) = owner else {
+                continue;
+            };
+            let has_config = configs.iter().map(|path| file_name(path)).any(|name| {
+                name.starts_with("vitest.")
+                    || name.starts_with("jest.")
+                    || (name.starts_with("vite.") && self.is_dependency(Some(owner), "vitest"))
+            });
+            if has_config {
+                dirs.insert(owner.clone());
+            }
+        }
+        dirs
+    }
+
+    /// What the runner's answer for the project at `dir` depends on
+    /// ([`ListRequest::inputs`]): the name of every file in it, and the content
+    /// of the configs, manifests and lock files in it and above it with all
+    /// they import.
+    ///
+    /// A config that may load any file makes the content of every source and
+    /// JSON file of the project count. When a config names
+    /// [`IN_SOURCE_OPTION`], a source with [`IN_SOURCE_MARK`] is a test file, so
+    /// it counts which sources hold it.
+    fn list_inputs(&mut self, universe: &FileUniverse, dir: &str) -> BTreeMap<String, String> {
+        let owned: Vec<String> = self
+            .files
+            .iter()
+            .filter(|path| in_dir(path, dir))
+            .cloned()
+            .collect();
+        let configs: Vec<String> = self
+            .files
+            .iter()
+            .filter(|path| in_dir(path, dir) || in_dir(dir, parent(path)))
+            .filter(|path| shapes_test_list(file_name(path)) && !is_test_file(path))
+            .cloned()
+            .collect();
+        let (mut contents, any_file) = self.closure(&configs);
+        let has_in_source_tests = contents
+            .iter()
+            .any(|path| self.text_has(path, IN_SOURCE_OPTION));
+
+        let mut inputs: BTreeMap<String, String> = BTreeMap::new();
+        for path in owned {
+            let ext = extension(&path);
+            let is_js = JS_EXTENSIONS.contains(&ext.as_str());
+            let is_source = is_js || COMPONENT_EXTENSIONS.contains(&ext.as_str());
+            if any_file && (is_source || ext == "json") {
+                contents.insert(path);
+                continue;
+            }
+            let state = if has_in_source_tests && is_source && self.text_has(&path, IN_SOURCE_MARK)
+            {
+                "in-source"
+            } else {
+                ""
+            };
+            inputs.insert(path, state.to_string());
+        }
+        for path in contents {
+            let blob = universe.blob(&path).unwrap_or_default().to_string();
+            inputs.insert(path, blob);
+        }
+        inputs
+    }
+
+    /// True when `path` can be read and holds `word`.
+    fn text_has(&mut self, path: &str, word: &str) -> bool {
+        self.text(path).is_some_and(|text| text.contains(word))
+    }
+
     // -- one project --------------------------------------------------------
 
-    fn project(&mut self, dir: &str, tests: &[String]) -> Project {
+    fn project(&mut self, dir: &str, tests: &BTreeSet<String>) -> Project {
         let (global_files, all_global) = self.project_globals(dir);
         let mut units = Vec::with_capacity(tests.len());
         for test in tests {
@@ -1221,11 +1422,6 @@ impl<'a> Graph<'a> {
                     Deps::Files(files)
                 }
             };
-            let target = if dir.is_empty() {
-                test.clone()
-            } else {
-                test[dir.len() + 1..].to_string()
-            };
             units.push(TestUnit {
                 id: format!("js:{}", id_path(test)),
                 stack: Stack::Js,
@@ -1233,7 +1429,7 @@ impl<'a> Graph<'a> {
                 run: RunSpec {
                     kind: "file".to_string(),
                     package: String::new(),
-                    target,
+                    target: relative_to(dir, test),
                     args: Vec::new(),
                 },
                 deps,
@@ -1282,7 +1478,7 @@ impl<'a> Graph<'a> {
         let owned: Vec<String> = self
             .files
             .iter()
-            .filter(|path| crate::select::in_dir(path, dir))
+            .filter(|path| in_dir(path, dir))
             .cloned()
             .collect();
         for path in owned {
@@ -1600,7 +1796,7 @@ impl<'a> Graph<'a> {
             files = self
                 .files
                 .iter()
-                .filter(|path| crate::select::in_dir(path, dir))
+                .filter(|path| in_dir(path, dir))
                 .cloned()
                 .collect();
         }
@@ -2192,6 +2388,30 @@ fn is_config_name(name: &str) -> bool {
         || CONFIG_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
+}
+
+/// True for the name of a file whose content can change which files a runner
+/// lists: a manifest, a lock file, or a config, also one with a name of its own
+/// such as `vitest.unit.config.ts` or `jest-e2e.json`. A setup file such as
+/// `vitest.setup.ts` runs with the tests and has no say in it.
+fn shapes_test_list(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let names_runner = RUNNERS.iter().any(|runner| lower.contains(runner));
+    ROOT_FILES.contains(&name)
+        || is_config_name(name)
+        || lower.contains(".config.")
+        || (names_runner && !lower.contains("setup"))
+}
+
+/// `path` as seen from the folder `dir` (both repository-relative), with `../`
+/// for a file outside it.
+fn relative_to(dir: &str, path: &str) -> String {
+    let from: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
+    let to: Vec<&str> = path.split('/').collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec![".."; from.len() - shared];
+    parts.extend(to.iter().skip(shared));
+    parts.join("/")
 }
 
 /// `dir` and every directory above it, nearest first, ending with the root

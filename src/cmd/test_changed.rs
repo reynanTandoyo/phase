@@ -42,6 +42,16 @@
 //! start commit, else the merge-base with the target branch); otherwise it is
 //! skipped without a record ([`no_history_base`]).
 //!
+//! Test files only the runner knows (T-354, DEC-081): before it looks for units,
+//! a run asks the project's own runner which files it runs as tests
+//! ([`StackRunner::list_test_files`]), always with `--all` and `--audit`, else
+//! when the file names, the configs, the lock files or the toolchain changed
+//! since the last answer. The pass store keeps the answer, and the graph gives
+//! every file in it a unit. `--dry-run` and `--explain` start no runner: they use
+//! the last answer and say when it is out of date. A runner that cannot list is a
+//! warning, and `--all` and `--audit` then say that it is not proven that every
+//! test file was found. Such a failure is not kept, so the next run asks again.
+//!
 //! Without a tracer (`tracer = "off"`, or the check fails) every unit runs,
 //! untraced as before, with the warning `warning: no tracer (<reason>):
 //! every unit runs`; there is no static-only guess.
@@ -111,15 +121,16 @@ use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::rule;
 use crate::select::rust_run::{LibFindings, RustBuild, RustRunner, UnitInputs, format_step_line};
 use crate::select::store::{
-    PassRecord, PassStore, STORE_DIR, TracedPass, TracedPassInput, timestamp_now,
+    PassRecord, PassStore, STORE_DIR, TestList, TracedPass, TracedPassInput, timestamp_now,
 };
 use crate::select::trace::{
     self, DigestContext, EnvSnapshot, Normalizer, Observation, SplitTrace, TraceLog, TraceRoots,
     Tracer,
 };
 use crate::select::{
-    self, Choice, Deps, FileUniverse, Project, Reason, Selection, SharedCommand, Stack, StackEntry,
-    TestUnit, UnitCommand, UnitResult, default_ignore, digest, in_dir, is_ignored, is_left_out,
+    self, Choice, Deps, FileUniverse, ListRequest, Project, Reason, Selection, SharedCommand,
+    Stack, StackEntry, TestFiles, TestUnit, UnitCommand, UnitResult, default_ignore, digest,
+    in_dir, is_ignored, is_left_out,
 };
 use crate::state::{CycleState, PhaseKind, StateStore};
 
@@ -216,7 +227,14 @@ pub fn run_with_runners(
         no_history_base(&repo, &state, &config)
     };
     let left_out = accepted_exceptions(&repo, &state, &config);
-    let plan = Plan::build(&repo, &config, all, tracing, no_history, left_out)?;
+    let asking = if !runs_tests {
+        Asking::Never
+    } else if all || args.audit {
+        Asking::Always
+    } else {
+        Asking::WhenChanged
+    };
+    let plan = Plan::build(&repo, &config, all, asking, tracing, no_history, left_out)?;
 
     if explaining {
         return Ok(explain_report(&plan, &args.explain));
@@ -384,6 +402,232 @@ fn merge_base(repo: &Repo, head: &str, target: &str) -> Option<String> {
     (!sha.is_empty()).then_some(sha)
 }
 
+/// When the runners of the projects are asked for their test files (DEC-081).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    /// `--dry-run` and `--explain`: the last answer has to do.
+    Never,
+    /// When something the last answer depends on changed since.
+    WhenChanged,
+    /// `--all` and `--audit`.
+    Always,
+}
+
+/// What is known about the test files of one project from its own runner.
+struct ListedTests {
+    stack: Stack,
+    dir: String,
+    /// The last answer, also when it is out of date.
+    answer: Option<TestList>,
+    /// True when the answer fits the project as it is now.
+    is_current: bool,
+    /// True when this run asked the runner.
+    asked: bool,
+    /// Why the runner could not answer this run.
+    error: Option<String>,
+}
+
+impl ListedTests {
+    /// The project in words: `js project web`.
+    fn project(&self) -> String {
+        if self.dir.is_empty() {
+            format!("the {} project in the repository root", self.stack)
+        } else {
+            format!("{} project {}", self.stack, self.dir)
+        }
+    }
+
+    /// The warning about a runner that could not answer.
+    fn warning(&self) -> Option<String> {
+        let error = self.error.as_ref()?;
+        Some(format!(
+            "warning: the runner of {} cannot list its test files, so a test file whose name phase does not know may be left out: {error}",
+            self.project()
+        ))
+    }
+
+    /// The other lines of the report: an answer that is missing or out of date
+    /// when no runner was asked, and the listed files that get no unit.
+    fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if !self.asked && !self.is_current {
+            let state = match &self.answer {
+                Some(answer) => format!(
+                    "The list of test files of {} is out of date (from {})",
+                    self.project(),
+                    answer.at
+                ),
+                None => format!(
+                    "The runner of {} was not asked for its test files yet",
+                    self.project()
+                ),
+            };
+            notes.push(format!("{state}; the next run asks it."));
+        }
+        let Some(answer) = self.answer.as_ref().filter(|_| self.is_current) else {
+            return notes;
+        };
+        for (files, why) in [
+            (&answer.not_in_git, "git does not list them"),
+            (&answer.ignored, "[test_select] ignore matches them"),
+        ] {
+            if files.is_empty() {
+                continue;
+            }
+            let files: Vec<String> = files.iter().cloned().collect();
+            notes.push(format!(
+                "Test files of {} without a unit, because {why}: {}",
+                self.project(),
+                short_list(&files)
+            ));
+        }
+        notes
+    }
+
+    fn json(&self) -> Value {
+        let answer = self.answer.as_ref();
+        json!({
+            "stack": self.stack,
+            "project": self.dir,
+            "asked": self.asked,
+            "current": self.is_current,
+            "at": answer.map(|answer| &answer.at),
+            "files": answer.map(|answer| answer.files.len()),
+            "not_in_git": answer.map(|answer| &answer.not_in_git),
+            "ignored": answer.map(|answer| &answer.ignored),
+            "error": self.error,
+        })
+    }
+}
+
+/// Finds out what the runners of the projects say about their test files, and
+/// asks them as `asking` says. New answers are saved in the pass store, where
+/// [`select::StackGraph::discover`] reads them.
+///
+/// A project in a folder that `[test_select] ignore` matches is not asked, and a
+/// listed file that it matches gets no unit (DEC-053). Files that never select a
+/// unit do not count as a change either.
+fn list_tests(
+    root: &Path,
+    config: &CompiledConfig,
+    universe: &FileUniverse,
+    ignore: &[String],
+    entries: &[&StackEntry],
+    asking: Asking,
+    store: &mut PassStore,
+) -> Result<Vec<ListedTests>, PhaseError> {
+    let visible = universe
+        .iter()
+        .filter(|(path, _)| !is_ignored(path, ignore));
+    let visible = FileUniverse::from_entries(visible);
+    let user_ignore = config.test_select_ignore();
+    let mut listed = Vec::new();
+    for entry in entries {
+        for request in entry.graph.list_requests(&visible, root)? {
+            let digest = list_digest(&request, user_ignore);
+            let last = store.test_list(entry.stack, &request.dir).cloned();
+            let mut tests = ListedTests {
+                stack: entry.stack,
+                is_current: last.as_ref().is_some_and(|last| last.digest == digest),
+                answer: last,
+                asked: false,
+                error: None,
+                dir: request.dir,
+            };
+            let asks = match asking {
+                Asking::Never => false,
+                Asking::WhenChanged => !tests.is_current,
+                Asking::Always => true,
+            };
+            if asks {
+                let files = entry
+                    .runner
+                    .list_test_files(root, &tests.dir)
+                    .unwrap_or_else(|error| TestFiles::Failed(error.to_string()));
+                match files {
+                    TestFiles::Listed(files) => {
+                        let answer = sort_listed(files, digest, universe, user_ignore);
+                        store.record_test_list(tests.stack, &tests.dir, answer.clone());
+                        tests.answer = Some(answer);
+                        tests.is_current = true;
+                    }
+                    TestFiles::Failed(reason) => tests.error = Some(reason),
+                    TestFiles::NotSupported => continue,
+                }
+                tests.asked = true;
+            }
+            listed.push(tests);
+        }
+    }
+    if store.is_dirty() {
+        store.save()?;
+    }
+    Ok(listed)
+}
+
+/// The digest that decides whether a runner is asked again. The ignore list
+/// counts, because the answer is kept without the files it matches.
+fn list_digest(request: &ListRequest, user_ignore: &[String]) -> String {
+    let toolchain = format!("{}\nignore {user_ignore:?}", request.toolchain);
+    digest(&request.inputs, &toolchain)
+}
+
+/// The answer to keep from the `files` a runner listed.
+fn sort_listed(
+    files: BTreeSet<String>,
+    digest: String,
+    universe: &FileUniverse,
+    user_ignore: &[String],
+) -> TestList {
+    let mut list = TestList {
+        digest,
+        at: timestamp_now(),
+        ..TestList::default()
+    };
+    for file in files {
+        let known = name_in_git(universe, &file);
+        if is_ignored(known.as_deref().unwrap_or(&file), user_ignore) {
+            list.ignored.insert(known.unwrap_or(file));
+        } else if let Some(known) = known {
+            list.files.insert(known);
+        } else {
+            list.not_in_git.insert(file);
+        }
+    }
+    list
+}
+
+/// Leaves only the files that really have no unit in [`TestList::ignored`]: a
+/// test file that phase knows by its name has one also in an ignored folder that
+/// is no project of its own.
+fn keep_files_without_unit(listed: &mut [ListedTests], projects: &[Project]) {
+    let with_unit: BTreeSet<String> = projects
+        .iter()
+        .flat_map(|project| &project.units)
+        .filter_map(select::engine::unit_test_file)
+        .collect();
+    for answer in listed.iter_mut().filter_map(|tests| tests.answer.as_mut()) {
+        answer.ignored.retain(|file| !with_unit.contains(file));
+    }
+}
+
+/// `path` as the file universe writes it: on Windows the file system may write
+/// it in another case than git.
+fn name_in_git(universe: &FileUniverse, path: &str) -> Option<String> {
+    if universe.contains(path) {
+        return Some(path.to_string());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let lower = path.to_lowercase();
+    universe
+        .iter()
+        .map(|(known, _)| known)
+        .find(|known| known.to_lowercase() == lower)
+        .map(str::to_string)
+}
+
 /// Everything the selection needs and produced.
 struct Plan {
     root: PathBuf,
@@ -402,6 +646,8 @@ struct Plan {
     rust_args: Vec<String>,
     /// The exceptions whose stacks are not searched and not run.
     left_out: Vec<TestSelectException>,
+    /// What the projects' own runners say about their test files.
+    listed: Vec<ListedTests>,
     store: PassStore,
     selection: Selection,
     tracing: Tracing,
@@ -416,6 +662,7 @@ impl Plan {
         repo: &Repo,
         config: &CompiledConfig,
         all: bool,
+        asking: Asking,
         tracing: Tracing,
         no_history: Option<NoHistoryBase>,
         left_out: Vec<TestSelectException>,
@@ -423,14 +670,26 @@ impl Plan {
         let root = repo.root();
         let universe = FileUniverse::from_git(root)?;
         let entries = select::registry(config);
+        let is_searched = |entry: &StackEntry| {
+            !left_out
+                .iter()
+                .any(|exception| exception.stack == entry.stack)
+        };
+
+        let mut ignore = default_ignore(config.clean_ignore());
+        ignore.extend(config.test_select_ignore().iter().cloned());
+
+        let mut store = PassStore::load(&repo.phase_dir())?;
+        let searched: Vec<&StackEntry> =
+            entries.iter().filter(|entry| is_searched(entry)).collect();
+        let mut listed = list_tests(
+            root, config, &universe, &ignore, &searched, asking, &mut store,
+        )?;
 
         let mut projects = Vec::new();
         let mut owners = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
-            if left_out
-                .iter()
-                .any(|exception| exception.stack == entry.stack)
-            {
+            if !is_searched(entry) {
                 continue;
             }
             for project in entry.graph.discover(&universe, root)? {
@@ -440,11 +699,8 @@ impl Plan {
         }
         drop_ignored_projects(&mut projects, &mut owners, config.test_select_ignore());
         add_global_files(&mut projects, &universe, config.test_select_global());
+        keep_files_without_unit(&mut listed, &projects);
 
-        let mut ignore = default_ignore(config.clean_ignore());
-        ignore.extend(config.test_select_ignore().iter().cloned());
-
-        let store = PassStore::load(&repo.phase_dir())?;
         let env = trace::current_env_snapshot();
         let selection = match &tracing {
             Tracing::On => {
@@ -498,6 +754,7 @@ impl Plan {
             user_global: config.test_select_global().to_vec(),
             rust_args: config.rust_args().to_vec(),
             left_out,
+            listed,
             store,
             selection,
             tracing,
@@ -508,6 +765,41 @@ impl Plan {
 
     fn unit_count(&self) -> usize {
         self.selection.selected.len() + self.selection.skipped.len()
+    }
+
+    /// The warnings known before a unit runs: no tracer, and every runner that
+    /// cannot list its test files.
+    fn warnings(&self) -> Vec<String> {
+        let listing = self.listed.iter().filter_map(ListedTests::warning);
+        self.tracing.warning().into_iter().chain(listing).collect()
+    }
+
+    /// Adds what the runners said about their test files to a report: the notes
+    /// of every project to `human` and the `test_files` key to `data`. With
+    /// `whole` (`--all` and `--audit`) also the projects for which it is not
+    /// proven that every test file was found (`not_proven`).
+    fn report_listed(&self, whole: bool, data: &mut Value, human: &mut String) {
+        data["test_files"] = self.listed.iter().map(ListedTests::json).collect();
+        for note in self.listed.iter().flat_map(ListedTests::notes) {
+            human.push('\n');
+            human.push_str(&note);
+        }
+        if !whole {
+            return;
+        }
+        let not_proven: Vec<String> = self
+            .listed
+            .iter()
+            .filter(|tests| tests.error.is_some())
+            .map(ListedTests::project)
+            .collect();
+        if !not_proven.is_empty() {
+            human.push_str(&format!(
+                "\nIt is not proven that every test file was found: the runner cannot list those of {}",
+                short_list(&not_proven)
+            ));
+        }
+        data["not_proven"] = json!(not_proven);
     }
 
     /// Adds the stacks left out to a report: one line of `human` and the
@@ -650,6 +942,7 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
     }
+    plan.report_listed(false, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed".to_string()])
 }
@@ -951,6 +1244,7 @@ fn explain_report(plan: &Plan, paths: &[String]) -> Report {
             .collect::<Vec<_>>(),
     });
     let mut human = human.join("\n");
+    plan.report_listed(false, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     Report::new(COMMAND, data, human).with_next(vec!["phase test-changed --dry-run".to_string()])
 }
@@ -1150,7 +1444,7 @@ fn run_selected(
 ) -> Result<Report, PhaseError> {
     let selection = &plan.selection;
 
-    if let Some(warning) = plan.tracing.warning() {
+    for warning in plan.warnings() {
         warn_line(ctx, &warning);
     }
     echo_line(ctx, &selection_text(selection, plan.unit_count()));
@@ -1217,7 +1511,7 @@ fn run_audit(
     jobs: usize,
 ) -> Result<Report, PhaseError> {
     let chosen = plan.selection.clone();
-    if let Some(warning) = plan.tracing.warning() {
+    for warning in plan.warnings() {
         warn_line(ctx, &warning);
     }
     echo_line(ctx, &selection_text(&chosen, plan.unit_count()));
@@ -1293,10 +1587,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
     failed_selected.sort_unstable();
     let passed = results.iter().filter(|result| result.passed).count();
 
-    let mut lines = Vec::new();
-    if let Some(warning) = plan.tracing.warning() {
-        lines.push(warning);
-    }
+    let mut lines = plan.warnings();
     lines.extend(warnings.iter().cloned());
     for id in &failed_selected {
         lines.push(format!("failed {id}  (it was selected)"));
@@ -1333,6 +1624,7 @@ fn audit_report(plan: &Plan, chosen: &Selection, outcome: &Executed, missed: &[&
     });
     let mut human = lines.join("\n");
     report_lib_findings(&outcome.lib_findings, true, &mut data, &mut human);
+    plan.report_listed(true, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if !missed.is_empty() {
@@ -2706,10 +2998,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
     for id in &failed {
         human.push_str(&format!("\n  failed {id}"));
     }
-    let mut all_warnings: Vec<String> = Vec::new();
-    if let Some(warning) = plan.tracing.warning() {
-        all_warnings.push(warning);
-    }
+    let mut all_warnings = plan.warnings();
     all_warnings.extend(warnings.iter().cloned());
     if !all_warnings.is_empty() {
         human = format!("{}\n{human}", all_warnings.join("\n"));
@@ -2743,6 +3032,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
         data["note"] = json!(line);
     }
     report_lib_findings(&outcome.lib_findings, all, &mut data, &mut human);
+    plan.report_listed(all, &mut data, &mut human);
     plan.report_left_out(&mut data, &mut human);
     let report = Report::new(COMMAND, data, human);
     if failed.is_empty() {

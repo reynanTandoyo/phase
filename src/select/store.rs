@@ -7,6 +7,9 @@
 //! directory, so every worktree of the repository profits from a pass:
 //! inputs are content, not history, and equal content means an equal result.
 //!
+//! The same file keeps the last answer of every project's own test runner about
+//! its test files ([`TestList`], DEC-081).
+//!
 //! The file is written through [`crate::atomic`]. A missing or unreadable
 //! (corrupt) file counts as an empty store: every unit is then selected,
 //! which is always safe.
@@ -21,12 +24,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic::write_atomic_str;
 use crate::error::PhaseError;
-use crate::select::TestUnit;
+use crate::git::Repo;
 use crate::select::engine::{
     Choice, MISSING_SELF_REASON, digest, static_deps, trace_contains_unit,
 };
 use crate::select::files::FileUniverse;
 use crate::select::trace::{EnvSnapshot, Observation};
+use crate::select::{Stack, TestUnit};
 
 /// Directory of the store inside the phase directory.
 pub const STORE_DIR: &str = "test-select";
@@ -137,6 +141,54 @@ impl PassRecord {
     }
 }
 
+/// The last answer of a project's own test runner about its test files
+/// (DEC-081).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestList {
+    /// The digest of everything the answer depends on.
+    pub digest: String,
+    /// The test files that get a unit, repository-relative with `/`.
+    pub files: BTreeSet<String>,
+    /// Test files that get no unit because git does not list them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub not_in_git: BTreeSet<String>,
+    /// Test files that get no unit because `[test_select] ignore` matches them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored: BTreeSet<String>,
+    /// When the runner answered (RFC 3339, UTC).
+    pub at: String,
+}
+
+/// The key of a project's [`TestList`].
+fn list_key(stack: Stack, project_dir: &str) -> String {
+    format!("{stack}:{project_dir}")
+}
+
+/// The [`TestList::files`] of every project of `stack`, by project directory,
+/// from the pass store of the repository at `root`. Empty when there is no
+/// repository or no readable store: the runners were not asked yet.
+pub fn listed_files(root: &Path, stack: Stack) -> BTreeMap<String, BTreeSet<String>> {
+    /// The store without its pass records, which are the bulk of it.
+    #[derive(Deserialize)]
+    struct Lists {
+        version: u32,
+        #[serde(default)]
+        lists: BTreeMap<String, TestList>,
+    }
+    let lists = Repo::discover(root)
+        .ok()
+        .and_then(|repo| fs::read_to_string(PassStore::path_in(&repo.phase_dir())).ok())
+        .and_then(|text| serde_json::from_str::<Lists>(&text).ok())
+        .filter(|file| file.version == STORE_VERSION)
+        .map(|file| file.lists)
+        .unwrap_or_default();
+    let prefix = list_key(stack, "");
+    lists
+        .into_iter()
+        .filter_map(|(key, list)| Some((key.strip_prefix(&prefix)?.to_string(), list.files)))
+        .collect()
+}
+
 /// Serializes `BTreeMap<Observation, String>` as a JSON array of
 /// `{ "observation": ..., "digest": ... }` entries, because `serde_json`
 /// requires JSON object keys to be strings.
@@ -204,6 +256,9 @@ struct StoreFile {
     /// `units` are kept (T-340).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     envs: BTreeMap<String, BTreeMap<String, String>>,
+    /// [`list_key`] -> the last answer of the project's runner (DEC-081).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    lists: BTreeMap<String, TestList>,
 }
 
 /// The pass records of every unit, loaded from and saved to one file.
@@ -219,6 +274,8 @@ pub struct PassStore {
     /// Environment digest -> variable name -> short hash of its value (never
     /// the raw value), kept once per digest in use (T-340).
     envs: BTreeMap<String, BTreeMap<String, String>>,
+    /// The last answer of every project's runner, by [`list_key`] (DEC-081).
+    lists: BTreeMap<String, TestList>,
     /// Records set (`Some`) or removed (`None`) since the last load or save.
     changes: BTreeMap<String, Option<PassRecord>>,
     /// Serial flags set (`true`) or cleared (`false`) since the last load or save.
@@ -226,6 +283,8 @@ pub struct PassStore {
     /// Environment maps added since the last load or save; pruned on save to
     /// only the digests still referenced by recorded units.
     env_changes: BTreeMap<String, BTreeMap<String, String>>,
+    /// Answers of runners recorded since the last load or save.
+    list_changes: BTreeMap<String, TestList>,
 }
 
 impl PassStore {
@@ -242,9 +301,11 @@ impl PassStore {
             failed: BTreeSet::new(),
             serial: BTreeSet::new(),
             envs: BTreeMap::new(),
+            lists: BTreeMap::new(),
             changes: BTreeMap::new(),
             serial_changes: BTreeMap::new(),
             env_changes: BTreeMap::new(),
+            list_changes: BTreeMap::new(),
         }
     }
 
@@ -264,9 +325,11 @@ impl PassStore {
             failed: file.failed,
             serial: file.serial,
             envs: file.envs,
+            lists: file.lists,
             changes: BTreeMap::new(),
             serial_changes: BTreeMap::new(),
             env_changes: BTreeMap::new(),
+            list_changes: BTreeMap::new(),
         })
     }
 
@@ -340,15 +403,32 @@ impl PassStore {
         }
     }
 
+    /// The last answer of the runner of the `stack` project in `project_dir`
+    /// about its test files, `None` when it never answered (DEC-081).
+    pub fn test_list(&self, stack: Stack, project_dir: &str) -> Option<&TestList> {
+        self.lists.get(&list_key(stack, project_dir))
+    }
+
+    /// Records the answer of the runner of the `stack` project in
+    /// `project_dir`, in place of its last one.
+    pub fn record_test_list(&mut self, stack: Stack, project_dir: &str, list: TestList) {
+        let key = list_key(stack, project_dir);
+        self.lists.insert(key.clone(), list.clone());
+        self.list_changes.insert(key, list);
+    }
+
     /// True when no unit has a pass, failure or serial record.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty() && self.failed.is_empty() && self.serial.is_empty()
     }
 
-    /// True when records, serial flags or environment maps changed since the
-    /// last load or save.
+    /// True when records, serial flags, environment maps or answers of runners
+    /// changed since the last load or save.
     pub fn is_dirty(&self) -> bool {
-        !self.changes.is_empty() || !self.serial_changes.is_empty() || !self.env_changes.is_empty()
+        !self.changes.is_empty()
+            || !self.serial_changes.is_empty()
+            || !self.env_changes.is_empty()
+            || !self.list_changes.is_empty()
     }
 
     /// Marks unit `id` as serial so future runs execute it one at a time.
@@ -443,12 +523,16 @@ impl PassStore {
             current.envs.insert(digest.clone(), vars.clone());
         }
         prune_unused_envs(&current.units, &mut current.envs);
+        for (key, list) in &self.list_changes {
+            current.lists.insert(key.clone(), list.clone());
+        }
         let file = StoreFile {
             version: STORE_VERSION,
             units: current.units,
             failed: current.failed,
             serial: current.serial,
             envs: current.envs,
+            lists: current.lists,
         };
         let mut text = serde_json::to_string_pretty(&file).map_err(|err| {
             PhaseError::command_failed(format!("cannot serialize the pass store: {err}"))
@@ -459,9 +543,11 @@ impl PassStore {
         self.failed = file.failed;
         self.serial = file.serial;
         self.envs = file.envs;
+        self.lists = file.lists;
         self.changes.clear();
         self.serial_changes.clear();
         self.env_changes.clear();
+        self.list_changes.clear();
         Ok(())
     }
 }

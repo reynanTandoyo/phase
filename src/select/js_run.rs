@@ -9,10 +9,15 @@
 //! with the same base command and its own JSON report
 //! ([`StackRunner::unit_command`]), so the run's whole process tree belongs
 //! to that one unit.
+//!
+//! Test files (DEC-081): `vitest list --filesOnly --json` or `jest --listTests
+//! --json`, with the same base command, says which files the project's own
+//! config makes test files ([`StackRunner::list_test_files`]).
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -22,11 +27,18 @@ use crate::git::Repo;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::rust_run::format_step_line;
 use crate::select::trace;
-use crate::select::{Project, StackRunner, TestUnit, UnitCommand, UnitResult};
+use crate::select::{Project, StackRunner, TestFiles, TestUnit, UnitCommand, UnitResult};
 
 /// Relative path under `<phase_dir>` where Vitest/Jest writes its JSON report.
 const REPORT_SUBDIR: &str = "test-select";
 const REPORT_FILENAME: &str = "js.json";
+
+/// How long Vitest or Jest may take to list its test files. It loads the
+/// project's config and runs no test.
+const LIST_TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// The most characters of the runner's own message in a reason.
+const MAX_REASON_CHARS: usize = 300;
 
 /// Which JS/TS test runner CLI conventions to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +153,32 @@ impl StackRunner for JsRunner {
         Ok(results)
     }
 
+    /// Asks Vitest or Jest. npx must not download a runner that is not
+    /// installed only to ask it, so it may not say yes to that.
+    fn list_test_files(&self, root: &Path, project_dir: &str) -> Result<TestFiles, PhaseError> {
+        let cwd = join_dir(root, project_dir);
+        let resolved = self.resolve_runner(root, &cwd);
+        let command = build_list_command(&resolved.command, resolved.kind);
+        let options = RunOptions::new()
+            .cwd(&cwd)
+            .time_limit(LIST_TIME_LIMIT)
+            .unset("FORCE_COLOR")
+            .env("NO_COLOR", "1")
+            .env("npm_config_yes", "false");
+        let outcome = run_shell(&command, &trace::strip_session_env_options(options))?;
+        if !outcome.success() {
+            let reason = list_failure(&command, &outcome);
+            return Ok(TestFiles::Failed(reason));
+        }
+        Ok(match parse_file_list(&outcome.stdout) {
+            Some(files) => {
+                let paths = RepoPaths::new(root, &cwd);
+                TestFiles::Listed(files.iter().map(|file| paths.relative(file)).collect())
+            }
+            None => TestFiles::Failed(format!("`{command}` printed no list of files")),
+        })
+    }
+
     /// One Vitest or Jest run for `unit` alone: the same base command as
     /// [`StackRunner::run`], with its own JSON report in `report_dir`.
     fn unit_command(
@@ -195,6 +233,143 @@ impl StackRunner for JsRunner {
             seconds: outcome.duration_ms as f64 / 1000.0,
         })
     }
+}
+
+/// Builds the command that makes Vitest or Jest print its test files as JSON.
+pub fn build_list_command(base_cmd: &str, kind: JsRunnerKind) -> String {
+    let args = match kind {
+        JsRunnerKind::Vitest => "list --filesOnly --json",
+        JsRunnerKind::Jest => "--listTests --json",
+    };
+    format!("{} {args}", base_cmd.trim())
+}
+
+/// The files of a list that Vitest (`[{"file": "<path>"}]`) or Jest
+/// (`["<path>"]`) printed, `None` when there is none. A package manager or the
+/// config may print lines of its own around it, so the last list counts.
+pub fn parse_file_list(stdout: &str) -> Option<Vec<String>> {
+    let mut found = None;
+    let mut rest = stdout;
+    while !rest.is_empty() {
+        let line_end = rest.find('\n').map_or(rest.len(), |at| at + 1);
+        let mut next = line_end;
+        if rest.trim_start_matches([' ', '\t']).starts_with('[') {
+            let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            if let Some(Ok(Value::Array(entries))) = values.next()
+                && let Some(files) = entries.iter().map(listed_file).collect()
+            {
+                found = Some(files);
+                next = next.max(values.byte_offset());
+            }
+        }
+        rest = rest.get(next..).unwrap_or_default();
+    }
+    found
+}
+
+fn listed_file(entry: &Value) -> Option<String> {
+    let path = entry.as_str().or_else(|| entry.get("file")?.as_str())?;
+    Some(path.to_string())
+}
+
+/// Why `command` could not list the test files: the exit code and the line of
+/// its output that names the error, else the last line.
+fn list_failure(command: &str, outcome: &RunOutcome) -> String {
+    if outcome.timed_out {
+        return format!(
+            "`{command}` did not end within {} seconds",
+            LIST_TIME_LIMIT.as_secs()
+        );
+    }
+    if outcome.command_not_found() {
+        return format!("the command of `{command}` was not found");
+    }
+    let lines = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let (errors, output) = (lines(&outcome.stderr), lines(&outcome.stdout));
+    let message = [&errors, &output]
+        .into_iter()
+        .find_map(|lines| lines.iter().find(|line| names_error(line)))
+        .or_else(|| errors.last())
+        .or_else(|| output.last());
+    let mut reason = format!("`{command}` ended with exit code {}", outcome.exit_code);
+    if let Some(message) = message {
+        reason.push_str(": ");
+        reason.extend(message.chars().take(MAX_REASON_CHARS));
+    }
+    reason
+}
+
+/// True for a line such as `CACError: Unknown option` or `npm error npx
+/// canceled`, not for the source line that threw the error.
+fn names_error(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let lower = first.to_ascii_lowercase();
+    lower.ends_with("error:") || line.starts_with("npm error") || line.starts_with("npm ERR!")
+}
+
+/// Turns the paths a runner prints into repository-relative ones.
+struct RepoPaths {
+    cwd: PathBuf,
+    /// The repository root as phase knows it and as the file system does; a
+    /// runner may print either.
+    roots: Vec<String>,
+}
+
+impl RepoPaths {
+    fn new(root: &Path, cwd: &Path) -> Self {
+        let real_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        Self {
+            cwd: cwd.to_path_buf(),
+            roots: vec![absolute_text(root), absolute_text(&real_root)],
+        }
+    }
+
+    /// `file` relative to the repository, with `/`; a file outside of it keeps
+    /// its absolute path.
+    fn relative(&self, file: &str) -> String {
+        let path = self.cwd.join(file);
+        let text = absolute_text(&path);
+        self.below_root(&text)
+            .or_else(|| self.below_root(&absolute_text(&fs::canonicalize(&path).ok()?)))
+            .unwrap_or(text)
+    }
+
+    fn below_root(&self, path: &str) -> Option<String> {
+        self.roots.iter().find_map(|root| {
+            let (start, rest) = path.split_at_checked(root.len())?;
+            let rest = rest.strip_prefix('/')?;
+            path_eq(start, root).then(|| rest.to_string())
+        })
+    }
+}
+
+/// `path` with `/`, without `.` and `..` parts and without the `\\?\` prefix
+/// that Windows gives a real path.
+fn absolute_text(path: &Path) -> String {
+    let text = normalize_path(&path.to_string_lossy());
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    resolve_dots(text.trim_end_matches('/'))
+}
+
+/// `path` (with `/`) without its `.` and `..` parts.
+fn resolve_dots(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        let is_below = parts.last().is_some_and(|last| !matches!(*last, "" | ".."));
+        match part {
+            "." => {}
+            ".." if is_below => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// The results of `units` from the JSON report at `report_path` after a run
@@ -421,9 +596,12 @@ impl UnitMatcher {
         } else if unit.run.target.starts_with(&format!("{project_dir}/")) {
             normalize_rel_path(&unit.run.target)
         } else {
-            format!("{project_dir}/{proj_rel}")
+            // A file outside the project directory starts with `../`.
+            resolve_dots(&format!("{project_dir}/{proj_rel}"))
         };
-        let abs_norm = normalize_path(&project_cwd.join(&proj_rel).to_string_lossy());
+        let abs_norm = resolve_dots(&normalize_path(
+            &project_cwd.join(&proj_rel).to_string_lossy(),
+        ));
         let slash_proj_rel = format!("/{proj_rel}");
         let slash_repo_rel = format!("/{repo_rel}");
         Self {
@@ -569,10 +747,14 @@ fn project_relative_path<'a>(project_dir: &str, path: &'a str) -> &'a str {
 }
 
 fn project_cwd(root: &Path, project: &Project) -> PathBuf {
-    if project.dir.is_empty() {
+    join_dir(root, &project.dir)
+}
+
+fn join_dir(root: &Path, project_dir: &str) -> PathBuf {
+    if project_dir.is_empty() {
         root.to_path_buf()
     } else {
-        root.join(&project.dir)
+        root.join(project_dir)
     }
 }
 
