@@ -10,7 +10,8 @@
 //! `vitest run`, `jest`, `pytest` or `flutter test` on whole targets or files,
 //! joined by `&&` or `;`, after at most one `cd` at the start. Each call must
 //! name units of the run, and every one of these units must have passed
-//! ([`passed_units`]).
+//! ([`passed_units`]). How the project runs its tests is the matter of its
+//! accepted `phase.toml`: a check need not repeat those settings (T-408).
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -21,7 +22,6 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::error::PhaseError;
-use crate::guard::shell::program_name;
 use crate::select::dart::parse_pubspec;
 use crate::select::engine::unit_test_file;
 use crate::select::js::NODE_KIND;
@@ -56,6 +56,9 @@ const LAUNCHERS: [&[&str]; 14] = [
     &["python3", "-m"],
     &["py", "-m"],
 ];
+
+/// The options of pytest that change neither which tests run nor how.
+const PYTEST_FLAGS: [&str; 6] = ["-q", "--quiet", "-v", "--verbose", "-x", "--exitfirst"];
 
 /// A test in a Python file. pytest fails when it finds none, but phase counts
 /// such a file as passed.
@@ -178,7 +181,7 @@ impl Proof<'_> {
         let parts = split_command(command)?;
         let (folder, calls) = match parts.split_first() {
             Some((first, rest)) if first.first() == Some(&"cd") => match first.as_slice() {
-                [_, folder] if !folder.starts_with('/') => (normalize_dir(folder), rest),
+                [_, folder] => (folder_below("", folder)?, rest),
                 _ => return None,
             },
             _ => (String::new(), parts.as_slice()),
@@ -198,11 +201,22 @@ impl Proof<'_> {
         if let ["cargo", "test", args @ ..] = words {
             return self.rust_units(args, folder);
         }
-        match without_launcher(words) {
-            ["vitest", "run", files @ ..] => self.js_units("vitest", files, folder),
-            ["jest", files @ ..] => self.js_units("jest", files, folder),
-            ["pytest", files @ ..] => self.python_units(files, folder),
-            ["flutter", "test", files @ ..] => self.flutter_units(files, folder),
+        // Only cargo knows patterns, the others take the names of files.
+        if words.iter().any(|word| is_pattern(word)) {
+            return None;
+        }
+        let (words, folder) = without_launcher(words, folder)?;
+        match words {
+            ["vitest", "run", args @ ..] => {
+                self.js_units("vitest", &without_project(args)?, &folder)
+            }
+            ["jest", files @ ..] => self.js_units("jest", files, &folder),
+            ["pytest", args @ ..] => {
+                let mut files = args.to_vec();
+                files.retain(|arg| !PYTEST_FLAGS.contains(arg));
+                self.python_units(&files, &folder)
+            }
+            ["flutter", "test", files @ ..] => self.flutter_units(files, &folder),
             _ => None,
         }
     }
@@ -210,9 +224,16 @@ impl Proof<'_> {
     /// The units of `cargo test <args>` in `folder`.
     fn rust_units(&self, args: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
         let call = CargoCall::read(args)?;
-        if !has_same_options(&call.options, self.rust_args) {
+        if !has_only_options_of(&call.options, self.rust_args) {
             return None;
         }
+        let folder = match call.manifest {
+            Some("Cargo.toml") => folder.to_string(),
+            Some("/Cargo.toml") => return None,
+            Some(path) => folder_below(folder, path.strip_suffix("/Cargo.toml")?)?,
+            None => folder.to_string(),
+        };
+        let folder = folder.as_str();
         let project = self
             .projects
             .iter()
@@ -256,7 +277,7 @@ impl Proof<'_> {
                         .iter()
                         .filter(|unit| unit.run.package == package && target.holds(&unit.run)),
                 );
-                if units.len() == count {
+                if units.len() == count || self.takes_without_unit(project, package, target) {
                     return None;
                 }
             }
@@ -264,11 +285,56 @@ impl Proof<'_> {
         Some(units)
     }
 
+    /// True when `target` is a pattern that may also take a target of `package`
+    /// without a unit, which cargo then runs too: one that phase left out, or one
+    /// with `test = false`, which only the manifest tells.
+    fn takes_without_unit(&self, project: &Project, package: &str, target: &Target<'_>) -> bool {
+        let Target::Named { kind, name } = target else {
+            return false;
+        };
+        if !is_pattern(name) {
+            return false;
+        }
+        let is_left_out = project
+            .left_out_targets
+            .iter()
+            .any(|left_out| left_out.package == package && pattern_takes(name, &left_out.target));
+        if is_left_out {
+            return true;
+        }
+        let manifests: Vec<Manifest> = project
+            .global_files
+            .iter()
+            .filter(|path| *path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
+            .filter_map(|path| fs::read_to_string(self.root.join(path)).ok())
+            .filter_map(|text| toml::from_str(&text).ok())
+            .filter(|manifest: &Manifest| {
+                manifest
+                    .package
+                    .as_ref()
+                    .is_some_and(|found| found.name == package)
+            })
+            .collect();
+        let has_unit = |target: &str| {
+            project.units.iter().any(|unit| {
+                unit.run.package == package && unit.run.kind == *kind && unit.run.target == target
+            })
+        };
+        manifests.is_empty()
+            || manifests
+                .iter()
+                .flat_map(|manifest| manifest.targets(kind))
+                .any(|target| match &target.name {
+                    Some(target) => pattern_takes(name, target) && !has_unit(target),
+                    None => true,
+                })
+    }
+
     /// The units of `vitest run <files>` or `jest <files>` in `folder`.
     fn js_units(&self, program: &str, files: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
         let runner = JsRunner::new(self.js_runner.map(str::to_string));
         let runner = runner.resolve_runner(self.root, &self.root.join(folder));
-        if !is_plain_runner(&runner.command, program) {
+        if !names_program(&runner.command, program) {
             return None;
         }
         let mut units = self.file_units(Stack::Js, files, folder)?;
@@ -302,7 +368,7 @@ impl Proof<'_> {
     fn python_units(&self, files: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
         let runner = PythonRunner::new(self.python_runner.map(str::to_string));
         let command = runner.resolve_command(&self.root.join(folder));
-        if !is_plain_runner(&command, "pytest") {
+        if !names_program(&command, "pytest") {
             return None;
         }
         let units = self.file_units(Stack::Python, files, folder)?;
@@ -366,6 +432,20 @@ fn path_in(folder: &str, path: &str) -> String {
     }
 }
 
+/// The repository-relative folder that `path` names in the folder `current`.
+/// `None` for an absolute path and one with `..`, which may leave the repository.
+fn folder_below(current: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') || path.split('/').any(|part| part == "..") || is_pattern(path) {
+        return None;
+    }
+    let folder = normalize_dir(path);
+    Some(if folder.is_empty() {
+        current.to_string()
+    } else {
+        path_in(current, &folder)
+    })
+}
+
 fn without_dot(file: &str) -> &str {
     file.strip_prefix("./").unwrap_or(file)
 }
@@ -387,29 +467,97 @@ fn finds(pattern: &str, text: &str) -> bool {
     Regex::new(pattern).is_ok_and(|regex| regex.is_match(text))
 }
 
-/// `words` without the launchers in front of the program.
-fn without_launcher<'w, 't>(mut words: &'w [&'t str]) -> &'w [&'t str] {
-    while let Some(rest) = LAUNCHERS
-        .iter()
-        .find_map(|launcher| words.strip_prefix(*launcher))
-    {
+/// `words` without the launchers in front of the program, and the folder in
+/// which it then runs when the call starts in `folder`. `None` when a launcher
+/// names a folder that is not understood.
+fn without_launcher<'w, 't>(
+    mut words: &'w [&'t str],
+    folder: &str,
+) -> Option<(&'w [&'t str], String)> {
+    let mut folder = folder.to_string();
+    loop {
+        if let Some((path, rest)) = pnpm_folder(words) {
+            folder = folder_below(&folder, path)?;
+            words = rest;
+            continue;
+        }
+        let Some((launcher, rest)) = LAUNCHERS
+            .iter()
+            .find_map(|launcher| Some((*launcher, words.strip_prefix(*launcher)?)))
+        else {
+            return Some((words, folder));
+        };
         words = rest;
+        if launcher == ["uv", "run"] {
+            while let ["--extra", name, rest @ ..] = words
+                && !name.starts_with('-')
+            {
+                words = rest;
+            }
+        }
     }
-    words
 }
 
-/// True when `command`, with which phase runs the test files of a project, only
-/// starts `program`. Options or a script around it may run other tests than the
-/// same files do in a check.
-fn is_plain_runner(command: &str, program: &str) -> bool {
-    let mut words: Vec<&str> = command.split_whitespace().collect();
-    // The Python of a virtual environment is named by its path.
-    if words.get(1) == Some(&"-m")
-        && let Some(python) = words.first_mut()
+/// The folder and the rest of `pnpm [--config.KEY=VALUE] --dir <folder> exec`.
+fn pnpm_folder<'w, 't>(words: &'w [&'t str]) -> Option<(&'t str, &'w [&'t str])> {
+    let mut rest = words.strip_prefix(&["pnpm"])?;
+    while let [first, others @ ..] = rest
+        && let Some(setting) = first.strip_prefix("--config.")
     {
-        *python = program_name(python);
+        let (key, value) = setting.split_once('=')?;
+        if key.is_empty() || value.is_empty() {
+            return None;
+        }
+        rest = others;
     }
-    without_launcher(&words) == [program]
+    match rest {
+        ["--dir" | "-C", folder, "exec", rest @ ..] if !folder.starts_with('-') => {
+            Some((*folder, rest))
+        }
+        _ => None,
+    }
+}
+
+/// The arguments of `vitest run` without `--project NAME`, which only narrows
+/// what runs. `None` when the name is missing.
+fn without_project<'t>(args: &[&'t str]) -> Option<Vec<&'t str>> {
+    let mut files = Vec::new();
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let name = if arg == "--project" {
+            args.next()?
+        } else if let Some(name) = arg.strip_prefix("--project=") {
+            name
+        } else {
+            files.push(arg);
+            continue;
+        };
+        if name.is_empty() || name.starts_with('-') {
+            return None;
+        }
+    }
+    Some(files)
+}
+
+/// True when `program` is a word of `command`, with which phase runs the test
+/// files of a project. The accepted `phase.toml` says how a project runs its
+/// tests, so options or a script around the program do not matter.
+fn names_program(command: &str, program: &str) -> bool {
+    command.split_whitespace().any(|word| word == program)
+}
+
+/// True for a pattern of cargo. Only a quoted word can hold one, see
+/// [`split_command`].
+fn is_pattern(word: &str) -> bool {
+    word.contains(['*', '?'])
+}
+
+/// True when cargo's `pattern` takes the target `name`. `**` is an error there.
+fn pattern_takes(pattern: &str, name: &str) -> bool {
+    let regex = regex::escape(pattern)
+        .replace(r"\*", ".*")
+        .replace(r"\?", ".");
+    !pattern.contains("**") && finds(&format!("^{regex}$"), name)
 }
 
 // --------------------------------------------------------------- cargo test
@@ -421,6 +569,8 @@ struct CargoCall<'a> {
     packages: BTreeSet<&'a str>,
     /// The targets to run, [`Target::Every`] when none is named.
     targets: Vec<Target<'a>>,
+    /// The value of `--manifest-path`.
+    manifest: Option<&'a str>,
     /// Everything else.
     options: Vec<String>,
 }
@@ -430,7 +580,8 @@ enum Target<'a> {
     Every,
     /// The unit tests of the library.
     Lib,
-    /// The test or bin target (`kind`) of this name.
+    /// The test or bin target (`kind`) of this name, or all that it takes as a
+    /// pattern.
     Named { kind: &'static str, name: &'a str },
 }
 
@@ -439,19 +590,23 @@ impl Target<'_> {
         match self {
             Target::Every => true,
             Target::Lib => run.kind == "lib",
+            Target::Named { kind, name } if is_pattern(name) => {
+                run.kind == *kind && pattern_takes(name, &run.target)
+            }
             Target::Named { kind, name } => run.kind == *kind && run.target == *name,
         }
     }
 }
 
 impl<'a> CargoCall<'a> {
-    /// `None` when an option lacks its value, or both the workspace and a
-    /// package are named.
+    /// `None` when an option lacks its value, both the workspace and a package
+    /// are named, or two manifests are.
     fn read(args: &[&'a str]) -> Option<Self> {
         let mut call = Self {
             workspace: false,
             packages: BTreeSet::new(),
             targets: Vec::new(),
+            manifest: None,
             options: Vec::new(),
         };
         let mut args = args.iter().copied();
@@ -468,6 +623,11 @@ impl<'a> CargoCall<'a> {
             match option {
                 "--package" | "-p" => {
                     call.packages.insert(value()?);
+                }
+                "--manifest-path" => {
+                    if call.manifest.replace(value()?).is_some() {
+                        return None;
+                    }
                 }
                 "--test" => call.targets.push(Target::Named {
                     kind: "test",
@@ -492,28 +652,40 @@ impl<'a> CargoCall<'a> {
     }
 }
 
-/// True when the options `given` in a check are the `rust_args` with which the
-/// units ran, in any order. A test name filter and everything after `--` is no
-/// option, so it is refused here.
-fn has_same_options(given: &[String], rust_args: &[String]) -> bool {
+/// True when each option `given` in a check is one of the `rust_args` with which
+/// the units ran, with the same value. The check need not repeat the others. A
+/// test name filter and everything after `--` is no option, so it is refused here.
+fn has_only_options_of(given: &[String], rust_args: &[String]) -> bool {
     let (Ok(given), Ok(configured)) = (cargo_options(given), cargo_options(rust_args)) else {
         return false;
     };
-    let given: BTreeSet<_> = given
-        .iter()
-        .map(|option| (option.name, option.value))
-        .collect();
-    let configured: BTreeSet<_> = configured
-        .iter()
-        .map(|option| (option.name, option.value))
-        .collect();
-    given == configured
+    given.iter().all(|option| {
+        configured
+            .iter()
+            .any(|other| (other.name, other.value) == (option.name, option.value))
+    })
 }
 
 #[derive(Deserialize)]
 struct Manifest {
     package: Option<ManifestPackage>,
     workspace: Option<ManifestWorkspace>,
+    #[serde(default)]
+    test: Vec<ManifestTarget>,
+    #[serde(default)]
+    bin: Vec<ManifestTarget>,
+}
+
+impl Manifest {
+    /// The targets of `kind` (test or bin) that the manifest lists.
+    fn targets(&self, kind: &str) -> &[ManifestTarget] {
+        if kind == "bin" { &self.bin } else { &self.test }
+    }
+}
+
+#[derive(Deserialize)]
+struct ManifestTarget {
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -552,7 +724,8 @@ fn default_packages<'a>(manifest: &Path, known: BTreeSet<&'a str>) -> Option<BTr
 /// The calls in `command`, which `&&` or `;` separate, each as its words. `None`
 /// when a character stands in it that a shell may give a meaning: todo runs a
 /// check with PowerShell on Windows and with `sh` elsewhere, and what is left
-/// means the same in both.
+/// means the same in both. `*` and `?` stand only in a quoted word, because `sh`
+/// may expand them in another one.
 fn split_command(command: &str) -> Option<Vec<Vec<&str>>> {
     let mut calls = vec![Vec::new()];
     let mut rest = command.trim();
@@ -572,7 +745,7 @@ fn split_command(command: &str) -> Option<Vec<Vec<&str>>> {
             Some(quote) => rest.get(1..)?.split_once(quote)?,
             None => rest.split_at(rest.find(|c: char| !is_plain(c)).unwrap_or(rest.len())),
         };
-        let is_known = |c: char| is_plain(c) || (quote.is_some() && c == ' ');
+        let is_known = |c: char| is_plain(c) || (quote.is_some() && matches!(c, ' ' | '*' | '?'));
         let is_whole =
             next.is_empty() || next.starts_with([' ', '\t', ';']) || next.starts_with("&&");
         if word.is_empty() || !word.chars().all(is_known) || !is_whole {

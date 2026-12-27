@@ -4,128 +4,15 @@
 #[path = "support/select_rust.rs"]
 mod support;
 
-use phase::select::covered::{Proof, passed_units};
+#[path = "support/covered.rs"]
+mod covered;
+
+use covered::*;
+use phase::select::covered::passed_units;
 use phase::select::js::NODE_KIND;
-use phase::select::rust::RustGraph;
-use phase::select::{
-    Choice, Deps, LeftOutTarget, Project, Reason, RunSpec, Selection, Stack, StackGraph, TestUnit,
-    UnitResult,
-};
+use phase::select::{Choice, LeftOutTarget, Reason, Selection, Stack, UnitResult};
 use std::collections::{BTreeMap, BTreeSet};
 use support::*;
-use tempfile::TempDir;
-
-const TEST: &str = "#[test]\nfn works() {}\n";
-const LIB_WITH_TESTS: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn works() {}\n}\n";
-
-/// A finished run in a temporary folder. Every unit passed, except `failed`.
-struct Run {
-    dir: TempDir,
-    projects: Vec<Project>,
-    failed: Option<&'static str>,
-    without_unit: BTreeSet<&'static str>,
-    rust_args: Vec<String>,
-    python_runner: Option<&'static str>,
-    js_runner: Option<&'static str>,
-}
-
-impl Run {
-    fn new(dir: TempDir, projects: Vec<Project>) -> Self {
-        Self {
-            dir,
-            projects,
-            failed: None,
-            without_unit: BTreeSet::new(),
-            rust_args: Vec::new(),
-            python_runner: None,
-            js_runner: None,
-        }
-    }
-
-    /// The Cargo workspace of `files`, as phase finds it.
-    fn cargo(files: &[(&str, &str)]) -> Self {
-        let dir = TempDir::new().unwrap();
-        let universe = write_crate(dir.path(), files);
-        let projects = RustGraph::default()
-            .discover(&universe, dir.path())
-            .unwrap();
-        Self::new(dir, projects)
-    }
-
-    fn proof(&self) -> Proof<'_> {
-        Proof {
-            root: self.dir.path(),
-            projects: &self.projects,
-            passed: self
-                .projects
-                .iter()
-                .flat_map(unit_ids)
-                .filter(|id| Some(*id) != self.failed)
-                .collect(),
-            without_unit: self.without_unit.clone(),
-            rust_args: &self.rust_args,
-            python_runner: self.python_runner,
-            js_runner: self.js_runner,
-        }
-    }
-
-    /// The ids of the units that `command` runs, sorted, also as `covers` sees it.
-    fn units(&self, command: &str) -> Option<Vec<String>> {
-        let proof = self.proof();
-        let units = proof
-            .units_of(command)
-            .map(|units| units.iter().map(|unit| unit.id.clone()).collect());
-        assert_eq!(proof.covers(command), units.is_some(), "{command}");
-        units.map(|units: BTreeSet<String>| units.into_iter().collect())
-    }
-
-    #[track_caller]
-    fn assert_units(&self, command: &str, expected: &[&str]) {
-        assert_eq!(self.units(command), Some(strings(expected)), "{command}");
-    }
-
-    #[track_caller]
-    fn assert_refused(&self, commands: &[&str]) {
-        for command in commands {
-            assert_eq!(self.units(command), None, "{command}");
-        }
-    }
-}
-
-/// Package `app` in the root, with `core-lib` as a second member.
-fn workspace() -> Run {
-    let manifest = format!(
-        "{}\n[workspace]\nmembers = [\"crates/core\"]\nexclude = [\"vendor\"]\n",
-        package_manifest("app")
-    );
-    Run::cargo(&[
-        ("Cargo.toml", &manifest),
-        ("src/lib.rs", "pub mod a;\n"),
-        ("src/a.rs", LIB_WITH_TESTS),
-        ("src/main.rs", "fn main() {}\n"),
-        ("tests/a_test.rs", TEST),
-        ("tests/b_test.rs", TEST),
-        ("crates/core/Cargo.toml", &package_manifest("core-lib")),
-        ("crates/core/src/lib.rs", LIB_WITH_TESTS),
-        // Not a member, but with the name of one.
-        ("vendor/app/Cargo.toml", &package_manifest("app")),
-        ("vendor/app/src/lib.rs", LIB_WITH_TESTS),
-    ])
-}
-
-const APP: [&str; 6] = [
-    "rust:app:bin:app",
-    "rust:app:doc",
-    "rust:app:lib",
-    "rust:app:lib:a::tests",
-    "rust:app:test:a_test",
-    "rust:app:test:b_test",
-];
-const CORE: [&str; 3] = [
-    "rust:core-lib:doc",
-    "rust:core-lib:lib",
-    "rust:core-lib:lib:tests",
-];
 
 #[test]
 fn every_form_of_cargo_test_names_its_units() {
@@ -173,11 +60,9 @@ fn a_cargo_call_with_anything_else_is_refused() {
         // Other options and targets.
         "cargo test --release",
         "cargo test --all-features",
-        "cargo test --manifest-path crates/core/Cargo.toml",
         "cargo test --tests",
         "cargo test --doc",
         "cargo test --all",
-        "cargo test --test 'a_*'",
         "cargo test --lib=app",
         "cargo test -p",
         "cargo test -p --lib",
@@ -252,22 +137,6 @@ fn only_one_cd_into_a_folder_of_the_repository_is_understood() {
 }
 
 #[test]
-fn the_options_must_be_the_rust_args() {
-    let mut run = workspace();
-    run.rust_args = strings(&["--all-features", "--profile", "ci"]);
-
-    let a = [APP[4]];
-    run.assert_units("cargo test --all-features --profile ci --test a_test", &a);
-    run.assert_units("cargo test --test a_test --profile=ci --all-features", &a);
-    run.assert_refused(&[
-        "cargo test --test a_test",
-        "cargo test --all-features --test a_test",
-        "cargo test --all-features --profile dev --test a_test",
-        "cargo test --all-features --profile ci --locked --test a_test",
-    ]);
-}
-
-#[test]
 fn a_workspace_without_a_package_runs_every_member_unless_it_names_default_ones() {
     let manifest = |rest: &str| format!("[workspace]\nmembers = [\"a\", \"b\"]\n{rest}");
     let run = |manifest: &str| {
@@ -306,70 +175,6 @@ fn a_workspace_without_a_package_runs_every_member_unless_it_names_default_ones(
 
 // ---------------------------------------------- Vitest, Jest and their runners
 
-const PY: &str = "def test_it():\n    pass\n";
-const VITEST: &str = r#"{"devDependencies":{"vitest":"^5.0.0"}}"#;
-
-impl Run {
-    /// Adds a project in `dir` with its config file and its test files.
-    fn add(
-        mut self,
-        stack: Stack,
-        dir: &str,
-        config: (&str, &str),
-        tests: &[(&str, &str)],
-    ) -> Self {
-        let path = |file: &str| format!("{dir}/{file}").trim_start_matches('/').to_string();
-        for (file, text) in tests.iter().chain([&config]) {
-            write_crate(self.dir.path(), &[(&path(file), text)]);
-        }
-        let unit = |file: &str| TestUnit {
-            id: format!("{stack}:{}", path(file)),
-            stack,
-            project_dir: dir.to_string(),
-            run: RunSpec {
-                kind: "file".to_string(),
-                target: if stack == Stack::Python {
-                    path(file)
-                } else {
-                    file.to_string()
-                },
-                ..RunSpec::default()
-            },
-            deps: Deps::Global,
-        };
-        self.projects.push(Project {
-            dir: dir.to_string(),
-            stack,
-            units: tests.iter().map(|(file, _)| unit(file)).collect(),
-            global_files: BTreeSet::new(),
-            toolchain: String::new(),
-            left_out_targets: Vec::new(),
-        });
-        self
-    }
-
-    /// One project each with pytest, Vitest and Jest.
-    fn files() -> Self {
-        let web = [
-            "src/a.test.ts",
-            "src/a.test.tsx",
-            "src/b.test.ts",
-            "my b.test.ts",
-        ];
-        let old = ["a-test.js", "a.test.js", "b.test.js"].map(|file| (file, ""));
-        let python = ("pyproject.toml", "");
-        Self::new(TempDir::new().unwrap(), Vec::new())
-            .add(
-                Stack::Js,
-                "web",
-                ("package.json", VITEST),
-                &web.map(|file| (file, "")),
-            )
-            .add(Stack::Js, "old", ("package.json", "{}"), &old)
-            .add(Stack::Python, "", python, &[("tests/test_a.py", PY)])
-    }
-}
-
 #[test]
 fn vitest_and_jest_name_the_units_that_their_filters_take() {
     let run = Run::files();
@@ -396,7 +201,6 @@ fn a_call_of_vitest_or_jest_with_anything_else_is_refused() {
         "cd web && npx vitest run src",
         "cd web && npx vitest run my b.test.ts",
         "cd web && npx vitest src/b.test.ts",
-        "cd web && npx vitest run --project unit src/b.test.ts",
         "cd web && npx --yes vitest run src/b.test.ts",
         "cd web && pnpm test src/b.test.ts",
         "npx vitest run web/src/b.test.ts",
@@ -404,35 +208,6 @@ fn a_call_of_vitest_or_jest_with_anything_else_is_refused() {
         "cd web && npx jest src/b.test.ts",
         "cd old && npx vitest run b.test.js",
     ]);
-}
-
-#[test]
-fn a_configured_runner_must_be_a_plain_call_of_the_program() {
-    let mut run = Run::files();
-    let (python, js) = (
-        "pytest tests/test_a.py",
-        "cd web && npx vitest run src/b.test.ts",
-    );
-    for (python_runner, js_runner) in [
-        ("uv run pytest", "pnpm exec vitest"),
-        (r".venv\Scripts\python.exe -m pytest", "vitest"),
-    ] {
-        run.python_runner = Some(python_runner);
-        run.js_runner = Some(js_runner);
-        assert!(run.units(python).is_some(), "{python_runner}");
-        assert!(run.units(js).is_some(), "{js_runner}");
-    }
-    for (python_runner, js_runner) in [
-        ("uv run pytest -m fast", "npx vitest --project unit"),
-        (
-            "python scripts/run.py pytest",
-            "node scripts/run.mjs vitest",
-        ),
-    ] {
-        run.python_runner = Some(python_runner);
-        run.js_runner = Some(js_runner);
-        run.assert_refused(&[python, js]);
-    }
 }
 
 #[test]
