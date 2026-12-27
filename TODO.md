@@ -8597,8 +8597,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-381 · The state of each file is looked up once per run
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-381-claude
+- claimed: 2026-12-27T05:30+01:00
+- session: 9e900798-41e1-408d-89c5-e8dadad06ede
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-380
 - why: GitHub #62: choosing the tests takes 50 s. For every unit the length and time of the same thousands of files outside git are read again; only the content hash is remembered.
@@ -8890,7 +8892,7 @@
 - why: Found in the live test of 1.12.0: a run from a script in Git Bash after one typed in Git Bash selects all 90 units with environment changed: SHELL (C:/Program Files/Git/bin/bash.exe and C:/Program Files/Git/usr/bin/bash.exe). From PowerShell EXEPATH, HOME, MSYSTEM, PLINK_PROTOCOL, TERM, GIT_ASKPASS, GCM_INTERACTIVE and GIT_TERMINAL_PROMPT differ as well.
 - summary: Starting phase from another shell no longer runs all tests again.
 - final: Small list, but a wrong entry would hide a real change
-- depends: T-383
+- depends: T-381
 - files: src/select/trace.rs, tests/select_trace_tests.rs, tests/test_changed_tests.rs, README.md
 - steps:
   1. SESSION_ENV_RULES gets SHELL, EXEPATH, MSYSTEM, PLINK_PROTOCOL, TERM, COLORTERM, GIT_ASKPASS, SSH_ASKPASS, GCM_INTERACTIVE, GIT_TERMINAL_PROMPT, the prefix POWERSHELL_ and !EXITCODE. Tests start without them, as without the others, so nothing can be missed (DEC-044).
