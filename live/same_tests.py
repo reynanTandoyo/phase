@@ -3,7 +3,7 @@ import json, os, pathlib, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 EXE, LAB = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
 subprocess.run([sys.executable, pathlib.Path(__file__).with_name('same_projects.py'), LAB], check=True)
-env = {k:v for k,v in os.environ.items() if not k.startswith('PHASE_')}
+env = {k:v for k,v in os.environ.items() if (k == 'PHASE_QUEUE_TOKEN' or not k.startswith('PHASE_'))}
 env['PATH'] = os.environ['LIVE_TOOLS'] + os.pathsep + env['PATH']
 def sh(cmd, cwd):
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', shell=isinstance(cmd,str))

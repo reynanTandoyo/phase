@@ -6,7 +6,7 @@ FAKE = os.environ['LIVE_TOOLS']
 if LAB.exists(): sys.exit(f'{LAB} exists already')
 TOOLS = LAB/'tools'; TOOLS.mkdir(parents=True); (TOOLS/'first.exe').write_bytes(b'x')
 TOOLS2 = LAB/'tools2'; TOOLS2.mkdir(); (TOOLS2/'labtool.cmd').write_text('@echo real\r\n')
-env = {k:v for k,v in os.environ.items() if not k.startswith('PHASE_') and k != 'VIRTUAL_ENV'}
+env = {k:v for k,v in os.environ.items() if (k == 'PHASE_QUEUE_TOKEN' or not k.startswith('PHASE_')) and k != 'VIRTUAL_ENV'}
 env['PATH'] = os.pathsep.join([FAKE, str(TOOLS), str(TOOLS2), env['PATH']])
 def sh(cmd, cwd, check=False):
     r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', shell=isinstance(cmd,str))

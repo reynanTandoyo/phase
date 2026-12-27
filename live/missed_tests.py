@@ -3,7 +3,7 @@ import json, os, pathlib, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 EXE, LAB = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
 if LAB.exists(): sys.exit('exists')
-env = {k:v for k,v in os.environ.items() if not k.startswith('PHASE_') and k != 'VIRTUAL_ENV'}
+env = {k:v for k,v in os.environ.items() if (k == 'PHASE_QUEUE_TOKEN' or not k.startswith('PHASE_')) and k != 'VIRTUAL_ENV'}
 env['PATH'] = os.environ['LIVE_TOOLS'] + os.pathsep + env['PATH']
 def lab(n, files, setup, steps):
     R, out = LAB/n, []

@@ -2,7 +2,7 @@
 import json, os, pathlib, subprocess, sys
 EXE, LAB = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
 if LAB.exists(): sys.exit('exists')
-env = {k:v for k,v in os.environ.items() if not k.startswith('PHASE_')}
+env = {k:v for k,v in os.environ.items() if (k == 'PHASE_QUEUE_TOKEN' or not k.startswith('PHASE_'))}
 env['PATH'] = os.environ['LIVE_TOOLS'] + os.pathsep + env['PATH']
 R = LAB/'ws'
 files = {'.gitignore':'target/\n','phase.toml':'live_check_cmd = "exit 0"\n','Cargo.toml':'[workspace]\nmembers = ["app","gen","other"]\nexclude = ["help"]\nresolver = "2"\n[workspace.package]\ndescription = "one"\n',
