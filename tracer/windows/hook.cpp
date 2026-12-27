@@ -26,6 +26,7 @@ constexpr NTSTATUS kStatusBufferOverflow = static_cast<NTSTATUS>(0x80000005L);
 constexpr ULONG kRestartScan = 0x00000001UL;
 
 constexpr ULONG kFileSupersede = 0;
+constexpr ULONG kFileOpen = 1;
 constexpr ULONG kFileCreate = 2;
 constexpr ULONG kFileOpenIf = 3;
 constexpr ULONG kFileOverwrite = 4;
@@ -1214,6 +1215,28 @@ bool is_write_open(ACCESS_MASK desired_access, ULONG open_options) {
            (open_options & kFileDeleteOnClose) != 0;
 }
 
+// GitHub #68: write rights on a folder that was already there write nothing.
+// What is then created in the folder is logged with its own path. True only for
+// such an open: not when this call created the folder, and not when the handle
+// can delete it. False when the handle cannot be queried.
+bool is_open_of_existing_folder(
+    HANDLE handle,
+    ACCESS_MASK desired_access,
+    ULONG create_disposition,
+    ULONG create_options,
+    PIO_STATUS_BLOCK io_status) {
+    if ((desired_access & (DELETE | GENERIC_ALL)) != 0 ||
+        (create_options & kFileDeleteOnClose) != 0 ||
+        create_disposition == kFileCreate ||
+        create_disposition == kFileSupersede ||
+        io_status == nullptr || io_status->Information == kFileCreatedInfo) {
+        return false;
+    }
+    FILE_STANDARD_INFO info = {};
+    return GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof(info)) &&
+           info.Directory;
+}
+
 bool has_wildcards(const std::wstring& name) {
     return name.find_first_of(L"*?<>\"") != std::wstring::npos;
 }
@@ -1324,6 +1347,10 @@ NTSTATUS NTAPI Hook_NtCreateFile(
         char kind = is_write_create(DesiredAccess, CreateDisposition, CreateOptions, IoStatusBlock)
             ? 'W'
             : 'O';
+        if (kind == 'W' && is_open_of_existing_folder(
+                handle, DesiredAccess, CreateDisposition, CreateOptions, IoStatusBlock)) {
+            kind = 'O';
+        }
         record_open_paths(handle, ObjectAttributes, DesiredAccess, kind, "NtCreateFile");
     } else if (is_not_found_status(status)) {
         std::wstring path;
@@ -1367,6 +1394,11 @@ NTSTATUS NTAPI Hook_NtOpenFile(
         HANDLE handle = (FileHandle != nullptr) ? *FileHandle : INVALID_HANDLE_VALUE;
         forget_queried_folder(handle);
         char kind = is_write_open(DesiredAccess, OpenOptions) ? 'W' : 'O';
+        // NtOpenFile has no disposition: it only opens what is there.
+        if (kind == 'W' && is_open_of_existing_folder(
+                handle, DesiredAccess, kFileOpen, OpenOptions, IoStatusBlock)) {
+            kind = 'O';
+        }
         record_open_paths(handle, ObjectAttributes, DesiredAccess, kind, "NtOpenFile");
     } else if (is_not_found_status(status)) {
         std::wstring path;
