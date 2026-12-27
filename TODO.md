@@ -7949,8 +7949,8 @@
 - note (2026-12-27, phase-T-349-claude): done — Cause: not the image base. Detours 4.0.1 (FindAndAllocateNearBase) starts at the end of the section sizes; for bash.exe and sh.exe (8 of 245 programs in Git's usr\bin) that is in the first page of a free 64 KB block, the distance gets negative, is read as over 4 GB, and it fails without an error code. hook.cpp reserves that block and tries again; the vendored Detours stays unchanged. MSYS2 forks are traced (own DLL and log per copy). Measured with 3 probes: subshells, pipelines, login shell, perl fork, commit hook, push with hooks: output as untraced, nothing lost; about 1000 forks complete; a fork takes 18 ms traced, 12 ms plain (median). Reasons name the program and keep the first error. Added: a child is also missed when a traced process got its ID later. Open: (1) a 32-bit program that starts bash still loses it (64-bit Detours helper), the reason names it; (2) single stalls of up to 4.7 s in the first two probes on a busy PC did not come back in 600 forks, cause unknown; (3) the new tests are written, not run: they run in TEST.
 
 ### T-350 · README, CHANGELOG and version 1.12.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-350-claude
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-345
 - why: Release of the milestone.
@@ -7969,7 +7969,10 @@
   7. README.md and CHANGELOG.md also name T-393 (features that a dependency turns on count for required-features, as cargo itself counts them, GitHub #64) and T-390 (the line that names Rust targets left out because a feature is off).
 - accept: The version is 1.12.0, and no sentence in the README says that only two projects share the compute lane.
 - verify: cargo test --test next_help_tests
+- commit: e4e3f1f038d733b0eb94186c0dbe35b7de636953
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-350-claude): done — README, CHANGELOG 1.12.0 and version bump
 
 ### T-351 · [M50] GitHub #49: phase test-changed leaves no test out
 - status: done
@@ -8733,24 +8736,26 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-390 · The run names Rust targets left out because of required features
-- status: claimed
+- status: done
 - owner: phase-T-390-claude
-- claimed: 2026-12-27T02:41+01:00
-- session: 7a7c8cda-f07d-4083-b005-1f3810fe1a7b
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-345
 - why: GitHub #58 and #64: since 1.11.0 a target whose required features are off gets no unit, as in cargo test, and phase does not say so. In #64 tests were lost and nobody noticed.
 - summary: phase says which Rust tests are not run because a feature is off.
 - final: One line of output, but through three layers
 - depends: T-393,T-368
-- files: src/select/rust.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_rust_tests.rs, tests/test_changed_tests.rs
+- files: src/select/rust.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_rust_tests.rs, tests/test_changed_tests.rs, src/select/dart.rs, src/select/js.rs, src/select/python.rs, tests/select_dart_run_tests.rs, tests/select_engine_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs, tests/select_rust_run_tests.rs
 - steps:
   1. Project gets a list of left-out targets with their missing features; rust.rs fills it for targets with test = true.
   2. test_changed.rs: one line 'Left out, because a required feature is off: <target> (<feature>), ...' with --all, --audit and --dry-run, and the key left_out_targets in --json always.
   3. Tests: one bin and one integration test next to normal units, and none when the feature is on.
 - accept: A target without its feature is named with the feature, and its package still runs.
 - verify: cargo test --test select_rust_tests --test test_changed_tests
+- commit: 4817b5a0b2db71afb18342fd27ee87bfad12c24a
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-390-claude): files added: src/select/dart.rs, src/select/js.rs, src/select/python.rs, tests/select_dart_run_tests.rs, tests/select_engine_tests.rs, tests/select_js_run_tests.rs, tests/select_python_run_tests.rs, tests/select_rust_run_tests.rs — Coordinator approved: Project struct literals need the new field
+- note (2026-12-27, phase-T-390-claude): done — Project.left_out_targets filled by Rust for test=true targets; line with --all/--audit/--dry-run, left_out_targets key always in --json. Tests written, not run (CODE); clippy clean.
 
 ### T-391 · README, CHANGELOG and version 1.16.0: runners and task checks
 - status: open
