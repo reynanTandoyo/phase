@@ -41,8 +41,11 @@ pub struct TaskInfo {
     /// Every parent milestone ID, nearest first. The first entry is the direct
     /// parent, which equals [`TaskInfo::milestone`]. Empty without a parent.
     pub ancestors: Vec<String>,
-    /// The todo dependencies (`depends`) that are not finished yet, in the
-    /// order todo lists them. Empty when the task waits for nothing.
+    /// The todo dependencies (`depends`) that are not finished yet: those of
+    /// the task itself, in the order todo lists them, then those of every
+    /// milestone above it, nearest first, each ID once without regard to case
+    /// (GitHub #73). The task and its own milestones are never among the
+    /// latter. Empty when the task waits for nothing.
     pub waiting_on: Vec<String>,
 }
 
@@ -93,6 +96,9 @@ pub struct VerifyFailure {
     pub log: Option<String>,
 }
 
+/// The parent of every entry and the `depends` of every milestone.
+type ParentsAndDepends = (BTreeMap<String, String>, BTreeMap<String, Vec<String>>);
+
 /// Client that invokes the `todo` CLI directly without a shell.
 #[derive(Debug, Clone)]
 pub struct TodoCli {
@@ -127,9 +133,30 @@ impl TodoCli {
         let output = self.run(&["show", id, "--json"])?;
         let env: TodoEnvelope<RawTask> = parse_json_envelope(&output, Some(id))?;
         let raw = unwrap_envelope(env, Some(id))?;
-        let waiting_on = raw.unsatisfied_dependencies();
+        let mut waiting_on = raw.unsatisfied_dependencies();
         let ancestors = raw.show_ancestors();
+        for ancestor in &ancestors {
+            if raw.has_finished_milestone(ancestor) {
+                continue;
+            }
+            let dependencies = self.milestone_dependencies(ancestor)?;
+            add_inherited(&mut waiting_on, dependencies, &raw.id, &ancestors);
+        }
         Ok(raw.into_task_info(waiting_on, ancestors))
+    }
+
+    /// The unfinished dependencies of the milestone `id`, from `todo show`.
+    /// A milestone that todo does not find has none.
+    fn milestone_dependencies(&self, id: &str) -> Result<Vec<String>, PhaseError> {
+        let output = self.run(&["show", id, "--json"])?;
+        let milestone = parse_json_envelope::<RawTask>(&output, Some(id))
+            .and_then(|env| unwrap_envelope(env, Some(id)));
+        match milestone {
+            Ok(raw) => Ok(raw.unsatisfied_dependencies()),
+            // Only a missing entry is a gate refusal here.
+            Err(PhaseError::GateRefused { .. }) => Ok(Vec::new()),
+            Err(err) => Err(err),
+        }
     }
 
     /// Lists all active tasks (status `open`, `claimed`, or `blocked`),
@@ -143,34 +170,48 @@ impl TodoCli {
         let env: TodoEnvelope<RawListData> = parse_json_envelope(&output, None)?;
         let data = unwrap_envelope(env, None)?;
         let listed: Vec<String> = data.tasks.iter().map(|task| task.id.clone()).collect();
-        let parents = self.parent_map()?;
+        let (parents, depends) = self.parent_map()?;
         Ok(data
             .tasks
             .into_iter()
             .filter(RawTask::is_open_work_task)
             .map(|task| {
-                let waiting_on = task.listed_dependencies(&listed);
+                let mut waiting_on = task.listed_dependencies(&listed);
                 let ancestors = task.list_ancestors(&parents);
+                for ancestor in ancestors.iter().filter(|id| listed.contains(id)) {
+                    if let Some(entries) = depends.get(ancestor) {
+                        let dependencies = listed_entries(entries, &listed);
+                        add_inherited(&mut waiting_on, dependencies, &task.id, &ancestors);
+                    }
+                }
                 task.into_task_info(waiting_on, ancestors)
             })
             .collect())
     }
 
-    /// Maps every entry ID to its parent milestone ID, over all statuses
+    /// Maps every entry ID to its parent milestone ID, and every milestone ID
+    /// to its `depends`, over all statuses
     /// (`todo list --status all --json --fields milestone`). A done parent
     /// milestone is missing from the plain list, so the walk up needs this one.
-    fn parent_map(&self) -> Result<BTreeMap<String, String>, PhaseError> {
+    fn parent_map(&self) -> Result<ParentsAndDepends, PhaseError> {
         let output = self.list_json(&["list", "--status", "all", "--json"])?;
         let env: TodoEnvelope<RawListData> = parse_json_envelope(&output, None)?;
         let data = unwrap_envelope(env, None)?;
-        Ok(data
+        let depends = data
+            .tasks
+            .iter()
+            .filter(|task| task.is_milestone())
+            .filter_map(|task| Some((task.id.clone(), task.depends.clone()?)))
+            .collect();
+        let parents = data
             .tasks
             .into_iter()
             .filter_map(|task| {
                 let parent = task.parent_milestone()?;
                 Some((task.id, parent))
             })
-            .collect())
+            .collect();
+        Ok((parents, depends))
     }
 
     /// Returns the human-readable work order for `id` via `todo brief <id>`.
@@ -526,6 +567,8 @@ struct RawValues {
 struct RawMilestoneRef {
     #[serde(default)]
     id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -582,14 +625,16 @@ impl RawTask {
     /// The `depends` entries whose IDs appear in `listed` (the IDs of one
     /// `todo list --json` answer, which holds only unfinished entries).
     fn listed_dependencies(&self, listed: &[String]) -> Vec<String> {
-        self.depends
-            .iter()
-            .flatten()
-            .map(|dep| dep.trim())
-            .filter(|dep| !dep.is_empty())
-            .filter(|dep| listed.iter().any(|id| id.trim().eq_ignore_ascii_case(dep)))
-            .map(str::to_owned)
-            .collect()
+        listed_entries(self.depends.as_deref().unwrap_or_default(), listed)
+    }
+
+    /// True when the `milestones` array of `todo show` names `id` as done or
+    /// dropped.
+    fn has_finished_milestone(&self, id: &str) -> bool {
+        self.milestones.iter().any(|entry| {
+            entry.id.as_deref().is_some_and(|entry| entry.trim() == id)
+                && matches!(entry.status.as_deref(), Some("done" | "dropped"))
+        })
     }
 
     /// The `dependencies[]` entries of `todo show --json` with
@@ -683,6 +728,37 @@ impl RawTask {
             is_milestone,
             ancestors,
             waiting_on,
+        }
+    }
+}
+
+/// The entries of one `depends` list whose IDs appear in `listed`.
+fn listed_entries(depends: &[String], listed: &[String]) -> Vec<String> {
+    depends
+        .iter()
+        .map(|dep| dep.trim())
+        .filter(|dep| !dep.is_empty())
+        .filter(|dep| listed.iter().any(|id| id.trim().eq_ignore_ascii_case(dep)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Appends the dependencies of a milestone to `waiting_on`, leaving out those
+/// already there, the task `id` itself and its `ancestors`: a milestone that
+/// depends on one of them would block the task for ever.
+fn add_inherited(
+    waiting_on: &mut Vec<String>,
+    dependencies: Vec<String>,
+    id: &str,
+    ancestors: &[String],
+) {
+    for dependency in dependencies {
+        let same = |other: &String| other.eq_ignore_ascii_case(&dependency);
+        if !dependency.eq_ignore_ascii_case(id)
+            && !ancestors.iter().any(same)
+            && !waiting_on.iter().any(same)
+        {
+            waiting_on.push(dependency);
         }
     }
 }
