@@ -9399,8 +9399,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-415 · phase knows which features the workspace turns on for each package
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-415-claude
+- claimed: 2026-12-27T15:38+01:00
+- session: 36bcd8df-c52e-49d0-a42a-5adc2c937137
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-414
 - why: GitHub #67: a test behind such a feature is left out without a warning.
@@ -9426,6 +9428,7 @@
 - milestone: T-414
 - why: GitHub #67: the tests must be compiled as cargo test --workspace compiles them.
 - summary: Passes the features when phase builds and runs Rust tests.
+- final: One helper in one file plus tests
 - depends: T-415
 - files: src/select/rust_run.rs, tests/
 - read: src/select/mod.rs, tests/support/select_rust_run.rs
@@ -9444,6 +9447,7 @@
 - milestone: T-414
 - why: GitHub #67 asks that nothing about features is silent.
 - summary: One line in the report, and a warning when cargo does not tell.
+- final: One place plus tests
 - depends: T-415
 - files: src/cmd/test_changed.rs, tests/
 - read: src/select/mod.rs, tests/support/test_changed_1.rs, tests/test_changed_no_target_tests.rs
@@ -9462,6 +9466,7 @@
 - milestone: T-414
 - why: cargo test -p core builds core without these features, so it runs other tests than phase did.
 - summary: Such a check runs by itself instead of being counted as done.
+- final: One rule plus tests
 - depends: T-415
 - files: src/select/covered.rs, tests/
 - read: src/select/mod.rs, tests/select_covered_tests.rs, tests/support/covered.rs
@@ -9473,8 +9478,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-419 · The live check compares phase with cargo test --workspace
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-419-claude
+- claimed: 2026-12-27T15:39+01:00
+- session: 1d503159-363e-44c5-ba9e-56cc97689846
 - priority: P1 · difficulty: 2 · type: chore
 - milestone: T-414
 - why: The live check had only single packages, so it could not find GitHub #67.
@@ -9490,8 +9497,10 @@
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-420 · README, CHANGELOG and version 2.2.0: features of the workspace
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-420-claude
+- claimed: 2026-12-27T15:39+01:00
+- session: e744703a-9ae5-4e37-b377-bfd0e70ace39
 - priority: P1 · difficulty: 1 · type: chore
 - milestone: T-414
 - why: Users must know how Rust features count.
