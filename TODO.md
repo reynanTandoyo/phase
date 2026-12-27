@@ -8247,17 +8247,17 @@
 - note (2026-12-27, claude-opus-5.5): added
 - note (2026-12-27, phase-T-361-claude): done — Playbooks, skill and both installed copies say up to four projects (DEC-083); next_help_tests checks the new text; tests not run (CODE)
 
-### T-362 · [M51] GitHub #47: the selected Vitest files share one traced call
+### T-362 · [M51] GitHub #47, #50, #53, #54, #55, #57, #59: shared Vitest call, runners, new worktrees and task checks
 - status: open
 - owner: —
 - type: milestone
-- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file. Released as v1.15.0, after M52.
+- goal: phase test-changed runs the selected Vitest files of a project in one vitest call under the tracer, and each file still has its own result, trace and pass record, as for Flutter (DEC-078). For a project with about 100 files a run of all of them takes at most twice as long as npx vitest run, and a change of one source file selects only the test files that use it. Files in browser mode and projects with a js_runner script of their own keep one call per file.  It also has the tasks of M54: a new Python test file runs only itself (#59), a missing target folder or a new worktree selects no Rust test by itself (#55), tests for node:test and cargo's runner work (#53, #54), covered task checks do not run twice (#50), the skill file has one kind of line ending (#57). Released as v1.15.0, after M52.
 - summary: Projects with many Vitest files test them in seconds instead of minutes.
 - note (2026-12-27, claude-opus-5.5): added
 
 ### T-363 · The tracer tells the processes of a shared Vitest call apart
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-363-claude
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #47, comment of 2026-12-26: 99 files take 15 s in one call and 3 min 14 s with one call each. Checked on 2026-12-27 with Vitest 5.1.2: with pool forks and isolation each test file has its own process, a child of the vitest process, and Vitest sets VITEST_WORKER_ID in it after the start (process.env in dist/chunks/init), so the number is not in the environment the process is started with. The same number is diagnostic().workerId of the file in a reporter.
@@ -8274,11 +8274,16 @@
   5. Tests with small traced node programs that set the variable themselves (skipped without node): two workers that read different files, a child of a worker, a worker that sets two numbers, the parent's reads are shared.
 - accept: A traced program with two marked child processes gives each one's own files and the shared rest, and every unclear case is reported as not split.
 - verify: cargo test --test select_trace_windows_tests
+- commit: 60481df2002a532122dfe044252bc412c5c66565
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-363-claude): done — For T-364: Tracer::run_split_by_worker(command, options, log_dir) gives a SplitTrace whose files are keyed by the worker number ("1", "2"); then SplitTrace::by_test_file(&BTreeMap<test file, BTreeSet<worker number>>) puts the test files in. Pass every selected file, also one without a number (empty set), and all numbers of a file that several Vitest projects have. It is not split, with a reason, when a file has no process (threads, browser), two files share a process (no isolation) or a worker ran none of the files. run_split keeps its signature, because test_changed.rs and the fake tracer use it; the fake tracer of T-364 must add run_split_by_worker, the default is not split. NotSplit.testers is None for Vitest: which processes ran tests is not known then. Stricter than the brief: two workers with one number are never split, also one after the other, because Vitest kills its workers and the log has no end time; Vitest 5.1.2 gives no number twice in one run (read in its source). Other than for Flutter: a worker that is surely below another worker comes from a vitest call that a test made (it counts from 1 again), so it belongs only to the outer worker. A test that sets VITEST_WORKER_ID itself to another value makes the call not split. The tests, also those with Node, compile and are not run: they run in TEST.
 
 ### T-364 · Vitest files that were selected run in one call, each with its own record
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-364-claude
+- claimed: 2026-12-27T08:34+01:00
+- session: 9c34f310-2641-448b-9fc8-c0f2210b831f
 - priority: P1 · difficulty: 4 · type: feature
 - milestone: T-362
 - why: GitHub #47, comment of 2026-12-26. The vitest process reads and transforms the source files for all test files, so the tracer alone cannot say which file belongs to which test; the module graph of Vitest can. Checked on 2026-12-27: walking importedModules from the test file in viteEnvironment.moduleGraph gives the files each test really used, also one loaded with import(`../src/${n}.js`).
@@ -8297,10 +8302,11 @@
 - accept: With a real Vitest project all selected files run in one call, a changed source selects exactly the tests that use it, and whenever the call cannot be split each file runs alone as before.
 - verify: cargo test --test select_js_run_tests --test test_changed_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-364-claude): Paused on 2026-12-27 at the coordinator's request, claim kept. Done: only reading (js_run.rs, dart_run.rs, trace.rs, mod.rs, trace_windows.rs, test_changed.rs and the tests). No code is written and there is no commit; branch reynanTandoyo/t-364 is clean at 60481df. Missing: all six steps. Found while reading: (1) src/select/mod.rs is not in the file list but must change: registry() builds JsRunner::new(js_runner) and never passes config.vitest_batch(), so vitest_batch = false would have no effect. (2) test_changed.rs: run_batch_job calls run_split for every job; a shared Vitest call needs run_split_by_worker and then by_test_file with the worker numbers from the reporter. (3) trace_files divides only .dart sources; Vitest needs its own rule by module graph, and NotSplit.testers is None there. (4) PoolQueue keeps only Dart calls of one project apart (dart_project); Vitest calls need the same. (5) A call that is not split gives every file everything today; for Vitest the brief wants one call per file instead. (6) The fake tracer in tests/test_changed_tests.rs needs run_split_by_worker and must write the reporter's file. If that file is split, the files and verify lines of T-364 need the new names.
 
 ### T-365 · [test_select] vitest_batch switches the shared Vitest call off
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-365-claude
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-362
 - why: As dart_batch for Flutter (DEC-078): a way out when a project's tests disturb each other in one call.
@@ -8315,9 +8321,12 @@
   4. Tests next to those of dart_batch, also with js_runner.
 - accept: vitest_batch is on by default, off by default with a js_runner, and an explicit value wins.
 - verify: cargo test --test config_tests --test accepted_tests --test init_tests
+- commit: 9ae6ebff1c89d8192689d1b5b09f2e7cb25b7750
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-365-claude): done — vitest_batch added: unset is on, off with js_runner; explicit value counts; accepted change is Neutral. cargo check and clippy clean; tests deferred to TEST.
 
-### T-366 · README, CHANGELOG and version 1.15.0: shared Vitest call
+### T-366 · README, CHANGELOG and version 1.15.0: shared Vitest call, runners and task checks
 - status: open
 - owner: —
 - priority: P1 · difficulty: 2 · type: docs
@@ -8325,14 +8334,16 @@
 - why: Release of the milestone.
 - summary: The guides explain the shared Vitest call.
 - final: A release needs four files, all of them small text changes
-- depends: T-364
-- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock
+- depends: T-364,T-375,T-376,T-386,T-387,T-388,T-389
+- files: README.md, CHANGELOG.md, Cargo.toml, Cargo.lock, src/assets/orchestrator.md
 - read: src/select/js_run.rs, src/assets/vitest-reporter.mjs
 - steps:
   1. Cargo.toml and Cargo.lock: version 1.15.0.
   2. CHANGELOG.md: a section ## 1.15.0 in the style of 1.14.0, with GitHub #47. Say that vitest_batch = false switches the shared call off and that a project with its own js_runner keeps one call per file.
   3. README.md, Test selection: the shared Vitest call next to the Flutter part: which input belongs to which file, when files run alone (threads, no isolation, browser mode, js_runner), vitest_batch in the config table and the example.
-- accept: The version is 1.15.0 and the README says when Vitest files share a call.
+  4. CHANGELOG.md: the same section ## 1.15.0, one line per task, with GitHub #50, #53, #55, #59, #54 and #57.
+  5. README.md: what a new Python test file selects, build outputs of cargo are judged by their sources, covered checks without a script, node:test files, the runner and the [env] table of the cargo config. orchestrator.md: the sentence about test_cmd and covered checks.
+- accept: The version is 1.15.0, the README says when Vitest files share a call and explains each other point.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
 
@@ -8516,7 +8527,7 @@
 - status: open
 - owner: —
 - priority: P1 · difficulty: 4 · type: feature
-- milestone: T-385
+- milestone: T-362
 - why: GitHub #59, second part: pytest and the import system list the tests folder, so a new test file changes the list for every Python unit and all of them run.
 - summary: Adding a Python test file runs that file, not all of them.
 - final: Leaving a name out must not skip a needed test
@@ -8537,7 +8548,7 @@
 - status: open
 - owner: —
 - priority: P1 · difficulty: 4 · type: feature
-- milestone: T-385
+- milestone: T-362
 - why: GitHub #55: after cargo clean, after a phase finish that cleans, and in every new worktree all 203 Rust units run, because their test program and the programs they start are compared as files. The README promises that every worktree profits from a pass.
 - summary: After cleaning the build folder, or in a new worktree, only the tests of changed code run.
 - final: Wrong inputs here would skip needed tests
@@ -8736,18 +8747,19 @@
 - note (2026-12-27, phase-T-384-claude): done — Version 1.13.0, CHANGELOG section for #51/#62/T-396, README pass store and ignore text; verify check deferred to TEST
 
 ### T-385 · [M54] GitHub #50, #53, #54, #55, #57, #59: test runners, task checks and new worktrees
-- status: open
+- status: dropped
 - owner: —
 - type: milestone
 - goal: Task checks whose tests just ran are not run again (#50). Test files for the test runner of Node run with it (#53). A runner set in the cargo config is used under the tracer as well (#54), and the skill file has one kind of line ending (#57). A new Python test file selects itself and the tests that look through folders (#59), and no Rust unit runs only because target/ is missing (#55). Released as v1.16.0, after M51.
 - summary: Fewer double runs, and projects with unusual test runners work without scripts of their own.
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): dropped — Joined with T-362: v1.15.0 and v1.16.0 are one release
 
 ### T-386 · phase test-changed reports the task checks it covered
 - status: open
 - owner: —
 - priority: P1 · difficulty: 4 · type: feature
-- milestone: T-385
+- milestone: T-362
 - why: GitHub #50: only a script around the tests can fill PHASE_COVERED_CHECKS_PATH (DEC-071). Projects that now call phase test-changed run the tests of their task checks twice.
 - summary: The tests of a finished task are not run a second time after the test run.
 - final: A wrong yes would skip a task check
@@ -8767,7 +8779,7 @@
 - status: open
 - owner: —
 - priority: P1 · difficulty: 3 · type: bug
-- milestone: T-385
+- milestone: T-362
 - why: GitHub #53: files that import node:test are started with Jest, which is not installed there, so they can never pass. js_runner is one command for the whole repository.
 - summary: Tests written for Node's own test runner work without a script.
 - final: A second runner inside one stack
@@ -8785,7 +8797,7 @@
 - status: open
 - owner: —
 - priority: P1 · difficulty: 3 · type: bug
-- milestone: T-385
+- milestone: T-362
 - why: GitHub #54: cargo test starts test programs through target.<triple>.runner. The traced run starts them directly, so the same test runs differently with and without the tracer.
 - summary: Rust tests that need a special starter get it in phase as well.
 - final: Has to match cargo's own rules exactly
@@ -8806,7 +8818,7 @@
 - status: open
 - owner: —
 - priority: P1 · difficulty: 1 · type: bug
-- milestone: T-385
+- milestone: T-362
 - why: GitHub #57: SKILL.md has 204 lines with CRLF and 2 with LF, because the text comes from a Windows checkout and is joined with LF.
 - summary: git no longer warns about the installed skill file.
 - files: .gitattributes, src/cmd/skill.rs, tests/skill_tests.rs
@@ -8844,7 +8856,7 @@
 - note (2026-12-27, phase): done — verify passed again after give-back
 
 ### T-391 · README, CHANGELOG and version 1.16.0: runners and task checks
-- status: open
+- status: dropped
 - owner: —
 - priority: P1 · difficulty: 2 · type: docs
 - milestone: T-385
@@ -8860,6 +8872,7 @@
 - accept: The version is 1.16.0 and the README explains each point.
 - verify: cargo test --test next_help_tests
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, claude-opus-5.5): dropped — Joined with T-366: v1.15.0 and v1.16.0 are one release
 
 ### T-392 · npm's own log folder is no input of a test
 - status: done
@@ -9005,8 +9018,8 @@
 - note (2026-12-27, phase-T-397-claude): done — A call that is not split now carries what its test programs observed together (SplitTrace.unusable is a NotSplit: reason plus testers, an Option). A Dart source any of them read stays for every unit of the call; with unknown testers no Dart source is left out and the warning has its old text. Windows: a process counts for the testers when any possible parent leads to one or its parent is unknown. Three commits of tests' worth: 2 with the fake tracer, 2 of the log reader; clippy and fmt clean, tests not run yet (TEST).
 
 ### T-398 · Vitest's cache manifest and results file are no input of a test
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-398-claude
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-362
 - why: Found on 2026-12-27 with Vitest 5.1.2 and phase 1.13.0: Vitest 5 keeps node_modules/.vitest-cache/_manifest-<name>-<8 hex>.json, a list of module URL and cache key, and writes it when a key changed. Vitest only reads it to write it again. So a change in src/a.js selected tests that do not use it: 'changed: node_modules/.vitest-cache/_manifest-v5-30733348.json'.
@@ -9020,7 +9033,11 @@
   5. Tests next to those of T-371: both files are dropped for each kind, a cached module beside the manifest stays, a _manifest-x.json and a results.json in another folder stay, a listed .vitest-cache has the same digest with and without the manifest.
 - accept: A trace that names the manifest or the results file gives no observation of it, and every other file of the folders is kept.
 - verify: cargo test --test select_trace_tests
+- commit: 7eb2b3848a383a6c5be16157050e843238bff666
+- by: Reynan Henry Tandoyo
 - note (2026-12-27, claude-opus-5.5): added
+- note (2026-12-27, phase-T-398-claude): forced claim (files held by T-363)
+- note (2026-12-27, phase-T-398-claude): done — Vitest's _manifest-*.json in .vitest-cache and results.json in .vite/vitest (or one folder below) are dropped and left out of listings; tests added, verify deferred to TEST
 
 ### T-399 · A file that a build script reads selects the Rust tests built with it
 - status: done
