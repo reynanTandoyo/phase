@@ -8,16 +8,17 @@ use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::owner;
+use crate::state::{JournalEntry, StateStore};
 
 /// Runs `phase config`.
 pub fn run(args: &ConfigArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     match &args.action {
-        ConfigAction::Accept(_) => run_accept(ctx),
+        ConfigAction::Accept(args) => run_accept(args.reason.as_deref(), ctx),
         ConfigAction::Diff(_) => run_diff(ctx),
     }
 }
 
-fn run_accept(ctx: &Ctx) -> Result<Report, PhaseError> {
+fn run_accept(reason: Option<&str>, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let (bytes, working) = accepted::load_working_bytes(&repo)?;
     let previous = accepted::load_accepted(&repo)?;
@@ -27,8 +28,22 @@ fn run_accept(ctx: &Ctx) -> Result<Report, PhaseError> {
         Some(acc) => (false, accepted::classify(&acc.raw, &working.raw)),
     };
 
-    owner::require_owner("config-accept", OWNER_ACCEPT_COMMAND)?;
+    let permit = owner::authorize("config accept", OWNER_ACCEPT_COMMAND, &ctx.dir, reason)?;
+    let store = StateStore::from_repo(&repo);
+    let has_state = store.state_path().exists();
     accepted::write_accepted_bytes(&repo, &bytes)?;
+    if has_state {
+        let entry = JournalEntry::new(
+            permit.actor,
+            "config_accept",
+            json!({
+                "reason": permit.reason,
+                "first_accept": first_accept,
+                "changes": changes,
+            }),
+        );
+        store.mutate_locked_with_journal(entry, |_| Ok(()))?;
+    }
 
     let mut human = String::new();
     if first_accept {
@@ -44,6 +59,7 @@ fn run_accept(ctx: &Ctx) -> Result<Report, PhaseError> {
         append_changes(&mut human, &changes);
     }
 
+    let human = permit.with_reason_line(human);
     let data = json!({
         "first_accept": first_accept,
         "changes": changes,

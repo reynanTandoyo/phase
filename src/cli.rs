@@ -72,11 +72,11 @@ pub enum Command {
     Dispatch(DispatchArgs),
     /// Print the model and effort for a task.
     Model(ModelArgs),
-    /// Force the phase (owner only).
+    /// Force the phase (needs --reason or a terminal).
     Set(SetArgs),
-    /// Pause enforcement (owner only).
+    /// Pause enforcement (needs --reason or a terminal).
     Off(OffArgs),
-    /// Repair the state and journal (owner only).
+    /// Repair the state and journal (needs --reason or a terminal).
     Repair(RepairArgs),
     /// Accept or compare phase.toml changes.
     Config(ConfigArgs),
@@ -246,17 +246,21 @@ pub struct TestChangedArgs {
 }
 
 /// Arguments of `phase run test`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Args)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 pub struct RunTestArgs {
     /// Wait until no other compute run is active and let no other one start
     /// while this test runs.
     #[arg(long)]
     pub alone: bool,
 
-    /// Run every test unit instead of only the changed ones (owner only in a
-    /// cycle; anyone in DONE or OFF).
+    /// Run every test unit instead of only the changed ones (needs --reason
+    /// or a terminal in a cycle; free in DONE or OFF).
     #[arg(long)]
     pub all: bool,
+
+    /// Why this runs without the owner at a terminal; recorded and shown.
+    #[arg(long, value_name = "WHY")]
+    pub reason: Option<String>,
 }
 
 /// Arguments of `phase run probe` (DEC-076).
@@ -308,13 +312,17 @@ pub struct BaselineArgs {
 /// The `phase baseline` subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum BaselineAction {
-    /// Accept the recorded baseline (owner only).
+    /// Accept the recorded baseline (needs --reason or a terminal).
     Accept(BaselineAcceptArgs),
 }
 
 /// Arguments of `phase baseline accept`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct BaselineAcceptArgs {}
+pub struct BaselineAcceptArgs {
+    /// Why this runs without the owner at a terminal; recorded and shown.
+    #[arg(long, value_name = "WHY")]
+    pub reason: Option<String>,
+}
 
 /// Arguments of `phase advance`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
@@ -465,11 +473,19 @@ pub struct SetArgs {
 
 /// Arguments of `phase off`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct OffArgs {}
+pub struct OffArgs {
+    /// Why this runs without the owner at a terminal; recorded and shown.
+    #[arg(long, value_name = "WHY")]
+    pub reason: Option<String>,
+}
 
 /// Arguments of `phase repair`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct RepairArgs {}
+pub struct RepairArgs {
+    /// Why this runs without the owner at a terminal; recorded and shown.
+    #[arg(long, value_name = "WHY")]
+    pub reason: Option<String>,
+}
 
 /// Arguments of `phase config`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -482,7 +498,7 @@ pub struct ConfigArgs {
 /// The `phase config` subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum ConfigAction {
-    /// Accept the working phase.toml (owner only).
+    /// Accept the working phase.toml (needs --reason or a terminal).
     Accept(ConfigAcceptArgs),
     /// Show how phase.toml differs from the accepted copy.
     Diff(ConfigDiffArgs),
@@ -490,7 +506,11 @@ pub enum ConfigAction {
 
 /// Arguments of `phase config accept`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct ConfigAcceptArgs {}
+pub struct ConfigAcceptArgs {
+    /// Why this runs without the owner at a terminal; recorded and shown.
+    #[arg(long, value_name = "WHY")]
+    pub reason: Option<String>,
+}
 
 /// Arguments of `phase config diff`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -532,6 +552,18 @@ pub struct HarnessArgs {
     pub harness: Harness,
 }
 
+/// Arguments of `phase hooks uninstall`.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct HooksUninstallArgs {
+    /// Which harness to act on.
+    #[arg(long, value_enum, default_value = "all")]
+    pub harness: Harness,
+
+    /// Why this runs without the owner at a terminal; recorded and shown.
+    #[arg(long, value_name = "WHY")]
+    pub reason: Option<String>,
+}
+
 /// Arguments of `phase hooks`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct HooksArgs {
@@ -545,8 +577,8 @@ pub struct HooksArgs {
 pub enum HooksAction {
     /// Add the phase hooks to the harness config.
     Install(HarnessArgs),
-    /// Remove the phase hooks (owner only).
-    Uninstall(HarnessArgs),
+    /// Remove the phase hooks (needs --reason or a terminal).
+    Uninstall(HooksUninstallArgs),
     /// Report whether the phase hooks are installed.
     Status(HarnessArgs),
 }
@@ -633,13 +665,17 @@ pub struct QueueArgs {
 /// The `phase queue` subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum QueueAction {
-    /// Free the screen, whatever project has it (owner only).
+    /// Free the screen, whatever project has it (needs --reason or a terminal).
     FreeScreen(FreeScreenArgs),
 }
 
 /// Arguments of `phase queue free-screen`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
-pub struct FreeScreenArgs {}
+pub struct FreeScreenArgs {
+    /// Why this runs without the owner at a terminal; recorded and shown.
+    #[arg(long, value_name = "WHY")]
+    pub reason: Option<String>,
+}
 
 /// Arguments of `phase help`.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]

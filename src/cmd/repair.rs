@@ -9,13 +9,13 @@ use crate::git::Repo;
 use crate::integrity;
 use crate::state::StateStore;
 
-/// Runs `phase repair`: verifies owner terminal confirmation, reports every
+/// Runs `phase repair`: asks for a reason or a terminal, reports every
 /// integrity mismatch found, rebuilds the hash chain from the current state
 /// and journal, and appends a `"repair"` journal entry.
-pub fn run(_args: &RepairArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+pub fn run(args: &RepairArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let store = StateStore::from_repo(&repo);
-    let report = integrity::repair(&store)?;
+    let (report, permit) = integrity::repair(&store, &ctx.dir, args.reason.as_deref())?;
 
     let mut human = String::new();
     if report.mismatches.is_empty() {
@@ -32,6 +32,8 @@ pub fn run(_args: &RepairArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
             report.entries_rebuilt, report.new_head
         ));
     }
+
+    let human = permit.with_reason_line(human);
 
     let data = json!({
         "mismatches": report.mismatches,

@@ -19,8 +19,7 @@ use std::process::{Command, Stdio};
 use support::*;
 use tempfile::TempDir;
 
-// `set --force` needs an interactive terminal, so these tests check the notes
-// it prints through `forced_set_notes`, the function `set` calls (GitHub #22).
+// These tests check the notes `set --force` prints through `forced_set_notes`, the function `set` calls (GitHub #22).
 
 const TEST_NOTE_PREFIX: &str =
     "note: there is no fresh passing test stamp; phase run build refuses without one.";
@@ -73,7 +72,7 @@ fn probe_value<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
 }
 
 // ---------------------------------------------------------------------------
-// set and off: owner only
+// set and off: a reason or a terminal
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -191,68 +190,67 @@ fn forced_code_and_test_need_no_stamp_note() {
     assert!(forced_set_notes(&fx.repo(), &fx.state(), PhaseKind::Test).is_empty());
 }
 
-/// Runs only in the child process: tries `set` or `off` and prints the outcome.
+/// Runs only in the child process: tries `off` and prints the outcome.
 #[test]
 fn owner_probe_child() {
-    let Some(action) = std::env::var_os(CHILD_ENV) else {
+    if std::env::var_os(CHILD_ENV).is_none() {
         return;
-    };
+    }
     let repo_dir = PathBuf::from(std::env::var_os(CHILD_REPO_ENV).unwrap());
     let repo = Repo::discover(&repo_dir).unwrap();
     let todo = FakeTodo::default();
-    let set_args = SetArgs {
-        phase: PhaseName::Done,
-        force: true,
-        reason: Some("skip the gates".to_string()),
-    };
-    let result = match action.to_str().unwrap() {
-        "set" => run_in(&Lifecycle::Set(&set_args), &repo, &todo),
-        "off" => run_in(&Lifecycle::Off(&OffArgs {}), &repo, &todo),
-        other => panic!("unknown probe action {other}"),
-    };
-    match result {
+    match run_in(&Lifecycle::Off(&OffArgs { reason: None }), &repo, &todo) {
         Ok(_) => println!("OWNER_OUTCOME=ok"),
         Err(error) => {
             println!("OWNER_OUTCOME=err");
             println!("OWNER_CODE={}", error.code());
-            println!("OWNER_EXIT={}", error.exit_code());
-            println!("OWNER_HINT={}", error.hint().unwrap_or(""));
         }
     }
 }
 
 #[test]
-fn set_and_off_refuse_with_owner_required_under_piped_stdin() {
+fn off_without_a_reason_is_refused_under_piped_stdin() {
     let fx = Fixture::new();
     start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
     let before = fx.state();
     let journal_len = fx.journal().len();
 
-    let set_out = probe_owner_action("set", &fx.root);
-    assert_eq!(
-        probe_value(&set_out, "OWNER_OUTCOME"),
-        Some("err"),
-        "{set_out}"
-    );
-    assert_eq!(probe_value(&set_out, "OWNER_CODE"), Some("owner_required"));
-    assert_eq!(probe_value(&set_out, "OWNER_EXIT"), Some("1"));
-    assert_eq!(
-        probe_value(&set_out, "OWNER_HINT"),
-        Some("phase set done --force --reason \"skip the gates\"")
-    );
-
     let off_out = probe_owner_action("off", &fx.root);
     assert_eq!(
-        probe_value(&off_out, "OWNER_OUTCOME"),
-        Some("err"),
+        probe_value(&off_out, "OWNER_CODE"),
+        Some("invalid_args"),
         "{off_out}"
     );
-    assert_eq!(probe_value(&off_out, "OWNER_CODE"), Some("owner_required"));
-    assert_eq!(probe_value(&off_out, "OWNER_EXIT"), Some("1"));
-    assert_eq!(probe_value(&off_out, "OWNER_HINT"), Some("phase off"));
-
     assert_eq!(fx.state(), before);
     assert_eq!(fx.journal().len(), journal_len);
+}
+
+#[test]
+fn set_and_off_with_a_reason_record_the_orchestrator() {
+    let fx = Fixture::new();
+    start(&fx, &FakeTodo::default(), &[], &[]).unwrap();
+    let todo = FakeTodo::default();
+
+    let set_args = SetArgs {
+        phase: PhaseName::Test,
+        force: true,
+        reason: Some("skip the gates".to_string()),
+    };
+    run_in(&Lifecycle::Set(&set_args), &fx.repo(), &todo).unwrap();
+    let off_args = OffArgs {
+        reason: Some("pause".to_string()),
+    };
+    let report = run_in(&Lifecycle::Off(&off_args), &fx.repo(), &todo).unwrap();
+
+    assert!(report.human.contains("Reason: pause"), "{}", report.human);
+    assert_eq!(fx.state().phase, PhaseKind::Off);
+    let journal = fx.journal();
+    let off = journal.last().unwrap();
+    assert_eq!(
+        (off.action.as_str(), off.agent.as_str()),
+        ("off", "orchestrator")
+    );
+    assert_eq!(off.details["reason"], "pause");
 }
 
 #[test]

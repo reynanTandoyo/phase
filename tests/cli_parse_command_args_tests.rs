@@ -73,39 +73,39 @@ fn start_scope_flags_take_commas_and_repeats() -> TestResult {
 fn run_takes_test_build_or_live_check() -> TestResult {
     assert!(matches!(
         command(&["run", "test"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: false, all: false })
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: false, all: false, reason: None })
     ));
     assert!(matches!(
         command(&["run", "test", "--alone"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: false })
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: false, reason: None })
     ));
     assert!(matches!(
         command(&["run", "test", "--all"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: false, all: true })
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: false, all: true, reason: None })
     ));
     assert!(matches!(
         command(&["run", "test", "--all", "--alone"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: true })
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: true, reason: None })
     ));
     assert!(matches!(
         command(&["run", "test", "--alone", "--all"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: true })
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: true, reason: None })
     ));
     assert!(matches!(
         command(&["run", "test", "--alone", "--no-wait"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: false }) && a.no_wait
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: false, reason: None }) && a.no_wait
     ));
     assert!(matches!(
         command(&["run", "test", "--all", "--no-wait"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: false, all: true }) && a.no_wait
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: false, all: true, reason: None }) && a.no_wait
     ));
     assert!(matches!(
         command(&["run", "--no-wait", "test", "--alone", "--all"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: true }) && a.no_wait
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: true, reason: None }) && a.no_wait
     ));
     assert!(matches!(
         command(&["run", "--no-wait", "test", "--alone"])?,
-        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: false }) && a.no_wait
+        Command::Run(a) if a.target == RunTarget::Test(RunTestArgs { alone: true, all: false, reason: None }) && a.no_wait
     ));
     assert_eq!(
         parse(&["run", "build", "--all"]).unwrap_err().kind(),

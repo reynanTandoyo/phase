@@ -1,55 +1,36 @@
-//! Tests for the owner-only gate of DEC-015: without a terminal on stdin an
-//! owner-only action is refused with `OwnerRequired`, and the hint and the one
-//! fix are the command the owner runs in their own terminal.
-//!
-//! The gate is called in a child copy of this test binary whose stdin is a
-//! pipe, so the result does not depend on whether `cargo test` itself was
-//! started from a terminal. The child only runs when `CHILD_ENV` is set.
+//! Tests for the gate of DEC-015: each former owner-only command works without
+//! a terminal when it has a reason, is refused without one, and is refused in
+//! the worktree of a dispatched task.
 
 #[path = "support/new_repo.rs"]
 mod new_repo;
 use new_repo::new_repo;
 
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 use phase::accepted;
-use phase::cli::{RunArgs, RunTarget, RunTestArgs};
-use phase::cmd::Ctx;
-use phase::cmd::run::{WaveVerifier, run_with_verifier};
-use phase::error::PhaseError;
 use phase::git::Repo;
-use phase::owner::require_owner;
-use phase::state::{JournalEntry, PhaseKind, StateStore};
-use phase::todo_cli::VerifyWaveOutcome;
-use serde_json::json;
+use phase::state::{Baseline, DispatchRecord, JournalEntry, PhaseKind, StateStore};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const CHILD_ENV: &str = "PHASE_OWNER_TEST_CHILD";
-const RUN_ALL_CHILD_PHASE: &str = "PHASE_OWNER_TEST_RUN_ALL_PHASE";
-const RUN_ALL_CHILD_ALONE: &str = "PHASE_OWNER_TEST_RUN_ALL_ALONE";
-const RUN_ALL_CHILD_DIR: &str = "PHASE_OWNER_TEST_RUN_ALL_DIR";
-const OWNER_COMMAND: &str = "phase off";
+/// Every gated command, without its reason.
+const COMMANDS: &[&[&str]] = &[
+    &["off"],
+    &["set", "code", "--force"],
+    &["repair"],
+    &["config", "accept"],
+    &["baseline", "accept"],
+    &["hooks", "uninstall"],
+    &["queue", "free-screen"],
+    &["run", "test", "--all"],
+];
 
-struct NoChecks;
-
-impl WaveVerifier for NoChecks {
-    fn verify_wave(
-        &self,
-        _agent: &str,
-        _only: Option<&[String]>,
-    ) -> Result<VerifyWaveOutcome, PhaseError> {
-        Ok(VerifyWaveOutcome::Off)
-    }
-
-    fn retry_given_back(
-        &self,
-        _agent: &str,
-        _only: Option<&[String]>,
-    ) -> Result<VerifyWaveOutcome, PhaseError> {
-        Ok(VerifyWaveOutcome::Off)
-    }
+struct Fixture {
+    tmp: TempDir,
+    root: PathBuf,
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -62,258 +43,175 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {output:?}");
 }
 
-fn setup_repo(phase: PhaseKind, test_cmd: &str) -> TempDir {
+/// A repository in TEST with an accepted phase.toml and a proposed baseline.
+fn fixture() -> Fixture {
     let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
     new_repo(
-        root,
+        &root,
         &[
             ("user.name", "Test User"),
             ("user.email", "test@example.com"),
         ],
     );
-    let toml = format!("test_cmd = {test_cmd:?}\nlive_check_cmd = \"exit 0\"\n");
-    fs::write(root.join("phase.toml"), &toml).unwrap();
-    git(root, &["add", "."]);
-    git(root, &["commit", "-q", "-m", "initial commit"]);
-    let repo = Repo::discover(root).unwrap();
+    let toml = "test_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\n";
+    fs::write(root.join("phase.toml"), toml).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "initial commit"]);
+    let repo = Repo::discover(&root).unwrap();
     accepted::write_accepted_bytes(&repo, toml.as_bytes()).unwrap();
-    let store = StateStore::from_repo(&repo);
-    store
+    StateStore::from_repo(&repo)
         .mutate_locked_with_journal(JournalEntry::new("test", "setup", json!({})), |state| {
-            state.phase = phase;
+            state.phase = PhaseKind::Test;
             state.cycle_id = Some("cycle-1".to_owned());
+            state.baseline = Some(Baseline {
+                sha: "0123456789".to_owned(),
+                at: "2026-01-01T00:00:00Z".to_owned(),
+                failed_steps: Vec::new(),
+                step_count: 1,
+                duration_ms: 1,
+                accepted_at: None,
+            });
             Ok(())
         })
         .unwrap();
-    tmp
+    Fixture { tmp, root }
 }
 
-/// Runs only in the child process: calls the gate and reports the outcome on stdout.
-#[test]
-fn owner_gate_probe() {
-    if std::env::var_os(CHILD_ENV).is_none() {
-        return;
-    }
-    match require_owner("off", OWNER_COMMAND) {
-        Ok(()) => println!("OWNER_OUTCOME=ok"),
-        Err(error) => {
-            println!("OWNER_OUTCOME=err");
-            println!("OWNER_CODE={}", error.code());
-            println!("OWNER_EXIT={}", error.exit_code());
-            println!("OWNER_HINT={}", error.hint().unwrap_or(""));
-            println!("OWNER_FIXES={}", error.fixes().join(" | "));
-        }
-    }
-}
-
-/// Runs the probe in a child process with piped stdin and returns its (stdout, stderr).
-fn probe_with_piped_stdin() -> (String, String) {
-    let exe = std::env::current_exe().unwrap();
-    let output = Command::new(exe)
-        .args([
-            "--exact",
-            "owner_gate_probe",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD_ENV, "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "probe child failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    (
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
-}
-
-/// The value of the `key=value` marker the child printed. libtest writes
-/// `test owner_gate_probe ... ` without a newline, so the first marker can
-/// share a line with it; the marker is found anywhere in the line.
-fn field<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {
-    let marker = format!("{key}=");
-    stdout.lines().find_map(|line| {
-        line.find(&marker)
-            .map(|at| line[at + marker.len()..].trim_end())
-    })
-}
-
-#[test]
-fn piped_stdin_refuses_with_owner_required_and_the_owner_command() {
-    let (stdout, _) = probe_with_piped_stdin();
-    assert_eq!(
-        field(&stdout, "OWNER_OUTCOME"),
-        Some("err"),
-        "stdout: {stdout}"
-    );
-    assert_eq!(field(&stdout, "OWNER_CODE"), Some("owner_required"));
-    assert_eq!(field(&stdout, "OWNER_EXIT"), Some("1"));
-    assert_eq!(field(&stdout, "OWNER_HINT"), Some(OWNER_COMMAND));
-}
-
-#[test]
-fn piped_stdin_refusal_lists_the_owner_command_as_the_only_fix() {
-    let (stdout, _) = probe_with_piped_stdin();
-    assert_eq!(
-        field(&stdout, "OWNER_FIXES"),
-        Some(OWNER_COMMAND),
-        "stdout: {stdout}"
-    );
-}
-
-#[test]
-fn piped_stdin_never_shows_the_confirmation_prompt() {
-    let (_, stderr) = probe_with_piped_stdin();
-    assert!(
-        !stderr.contains("yes-off"),
-        "the gate prompted without a terminal: {stderr}"
-    );
-}
-
-#[test]
-fn queue_free_screen_without_a_terminal_is_refused_with_the_owner_command() {
-    let dir = std::env::temp_dir();
+/// Runs the binary with no terminal on stdin, stdout or stderr.
+fn phase(fx: &Fixture, dir: &Path, args: &[&str]) -> (Output, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_phase"))
-        .args(["queue", "free-screen", "--json"])
-        .current_dir(&dir)
-        .env("PHASE_QUEUE_DIR", dir.join("phase-owner-test-no-queue"))
+        .arg("--json")
+        .arg("--dir")
+        .arg(dir)
+        .args(args)
+        .env("PHASE_QUEUE_DIR", fx.tmp.path().join("queue"))
+        .env(
+            "PHASE_ANTIGRAVITY_USER_HOOKS",
+            fx.tmp.path().join("user-hooks.json"),
+        )
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("owner_required"), "{text}");
-    assert!(text.contains("phase queue free-screen"), "{text}");
+    let value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{args:?}: {output:?}"));
+    (output, value)
 }
 
-/// Runs only in the child process: calls `phase run test --all` with piped
-/// stdin and stderr and prints the outcome markers on stdout.
-#[test]
-fn run_test_all_owner_probe() {
-    let Ok(dir) = std::env::var(RUN_ALL_CHILD_DIR) else {
-        return;
-    };
-    let alone = std::env::var(RUN_ALL_CHILD_ALONE).ok().as_deref() == Some("1");
-    let _ = std::env::var(RUN_ALL_CHILD_PHASE);
-    let args = RunArgs {
-        target: RunTarget::Test(RunTestArgs { alone, all: true }),
-        no_wait: false,
-    };
-    let ctx = Ctx {
-        json: true,
-        dir: dir.into(),
-        quiet: true,
-    };
-    match run_with_verifier(&args, &ctx, &NoChecks) {
-        Ok(report) => {
-            println!("OWNER_OUTCOME=ok");
-            println!("OWNER_ALL={}", report.data["all"]);
-        }
-        Err(error) => {
-            println!("OWNER_OUTCOME=err");
-            println!("OWNER_CODE={}", error.code());
-            println!("OWNER_EXIT={}", error.exit_code());
-            println!("OWNER_HINT={}", error.hint().unwrap_or(""));
-            println!("OWNER_FIXES={}", error.fixes().join(" | "));
-        }
-    }
+fn with_reason<'a>(command: &[&'a str]) -> Vec<&'a str> {
+    let mut args = command.to_vec();
+    args.extend(["--reason", "because"]);
+    args
 }
 
-fn probe_run_test_all(dir: &Path, phase: &str, alone: bool) -> (String, String) {
-    let exe = std::env::current_exe().unwrap();
-    let output = Command::new(exe)
-        .args([
-            "--exact",
-            "run_test_all_owner_probe",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(RUN_ALL_CHILD_DIR, dir)
-        .env(RUN_ALL_CHILD_PHASE, phase)
-        .env(RUN_ALL_CHILD_ALONE, if alone { "1" } else { "0" })
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "probe child failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    (
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+fn journal(dir: &Path) -> Vec<JournalEntry> {
+    StateStore::from_repo(&Repo::discover(dir).unwrap())
+        .read_journal()
+        .unwrap()
 }
 
 #[test]
-fn run_test_all_without_a_terminal_is_refused_in_test_and_runs_nothing() {
-    let cmd = "echo ran> ran.txt";
-    let tmp = setup_repo(PhaseKind::Test, cmd);
-
-    let (stdout, stderr) = probe_run_test_all(tmp.path(), "TEST", false);
-    assert_eq!(
-        field(&stdout, "OWNER_OUTCOME"),
-        Some("err"),
-        "stdout: {stdout}"
-    );
-    assert_eq!(field(&stdout, "OWNER_CODE"), Some("owner_required"));
-    assert_eq!(field(&stdout, "OWNER_EXIT"), Some("1"));
-    assert_eq!(field(&stdout, "OWNER_HINT"), Some("phase run test --all"));
-    assert_eq!(field(&stdout, "OWNER_FIXES"), Some("phase run test --all"));
-    assert!(
-        !stderr.contains("yes-run-test-all"),
-        "prompted without a terminal: {stderr}"
-    );
-    assert!(
-        !tmp.path().join("ran.txt").exists(),
-        "test_cmd must not run when owner check refuses"
-    );
-    let repo = Repo::discover(tmp.path()).unwrap();
-    let store = StateStore::from_repo(&repo);
-    assert!(store.read_unlocked().unwrap().test_stamp.is_none());
-    assert!(
-        !store
-            .read_journal()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.action == "run_test")
-    );
-
-    // Combining `--all` and `--alone` names both flags in the owner command.
-    let (stdout, _) = probe_run_test_all(tmp.path(), "TEST", true);
-    assert_eq!(field(&stdout, "OWNER_CODE"), Some("owner_required"));
-    assert_eq!(
-        field(&stdout, "OWNER_FIXES"),
-        Some("phase run test --all --alone")
-    );
-}
-
-#[test]
-fn run_test_all_without_a_terminal_is_allowed_in_done_and_off() {
-    let cmd = if cfg!(windows) {
-        "echo [%PHASE_TEST_ALL%]> ran.txt"
-    } else {
-        "printf '[%s]\n' \"$PHASE_TEST_ALL\" > ran.txt"
-    };
-    for (phase, label) in [(PhaseKind::Done, "DONE"), (PhaseKind::Off, "OFF")] {
-        let tmp = setup_repo(phase, cmd);
-        let (stdout, _) = probe_run_test_all(tmp.path(), label, true);
-        assert_eq!(
-            field(&stdout, "OWNER_OUTCOME"),
-            Some("ok"),
-            "{label}: {stdout}"
+fn every_command_is_refused_without_a_reason_and_without_a_terminal() {
+    for command in COMMANDS {
+        let fx = fixture();
+        let (output, reply) = phase(&fx, &fx.root, command);
+        assert_eq!(output.status.code(), Some(2), "{command:?}: {reply}");
+        assert_eq!(reply["error"]["code"], "invalid_args", "{command:?}");
+        assert!(
+            reply.to_string().contains("--reason"),
+            "{command:?}: {reply}"
         );
-        assert_eq!(field(&stdout, "OWNER_ALL"), Some("true"));
-        let ran = fs::read_to_string(tmp.path().join("ran.txt")).unwrap();
-        assert_eq!(ran.trim(), "[1]", "{label}");
+        assert_eq!(journal(&fx.root).len(), 1, "{command:?}");
     }
+}
+
+#[test]
+fn a_blank_reason_is_no_reason() {
+    let fx = fixture();
+    let (output, reply) = phase(&fx, &fx.root, &["off", "--reason", "  "]);
+    assert_eq!(output.status.code(), Some(2), "{reply}");
+}
+
+#[test]
+fn every_command_works_without_a_terminal_when_it_has_a_reason() {
+    for command in COMMANDS {
+        let fx = fixture();
+        let (output, reply) = phase(&fx, &fx.root, &with_reason(command));
+        assert_eq!(output.status.code(), Some(0), "{command:?}: {reply}");
+        let entries = journal(&fx.root);
+        let entry = entries.last().unwrap();
+        assert!(entries.len() > 1, "{command:?}: nothing journaled");
+        assert_eq!(entry.agent, "orchestrator", "{command:?}");
+        assert_eq!(entry.details["reason"], "because", "{command:?}");
+    }
+}
+
+#[test]
+fn the_journal_of_config_accept_holds_the_reason_and_the_changes() {
+    let fx = fixture();
+    fs::write(
+        fx.root.join("phase.toml"),
+        "test_cmd = \"echo ok\"\nlive_check_cmd = \"exit 0\"\n",
+    )
+    .unwrap();
+    let (output, reply) = phase(&fx, &fx.root, &with_reason(&["config", "accept"]));
+    assert_eq!(output.status.code(), Some(0), "{reply}");
+    let entries = journal(&fx.root);
+    let entry = entries.last().unwrap();
+    assert_eq!(entry.action, "config_accept");
+    assert_eq!(entry.details["reason"], "because");
+    assert_eq!(entry.details["changes"][0]["key"], "test_cmd");
+}
+
+#[test]
+fn a_dispatched_task_worktree_is_refused_with_and_without_a_reason() {
+    let fx = fixture();
+    let worktree = fx.tmp.path().join("t-001");
+    git(
+        &fx.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "t-001",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    StateStore::from_repo(&Repo::discover(&fx.root).unwrap())
+        .mutate_locked_with_journal(JournalEntry::new("test", "dispatch", json!({})), |state| {
+            state.dispatches.push(DispatchRecord {
+                task_id: "T-001".to_owned(),
+                level: 1,
+                runner: "claude".to_owned(),
+                model: "model".to_owned(),
+                effort: "low".to_owned(),
+                agent_name: "phase-T-001-claude".to_owned(),
+                at: "2026-01-01T00:00:00Z".to_owned(),
+                fallback_reason: None,
+                worktree_path: None,
+                branch: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+    for command in COMMANDS {
+        for args in [command.to_vec(), with_reason(command)] {
+            let (output, reply) = phase(&fx, &worktree, &args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {reply}");
+            assert_eq!(reply["error"]["code"], "owner_required", "{args:?}");
+        }
+    }
+    assert_eq!(journal(&fx.root).len(), 2);
+}
+
+#[test]
+fn free_screen_with_a_reason_works_outside_a_repository() {
+    let fx = fixture();
+    let outside = fx.tmp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let (output, reply) = phase(&fx, &outside, &with_reason(&["queue", "free-screen"]));
+    assert_eq!(output.status.code(), Some(0), "{reply}");
 }

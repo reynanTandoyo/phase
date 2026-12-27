@@ -28,12 +28,15 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::atomic::write_atomic_str;
-use crate::cli::{Harness as HarnessChoice, HarnessArgs, HooksAction, HooksArgs};
+use crate::cli::{
+    Harness as HarnessChoice, HarnessArgs, HooksAction, HooksArgs, HooksUninstallArgs,
+};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
 use crate::git::Repo;
 use crate::hookcheck::{self, Harness};
 use crate::owner;
+use crate::state::{JournalEntry, StateStore};
 
 /// The key that marks an entry as owned by phase.
 const MANAGED_KEY: &str = "_managed_by";
@@ -63,7 +66,7 @@ const USER_LEVEL_HOOK_TIMEOUT: u64 = 30;
 pub fn run(args: &HooksArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     match &args.action {
         HooksAction::Install(harness) => install(harness, ctx),
-        HooksAction::Uninstall(harness) => uninstall(harness, ctx),
+        HooksAction::Uninstall(args) => uninstall(args, ctx),
         HooksAction::Status(harness) => status(harness, ctx),
     }
 }
@@ -180,10 +183,20 @@ fn install(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     .with_next(vec![args_command("status", args)]))
 }
 
-/// `phase hooks uninstall`: owner only, removes the phase entries and nothing else.
-fn uninstall(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
-    owner::require_owner("hooks-uninstall", &args_command("uninstall", args))?;
-    let root = repo_root(ctx)?;
+/// `phase hooks uninstall`: needs a reason or a terminal, removes the phase entries and nothing else.
+fn uninstall(args: &HooksUninstallArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let args_only = HarnessArgs {
+        harness: args.harness,
+    };
+    let permit = owner::authorize(
+        "hooks uninstall",
+        &args_command("uninstall", &args_only),
+        &ctx.dir,
+        args.reason.as_deref(),
+    )?;
+    let args = &args_only;
+    let repo = Repo::discover(&ctx.dir)?;
+    let root = repo.root().to_path_buf();
     let mut lines = Vec::new();
     let mut data = Vec::new();
     for harness in harnesses(args) {
@@ -236,10 +249,20 @@ fn uninstall(args: &HarnessArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
             }));
         }
     }
+    let store = StateStore::from_repo(&repo);
+    if store.state_path().exists() {
+        let names: Vec<&str> = harnesses(args).into_iter().map(flag_value).collect();
+        let entry = JournalEntry::new(
+            permit.actor,
+            "hooks_uninstall",
+            json!({ "reason": permit.reason, "harnesses": names }),
+        );
+        store.mutate_locked_with_journal(entry, |_| Ok(()))?;
+    }
     Ok(Report::new(
         "hooks uninstall",
         json!({ "harnesses": data }),
-        lines.join("\n"),
+        permit.with_reason_line(lines.join("\n")),
     ))
 }
 

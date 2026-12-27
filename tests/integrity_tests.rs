@@ -181,15 +181,21 @@ fn repair_restores_verification_and_is_journaled() {
 }
 
 #[test]
-fn repair_requires_owner_terminal() {
+fn repair_needs_a_reason_without_a_terminal() {
     let tmp = TempDir::new().expect("temp dir");
     let store = StateStore::open(tmp.path());
 
-    // Under cargo test stdin/stderr are not interactive terminals, so repair()
-    // must refuse with OwnerRequired.
-    let err = repair(&store).expect_err("non-terminal repair must refuse");
-    assert!(matches!(err, PhaseError::OwnerRequired { .. }));
-    assert_eq!(err.hint(), Some("phase repair"));
+    // Under cargo test stdin/stderr are not interactive terminals.
+    let err = repair(&store, tmp.path(), None).expect_err("repair without a reason");
+    assert!(matches!(err, PhaseError::InvalidArgs { .. }));
+    assert_eq!(err.fixes(), ["phase repair --reason \"<why>\""]);
+
+    let (_, permit) = repair(&store, tmp.path(), Some("broken chain")).expect("repair");
+    assert_eq!(permit.actor, "orchestrator");
+    let journal = store.read_journal().expect("read the journal");
+    let entry = journal.last().expect("repair entry");
+    assert_eq!(entry.agent, "orchestrator");
+    assert_eq!(entry.details["reason"], "broken chain");
 }
 
 /// `phase finish` journals the cycle times as decimal numbers. Read back even

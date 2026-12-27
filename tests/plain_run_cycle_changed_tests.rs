@@ -19,6 +19,7 @@ use support::*;
 const TEST_ALL_ALONE: RunTarget = RunTarget::Test(RunTestArgs {
     alone: true,
     all: true,
+    reason: None,
 });
 
 const TARGETS: [(RunTarget, &str); 3] = [

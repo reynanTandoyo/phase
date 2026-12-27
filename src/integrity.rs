@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -25,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::atomic::write_atomic_str;
 use crate::error::PhaseError;
 use crate::lock::FileLock;
-use crate::owner::require_owner;
+use crate::owner::{self, Permit};
 use crate::state::{CycleState, JournalEntry, StateStore};
 
 /// Summary returned by [`repair`] and [`repair_store`].
@@ -95,22 +96,34 @@ pub fn verify(store: &StateStore) -> Result<(), PhaseError> {
     Ok(())
 }
 
-/// Owner-only repair entry point for `phase repair`.
+/// Repair entry point for `phase repair`, run from the folder `dir`.
 ///
-/// Requires an interactive owner terminal via [`require_owner`], rebuilds the
-/// hash chain from the current `state.json` and `journal.jsonl`, and appends a
+/// Requires a reason or a terminal ([`owner::authorize`]), rebuilds the hash
+/// chain from the current `state.json` and `journal.jsonl`, and appends a
 /// `"repair"` journal entry recording the mismatches that were repaired.
-pub fn repair(store: &StateStore) -> Result<RepairReport, PhaseError> {
-    require_owner("repair", "phase repair")?;
-    repair_store(store, "owner")
+pub fn repair(
+    store: &StateStore,
+    dir: &Path,
+    reason: Option<&str>,
+) -> Result<(RepairReport, Permit), PhaseError> {
+    let permit = owner::authorize("repair", "phase repair", dir, reason)?;
+    let report = repair_as(store, permit.actor, permit.reason.as_deref())?;
+    Ok((report, permit))
 }
 
 /// Rebuilds the hash chain of `store` under the exclusive OS lock and appends a
 /// `"repair"` journal entry attributed to `agent`.
 ///
-/// Callers implementing CLI commands must enforce [`require_owner`] first (or
-/// call [`repair`] directly).
+/// Callers implementing CLI commands must call [`repair`] instead.
 pub fn repair_store(store: &StateStore, agent: &str) -> Result<RepairReport, PhaseError> {
+    repair_as(store, agent, None)
+}
+
+fn repair_as(
+    store: &StateStore,
+    agent: &str,
+    reason: Option<&str>,
+) -> Result<RepairReport, PhaseError> {
     let _lock = FileLock::acquire(store.lock_path())?;
     let mut state = store.read_unlocked()?;
     let mut entries = store.read_journal()?;
@@ -136,6 +149,7 @@ pub fn repair_store(store: &StateStore, agent: &str) -> Result<RepairReport, Pha
         json!({
             "mismatches": mismatches,
             "entries_rebuilt": entries_rebuilt,
+            "reason": reason,
         }),
     );
     let repair_hash = hash_entry(prev_hash.as_deref(), &repair_entry)?;

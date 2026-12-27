@@ -6,9 +6,8 @@
 //! on error), and records the failing steps in `CycleState::baseline` as a
 //! proposed baseline (`accepted_at: None`).
 //!
-//! `phase baseline accept` is owner-only ([`owner::require_owner`]): it sets
-//! `accepted_at` on the proposed baseline only from an interactive owner
-//! terminal, so an agent cannot hide a failure by accepting it.
+//! `phase baseline accept` sets `accepted_at` on the proposed baseline only
+//! with a recorded reason or at a terminal ([`owner::authorize`]).
 
 use std::fs;
 
@@ -36,22 +35,22 @@ pub const OWNER_ACCEPT_COMMAND: &str = "phase baseline accept";
 
 /// Runs `phase baseline` or `phase baseline accept`.
 pub fn run(args: &BaselineArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
-    match args.action {
+    match &args.action {
         None => record(ctx, args.no_wait),
-        Some(BaselineAction::Accept(_)) => accept(ctx),
+        Some(BaselineAction::Accept(args)) => accept(args.reason.as_deref(), ctx),
     }
 }
 
-fn accept(ctx: &Ctx) -> Result<Report, PhaseError> {
-    owner::require_owner("baseline accept", OWNER_ACCEPT_COMMAND)?;
+fn accept(reason: Option<&str>, ctx: &Ctx) -> Result<Report, PhaseError> {
+    let permit = owner::authorize("baseline accept", OWNER_ACCEPT_COMMAND, &ctx.dir, reason)?;
     let repo = Repo::discover(&ctx.dir)?;
     let store = StateStore::from_repo(&repo);
 
     let accepted_at = Utc::now().to_rfc3339();
     let entry = JournalEntry::new(
-        "owner",
+        permit.actor,
         "baseline_accept",
-        json!({ "accepted_at": accepted_at }),
+        json!({ "accepted_at": accepted_at, "reason": permit.reason }),
     );
     let baseline =
         store.mutate_locked_with_journal(entry, |cycle| accept_proposed(cycle, &accepted_at))?;
@@ -71,6 +70,7 @@ fn accept(ctx: &Ctx) -> Result<Report, PhaseError> {
         )
     };
 
+    let human = permit.with_reason_line(human);
     let data = json!({ "baseline": baseline });
     Ok(Report::new("baseline accept", data, human).with_next(vec!["phase status".to_owned()]))
 }

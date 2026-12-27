@@ -2,7 +2,7 @@
 //! (DEC-008, DEC-015, DEC-016, DEC-017, DEC-018).
 //!
 //! `start`, `advance` and `back` are open to the orchestrating agent; `set`
-//! and `off` bypass the gates and are owner-only ([`owner::require_owner`]).
+//! and `off` bypass the gates and need a reason or a terminal ([`owner::authorize`]).
 //! Every state change goes through [`StateStore::mutate_locked_with_journal`],
 //! so it holds the OS lock and extends the journal's hash chain.
 //!
@@ -119,7 +119,7 @@ where
         Lifecycle::Advance(args) => advance(args, repo, todo, dossier, ctx),
         Lifecycle::Back(args) => back(args, repo),
         Lifecycle::Set(args) => set(args, repo, todo, ctx),
-        Lifecycle::Off(_) => off(repo),
+        Lifecycle::Off(args) => off(args, repo),
         Lifecycle::Log(args) => log(args, repo),
     }
 }
@@ -971,7 +971,7 @@ where
             PhaseError::invalid_args("phase set needs --reason <why>").with_fix(owner_command)
         );
     };
-    owner::require_owner("set", &owner_command)?;
+    let permit = owner::authorize("set", &owner_command, repo.root(), Some(&reason))?;
 
     apply_set(
         phase_kind(args.phase),
@@ -979,6 +979,7 @@ where
         repo,
         todo,
         ctx.filter(|ctx| !ctx.quiet).map(|_| Queue::from_env()),
+        permit.actor,
     )
 }
 
@@ -988,6 +989,7 @@ fn apply_set<T>(
     repo: &Repo,
     todo: &T,
     queue: Option<Queue>,
+    actor: &str,
 ) -> Result<Report, PhaseError>
 where
     T: TodoInspector + ?Sized,
@@ -1029,7 +1031,7 @@ where
         live_start_max_task_id,
         outcome,
     };
-    let entry = JournalEntry::new(OWNER_ACTOR, "set", to_value(&data)?);
+    let entry = JournalEntry::new(actor, "set", to_value(&data)?);
     let mutated = store.mutate_locked_with_journal(entry, |current| {
         current.phase = to;
         if to == PhaseKind::Code {
@@ -1053,7 +1055,7 @@ where
     drop(screen);
 
     let mut human = format!(
-        "Forced {} -> {} (owner override).\nReason: {}",
+        "Forced {} -> {} (forced).\nReason: {}",
         data.from, data.to, data.reason
     );
     for note in &data.warnings {
@@ -1138,8 +1140,13 @@ pub struct OffData {
     pub changed: bool,
 }
 
-fn off(repo: &Repo) -> Result<Report, PhaseError> {
-    owner::require_owner("off", OFF_OWNER_COMMAND)?;
+fn off(args: &OffArgs, repo: &Repo) -> Result<Report, PhaseError> {
+    let permit = owner::authorize(
+        "off",
+        OFF_OWNER_COMMAND,
+        repo.root(),
+        args.reason.as_deref(),
+    )?;
     let store = StateStore::from_repo(repo);
     let state = store.read_unlocked()?;
     if state.phase == PhaseKind::Off {
@@ -1160,13 +1167,15 @@ fn off(repo: &Repo) -> Result<Report, PhaseError> {
         to: PhaseKind::Off,
         changed: true,
     };
-    let entry = JournalEntry::new(OWNER_ACTOR, "off", to_value(&data)?);
+    let mut details = to_value(&data)?;
+    details["reason"] = serde_json::json!(permit.reason);
+    let entry = JournalEntry::new(permit.actor, "off", details);
     store.mutate_locked_with_journal(entry, |current| {
         current.phase = PhaseKind::Off;
         Ok(())
     })?;
 
-    let human = format!("Enforcement is off (was {}).", data.from);
+    let human = permit.with_reason_line(format!("Enforcement is off (was {}).", data.from));
     Ok(Report::new("off", to_value(&data)?, human).with_next(vec!["phase start".to_owned()]))
 }
 
@@ -1572,6 +1581,7 @@ mod tests {
             &alpha,
             &EmptyTodo,
             Some(queue.clone()),
+            "owner",
         )
         .unwrap();
         assert_eq!(alpha_report.data["warnings"], json!([]));
@@ -1586,6 +1596,7 @@ mod tests {
             &beta,
             &EmptyTodo,
             Some(queue.clone()),
+            "owner",
         )
         .unwrap();
         assert_eq!(
@@ -1621,6 +1632,7 @@ mod tests {
             &gamma,
             &EmptyTodo,
             None,
+            "owner",
         )
         .unwrap();
         assert_eq!(queue.snapshot().live.claim, None);

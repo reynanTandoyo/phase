@@ -32,7 +32,7 @@ use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
-use crate::owner;
+use crate::owner::{self, Permit};
 use crate::queue::{self, QueueEvent, QueueGuard, Request, Target, WaitStatus};
 use crate::runner::{self, RunOptions, RunOutcome};
 use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
@@ -167,10 +167,10 @@ where
     run_in_repo(&repo, args, ctx, verifier, false)
 }
 
-/// Like [`run_with_verifier`], skipping the interactive owner prompt for
+/// Like [`run_with_verifier`], skipping the reason-or-terminal gate for
 /// `phase run test --all`.
 ///
-/// Callers implementing CLI commands must enforce [`owner::require_owner`]
+/// Callers implementing CLI commands must enforce [`owner::authorize`]
 /// first (or call [`run`] / [`run_with_verifier`] directly).
 pub fn run_as_owner_with_verifier<W>(
     args: &RunArgs,
@@ -229,12 +229,25 @@ where
     }
 
     // The cheap refusals come first, so a refused run never waits.
+    let mut permit = None;
     let (target, alone) = match &args.target {
         RunTarget::Test(test_args) => {
             test_command(&config, &state)?;
-            if test_args.all && !owner_confirmed {
-                let owner_cmd = run_test_all_owner_command(test_args.alone);
-                owner::require_owner("run-test-all", &owner_cmd)?;
+            if test_args.all {
+                permit = Some(if owner_confirmed {
+                    Permit {
+                        actor: "owner",
+                        reason: None,
+                    }
+                } else {
+                    let command = run_test_all_owner_command(test_args.alone);
+                    owner::authorize(
+                        "run test --all",
+                        &command,
+                        &ctx.dir,
+                        test_args.reason.as_deref(),
+                    )?
+                });
             }
             cycle_test_rule(repo, &config, &state)?;
             (Target::Test, test_args.alone)
@@ -258,7 +271,7 @@ where
     // Each run function repeats its refusals.
     let (config, state) = load_config_and_state(repo, &store)?;
     match &args.target {
-        RunTarget::Test(test_args) => {
+        RunTarget::Test(_) => {
             let run_ctx = TestRunContext {
                 repo,
                 config: &config,
@@ -266,7 +279,7 @@ where
                 state: &state,
                 ctx,
             };
-            run_test(&run_ctx, verifier, turn, test_args.all)
+            run_test(&run_ctx, verifier, turn, permit.as_ref())
         }
         RunTarget::Build => run_build(repo, &config, &store, &state, ctx, &turn),
         RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx, turn),
@@ -2009,7 +2022,7 @@ fn stage_failure(
     changed: &[String],
     selection: Option<TestSelection>,
     turn: &Turn,
-    all: bool,
+    permit: Option<&Permit>,
 ) -> Result<PhaseError, PhaseError> {
     let TestRunContext {
         repo,
@@ -2068,8 +2081,9 @@ fn stage_failure(
         "warnings": warnings,
         "shared_with": shared_with,
     });
-    if all {
+    if let Some(permit) = permit {
         details["all"] = json!(true);
+        details["reason"] = json!(permit.reason);
     }
     if !changed.is_empty() {
         details["changed_by_command"] = json!(changed);
@@ -2081,7 +2095,7 @@ fn stage_failure(
     if let Some(selection) = &selection {
         details["selection"] = json!(selection);
     }
-    let actor = if all { "owner" } else { "orchestrator" };
+    let actor = permit.map_or("orchestrator", |permit| permit.actor);
     let entry = JournalEntry::new(actor, "run_test", details);
     store.mutate_locked_with_journal(entry, |cycle| {
         cycle.runs.record_test(record);
@@ -2175,7 +2189,7 @@ fn run_test<W>(
     run_ctx: &TestRunContext<'_>,
     verifier: &W,
     mut turn: Turn,
-    all: bool,
+    permit: Option<&Permit>,
 ) -> Result<Report, PhaseError>
 where
     W: WaveVerifier + ?Sized,
@@ -2190,6 +2204,7 @@ where
     let cmd = test_command(config, state)?;
     let test_rule = cycle_test_rule(repo, config, state)?;
 
+    let all = permit.is_some();
     let (options, changed_files) = test_options(run_ctx, state.runs.test.as_ref(), all)?;
 
     // DEC-038: `phase run test` checks only the cycle's tasks unless
@@ -2241,7 +2256,7 @@ where
             &stage_changed,
             selection_file.read(repo.root()),
             &turn,
-            all,
+            permit,
         )?);
     }
     let stages_json: Vec<Value> = stage_runs.iter().map(StageRun::to_json).collect();
@@ -2483,8 +2498,9 @@ where
             "shared_with": shared_with,
         });
         usage.add_to(&mut details);
-        if all {
+        if let Some(permit) = permit {
             details["all"] = json!(true);
+            details["reason"] = json!(permit.reason);
         }
         if let Some(retry) = retry_json {
             details["retry_alone"] = retry;
@@ -2500,7 +2516,7 @@ where
         {
             details["output_tail"] = json!(tail);
         }
-        let actor = if all { "owner" } else { "orchestrator" };
+        let actor = permit.map_or("orchestrator", |permit| permit.actor);
         let entry = JournalEntry::new(actor, "run_test", details);
         store.mutate_locked_with_journal(entry, |cycle| {
             cycle.runs.record_test(record);
@@ -2681,8 +2697,9 @@ where
         "shared_with": shared_with,
     });
     usage.add_to(&mut journal_details);
-    if all {
+    if let Some(permit) = permit {
         journal_details["all"] = json!(true);
+        journal_details["reason"] = json!(permit.reason);
     }
     if let Some(selection) = &selection {
         journal_details["selection"] = json!(selection);
@@ -2697,7 +2714,7 @@ where
             journal_details["output_tail"] = json!(tail);
         }
     }
-    let actor = if all { "owner" } else { "orchestrator" };
+    let actor = permit.map_or("orchestrator", |permit| permit.actor);
     let entry = JournalEntry::new(actor, "run_test", journal_details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
@@ -2760,6 +2777,9 @@ where
     for warning in &warnings {
         human.push('\n');
         human.push_str(warning);
+    }
+    if let Some(permit) = permit {
+        human = permit.with_reason_line(human);
     }
     let mut data = json!({
         "target": "test",

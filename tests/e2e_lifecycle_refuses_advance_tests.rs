@@ -139,11 +139,11 @@ fn hand_edited_state_refuses_advance_while_guard_fails_open() -> TestResult {
 }
 
 // ---------------------------------------------------------------------------
-// 4. `off` and `set --force` refuse with OwnerRequired under piped stdin
+// 4. `off` and `set --force` need a reason under piped stdin
 // ---------------------------------------------------------------------------
 
 #[test]
-fn off_and_set_force_refuse_with_owner_required_under_piped_stdin() -> TestResult {
+fn off_and_set_force_need_a_reason_under_piped_stdin() -> TestResult {
     let env = E2eEnv::new()?;
     env.init_prereqs()?;
 
@@ -155,25 +155,13 @@ fn off_and_set_force_refuse_with_owner_required_under_piped_stdin() -> TestResul
     assert_eq!(code, EXIT_OK, "{body}");
 
     let (code, body) = env.phase_json_with_stdin(&["off"], "yes-off\n")?;
-    assert_eq!(code, EXIT_REFUSED, "{body}");
+    assert_eq!(code, 2, "{body}");
     assert_eq!(body["ok"], false, "{body}");
-    assert_eq!(body["error"]["code"], "owner_required", "{body}");
-    assert_eq!(body["error"]["hint"], "phase off", "{body}");
+    assert_eq!(body["error"]["code"], "invalid_args", "{body}");
 
-    let (code, body) = env.phase_json_with_stdin(
-        &["set", "done", "--force", "--reason", "bypass"],
-        "yes-set\n",
-    )?;
-    assert_eq!(code, EXIT_REFUSED, "{body}");
-    assert_eq!(body["ok"], false, "{body}");
-    assert_eq!(body["error"]["code"], "owner_required", "{body}");
-    assert!(
-        body["error"]["hint"]
-            .as_str()
-            .unwrap_or("")
-            .contains("phase set done --force"),
-        "{body}"
-    );
+    let (code, body) = env.phase_json_with_stdin(&["set", "done", "--force"], "yes-set\n")?;
+    assert_eq!(code, 2, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_args", "{body}");
 
     // State remains CODE and hash chain remains intact.
     let store = env.store()?;

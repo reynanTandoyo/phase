@@ -1,116 +1,129 @@
-//! Owner-only gate for the commands that loosen rules or bypass enforcement
+//! The gate for the commands that loosen rules or bypass enforcement
 //! (DEC-015, ASM-004): `phase off`, `phase set --force`, `phase repair`,
-//! `phase config accept` for a loosening change, `phase baseline accept` (T-173),
-//! `phase hooks uninstall` and `phase queue free-screen` (DEC-074).
+//! `phase config accept`, `phase baseline accept`, `phase hooks uninstall`,
+//! `phase queue free-screen` (DEC-074) and `phase run test --all` in a cycle.
 //!
-//! Agent shell tools run without a console on stdin, so requiring a real
-//! terminal on both stdin and stderr is what separates the owner from an agent.
+//! A `--reason` lets any caller through, and it is recorded and shown. Without
+//! one the caller must be at an interactive terminal. A worktree that `phase
+//! dispatch` made for a task is always refused.
 
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal};
+use std::path::Path;
 
+use crate::cmd::finish::same_path;
+use crate::cmd::land::is_worktree_of_task;
 use crate::error::PhaseError;
+use crate::git::{Repo, normalize_path};
+use crate::state::StateStore;
 
-/// Lets the owner through only at an interactive terminal.
+/// Who was let through, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permit {
+    /// `orchestrator` with a reason, `owner` at a terminal without one.
+    pub actor: &'static str,
+    /// The trimmed reason, when one was given.
+    pub reason: Option<String>,
+}
+
+impl Permit {
+    /// `human` followed by the line `Reason: <why>` when a reason was given.
+    #[must_use]
+    pub fn with_reason_line(&self, mut human: String) -> String {
+        if let Some(reason) = &self.reason {
+            if !human.ends_with('\n') {
+                human.push('\n');
+            }
+            human.push_str("Reason: ");
+            human.push_str(reason);
+        }
+        human
+    }
+}
+
+/// Decides who may run `action`, typed as `command`, in the folder `dir`.
 ///
-/// `action` names the operation (for example `off`) and `owner_command` is the
-/// exact command line the owner runs in their own terminal. When stdin and
-/// stderr are both terminals, the action is printed on stderr and the owner
-/// must type `yes-<action>`; any other input refuses. Otherwise the refusal is
-/// an `OwnerRequired` error whose hint and fix are `owner_command`, so an agent
-/// can pass it on to the owner and the JSON `next` names it.
-pub fn require_owner(action: &str, owner_command: &str) -> Result<(), PhaseError> {
-    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
-        return Err(owner_required(
-            format!(
-                "{action} is owner-only and needs an interactive terminal; an agent or piped shell cannot confirm it"
-            ),
-            owner_command,
-        ));
-    }
-
-    {
-        let mut prompt = io::stderr().lock();
-        writeln!(prompt, "phase: {action} is owner-only.")?;
-        write!(prompt, "Type {} to continue: ", confirmation_word(action))?;
-        prompt.flush()?;
-    }
-
-    let mut answer = String::new();
-    io::stdin().lock().read_line(&mut answer)?;
-    if confirmed(action, &answer) {
-        Ok(())
-    } else {
-        Err(owner_required(
-            format!("{action} was not confirmed"),
-            owner_command,
+/// A reason that is not blank is enough; without one, stdin and stderr must
+/// both be a terminal. In the worktree of a dispatched task the refusal is
+/// `OwnerRequired`, with or without a reason.
+pub fn authorize(
+    action: &str,
+    command: &str,
+    dir: &Path,
+    reason: Option<&str>,
+) -> Result<Permit, PhaseError> {
+    if let Some(task) = dispatched_task(dir) {
+        return Err(PhaseError::owner_required(format!(
+            "{action} is not for workers: this folder is the worktree of task {task}"
         ))
+        .with_hint("report to the orchestrator; a worker never runs this command")
+        .with_fix("phase status"));
     }
+    if let Some(reason) = reason.map(str::trim).filter(|text| !text.is_empty()) {
+        return Ok(Permit {
+            actor: "orchestrator",
+            reason: Some(reason.to_owned()),
+        });
+    }
+    if io::stdin().is_terminal() && io::stderr().is_terminal() {
+        return Ok(Permit {
+            actor: "owner",
+            reason: None,
+        });
+    }
+    let fix = format!("{command} --reason \"<why>\"");
+    Err(PhaseError::invalid_args(format!(
+        "{action} needs --reason <why> when it does not run at an interactive terminal"
+    ))
+    .with_fix(fix))
 }
 
-/// The refusal for an owner-only action: exit 1, with the owner's command as the
-/// hint and as the one fix (the same pattern as `phase config accept` in accepted.rs).
-fn owner_required(message: String, owner_command: &str) -> PhaseError {
-    PhaseError::owner_required(message)
-        .with_hint(owner_command)
-        .with_fix(owner_command)
-}
-
-/// The word the owner types to confirm `action`, such as `yes-off`.
-fn confirmation_word(action: &str) -> String {
-    format!("yes-{action}")
-}
-
-/// True when `answer` is the confirmation word for `action`. Surrounding
-/// whitespace and the line ending are ignored; otherwise the match is exact.
-fn confirmed(action: &str, answer: &str) -> bool {
-    answer.trim() == confirmation_word(action)
+/// The task whose dispatched worktree `dir` is in, if any. A folder outside a
+/// repository, the main checkout and a repository without a cycle give `None`.
+fn dispatched_task(dir: &Path) -> Option<String> {
+    let repo = Repo::discover(dir).ok()?;
+    let state = StateStore::from_repo(&repo).read_unlocked().ok()?;
+    if state.dispatches.is_empty() {
+        return None;
+    }
+    // git lists the main checkout first; it is never a task worktree.
+    let root = normalize_path(repo.root());
+    let worktree = repo
+        .worktrees()
+        .ok()?
+        .into_iter()
+        .skip(1)
+        .find(|worktree| same_path(&normalize_path(&worktree.path), &root))?;
+    state
+        .dispatches
+        .iter()
+        .find(|record| {
+            record
+                .worktree_path
+                .as_deref()
+                .is_some_and(|path| same_path(&normalize_path(Path::new(path)), &root))
+                || is_worktree_of_task(&worktree, &record.task_id.to_ascii_lowercase())
+        })
+        .map(|record| record.task_id.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::EXIT_REFUSED;
 
     #[test]
-    fn confirmation_word_is_yes_dash_action() {
-        assert_eq!(confirmation_word("off"), "yes-off");
-        assert_eq!(confirmation_word("repair"), "yes-repair");
-    }
-
-    #[test]
-    fn the_exact_word_confirms_with_or_without_line_ending() {
-        assert!(confirmed("off", "yes-off"));
-        assert!(confirmed("off", "yes-off\n"));
-        assert!(confirmed("off", "yes-off\r\n"));
-        assert!(confirmed("off", "  yes-off  "));
-    }
-
-    #[test]
-    fn any_other_input_refuses() {
-        assert!(!confirmed("off", ""));
-        assert!(!confirmed("off", "\n"));
-        assert!(!confirmed("off", "yes"));
-        assert!(!confirmed("off", "y"));
-        assert!(!confirmed("off", "no"));
-        assert!(!confirmed("off", "YES-OFF"));
-        assert!(!confirmed("off", "yes-offx"));
-        assert!(!confirmed("off", "yes-off yes-off"));
-        assert!(!confirmed("off", "yes-repair"));
-        assert!(!confirmed("off", "off"));
-    }
-
-    #[test]
-    fn confirmation_word_belongs_to_one_action() {
-        assert!(!confirmed("repair", "yes-off"));
-        assert!(confirmed("repair", "yes-repair"));
-    }
-
-    #[test]
-    fn refusal_is_owner_required_with_the_owner_command_as_hint_and_fix() {
-        let error = owner_required("off is owner-only".to_string(), "phase off");
-        assert_eq!(error.code(), "owner_required");
-        assert_eq!(error.exit_code(), EXIT_REFUSED);
-        assert_eq!(error.hint(), Some("phase off"));
-        assert_eq!(error.fixes(), ["phase off"]);
+    fn the_reason_line_is_added_only_with_a_reason() {
+        let with = Permit {
+            actor: "orchestrator",
+            reason: Some("why".to_owned()),
+        };
+        assert_eq!(
+            with.with_reason_line("Done.".to_owned()),
+            "Done.\nReason: why"
+        );
+        let without = Permit {
+            actor: "owner",
+            reason: None,
+        };
+        assert_eq!(without.with_reason_line("Done.".to_owned()), "Done.");
     }
 }

@@ -212,23 +212,17 @@ fn uninstall_refuses_when_stdin_is_piped() {
     let antigravity = read(dir.path(), ANTIGRAVITY_FILE);
     let user_hooks = fs::read_to_string(dir.user_hooks()).unwrap();
 
-    // Even a piped confirmation word must not count: only a terminal does.
-    let output = phase_with_stdin(&dir, &["hooks", "uninstall"], "yes-hooks-uninstall\n");
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    // Piped input is no terminal: without a reason it is refused.
+    let output = phase_with_stdin(&dir, &["hooks", "uninstall"], "yes\n");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     let reply = envelope(&output);
     assert_eq!(reply["ok"], false);
-    assert_eq!(reply["error"]["code"], "owner_required");
-    assert!(
-        reply["error"]["hint"]
-            .as_str()
-            .unwrap()
-            .starts_with("phase hooks uninstall"),
-        "{reply}"
-    );
+    assert_eq!(reply["error"]["code"], "invalid_args");
+    assert!(reply.to_string().contains("--reason"), "{reply}");
 
     let output = phase(&dir, &["hooks", "uninstall", "--harness", "claude"]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(envelope(&output)["error"]["code"], "owner_required");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(envelope(&output)["error"]["code"], "invalid_args");
 
     assert_eq!(read(dir.path(), CLAUDE_FILE), claude);
     assert_eq!(read(dir.path(), ANTIGRAVITY_FILE), antigravity);

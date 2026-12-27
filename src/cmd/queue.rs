@@ -2,7 +2,7 @@
 //! machine-wide queue (DEC-074).
 //!
 //! Without a subcommand it is read-only: it creates, removes and locks nothing.
-//! `phase queue free-screen` is owner-only and removes the screen claim. Both
+//! `phase queue free-screen` needs a reason or a terminal and removes the screen claim. Both
 //! work in any folder, also outside a git repository and without `todo` or
 //! `dossier`.
 
@@ -13,8 +13,10 @@ use serde_json::json;
 use crate::cli::{QueueAction, QueueArgs};
 use crate::cmd::{Ctx, Report};
 use crate::error::PhaseError;
-use crate::owner::require_owner;
+use crate::git::Repo;
+use crate::owner;
 use crate::queue::{Entry, LaneSnapshot, Queue, Snapshot, Target, WaitReason, spoken_duration};
+use crate::state::{JournalEntry, StateStore};
 
 /// The command the owner runs to free the screen.
 pub const FREE_SCREEN_COMMAND: &str = "phase queue free-screen";
@@ -101,17 +103,35 @@ impl QueueData {
 }
 
 /// Runs `phase queue` against the queue of this PC.
-pub fn run(args: &QueueArgs, _ctx: &Ctx) -> Result<Report, PhaseError> {
-    match args.action {
+pub fn run(args: &QueueArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
+    match &args.action {
         None => run_for(&Queue::from_env()),
-        Some(QueueAction::FreeScreen(_)) => {
-            require_owner("free-screen", FREE_SCREEN_COMMAND)?;
-            free_screen(&Queue::from_env())
+        Some(QueueAction::FreeScreen(args)) => {
+            let permit = owner::authorize(
+                "queue free-screen",
+                FREE_SCREEN_COMMAND,
+                &ctx.dir,
+                args.reason.as_deref(),
+            )?;
+            let mut report = free_screen(&Queue::from_env())?;
+            if let Ok(repo) = Repo::discover(&ctx.dir) {
+                let store = StateStore::from_repo(&repo);
+                if store.state_path().exists() {
+                    let entry = JournalEntry::new(
+                        permit.actor,
+                        "free_screen",
+                        json!({ "reason": permit.reason, "freed": report.data["freed"] }),
+                    );
+                    store.mutate_locked_with_journal(entry, |_| Ok(()))?;
+                }
+            }
+            report.human = permit.with_reason_line(report.human);
+            Ok(report)
         }
     }
 }
 
-/// Removes the screen claim of `queue`. The owner gate is in [`run`].
+/// Removes the screen claim of `queue`. The gate is in [`run`].
 pub fn free_screen(queue: &Queue) -> Result<Report, PhaseError> {
     let freed = queue.remove_screen_claim()?;
     let now = Utc::now();

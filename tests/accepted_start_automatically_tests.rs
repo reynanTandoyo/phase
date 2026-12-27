@@ -180,7 +180,7 @@ fn cmd_config_diff_is_open_to_agents_and_reports_changes_in_json() {
 }
 
 #[test]
-fn cmd_config_accept_requires_owner_terminal() {
+fn cmd_config_accept_needs_a_reason_without_a_terminal() {
     let (_dir, repo) = init_temp_repo();
     write_phase_toml(repo.root(), BASE_TOML);
     accept_for_start(&repo).expect("first accept");
@@ -194,12 +194,15 @@ fn cmd_config_accept_requires_owner_terminal() {
         json: false,
     };
     let args = ConfigArgs {
-        action: ConfigAction::Accept(ConfigAcceptArgs {}),
+        action: ConfigAction::Accept(ConfigAcceptArgs { reason: None }),
     };
     let err = cmd::config::run(&args, &ctx).expect_err("accept without terminal must refuse");
-    assert!(matches!(err, PhaseError::OwnerRequired { .. }));
-    assert_eq!(err.code(), "owner_required");
-    assert_eq!(err.hint(), Some(OWNER_ACCEPT_COMMAND));
+    assert!(matches!(err, PhaseError::InvalidArgs { .. }));
+    assert_eq!(err.code(), "invalid_args");
+    assert_eq!(
+        err.fixes(),
+        [format!("{OWNER_ACCEPT_COMMAND} --reason \"<why>\"")]
+    );
 
     // Accepted copy must remain untouched.
     let loaded = accepted::load_accepted(&repo)

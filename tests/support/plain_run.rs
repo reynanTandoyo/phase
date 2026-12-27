@@ -27,6 +27,7 @@ use tempfile::TempDir;
 pub const TEST: RunTarget = RunTarget::Test(RunTestArgs {
     alone: false,
     all: false,
+    reason: None,
 });
 
 /// A todo without tasks. Its task checks must never run in a plain run.

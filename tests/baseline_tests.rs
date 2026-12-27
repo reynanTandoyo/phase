@@ -231,17 +231,19 @@ fn baseline_accept_is_refused_without_a_terminal_and_keeps_the_proposal() {
     run(&record_args(), &ctx_for(&repo)).expect("baseline record");
 
     let args = BaselineArgs {
-        action: Some(BaselineAction::Accept(BaselineAcceptArgs {})),
+        action: Some(BaselineAction::Accept(BaselineAcceptArgs { reason: None })),
         no_wait: false,
     };
     let err = run(&args, &ctx_for(&repo)).expect_err("accept without a terminal must refuse");
     assert!(
-        matches!(err, PhaseError::OwnerRequired { .. }),
+        matches!(err, PhaseError::InvalidArgs { .. }),
         "unexpected error: {err}"
     );
-    assert_eq!(err.code(), "owner_required");
-    assert_eq!(err.hint(), Some(OWNER_ACCEPT_COMMAND));
-    assert_eq!(err.fixes(), [OWNER_ACCEPT_COMMAND]);
+    assert_eq!(err.code(), "invalid_args");
+    assert_eq!(
+        err.fixes(),
+        [format!("{OWNER_ACCEPT_COMMAND} --reason \"<why>\"")]
+    );
 
     let store = StateStore::from_repo(&repo);
     let baseline = store
@@ -261,4 +263,28 @@ fn baseline_accept_is_refused_without_a_terminal_and_keeps_the_proposal() {
             .all(|entry| entry.action != "baseline_accept"),
         "a refused accept must not be journaled"
     );
+}
+
+#[test]
+fn baseline_accept_with_a_reason_needs_no_terminal_and_records_it() {
+    let (_dir, repo, start_sha) = init_repo("echo PHASE-STEP api failed 1.2");
+    set_cycle_state(&repo, PhaseKind::Code, Some(&start_sha));
+    run(&record_args(), &ctx_for(&repo)).expect("baseline record");
+
+    let args = BaselineArgs {
+        action: Some(BaselineAction::Accept(BaselineAcceptArgs {
+            reason: Some("known failure".to_owned()),
+        })),
+        no_wait: false,
+    };
+    let report = run(&args, &ctx_for(&repo)).expect("accept with a reason");
+    assert!(report.human.contains("Reason: known failure"));
+
+    let journal = StateStore::from_repo(&repo)
+        .read_journal()
+        .expect("read journal");
+    let entry = journal.last().expect("accept entry");
+    assert_eq!(entry.action, "baseline_accept");
+    assert_eq!(entry.agent, "orchestrator");
+    assert_eq!(entry.details["reason"], "known failure");
 }

@@ -2293,7 +2293,7 @@ fn with_branch(
 /// True when the folder name, or the last `/` segment of the branch name, is the
 /// task ID or `<id>-<number>`, ignoring case: the rule by which `phase dispatch`
 /// finds the worktree of a worker (`matches_task_worktree_name`).
-fn is_worktree_of_task(worktree: &Worktree, id_lower: &str) -> bool {
+pub(crate) fn is_worktree_of_task(worktree: &Worktree, id_lower: &str) -> bool {
     let matches_task = |name: &str| {
         let lower = name.to_ascii_lowercase();
         lower.strip_prefix(id_lower).is_some_and(|rest| {

@@ -20,7 +20,11 @@ use support2::*;
 
 fn run_test_all_args(alone: bool) -> RunArgs {
     RunArgs {
-        target: RunTarget::Test(RunTestArgs { alone, all: true }),
+        target: RunTarget::Test(RunTestArgs {
+            alone,
+            all: true,
+            reason: None,
+        }),
         no_wait: false,
     }
 }
