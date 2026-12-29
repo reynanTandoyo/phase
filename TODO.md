@@ -11055,8 +11055,8 @@
 - note (2026-12-29, phase-T-486-antigravity): done — Set version to 2.4.2 in Cargo.toml and Cargo.lock, and added 2.4.2 section to CHANGELOG.md for T-481 (FND-079). cargo check --locked passed.
 
 ### T-487 · A source file of another package leaves the result of the one doc test call open
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-474
 - why: With #[path] a library can test a file in the folder of another package. It would count as a library without doc tests, and phase could skip it later.
@@ -11064,7 +11064,10 @@
 - files: src/select/rust_doc_call.rs, tests/select_rust_doc_call_tests.rs
 - accept: A block with tests of two packages, or fewer empty blocks than packages without tests, makes the units run one by one.
 - verify: cargo test --test select_rust_doc_call_tests
+- commit: 6806512
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done — Checked by the blocks that cargo prints for each library
 
 ## Ideas
 
