@@ -10151,10 +10151,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-449 · Flutter's version check and lock files are no input of a test
-- status: claimed
+- status: done
 - owner: phase-T-449-claude
-- claimed: 2026-12-29T10:54+01:00
-- session: 0d8be168-6b32-4496-ac43-1fee2df5e370
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-448
 - why: GitHub #77: Flutter writes flutter_version_check.stamp about once a day, and each time every Flutter test runs again.
@@ -10169,11 +10167,15 @@
   5. Add tests/select_trace_flutter_sdk_tests.rs in the style of tests/select_trace_flutter_hooks_tests.rs with a made-up SDK folder in a TempDir: the three names are dropped when read, absent or written, also with other casing; flutter.version.json and engine.stamp stay; the same names in a bin/cache folder without flutter.bat stay; a listing of bin/cache does not change when a stamp appears; an old record of the stamp matches after its content changed.
 - accept: The cases hold.
 - verify: cargo test --test select_trace_flutter_sdk_tests --test select_trace_flutter_hooks_tests
+- commit: b76336d899e86fea713e859dd91728af01e0e59a
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-449-claude): done — Flutter's bin/cache notes (version check stamp, lockfile, flutter.bat.lock) are dropped from traces, listings and digest matches when an SDK's flutter.bat or flutter exists; new tests in tests/select_trace_flutter_sdk_tests.rs. Clippy -D warnings and the land check pass; the tests run in TEST through todo verify --wave.
 
 ### T-450 · A new build number in the files that pub writes selects no test
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-450-antigravity
+- claimed: 2026-12-29T11:17+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #79: pub get writes the version of the app into .dart_tool/package_graph.json and the date into .flutter-plugins-dependencies. Each new build number ran all 205 Flutter tests.
@@ -10192,10 +10194,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-451 · What only the flutter tool itself looks at outside the tests is no input
-- status: claimed
+- status: done
 - owner: phase-T-451-claude
-- claimed: 2026-12-29T10:56+01:00
-- session: 4eab20d0-960c-4222-903f-dab9c60ad2ae
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #79: the flutter tool lists the home folder and reads android/local.properties at its start. A new folder at home or an Android build ran all 205 Flutter tests.
@@ -10211,7 +10211,10 @@
   5. Add tests/select_dart_run_tool_inputs_tests.rs: the two kinds go, also with other casing; other files and a listing of a folder below home stay; local.properties of another folder stays. Add one case to it, or to a new test beside tests/test_changed_shared_flutter_calls_tests.rs, where one test file reads local.properties itself and keeps it while the other loses it.
 - accept: The cases hold.
 - verify: cargo test --test select_dart_run_tool_inputs_tests --test test_changed_shared_flutter_calls_tests
+- commit: b899a9f9bbf80f634d024643aff86def130ff6fe
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-451-claude): done — Shared Flutter calls drop local.properties and home-folder listings (in finish_call/trace_files, not finish_split_call, which is Vitest only); tests written, not run (CODE)
 
 ### T-452 · The app's version line in pubspec.yaml selects only tests that read the file
 - status: open
@@ -10233,6 +10236,7 @@
 - accept: The cases hold and all tests of the shared Flutter call still pass.
 - verify: cargo test --test test_changed_pubspec_version_tests --test test_changed_shared_flutter_calls_tests --test select_trace_digest_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): Correction from T-451: finish_split_call serves only Vitest. The shared Flutter calls go through finish_call and trace_files in src/cmd/test_changed.rs; see without_tool_inputs in src/select/dart_run.rs and where T-451 (commit b899a9f9) calls it. Do the change of step 2 there.
 
 ### T-453 · The pytest plugin notes which folders are listed by other code than pytest
 - status: done
@@ -10328,8 +10332,10 @@
 - note (2026-12-29, phase-T-456-claude): done — PackageGraph and BuildReport::of_package filter what a cargo call reported; RustBuild::add_package takes one package from it. Clippy clean, tests not run (CODE). When the graph does not know the package itself, test programs of all packages stay, so T-457 must build such a package in its own call.
 
 ### T-457 · All selected Rust test programs of a workspace are built in one cargo call
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-457-claude
+- claimed: 2026-12-29T11:16+01:00
+- session: 4067aa73-84ce-4991-be06-8f9f8aac5da1
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #74: 83 calls one after the other took 26 of 47 minutes, and the lowest crate was compiled 23 times, because each call chose other features for the shared crates.
@@ -10351,6 +10357,7 @@
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): From T-456: when the PackageGraph does not know a package (for example because cargo metadata failed), its filter keeps the test programs of all packages. Two packages with a test program of the same name, or two with lib tests, would then collide. So without a graph for every selected package do not make the one call: build each package in a call of its own, as today. Add a test for it.
 - note (2026-12-29, claude-opus-5.5): Leave src/select/covered.rs alone: the orchestrator checks its comment on workspace features after T-463 has landed.
+- note (2026-12-29, phase-T-457-claude): claimed beside T-455 (shared files)
 
 ### T-458 · A fixed folder that git keeps at the commit to check
 - status: done
