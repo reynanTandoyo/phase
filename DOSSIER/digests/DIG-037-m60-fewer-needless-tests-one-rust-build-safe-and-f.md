@@ -2,13 +2,16 @@
 # DIG-037 · M60: fewer needless tests, one Rust build, safe and fast landings, 2.4.0
 
 - kind: digest
-- status: draft
+- status: approved
 - created: 2026-12-29T15:26:42+01:00
 - author: reyna
 - via: reyna - claude
 - milestone: T-448
 - tasks: T-448, T-449, T-450, T-451, T-452, T-453, T-454, T-455, T-456, T-457, T-458, T-459, T-460, T-461, T-462, T-463, T-464, T-465, T-466, T-467, T-468, T-469, T-470, T-471, T-472, T-473, T-479, T-480, T-482
+- approved: 2026-12-29T15:27:13+01:00 by reyna
+- valid-from: 2026-12-29T15:27:13+01:00
 - history: 2026-12-29T15:26:42+01:00 reyna via reyna - claude: created
+- history: 2026-12-29T15:27:13+01:00 reyna via reyna - claude: approved
 
 ## Summary
 
