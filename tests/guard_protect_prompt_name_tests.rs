@@ -130,6 +130,7 @@ fn only_tasks_the_cycle_still_has_to_do_count() {
         fallback_reason: None,
         worktree_path: None,
         branch: None,
+        unconfirmed: false,
     });
     check(&env, "T-060", true);
 

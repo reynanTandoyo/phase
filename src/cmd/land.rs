@@ -785,10 +785,12 @@ fn append_land_record(land: &LandContext, sha: &str, details: Value) -> Result<(
             .iter_mut()
             .rev()
             .find(|dispatch| dispatch.task_id == land.record.task_id)
-            && dispatch.branch.is_none()
         {
-            dispatch.branch = Some(land.branch.clone());
-            dispatch.worktree_path = Some(land.worktree.root().display().to_string());
+            if dispatch.branch.is_none() {
+                dispatch.branch = Some(land.branch.clone());
+                dispatch.worktree_path = Some(land.worktree.root().display().to_string());
+            }
+            dispatch.unconfirmed = false;
         }
         Ok(())
     })

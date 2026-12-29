@@ -196,6 +196,7 @@ fn a_dispatched_task_worktree_is_refused_with_and_without_a_reason() {
                 fallback_reason: None,
                 worktree_path: None,
                 branch: None,
+                unconfirmed: false,
             });
             Ok(())
         })

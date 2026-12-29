@@ -213,6 +213,10 @@ pub struct DispatchRecord {
     /// The branch checked out in [`Self::worktree_path`], without `refs/heads/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The launch of this worker had not returned yet when the record was
+    /// written. Skipped when false so an older state keeps its hash.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 /// Record of a task landed by `phase land` (DEC-037).

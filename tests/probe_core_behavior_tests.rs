@@ -183,6 +183,7 @@ fn probe_runs_in_the_folder_it_was_started_in_from_main_and_worktree() {
                     fallback_reason: None,
                     worktree_path: Some(wt_root.display().to_string()),
                     branch: Some("feature/t-319".to_owned()),
+                    unconfirmed: false,
                 });
                 Ok(())
             },

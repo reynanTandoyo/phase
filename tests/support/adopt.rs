@@ -92,6 +92,7 @@ pub fn dispatch_record(task_id: &str, agent_name: &str) -> DispatchRecord {
         fallback_reason: None,
         worktree_path: None,
         branch: None,
+        unconfirmed: false,
     }
 }
 

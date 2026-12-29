@@ -429,19 +429,42 @@ where
     for (index, spec) in candidates.iter().enumerate() {
         let name = agent_name(&task.id, spec.runner);
         let worktrees_before = linked_worktree_paths(repo);
-        let attempt = check_runner_installed(&config, spec.runner, &orca_installed, options)
-            .and_then(|()| {
-                launch(
-                    &config,
-                    spec,
-                    &task,
-                    &brief,
-                    &brief_text,
-                    &main_root,
-                    options,
-                )
+        if let Err(error) = check_runner_installed(&config, spec.runner, &orca_installed, options) {
+            let next = candidates.get(index + 1).map(|next| next.runner.as_str());
+            journal_failed_attempt(&store, &task.id, spec, &error, next, None)?;
+            failed.push(FailedAttempt {
+                runner: spec.runner.as_str().to_owned(),
+                model: spec.model.clone(),
+                effort: effort_label(spec.effort).to_owned(),
+                error,
             });
-        match attempt {
+            continue;
+        }
+        let started_at = Utc::now().to_rfc3339();
+        let pending = DispatchRecord {
+            task_id: task.id.clone(),
+            level,
+            runner: spec.runner.as_str().to_owned(),
+            model: spec.model.clone(),
+            effort: effort_label(spec.effort).to_owned(),
+            agent_name: name.clone(),
+            at: started_at.clone(),
+            fallback_reason: fallback_reason(&failed),
+            worktree_path: None,
+            branch: None,
+            unconfirmed: true,
+        };
+        record_dispatch_started(&store, &pending)?;
+
+        match launch(
+            &config,
+            spec,
+            &task,
+            &brief,
+            &brief_text,
+            &main_root,
+            options,
+        ) {
             Ok(started) => {
                 let (worktree_path, branch) = locate_worktree(
                     repo,
@@ -468,10 +491,11 @@ where
                         model: spec.model.clone(),
                         effort: effort_label(spec.effort).to_owned(),
                         agent_name: name,
-                        at: Utc::now().to_rfc3339(),
+                        at: started_at,
                         fallback_reason: fallback_reason(&failed),
                         worktree_path,
                         branch,
+                        unconfirmed: false,
                     },
                     orca_dispatch_id: started.orca_dispatch_id,
                     brief: brief.display().to_string(),
@@ -484,7 +508,7 @@ where
             }
             Err(error) => {
                 let next = candidates.get(index + 1).map(|next| next.runner.as_str());
-                journal_failed_attempt(&store, &task.id, spec, &error, next)?;
+                journal_failed_attempt(&store, &task.id, spec, &error, next, Some(&pending))?;
                 failed.push(FailedAttempt {
                     runner: spec.runner.as_str().to_owned(),
                     model: spec.model.clone(),
@@ -920,13 +944,40 @@ const WORKER_RULES: &str = "\
 - If you cannot finish, run `todo stuck {id} --note \"<problem>\" --agent {agent}`.
 ";
 
-/// Stores the dispatch record and its journal entry under the lock.
+/// Records the worker before its launch runs, with `unconfirmed: true` and no
+/// worktree or branch, so a killed `phase dispatch` still leaves a record
+/// (GitHub #82).
+fn record_dispatch_started(store: &StateStore, pending: &DispatchRecord) -> Result<(), PhaseError> {
+    let entry = JournalEntry::new(
+        ORCHESTRATOR_ACTOR,
+        "dispatch_started",
+        json!({ "record": pending }),
+    );
+    let pending = pending.clone();
+    store.mutate_locked_with_journal(entry, |state| {
+        state.dispatches.push(pending);
+        Ok(())
+    })
+}
+
+fn matches_pending(record: &DispatchRecord, task_id: &str, agent_name: &str, at: &str) -> bool {
+    record.task_id == task_id && record.agent_name == agent_name && record.at == at
+}
+
+/// Replaces the unconfirmed record written before launch with the complete
+/// dispatch record and appends its `dispatch` journal entry under the lock.
 fn record_dispatch(store: &StateStore, data: DispatchData) -> Result<Report, PhaseError> {
     let details = to_value(&data)?;
     let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "dispatch", details.clone());
     let record = data.record.clone();
     store.mutate_locked_with_journal(entry, |state| {
-        state.dispatches.push(record);
+        if let Some(slot) = state.dispatches.iter_mut().rev().find(|existing| {
+            matches_pending(existing, &record.task_id, &record.agent_name, &record.at)
+        }) {
+            *slot = record;
+        } else {
+            state.dispatches.push(record);
+        }
         Ok(())
     })?;
     let id = &data.record.task_id;
@@ -935,13 +986,15 @@ fn record_dispatch(store: &StateStore, data: DispatchData) -> Result<Report, Pha
         .with_next(vec![format!("todo show {id}"), "phase status".to_owned()]))
 }
 
-/// Journals one failed launch attempt; the state itself does not change.
+/// Journals one failed launch attempt, removing `pending` from state in the
+/// same mutation when a `dispatch_started` record was pushed before launch.
 fn journal_failed_attempt(
     store: &StateStore,
     task_id: &str,
     spec: &AgentSpec,
     error: &str,
     next: Option<&str>,
+    pending: Option<&DispatchRecord>,
 ) -> Result<(), PhaseError> {
     let entry = JournalEntry::new(
         ORCHESTRATOR_ACTOR,
@@ -955,7 +1008,16 @@ fn journal_failed_attempt(
             "next_runner": next,
         }),
     );
-    store.mutate_locked_with_journal(entry, |_state| Ok(()))
+    store.mutate_locked_with_journal(entry, |state| {
+        if let Some(pending) = pending
+            && let Some(pos) = state.dispatches.iter().rposition(|existing| {
+                matches_pending(existing, &pending.task_id, &pending.agent_name, &pending.at)
+            })
+        {
+            state.dispatches.remove(pos);
+        }
+        Ok(())
+    })
 }
 
 fn fallback_reason(failed: &[FailedAttempt]) -> Option<String> {

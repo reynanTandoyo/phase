@@ -27,6 +27,7 @@ fn dispatch(task_id: &str) -> DispatchRecord {
         fallback_reason: None,
         worktree_path: None,
         branch: None,
+        unconfirmed: false,
     }
 }
 

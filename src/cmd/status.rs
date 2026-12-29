@@ -62,6 +62,10 @@ pub use crate::build_cache::BuildCacheStatus;
 /// hints to run `phase test-changed --audit` in DONE or OFF (DEC-079).
 pub const AUDIT_HINT_CYCLES: usize = 10;
 
+/// How long an unconfirmed dispatch record on an open task waits before
+/// `phase status` suggests `phase dispatch <id> --again` (GitHub #82).
+pub const UNCONFIRMED_RETRY_AFTER: chrono::Duration = chrono::Duration::minutes(5);
+
 /// What `phase test-changed` picked in the latest test run (DEC-079).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TestSelectionStatus {
@@ -1112,6 +1116,19 @@ fn next_for(gathered: &Gathered) -> Vec<String> {
             .iter()
             .filter_map(|deferral| deferral.close_command.clone()),
     );
+    let now = Utc::now();
+    for task in &gathered.data.tasks {
+        if !task.deferred
+            && task.status.eq_ignore_ascii_case("open")
+            && let Some(record) = &task.dispatch
+            && is_stale_unconfirmed(record, now)
+        {
+            let cmd = format!("phase dispatch {} --again", task.id);
+            if !next.contains(&cmd) {
+                next.push(cmd);
+            }
+        }
+    }
     if gathered.data.build_cache.over {
         let cleanup = match gathered.state.phase {
             PhaseKind::Done => Some("phase finish"),
@@ -2082,6 +2099,14 @@ fn gate_lines(data: &StatusData) -> Vec<String> {
     lines
 }
 
+/// True when `record` is unconfirmed and older than [`UNCONFIRMED_RETRY_AFTER`]
+/// at `now`.
+fn is_stale_unconfirmed(record: &DispatchRecord, now: DateTime<Utc>) -> bool {
+    record.unconfirmed
+        && parse_rfc3339(&record.at)
+            .is_some_and(|at| now.signed_duration_since(at) > UNCONFIRMED_RETRY_AFTER)
+}
+
 fn task_lines(data: &StatusData) -> Vec<String> {
     if data.phase == PhaseKind::Off {
         return Vec::new();
@@ -2092,6 +2117,7 @@ fn task_lines(data: &StatusData) -> Vec<String> {
     if data.tasks.is_empty() {
         return vec!["Tasks in scope: none".to_owned()];
     }
+    let now = Utc::now();
     let mut lines = vec![format!("Tasks in scope ({}):", data.tasks.len())];
     for task in &data.tasks {
         let level = task
@@ -2101,6 +2127,10 @@ fn task_lines(data: &StatusData) -> Vec<String> {
             "deferred".to_owned()
         } else {
             match &task.dispatch {
+                Some(record) if record.unconfirmed => format!(
+                    "start not confirmed: {} {} as {}",
+                    record.runner, record.model, record.agent_name
+                ),
                 Some(record) => {
                     let effort = if record.effort.trim().is_empty() {
                         "default"
@@ -2130,6 +2160,13 @@ fn task_lines(data: &StatusData) -> Vec<String> {
             line.push_str(" · left");
         }
         lines.push(line);
+        if !task.deferred
+            && task.status.eq_ignore_ascii_case("open")
+            && let Some(record) = &task.dispatch
+            && is_stale_unconfirmed(record, now)
+        {
+            lines.push(format!("    fix: phase dispatch {} --again", task.id));
+        }
     }
     lines
 }

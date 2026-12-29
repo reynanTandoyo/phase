@@ -107,6 +107,7 @@ fn round_trip_full_cycle_state() {
             fallback_reason: None,
             worktree_path: None,
             branch: None,
+            unconfirmed: false,
         }],
         lands: Vec::new(),
         test_stamp: Some(Stamp {

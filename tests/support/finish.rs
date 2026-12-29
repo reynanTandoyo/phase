@@ -215,5 +215,6 @@ pub fn record(task_id: &str, path: &Path, branch: &str) -> DispatchRecord {
         fallback_reason: None,
         worktree_path: Some(path.display().to_string()),
         branch: Some(branch.to_owned()),
+        unconfirmed: false,
     }
 }
