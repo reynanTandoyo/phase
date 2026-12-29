@@ -11110,9 +11110,8 @@
 - note (2026-12-29, phase-T-489-claude): done — Failed steps repeat in the held seat; wait without neighbours only when one fails again beside a neighbour. Tests written, not yet run.
 
 ### T-490 · The repeat of failed steps leaves out units that passed in the same run
-- status: claimed
+- status: done
 - owner: phase-T-490-antigravity
-- claimed: 2026-12-29T19:53+01:00
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-488
 - why: phase test-changed does not look at PHASE_RETRY_ALONE, so it picks every unit that always runs again (8 units in GitHub #87), although the files are the same and they passed minutes before.
@@ -11128,8 +11127,11 @@
   5. Say it in README.md where the repeat is described.
 - accept: In a repeat only the failed units run, and units that have not passed since the start of this phase run test.
 - verify: cargo test --test test_changed_repeat_tests --test retry_alone_run_failed_tests
+- commit: e1490a0d4fdbc48e3cb48fa1860f0ad84681b146
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): forced set (owner was phase-T-490-antigravity)
+- note (2026-12-29, phase-T-490-antigravity): done — PHASE_RUN_STARTED_AT set in FirstRun::run_again and stripped in PHASE_RUN_VARS; test-changed skips Untraceable units not in PHASE_RERUN_STEPS that passed since PHASE_RUN_STARTED_AT with Reason::PassedEarlierInRun while keeping DEC-079 marks complete; README and tests added.
 
 ### T-491 · Version 2.4.3 and its changelog
 - status: open

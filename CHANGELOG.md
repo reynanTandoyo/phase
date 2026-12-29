@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.3 (2026-12-29)
+
+M63: Repeating one failed test takes seconds, not a new place in the queue. **Note:** run `phase agents install` and `phase skill install` once in each project to get the new texts.
+
+- With `retry_failed_alone = true`, `phase run test` repeats failed steps at once in the place in the machine queue that it already holds. Only when a step fails again and another project was beside the run does phase wait for a run without neighbours and repeat it once more (DEC-101, T-489, T-492, #87).
+- `phase test-changed` leaves out tests that always run when they already passed in the same `phase run test`, so a repeat runs only what failed (T-490, #87).
+
 ## 2.4.2 (2026-12-29)
 
 M61: The doc tests of a large Rust workspace run in one cargo call.
