@@ -20,8 +20,10 @@
 //!   folder below it are dropped too (T-398); a listed folder of these kinds
 //!   leaves the names out as well; Flutter's notes about a build hook in
 //!   `.dart_tool/hooks_runner` are dropped and left out of listings the same way
-//!   ([`is_flutter_hook_note`], GitHub #72); a `__pycache__` `.pyc` read becomes a read
-//!   of its source (PEP 3147) and every other `__pycache__` path is dropped.
+//!   ([`is_flutter_hook_note`], GitHub #72); Flutter's notes in the `bin/cache`
+//!   folder of its SDK are dropped and left out the same way
+//!   ([`is_flutter_sdk_note`], GitHub #77); a `__pycache__` `.pyc` read becomes a
+//!   read of its source (PEP 3147) and every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
 //!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file, a
@@ -361,6 +363,16 @@ const HOOK_NOTES: [&str; 4] = [
     "stdout.txt",
     "stderr.txt",
     "dependencies.dependencies_hash_file.json",
+];
+
+/// Flutter's notes in the `bin/cache` folder of its SDK, which are no input of a
+/// test: they hold when Flutter last looked for a new version and who holds a
+/// lock (GitHub #77). `flutter.version.json`, `engine.stamp` and every other file
+/// there stay inputs, so a Flutter upgrade runs every test.
+const FLUTTER_SDK_NOTES: [&str; 3] = [
+    "flutter_version_check.stamp",
+    "lockfile",
+    "flutter.bat.lock",
 ];
 
 /// The file in the `<hash>` folder of a build hook that names what it built.
@@ -1207,6 +1219,7 @@ impl Normalizer {
             || self.is_cargo_rustc_info(&abs)
             || self.is_vitest_cache_file(&abs)
             || self.is_flutter_hook_file(&abs)
+            || self.is_flutter_sdk_file(&abs)
         {
             return Ok(Place::Dropped);
         }
@@ -1277,6 +1290,12 @@ impl Normalizer {
     /// [`is_flutter_hook_note`].
     fn is_flutter_hook_file(&self, abs: &AbsPath) -> bool {
         is_flutter_hook_note(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
+    }
+
+    /// True when `abs` is one of Flutter's notes in an SDK's `bin/cache` folder,
+    /// see [`is_flutter_sdk_note`].
+    fn is_flutter_sdk_file(&self, abs: &AbsPath) -> bool {
+        is_flutter_sdk_note(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
     }
 
     /// True when `path` is `root` or lies below it.
@@ -1833,7 +1852,8 @@ fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
 ///   ([`UNREADABLE`]) compare by exact digest equality.
 pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bool {
     // A record of an older phase may still have one of Flutter's notes.
-    if is_flutter_hook_note(Path::new(path.strip_prefix(ABS_PREFIX).unwrap_or(path))) {
+    let file = Path::new(path.strip_prefix(ABS_PREFIX).unwrap_or(path));
+    if is_flutter_hook_note(file) || is_flutter_sdk_note(file) {
         return true;
     }
     if recorded == OUTPUT {
@@ -2057,6 +2077,25 @@ fn is_flutter_hook_output(path: &Path) -> bool {
     fold(&name.to_string_lossy()) == HOOK_OUTPUT && is_flutter_hook_dir(dir)
 }
 
+/// True when `path` is one of Flutter's notes in the `bin/cache` folder of its
+/// SDK (see [`FLUTTER_SDK_NOTES`], GitHub #77): the folder is named `cache`, lies
+/// directly in a folder named `bin`, and that `bin` folder holds `flutter.bat` or
+/// `flutter`. Any other `cache` folder, or a `bin` folder without the script,
+/// keeps its files.
+fn is_flutter_sdk_note(path: &Path) -> bool {
+    let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+        return false;
+    };
+    let name = fold(&name.to_string_lossy());
+    let is = |up: usize, name: &str| folded_name_at(dir, up).as_deref() == Some(name);
+    FLUTTER_SDK_NOTES.contains(&name.as_str())
+        && is(0, "cache")
+        && is(1, "bin")
+        && dir
+            .parent()
+            .is_some_and(|bin| bin.join("flutter.bat").is_file() || bin.join("flutter").is_file())
+}
+
 /// The folded name of the folder `up` levels above `dir` (0 is `dir` itself),
 /// when it has one.
 fn folded_name_at(dir: &Path, up: usize) -> Option<String> {
@@ -2067,7 +2106,8 @@ fn folded_name_at(dir: &Path, up: usize) -> Option<String> {
 /// The entry names of folder `dir` without `__pycache__`, without
 /// `.rustc_info.json` when `dir` is a cargo target folder (T-371), without
 /// Vitest's cache files in their folders (T-398) and without Flutter's notes
-/// about build hooks (GitHub #72), each with whether it is a folder.
+/// about build hooks (GitHub #72) and its SDK notes (GitHub #77), each with
+/// whether it is a folder.
 fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -2080,7 +2120,8 @@ fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
             continue;
         }
         let path = dir.join(&name);
-        if is_vitest_cache_path(&path) || is_flutter_hook_note(&path) {
+        if is_vitest_cache_path(&path) || is_flutter_hook_note(&path) || is_flutter_sdk_note(&path)
+        {
             continue;
         }
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
