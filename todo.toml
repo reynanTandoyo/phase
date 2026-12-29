@@ -1,2 +1,2 @@
 verify_when = "wave"
-shared_files = ["src/cli.rs", "tests/cli_parse_tests.rs"]
+shared_files = ["src/cli.rs", "tests/cli_parse_tests.rs", "src/cmd/test_changed.rs", "live/run.py"]
