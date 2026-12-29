@@ -6,8 +6,9 @@
 //! format) after each unit.
 //!
 //! Traced (M25, T-205): [`RustBuild::build`] builds the selected targets once,
-//! untraced, with `cargo test --no-run --message-format=json-render-diagnostics`
-//! and reads every test executable from the `compiler-artifact` messages.
+//! untraced, with `cargo test --no-run` and reads every test executable from the
+//! `compiler-artifact` messages. In a workspace one call builds the targets of
+//! all packages (T-457, [`workspace_build_args`]).
 //! [`RustBuild::unit_command`] runs one unit's executable directly from its
 //! package folder (a lib unit with its module filter), so the tracer sees
 //! only the test run, with the variables `cargo test` sets at run time in its
@@ -89,6 +90,11 @@ use crate::select::{
 /// longer list, so the command stays below the 8191-character limit of
 /// `cmd.exe`.
 pub const MAX_EXACT_FILTER_LEN: usize = 6000;
+
+/// The longest `cargo` command line (in bytes, with separators) that
+/// [`workspace_build_args`] makes. Windows starts no command with more than
+/// 32767 characters.
+pub const MAX_BUILD_COMMAND_LEN: usize = 30_000;
 
 /// The tag file cargo writes into every target folder.
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
@@ -411,15 +417,19 @@ impl Default for RustBuild {
 }
 
 impl RustBuild {
-    /// Builds the selected non-doc targets of `units` (all from `project`)
-    /// once per package with `cargo test --no-run
-    /// --message-format=json-render-diagnostics` (the package and target
-    /// flags of [`StackRunner::run`]) and reads every test executable, every
-    /// dep-info file and what every build script printed. Compiler errors are
-    /// printed to stderr as `echo` says; a failed build fails every selected
-    /// unit of its package ([`RustBuild::failed`]). `universe` holds the files
-    /// git lists in the repository at `root`, `rust_args` are the cargo options
-    /// of `[test_select] rust_args`.
+    /// Builds the selected non-doc targets of `units` (all from `project`) and
+    /// reads every test executable, every dep-info file and what every build
+    /// script printed. A workspace with several packages is built in one call
+    /// ([`workspace_build_args`]). A package is built in a call of its own (the
+    /// package and target flags of [`StackRunner::run`]) when it is the only one
+    /// of the project, when `cargo metadata` does not describe every selected
+    /// package, or when the one call gave it no program and no compiler error
+    /// says why.
+    ///
+    /// Compiler errors are printed to stderr as `echo` says; a failed build fails
+    /// every selected unit of its package ([`RustBuild::failed`]). `universe`
+    /// holds the files git lists in the repository at `root`, `rust_args` are the
+    /// cargo options of `[test_select] rust_args`.
     pub fn build(
         root: &Path,
         project: &Project,
@@ -429,49 +439,101 @@ impl RustBuild {
         echo: Echo,
     ) -> Result<Self, PhaseError> {
         let cwd = project_cwd(root, project);
-        let err_sink = match echo {
-            Echo::Silent => Sink::None,
-            Echo::Split | Echo::Stderr => Sink::Stderr,
-        };
         let mut build = Self::default();
-        let mut libs = Vec::new();
-        // Read after the first build that succeeded: cargo has then written
-        // `Cargo.lock` and has the packages at hand.
+        let selected = group_targets(units);
         let mut metadata = None;
-        let mut graph = PackageGraph::default();
-        for (pkg, targets) in group_targets(units) {
+        if !selected.is_empty() {
+            metadata = cargo_metadata(&cwd, rust_args).ok();
+        }
+        let mut graph = metadata
+            .as_ref()
+            .map(PackageGraph::read)
+            .unwrap_or_default();
+        // The packages to build in a call of their own.
+        let mut alone: Vec<&str> = selected.keys().map(String::as_str).collect();
+        // Without the packages behind each selected one, the programs and inputs
+        // of several could not be told apart.
+        let is_described = |pkg: &&str| {
+            let closure = graph.member(pkg).and_then(|id| graph.closure(id));
+            closure.is_some()
+        };
+        if graph.members.len() > 1 && !alone.is_empty() && alone.iter().all(is_described) {
+            let count = match alone.len() {
+                1 => "1 package".to_string(),
+                count => format!("{count} packages"),
+            };
+            let line = format!("Building the Rust tests of {count} in one call...\n");
+            echo_bytes(echo, &line, true);
+            let args = workspace_build_args(units, rust_args);
+            let started = Instant::now();
+            let outcome = run_test_program(
+                Path::new("cargo"),
+                &cwd,
+                &args,
+                diagnostics_sink(echo),
+                stderr_sink(echo),
+            )?;
+            let seconds = started.elapsed().as_secs_f64();
+            let report = BuildReport::read(&outcome.stdout);
+            let broken = packages_with_errors(&outcome.stdout);
+            alone.clear();
+            for (pkg, targets) in &selected {
+                build.add_package(root, project, universe, pkg, &report, &graph);
+                let is_complete = build.packages.get(pkg).is_some_and(|package| {
+                    let mut keys = targets.keys();
+                    keys.all(|key| package.binaries.contains_key(&key))
+                });
+                if is_complete {
+                    continue;
+                }
+                let closure = graph.member(pkg).and_then(|id| graph.closure(id));
+                let has_error =
+                    closure.is_some_and(|ids| ids.iter().any(|id| broken.contains(*id)));
+                if has_error {
+                    let failed = PackageBuild::failed_after(seconds);
+                    build.packages.insert(pkg.clone(), failed);
+                } else {
+                    alone.push(pkg);
+                }
+            }
+        }
+        for (pkg, targets) in &selected {
+            if !alone.contains(&pkg.as_str()) {
+                continue;
+            }
             let mut args = cargo_test(rust_args);
             args.push("--no-run".to_string());
             args.push("--message-format=json-render-diagnostics".to_string());
-            args.extend(targets.args(project, &pkg));
+            args.extend(targets.args(project, pkg));
             let started = Instant::now();
-            let outcome = run_test_program(Path::new("cargo"), &cwd, &args, Sink::None, err_sink)?;
+            let outcome = run_test_program(
+                Path::new("cargo"),
+                &cwd,
+                &args,
+                Sink::None,
+                stderr_sink(echo),
+            )?;
             if !outcome.success {
-                let failed = PackageBuild {
-                    failed: Some(started.elapsed().as_secs_f64()),
-                    ..PackageBuild::default()
-                };
-                build.packages.insert(pkg, failed);
+                let failed = PackageBuild::failed_after(started.elapsed().as_secs_f64());
+                build.packages.insert(pkg.clone(), failed);
                 continue;
             }
-            if metadata.is_none() {
-                let read = cargo_metadata(&cwd, rust_args);
-                if let Ok(found) = &read {
-                    graph = PackageGraph::read(found);
-                }
-                metadata = Some(read);
+            // After a build that succeeded, cargo has written `Cargo.lock` and has
+            // the packages at hand.
+            if metadata.is_none()
+                && let Ok(found) = cargo_metadata(&cwd, rust_args)
+            {
+                graph = PackageGraph::read(&found);
+                metadata = Some(found);
             }
             let report = BuildReport::read(&outcome.stdout);
-            build.add_package(root, project, universe, &pkg, &report, &graph);
-            if targets.lib {
-                libs.push(pkg);
-            }
+            build.add_package(root, project, universe, pkg, &report, &graph);
         }
         build.config = cargo_config(&cwd, rust_args);
         if build.packages.values().any(|pkg| !pkg.binaries.is_empty()) {
             let metadata = match metadata {
-                Some(Ok(metadata)) => metadata,
-                _ => members_metadata(&cwd, rust_args)?,
+                Some(metadata) => metadata,
+                None => members_metadata(&cwd, rust_args)?,
             };
             build.read_run_settings(&cwd, rust_args, &metadata);
             if let Err(reason) = &build.runner {
@@ -482,11 +544,17 @@ impl RustBuild {
                 echo_bytes(echo, &warning, true);
             }
         }
-        for pkg in libs {
-            let listed = build.list_lib_tests(&pkg);
-            if let Some(package) = build.packages.get_mut(&pkg) {
-                package.lib_tests =
-                    Some(listed.map(|all| LibTests::of_package(all, project, &pkg)));
+        for (pkg, _) in selected.iter().filter(|(_, targets)| targets.lib) {
+            if build
+                .packages
+                .get(pkg)
+                .is_none_or(|package| package.failed.is_some())
+            {
+                continue;
+            }
+            let listed = build.list_lib_tests(pkg);
+            if let Some(package) = build.packages.get_mut(pkg) {
+                package.lib_tests = Some(listed.map(|all| LibTests::of_package(all, project, pkg)));
             }
         }
         Ok(build)
@@ -771,6 +839,14 @@ impl RustBuild {
 }
 
 impl PackageBuild {
+    /// A package whose build failed after `seconds`.
+    fn failed_after(seconds: f64) -> Self {
+        Self {
+            failed: Some(seconds),
+            ..Self::default()
+        }
+    }
+
     /// Takes the test executables and the shared inputs from `artifacts`.
     /// Relative dep-info paths are relative to the workspace folder `cwd`
     /// (where rustc ran).
@@ -4127,24 +4203,117 @@ impl PackageTargets {
         if self.lib {
             args.push("--lib".to_string());
         }
-        for test_name in &self.tests {
-            args.push("--test".to_string());
-            args.push(test_name.clone());
-        }
-        for bin_name in &self.bins {
-            args.push("--bin".to_string());
-            args.push(bin_name.clone());
-        }
-        for example_name in &self.examples {
-            args.push("--example".to_string());
-            args.push(example_name.clone());
-        }
-        for bench_name in &self.benches {
-            args.push("--bench".to_string());
-            args.push(bench_name.clone());
+        for (kind, _, names) in self.named() {
+            for name in names {
+                args.push(format!("--{kind}"));
+                args.push(name.clone());
+            }
         }
         args
     }
+
+    /// The names of each kind with the flag for one target (without `--`) and
+    /// the flag for all targets of the kind.
+    fn named(&self) -> [(&'static str, &'static str, &BTreeSet<String>); 4] {
+        [
+            ("test", "--tests", &self.tests),
+            ("bin", "--bins", &self.bins),
+            ("example", "--examples", &self.examples),
+            ("bench", "--benches", &self.benches),
+        ]
+    }
+
+    /// The [`unit_key`] of every target.
+    fn keys(&self) -> impl Iterator<Item = (String, String)> {
+        let lib = self.lib.then(|| ("lib".to_string(), String::new()));
+        let named = self.named().into_iter().flat_map(|(kind, _, names)| {
+            names
+                .iter()
+                .map(move |name| (kind.to_string(), name.clone()))
+        });
+        lib.into_iter().chain(named)
+    }
+
+    /// Adds the targets of another package; a name that both have counts once.
+    fn merge(&mut self, other: Self) {
+        self.lib |= other.lib;
+        self.tests.extend(other.tests);
+        self.bins.extend(other.bins);
+        self.examples.extend(other.examples);
+        self.benches.extend(other.benches);
+    }
+}
+
+/// The arguments of the one `cargo` call that builds the selected non-doc targets
+/// of `units` in all packages of their workspace.
+///
+/// It names no package: the features of a shared crate depend on the packages in
+/// the call, so with a list of them cargo would compile it again whenever the
+/// selection changes. `--workspace` gives the same features every time.
+/// `--no-fail-fast` builds everything that does not need a broken crate, and only
+/// with `json` do the messages of the compiler name their package.
+///
+/// The names of a kind give way to the flag for all of its targets, the longest
+/// list first, while the command is longer than [`MAX_BUILD_COMMAND_LEN`].
+pub fn workspace_build_args(units: &[&TestUnit], rust_args: &[String]) -> Vec<String> {
+    let mut args = cargo_test(rust_args);
+    args.extend(["--workspace", "--no-run"].map(str::to_string));
+    // Cargo refuses the option twice.
+    if !args.iter().any(|arg| arg == "--no-fail-fast") {
+        args.push("--no-fail-fast".to_string());
+    }
+    args.push("--message-format=json".to_string());
+    let mut targets = PackageTargets::default();
+    for (_, of_package) in group_targets(units) {
+        targets.merge(of_package);
+    }
+    if targets.lib {
+        args.push("--lib".to_string());
+    }
+    // A space and two quotes for each argument.
+    let length = |args: &[String]| args.iter().map(|arg| arg.len() + 3).sum::<usize>();
+    let mut kinds: Vec<(&str, Vec<String>)> = targets
+        .named()
+        .into_iter()
+        .map(|(kind, all, names)| {
+            let named = names
+                .iter()
+                .flat_map(|name| [format!("--{kind}"), name.clone()]);
+            (all, named.collect())
+        })
+        .collect();
+    let mut total = "cargo".len() + length(&args);
+    total += kinds.iter().map(|(_, named)| length(named)).sum::<usize>();
+    while total > MAX_BUILD_COMMAND_LEN {
+        let longest = kinds
+            .iter_mut()
+            .filter(|(_, named)| named.len() > 1)
+            .max_by_key(|(_, named)| length(named));
+        let Some((all, named)) = longest else {
+            break;
+        };
+        total -= length(named);
+        *named = vec![(*all).to_string()];
+        total += length(named);
+    }
+    args.extend(kinds.into_iter().flat_map(|(_, named)| named));
+    args
+}
+
+/// The ids of the packages for which the JSON lines `stdout` of a cargo call hold
+/// an error of the compiler.
+fn packages_with_errors(stdout: &str) -> BTreeSet<String> {
+    let messages = stdout.lines().filter_map(compiler_message);
+    messages
+        .filter(|found| found.pointer("/message/level").and_then(Value::as_str) == Some("error"))
+        .filter_map(|found| text(&found, "package_id").map(str::to_string))
+        .collect()
+}
+
+/// The `compiler-message` in one line of cargo's JSON output.
+fn compiler_message(line: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    (text(&value, "reason")? == "compiler-message").then_some(value)
 }
 
 /// The selected non-doc targets of `units` per package; packages without
@@ -4353,6 +4522,23 @@ fn echo_bytes(echo: Echo, text: &str, is_stderr: bool) {
     }
 }
 
+/// Where cargo's stderr goes while phase reads its stdout.
+fn stderr_sink(echo: Echo) -> Sink {
+    match echo {
+        Echo::Silent => Sink::None,
+        Echo::Split | Echo::Stderr => Sink::Stderr,
+    }
+}
+
+/// Where the JSON messages of cargo go: what the compiler said, as text to where
+/// cargo's stderr goes.
+fn diagnostics_sink(echo: Echo) -> Sink {
+    match echo {
+        Echo::Silent => Sink::None,
+        Echo::Split | Echo::Stderr => Sink::Diagnostics,
+    }
+}
+
 struct CargoOutcome {
     success: bool,
     stdout: String,
@@ -4450,9 +4636,30 @@ enum Sink {
     None,
     Stdout,
     Stderr,
+    /// The text of each `compiler-message` in cargo's JSON lines, to stderr.
+    Diagnostics,
 }
 
 impl Sink {
+    /// Writes the new part of `captured`, which starts at `shown`, and returns
+    /// where the next one starts. Diagnostics wait for the end of their line.
+    fn write_new(self, captured: &[u8], shown: usize) -> usize {
+        let new = captured.get(shown..).unwrap_or_default();
+        if !matches!(self, Self::Diagnostics) {
+            self.write(new);
+            return captured.len();
+        }
+        let Some(end) = new.iter().rposition(|byte| *byte == b'\n') else {
+            return shown;
+        };
+        let lines = String::from_utf8_lossy(new.get(..end).unwrap_or_default());
+        for message in lines.lines().filter_map(compiler_message) {
+            let rendered = message.pointer("/message/rendered").and_then(Value::as_str);
+            Self::Stderr.write(rendered.unwrap_or_default().as_bytes());
+        }
+        shown + end + 1
+    }
+
     fn write(self, bytes: &[u8]) {
         let _ = match self {
             Self::None => Ok(()),
@@ -4464,6 +4671,8 @@ impl Sink {
                 let mut err = io::stderr().lock();
                 err.write_all(bytes).and_then(|()| err.flush())
             }
+            // Only whole lines can be read, see `write_new`.
+            Self::Diagnostics => Ok(()),
         };
     }
 }
@@ -4471,14 +4680,15 @@ impl Sink {
 fn pump<R: Read + Send + 'static>(mut source: R, sink: Sink) -> JoinHandle<io::Result<Vec<u8>>> {
     thread::spawn(move || {
         let mut captured = Vec::new();
+        let mut shown = 0;
         let mut chunk = [0u8; 8192];
         loop {
             match source.read(&mut chunk) {
                 Ok(0) => return Ok(captured),
                 Ok(read) => {
                     let bytes = chunk.get(..read).unwrap_or_default();
-                    sink.write(bytes);
                     captured.extend_from_slice(bytes);
+                    shown = sink.write_new(&captured, shown);
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(err) => return Err(err),
