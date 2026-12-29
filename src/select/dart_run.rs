@@ -17,7 +17,7 @@
 //! A list of files that is too long for one command line becomes several calls
 //! ([`MAX_COMMAND_CHARS`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use crate::error::PhaseError;
 use crate::runner::{Echo, RunOptions, RunOutcome, run_shell};
 use crate::select::dart::parse_pubspec;
 use crate::select::rust_run::format_step_line;
-use crate::select::trace;
+use crate::select::trace::{self, ABS_PREFIX, Observation};
 use crate::select::{
     Project, SharedCommand, StackRunner, TestUnit, UnitCommand, UnitResult, in_dir,
 };
@@ -631,6 +631,46 @@ fn match_suite_to_unit(suite_path: &str, matchers: &[UnitMatcher]) -> Option<usi
         }
     }
     best.map(|(idx, _)| idx)
+}
+
+/// Removes from the observations of the shared part of a Flutter call what only
+/// the flutter tool itself looks at outside the tests (GitHub #79): every
+/// observation of the package's `android/local.properties`, and a listing or
+/// search of the `home` folder or of a folder above it. Paths are compared
+/// without regard to case. `project_dir` is repository-relative.
+pub fn without_tool_inputs(
+    shared: &mut BTreeSet<Observation>,
+    project_dir: &str,
+    home: Option<&Path>,
+) {
+    let fold = |path: &str| {
+        let path = path.strip_prefix(ABS_PREFIX).unwrap_or(path);
+        normalize_path(path).trim_end_matches('/').to_lowercase()
+    };
+    let properties = fold("android/local.properties");
+    let properties = if project_dir.is_empty() {
+        properties
+    } else {
+        format!("{}/{properties}", fold(project_dir))
+    };
+    let home = home
+        .map(|home| fold(&home.to_string_lossy()))
+        .filter(|home| !home.is_empty());
+    shared.retain(|observation| {
+        let path = observation.path();
+        if fold(path) == properties {
+            return false;
+        }
+        let is_folder_look = matches!(
+            observation,
+            Observation::Listed(_) | Observation::Searched { .. }
+        );
+        let (Some(home), true, true) = (&home, is_folder_look, path.starts_with(ABS_PREFIX)) else {
+            return true;
+        };
+        let folder = fold(path);
+        *home != folder && !home.starts_with(&format!("{folder}/"))
+    });
 }
 
 /// Normalizes a suite path: `/` separators, no `./` prefix, and no `file://`

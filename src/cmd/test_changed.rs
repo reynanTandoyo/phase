@@ -184,6 +184,7 @@ use crate::git::Repo;
 use crate::queue::Target;
 use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
 use crate::select::covered::{CheckFiles, Proof, passed_units};
+use crate::select::dart_run::without_tool_inputs;
 use crate::select::engine::{
     NoHistoryBase, TraceContext, changed_paths, select_since, select_traced_since, traced_inputs,
 };
@@ -4265,6 +4266,22 @@ fn trace_files<'a>(
         observed
     };
     let whole = not_split.is_some().then(|| trace.whole());
+    let shared = whole
+        .is_none()
+        .then(|| normalizer.normalize(&trace.shared).observations);
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    // The paths of the shared part that only the flutter tool looked at.
+    let tool_inputs = |job: &TracedJob<'_>| -> BTreeSet<String> {
+        let Some(shared) = shared.as_ref().filter(|_| job.unit.stack == Stack::Dart) else {
+            return BTreeSet::new();
+        };
+        let mut kept = shared.clone();
+        let home = home.as_deref().map(Path::new);
+        without_tool_inputs(&mut kept, &job.unit.project_dir, home);
+        let gone = shared.difference(&kept);
+        gone.map(|observation| observation.path().to_string())
+            .collect()
+    };
     let passes = passed
         .iter()
         .map(|&job| {
@@ -4275,7 +4292,15 @@ fn trace_files<'a>(
                     if let Some(own_log) = logs.get(job.unit.id.as_str()) {
                         log.add(own_log);
                     }
-                    divided(job, &log)
+                    let mut observed = divided(job, &log);
+                    // What the unit's own processes observed stays.
+                    let gone = tool_inputs(job);
+                    let own = own.get(job.unit.id.as_str());
+                    observed.observations.retain(|observation| {
+                        !gone.contains(observation.path())
+                            || own.is_some_and(|own| own.observations.contains(observation))
+                    });
+                    observed
                 }
             };
             (job, observed)
