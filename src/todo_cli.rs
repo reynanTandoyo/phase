@@ -145,6 +145,32 @@ impl TodoCli {
         Ok(raw.into_task_info(waiting_on, ancestors))
     }
 
+    /// The `files` of the task `id` in todo: the paths it may change, in the order
+    /// todo has them. An entry that ends in `/` is a folder. Empty when the task
+    /// names none.
+    pub fn task_files(&self, id: &str) -> Result<Vec<String>, PhaseError> {
+        let output = self.run(&["show", id, "--json"])?;
+        let env: TodoEnvelope<RawTaskFiles> = parse_json_envelope(&output, Some(id))?;
+        let files = unwrap_envelope(env, Some(id))?.files.unwrap_or_default();
+        Ok(files
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Adds a dated note to the task `id`, via
+    /// `todo note <id> <text> --agent <agent> --json`. The status stays as it is.
+    pub fn note(&self, id: &str, text: &str, agent: &str) -> Result<(), PhaseError> {
+        let output = self.run(&["note", id, text, "--agent", agent, "--json"])?;
+        let env: TodoEnvelope<serde::de::IgnoredAny> = parse_json_envelope(&output, Some(id))?;
+        if env.ok {
+            return Ok(());
+        }
+        unwrap_envelope(env, Some(id)).map(|_| ())
+    }
+
     /// The unfinished dependencies of the milestone `id`, from `todo show`.
     /// A milestone that todo does not find has none.
     fn milestone_dependencies(&self, id: &str) -> Result<Vec<String>, PhaseError> {
@@ -495,6 +521,13 @@ struct RawVerifyWaveData {
 #[derive(Deserialize)]
 struct RawMarkedData {
     marked: Vec<String>,
+}
+
+/// The `files` field of `todo show --json`: one text, separated by commas.
+#[derive(Deserialize)]
+struct RawTaskFiles {
+    #[serde(default)]
+    files: Option<String>,
 }
 
 #[derive(Deserialize)]

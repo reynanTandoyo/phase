@@ -17,6 +17,10 @@
 //! the orchestrator made by hand, after checking that the commit holds every
 //! change of the task branch.
 //!
+//! A task that is done and has landed, and whose worker has not left, can land
+//! once more with the same command (T-460, GitHub #76): a follow-up. The task
+//! stays done, phase checks the changed files itself, and todo gets a note.
+//!
 //! `phase leave <id>` removes the task worktree and branch after the worker has
 //! reported to its orchestrator. When Orca manages the worktree it does the
 //! removal and ends the worker's session (T-120). Otherwise git removes it
@@ -179,6 +183,10 @@ pub fn run_land(args: &LandArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
 /// nothing is changed: the orchestrator resolves a conflict, so the worker only
 /// reports it with `todo stuck`. A failing real `todo done` comes after the land
 /// is recorded, so its error names the `todo done` command to run by hand.
+///
+/// A follow-up of a landed task (see [`find_follow_up`]) goes the same way, but
+/// [`check_follow_up_files`] takes the place of the dry run and `todo note` that
+/// of `todo done` (T-460).
 pub fn run_land_with_todo(
     args: &LandArgs,
     ctx: &Ctx,
@@ -229,6 +237,13 @@ fn run_land_inner(
     ensure_target_checked_out(&land)?;
     let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
     let todo = TodoCli::new(todo_program);
+    let follow_up = find_follow_up(&land, &todo)?;
+    if let Some(landed) = &follow_up {
+        // Before the branch is rebased, so a refusal moves nothing.
+        refuse_follow_up_without_commit(&land, landed)?;
+        let base = land.worktree.merge_base("HEAD", &land.target)?;
+        check_follow_up_files(&land, &todo, &base, "HEAD")?;
+    }
 
     // Before joining the line (DEC-070): rebase onto the current target commit
     // and run (or skip) the land check so other workers never wait for it.
@@ -237,6 +252,9 @@ fn run_land_inner(
     let head_before_rebase = land.worktree.head_sha()?;
     let pre_target = land.worktree.merge_base(&land.target, &land.target)?;
     rebase_onto_or_refuse(&land, &pre_target)?;
+    if let Some(landed) = &follow_up {
+        refuse_follow_up_without_commit(&land, landed)?;
+    }
     refuse_empty_from_main(&land)?;
     let pre_head = land.worktree.head_sha()?;
 
@@ -266,6 +284,11 @@ fn run_land_inner(
     // pre-lock check or wait has no time limit, so either may have changed.
     land = resolve(&args.task, &ctx.dir)?;
     ensure_target_checked_out(&land)?;
+    // The task may have been reopened or finished during the wait as well.
+    let follow_up = find_follow_up(&land, &todo)?;
+    if let Some(landed) = &follow_up {
+        refuse_follow_up_without_commit(&land, landed)?;
+    }
     squash_merged_branch(&land, echo)?;
 
     let mut attempt = 1;
@@ -273,7 +296,7 @@ fn run_land_inner(
     let mut dirty_wait_started: Option<Instant> = None;
     let mut last_dirty_printed: Option<Vec<String>> = None;
     let mut last_todo_checked_sha: Option<String> = None;
-    loop {
+    let landed_on = loop {
         ensure_target_checked_out(&land)?;
         refuse_empty_from_main(&land)?;
         let target_now = land.main.head_sha()?;
@@ -281,6 +304,9 @@ fn run_land_inner(
         if base != target_now {
             land_guard.set_reason(None);
             rebase_onto_or_refuse(&land, &target_now)?;
+        }
+        if let Some(landed) = &follow_up {
+            refuse_follow_up_without_commit(&land, landed)?;
         }
         if land.worktree.commits_ahead(&target_now)? == 0 {
             refuse_empty_from_main(&land)?;
@@ -306,13 +332,17 @@ fn run_land_inner(
         }
         let head_for_merge = land.worktree.head_sha()?;
         if last_todo_checked_sha.as_deref() != Some(head_for_merge.as_str()) {
-            check_todo_done(&land, todo_program, note, &head_for_merge)?;
+            if follow_up.is_some() {
+                check_follow_up_files(&land, &todo, &target_now, &head_for_merge)?;
+            } else {
+                check_todo_done(&land, todo_program, note, &head_for_merge)?;
+            }
             last_todo_checked_sha = Some(head_for_merge.clone());
         }
         match fast_forward(&land, echo)? {
             FfOutcome::Merged => {
                 land_guard.set_reason(None);
-                break;
+                break target_now;
             }
             FfOutcome::NotFastForward if attempt < MAX_LAND_ATTEMPTS => {
                 land_guard.set_reason(None);
@@ -359,23 +389,49 @@ fn run_land_inner(
                 .with_fix(format!("phase land {}", land.record.task_id)));
             }
         }
-    }
+    };
 
     let sha = land.worktree.head_sha()?;
     let push = push_target(&land);
-    record_land(&land, &sha, &push, &check_report)?;
+    let is_follow_up = follow_up.is_some();
+    record_land(&land, &landed_on, &sha, &push, &check_report, is_follow_up)?;
     remove_saved_land_check(&land.main.phase_dir(), &land.record.task_id);
-    finish_task(&land, &sha, note, &todo)?;
-
     let task = land.record.task_id.as_str();
     let short = sha.get(..8).unwrap_or(&sha);
+    let note_warning = if is_follow_up {
+        // The code has landed, so a missing note is only a warning.
+        todo.clone()
+            .with_cwd(land.worktree.root())
+            .note(
+                task,
+                &format!("follow-up {short}: {note}"),
+                &land.record.agent_name,
+            )
+            .err()
+            .map(|err| format!("todo note {task} failed: {err}"))
+    } else {
+        finish_task(&land, &sha, note, &todo)?;
+        None
+    };
+
     let label = if no_repo_change {
         format!("{task} (no repository change)")
     } else {
         task.to_owned()
     };
+    let (what, todo_text) = match (&note_warning, is_follow_up) {
+        (Some(warning), _) => (
+            format!("a follow-up of {task}"),
+            format!("The task stays done. warning: {warning}"),
+        ),
+        (None, true) => (
+            format!("a follow-up of {task}"),
+            "The task stays done; todo note ok.".to_owned(),
+        ),
+        (None, false) => (label, "todo done ok.".to_owned()),
+    };
     let human = format!(
-        "Landed {label}: {} is now at {short} ({}). todo done ok.\nReport to the orchestrator now (Orca: worker_done), then run `phase leave {task}` as your last command.",
+        "Landed {what}: {} is now at {short} ({}). {todo_text}\nReport to the orchestrator now (Orca: worker_done), then run `phase leave {task}` as your last command.",
         land.target,
         push.describe(&land.target)
     );
@@ -391,8 +447,134 @@ fn run_land_inner(
         "pushed": matches!(push, Push::Pushed { .. }),
         "push_warning": push_warning,
         "land_check": check_report,
+        "follow_up": is_follow_up,
+        "note_warning": note_warning,
     });
     Ok(Report::new("land", data, human).with_next(vec![format!("phase leave {task}")]))
+}
+
+/// The last landing of the task when this land is a follow-up of it (T-460): the
+/// task has a [`LandRecord`] in this cycle, its worker has not left, and todo
+/// shows the task as done. A task that was reopened lands as before.
+fn find_follow_up(land: &LandContext, todo: &TodoCli) -> Result<Option<LandRecord>, PhaseError> {
+    let Some(landed) = landing_not_left(land)? else {
+        return Ok(None);
+    };
+    let task = todo
+        .clone()
+        .with_cwd(land.worktree.root())
+        .task(&land.record.task_id)?;
+    Ok(task.status.eq_ignore_ascii_case("done").then_some(landed))
+}
+
+/// The last [`LandRecord`] of the task, unless its worker has left.
+fn landing_not_left(land: &LandContext) -> Result<Option<LandRecord>, PhaseError> {
+    let state = land.store.read_unlocked()?;
+    Ok(state
+        .land_for(&land.record.task_id)
+        .filter(|landed| landed.left_at.is_none())
+        .cloned())
+}
+
+/// Refuses a follow-up whose branch has no commit that the target lacks. The
+/// landed commit is on the target, so every such commit came after the landing.
+fn refuse_follow_up_without_commit(
+    land: &LandContext,
+    landed: &LandRecord,
+) -> Result<(), PhaseError> {
+    if land.worktree.commits_ahead(&land.target)? > 0 {
+        return Ok(());
+    }
+    let task = land.record.task_id.as_str();
+    let short = landed.sha.get(..8).unwrap_or(&landed.sha);
+    Err(PhaseError::gate_refused(format!(
+        "{task} has landed already at {short}; commit the fix on the task branch and run phase land {task} again; do not reopen the task"
+    ))
+    .with_hint(format!(
+        "without a fix to land, run phase leave {task} as your last command"
+    ))
+    .with_fix(format!("phase land {task}")))
+}
+
+/// Checks the files of a follow-up, in place of `todo done --dry-run` (T-460).
+/// Every path that differs between `base` and `head` must have been changed by an
+/// earlier landing of the task, lie in the task's `files` in todo, or be in
+/// `clean_ignore`.
+fn check_follow_up_files(
+    land: &LandContext,
+    todo: &TodoCli,
+    base: &str,
+    head: &str,
+) -> Result<(), PhaseError> {
+    let task = land.record.task_id.as_str();
+    let landed = landed_paths(land)?;
+    let mut outside: Vec<String> = land
+        .worktree
+        .paths_between(base, head)?
+        .into_iter()
+        .filter(|path| {
+            !landed.contains(path) && !is_clean_ignored(path, land.config.clean_ignore())
+        })
+        .collect();
+    if outside.is_empty() {
+        return Ok(());
+    }
+    let files = todo
+        .clone()
+        .with_cwd(land.worktree.root())
+        .task_files(task)?;
+    outside.retain(|path| !files.iter().any(|entry| is_in_files_entry(path, entry)));
+    if outside.is_empty() {
+        return Ok(());
+    }
+    Err(PhaseError::gate_refused(format!(
+        "the follow-up of {task} changes files outside the task: {}; nothing was merged",
+        outside.join(", ")
+    ))
+    .with_hint("add the files to the task if the orchestrator agrees, else take them out of the commit, then run phase land again; do not reopen the task")
+    .with_fix(format!(
+        "todo set {task} --add-files \"{}\" --note \"<why>\" --agent {}",
+        outside.join(","),
+        land.record.agent_name
+    ))
+    .with_fix(format!("phase land {task}")))
+}
+
+/// True when `path` is the `files` entry `entry` or lies in it. Only an entry
+/// that ends in `/` is a folder.
+fn is_in_files_entry(path: &str, entry: &str) -> bool {
+    let entry = entry.replace('\\', "/");
+    let entry = entry.trim_start_matches("./");
+    if entry.ends_with('/') {
+        path.starts_with(entry)
+    } else {
+        path == entry
+    }
+}
+
+/// Every path that the landings of the task in this cycle changed. The journal
+/// has the target commit each one landed on; a landing without it (taken over, or
+/// written by an older version) counts with its last commit only.
+fn landed_paths(land: &LandContext) -> Result<BTreeSet<String>, PhaseError> {
+    let task = land.record.task_id.as_str();
+    let state = land.store.read_unlocked()?;
+    let journal = land.store.read_journal()?;
+    let mut paths = BTreeSet::new();
+    for landed in state
+        .lands
+        .iter()
+        .filter(|landed| landed.task_id.eq_ignore_ascii_case(task))
+    {
+        let base = journal
+            .iter()
+            .rev()
+            .filter(|entry| entry.action == "land")
+            .find(|entry| entry.details["sha"].as_str() == Some(landed.sha.as_str()))
+            .and_then(|entry| entry.details["base"].as_str())
+            .map_or_else(|| format!("{}^1", landed.sha), str::to_owned);
+        paths.extend(land.worktree.paths_between(&base, &landed.sha)?);
+    }
+    Ok(paths)
 }
 
 /// The most differing paths a refused `phase land --already-landed` lists.
@@ -561,21 +743,28 @@ fn check_taken_over(land: &LandContext, rev: &str) -> Result<String, PhaseError>
 
 /// Appends the landed commit to the cycle state as a [`LandRecord`] and writes a
 /// `land` journal entry under the worker's agent name (DEC-037, DEC-070).
-/// `phase leave` sets `left_at` on the record later.
+/// `phase leave` sets `left_at` on the record later. `base` is the target commit
+/// the branch landed on; a follow-up needs it to know the landed files (T-460).
 fn record_land(
     land: &LandContext,
+    base: &str,
     sha: &str,
     push: &Push,
     check_report: &LandCheckReport,
+    follow_up: bool,
 ) -> Result<(), PhaseError> {
-    let details = json!({
+    let mut details = json!({
         "task": land.record.task_id,
         "branch": land.branch,
         "target": land.target,
+        "base": base,
         "sha": sha,
         "pushed": matches!(push, Push::Pushed { .. }),
         "land_check": check_report,
     });
+    if follow_up {
+        details["follow_up"] = Value::Bool(true);
+    }
     append_land_record(land, sha, details)
 }
 
@@ -1712,10 +1901,24 @@ fn check_todo_done(
         .map(str::trim)
         .filter(|message| !message.is_empty())
         .map_or_else(|| last_output_line(&output), str::to_owned);
+    let code = envelope
+        .as_ref()
+        .and_then(|env| env["error"]["code"].as_str())
+        .unwrap_or_default();
+    let mut hint = "fix what todo reports (for example add the file to the task's files with todo set, if the orchestrator agrees), then run phase land again".to_owned();
+    // A landed task that was reopened and that its worker does not hold (T-460).
+    if matches!(code, "NOT_CLAIMED" | "NOT_OWNER" | "ALREADY_CLAIMED")
+        && let Some(landed) = landing_not_left(land)?
+    {
+        hint.push_str(&format!(
+            ". {task} has landed already: do not claim it again, the orchestrator runs todo done {task} --commit {} --defer-verify --agent {agent}, then phase land {task} lands the fix",
+            landed.sha
+        ));
+    }
     Err(PhaseError::gate_refused(format!(
         "todo done --dry-run refused {task}: {message}; nothing was merged"
     ))
-    .with_hint("fix what todo reports (for example add the file to the task's files with todo set, if the orchestrator agrees), then run phase land again")
+    .with_hint(hint)
     .with_fix(format!("phase land {task}")))
 }
 
