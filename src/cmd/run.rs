@@ -27,7 +27,7 @@ use crate::accepted;
 use crate::atomic::write_atomic_str;
 use crate::cli::{RunArgs, RunTarget};
 use crate::cmd::lifecycle::cycle_check_ids;
-use crate::cmd::retry_alone::{self, FirstRun, RETRY_ALONE_VAR, Retry, Tree};
+use crate::cmd::retry_alone::{self, FirstRun, RETRY_ALONE_VAR, RUN_STARTED_AT_VAR, Retry, Tree};
 use crate::cmd::{Ctx, Report, plain_run};
 use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
@@ -1686,12 +1686,13 @@ where
 }
 
 /// Every variable `phase run test` may give test_cmd or a test stage.
-const PHASE_RUN_VARS: [&str; 14] = [
+const PHASE_RUN_VARS: [&str; 15] = [
     TEST_ALL_VAR,
     SELECTION_PATH_VAR,
     TASK_CHECKS_PATH_VAR,
     COVERED_CHECKS_PATH_VAR,
     RETRY_ALONE_VAR,
+    RUN_STARTED_AT_VAR,
     "PHASE_STAGE",
     "PHASE_RERUN_STEPS",
     "PHASE_CHANGED_SINCE",
@@ -2219,6 +2220,7 @@ where
         state,
         ctx,
     } = *run_ctx;
+    let started_at = crate::select::store::timestamp_now();
     let cmd = test_command(config, state)?;
     let test_rule = cycle_test_rule(repo, config, state)?;
 
@@ -2338,6 +2340,7 @@ where
                 changed_files: changed_files.as_ref(),
                 checks: &checks,
                 tree,
+                started_at: &started_at,
                 failed: &retry_steps,
                 excused,
             },

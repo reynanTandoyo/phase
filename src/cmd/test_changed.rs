@@ -177,11 +177,13 @@ use std::sync::{Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::DateTime;
 use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::atomic::write_atomic_str;
 use crate::cli::TestChangedArgs;
+use crate::cmd::retry_alone::{RETRY_ALONE_VAR, RUN_STARTED_AT_VAR};
 use crate::cmd::run::{TEST_ALL_VAR, take_turn};
 use crate::cmd::version::VERSION;
 use crate::cmd::{Ctx, Report};
@@ -840,7 +842,7 @@ impl Plan {
         keep_files_without_unit(&mut listed, &projects);
 
         let env = trace::current_env_snapshot();
-        let selection = match &tracing {
+        let mut selection = match &tracing {
             Tracing::On => {
                 let judged = if all {
                     Cow::Borrowed(&store)
@@ -887,6 +889,7 @@ impl Plan {
                 selection
             }
         };
+        skip_passed_in_run(&mut selection, &store);
         Ok(Self {
             root: root.to_path_buf(),
             universe,
@@ -1144,10 +1147,12 @@ fn run_untraced_passes(selection: &mut Selection, store: &PassStore) {
     select_skipped(
         selection,
         |choice| {
-            !matches!(choice.reason, Reason::NoHistoryUnchanged { .. })
-                && store
-                    .get(&choice.id)
-                    .is_none_or(|record| record.trace.is_none())
+            !matches!(
+                choice.reason,
+                Reason::NoHistoryUnchanged { .. } | Reason::PassedEarlierInRun
+            ) && store
+                .get(&choice.id)
+                .is_none_or(|record| record.trace.is_none())
         },
         &Reason::Untraceable(NOT_TRACED_REASON.to_string()),
     );
@@ -1160,6 +1165,7 @@ fn run_passes_without_build_inputs(selection: &mut Selection, store: &PassStore)
         selection,
         |choice| {
             choice.stack == Stack::Rust
+                && !matches!(choice.reason, Reason::PassedEarlierInRun)
                 && store
                     .get(&choice.id)
                     .and_then(|record| record.trace.as_ref())
@@ -1167,6 +1173,43 @@ fn run_passes_without_build_inputs(selection: &mut Selection, store: &PassStore)
         },
         &Reason::Untraceable(NO_BUILD_INPUTS_REASON.to_string()),
     );
+}
+
+/// In a repeat of failed steps (`PHASE_RETRY_ALONE=1` with a readable
+/// `PHASE_RUN_STARTED_AT`, T-490), moves any selected `Untraceable` unit that
+/// is not in `PHASE_RERUN_STEPS` and has a pass in `store` not older than
+/// `PHASE_RUN_STARTED_AT` to `selection.skipped` with
+/// [`Reason::PassedEarlierInRun`].
+fn skip_passed_in_run(selection: &mut Selection, store: &PassStore) {
+    if std::env::var(RETRY_ALONE_VAR).ok().as_deref() != Some("1") {
+        return;
+    }
+    let Some(started_at) = std::env::var(RUN_STARTED_AT_VAR)
+        .ok()
+        .and_then(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
+    else {
+        return;
+    };
+    let rerun_steps: BTreeSet<String> = std::env::var("PHASE_RERUN_STEPS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let moved = selection.selected.extract_if(.., |choice| {
+        matches!(choice.reason, Reason::Untraceable(_))
+            && !rerun_steps.contains(&choice.id)
+            && store
+                .get(&choice.id)
+                .and_then(|record| DateTime::parse_from_rfc3339(record.at.trim()).ok())
+                .is_some_and(|passed_at| passed_at >= started_at)
+    });
+    selection.skipped.extend(moved.map(|choice| Choice {
+        reason: Reason::PassedEarlierInRun,
+        ..choice
+    }));
+    selection.skipped.sort_by(|a, b| a.id.cmp(&b.id));
 }
 
 /// `store` for the selection, which compares whole listings: a digest without
@@ -1481,7 +1524,8 @@ fn unit_changed_deps(plan: &Plan, unit: &TestUnit, choice: &Choice) -> Option<BT
         | Reason::ToolchainChanged
         | Reason::EnvChanged { .. }
         | Reason::IgnoreRemoved { .. }
-        | Reason::Unchanged { .. } => None,
+        | Reason::Unchanged { .. }
+        | Reason::PassedEarlierInRun => None,
     }
 }
 
@@ -1551,7 +1595,11 @@ fn is_old_env_digest(plan: &Plan, choice: &Choice) -> bool {
 fn old_env_digest_line(plan: &Plan) -> Option<&'static str> {
     if !plan.tracing.traced()
         || plan.selection.selected.is_empty()
-        || !plan.selection.skipped.is_empty()
+        || plan
+            .selection
+            .skipped
+            .iter()
+            .any(|choice| !matches!(choice.reason, Reason::PassedEarlierInRun))
     {
         return None;
     }

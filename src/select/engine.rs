@@ -115,6 +115,9 @@ pub enum Reason {
     /// The digest and every traced observation equal the last pass, recorded
     /// at commit `sha`.
     Unchanged { sha: String },
+    /// The unit always runs (`Untraceable`), but already passed earlier in this
+    /// `phase run test` and is not among the steps being repeated (T-490).
+    PassedEarlierInRun,
 }
 
 impl Reason {
@@ -122,7 +125,9 @@ impl Reason {
     pub fn selects(&self) -> bool {
         !matches!(
             self,
-            Reason::Unchanged { .. } | Reason::NoHistoryUnchanged { .. }
+            Reason::Unchanged { .. }
+                | Reason::NoHistoryUnchanged { .. }
+                | Reason::PassedEarlierInRun
         )
     }
 }
@@ -166,6 +171,7 @@ impl fmt::Display for Reason {
                 let short: String = sha.chars().take(8).collect();
                 write!(f, "unchanged since it passed at {short}")
             }
+            Reason::PassedEarlierInRun => f.write_str("passed earlier in this run"),
         }
     }
 }

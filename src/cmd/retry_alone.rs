@@ -30,6 +30,10 @@ use crate::worktree_ops::{self, quote_arg};
 /// Set to `1` for `test_cmd` in the second run only.
 pub const RETRY_ALONE_VAR: &str = "PHASE_RETRY_ALONE";
 
+/// Set in the repeat of failed steps to the time at which this `phase run test`
+/// began (RFC 3339, UTC, seconds precision, matching `PassRecord::at`).
+pub const RUN_STARTED_AT_VAR: &str = "PHASE_RUN_STARTED_AT";
+
 /// Most names a message lists before it says `and N more`.
 const MAX_NAMES: usize = 10;
 
@@ -93,6 +97,8 @@ pub(super) struct FirstRun<'a> {
     pub(super) checks: &'a [PendingCheck],
     /// The tree just before `test_cmd` started.
     pub(super) tree: &'a Tree,
+    /// When this `phase run test` began (RFC 3339, UTC).
+    pub(super) started_at: &'a str,
     /// The steps to run again.
     pub(super) failed: &'a [String],
     /// The steps that an accepted baseline excuses.
@@ -131,9 +137,9 @@ impl FirstRun<'_> {
     }
 
     /// Runs `test_cmd` with the variables of the first run, `PHASE_RERUN_STEPS`
-    /// with `rerun` and [`RETRY_ALONE_VAR`]. The files behind the
-    /// variables are written again, because another run of this repository may
-    /// have replaced them during the wait.
+    /// with `rerun`, [`RETRY_ALONE_VAR`] and [`RUN_STARTED_AT_VAR`]. The files
+    /// behind the variables are written again, because another run of this
+    /// repository may have replaced them during the wait.
     fn run_again(&self, rerun: &[String]) -> Result<RunOutcome, PhaseError> {
         let mut options = self.options.clone();
         if let Some(files) = self.changed_files {
@@ -145,7 +151,8 @@ impl FirstRun<'_> {
         let (_, options) = CheckReport::create(&run_dir, self.checks, options)?;
         let options = options
             .env("PHASE_RERUN_STEPS", rerun.join(","))
-            .env(RETRY_ALONE_VAR, "1");
+            .env(RETRY_ALONE_VAR, "1")
+            .env(RUN_STARTED_AT_VAR, self.started_at);
         runner::run_shell(self.cmd, &options)
     }
 

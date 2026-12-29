@@ -317,7 +317,7 @@ While `test_cmd` is red no task check runs and none is given back; they stay pen
 
 Some tests fail only when the PC is busy. With `retry_failed_alone = true` (DEC-101, GitHub #35 and #87), when `test_cmd` fails and reports failed steps that no accepted [baseline](#baseline) excuses, `phase run test` runs `test_cmd` again at once, in the place in the [machine queue](#machine-queue) that it already holds. Only when a step fails again and another project was beside the run does it give the place back, wait for a run without neighbours and run the steps that are left once more. This happens only inside a cycle, not for plain runs in DONE and OFF. Failing [test stages](#test-stages) are not run again.
 
-Each repeat gets the variables of the first run, `PHASE_RERUN_STEPS` with the steps to repeat and `PHASE_RETRY_ALONE=1`. **The test script has to act on them**: when `PHASE_RETRY_ALONE` is `1`, run only the steps named in `PHASE_RERUN_STEPS`, print a `PHASE-STEP` line for each of them, and exit 0 when they pass. For example, in a PowerShell test script:
+Each repeat gets the variables of the first run, `PHASE_RERUN_STEPS` with the steps to repeat, `PHASE_RETRY_ALONE=1` and `PHASE_RUN_STARTED_AT` with the UTC time (RFC 3339) at which this `phase run test` began. `phase test-changed` acts on them by itself: when `PHASE_RETRY_ALONE` is `1` and `PHASE_RUN_STARTED_AT` can be read, it skips units that always run (`Untraceable`) when they are not in `PHASE_RERUN_STEPS` and already passed since `PHASE_RUN_STARTED_AT` (`passed earlier in this run`), so only the failed steps (and any always-running unit that did not pass in this run) run again. **A custom test script has to act on them too**: when `PHASE_RETRY_ALONE` is `1`, run only the steps named in `PHASE_RERUN_STEPS`, print a `PHASE-STEP` line for each of them, and exit 0 when they pass. For example, in a PowerShell test script:
 
 ```powershell
 $only = if ($env:PHASE_RETRY_ALONE -eq '1') { $env:PHASE_RERUN_STEPS -split ',' }
@@ -438,6 +438,7 @@ PHASE-STEP lint skipped 0
 | `PHASE_CHANGED_SINCE` | The SHA of the last `phase run test`. Set only when there is an earlier run. |
 | `PHASE_RERUN_STEPS` | The names of the failed steps of the last `phase run test`, separated by commas. Empty when there are none; always set. |
 | `PHASE_RETRY_ALONE` | `1` in the [repeat of failed steps](#failed-steps-run-once-more) only. Not set otherwise. |
+| `PHASE_RUN_STARTED_AT` | In the [repeat of failed steps](#failed-steps-run-once-more) only, the UTC time (RFC 3339) at which this `phase run test` began. `phase test-changed` uses it to skip units that always run and already passed earlier in this run. Not set otherwise. |
 | `PHASE_TASK_CHECKS_PATH` | A file that lists the pending task checks of this run, one JSON object (`task`, `verify`) per line (see [Task checks covered by test_cmd](#task-checks-covered-by-test_cmd)). |
 | `PHASE_COVERED_CHECKS_PATH` | An empty file where `test_cmd` appends the IDs of the tasks whose check it covered, one per line. |
 | `PHASE_TEST_SELECTION_PATH` | Path of a new, empty file created by `phase run test`; every `phase test-changed` call that runs tests appends one JSON line (mark) to it so `phase run test` knows what really ran. `phase test-changed` does not pass this variable on to the tests it starts (T-334, T-342). |
