@@ -10840,8 +10840,8 @@
 - note (2026-12-29, claude-opus-5.6): added
 
 ### T-477 · phase guard judges the command behind tkr and rtk
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-477-claude
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-476
 - why: Both programs run the command that follows them, so tests and builds start in CODE although they are blocked there.
@@ -10856,11 +10856,14 @@
   5. In tests/guard_rules_commands_chained_tests.rs add tkr cargo test and rtk cargo test beside sudo -u ci cargo test, and check that tkr git status and rtk git status stay allowed.
 - accept: In CODE every command of step 4 is refused like cargo test; tkr git status, rtk git status and echo cargo test are allowed.
 - verify: cargo test --test guard_shell_split_command_tests --test guard_rules_commands_chained_tests
+- commit: ce54bceab8b7b488cdabe7906429feff4834c26d
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.6): added
+- note (2026-12-29, phase-T-477-claude): done — guard skips the options and subcommand of tkr and rtk, so their wrapped commands are judged; tests added in the two guard test files, verify runs in TEST
 
 ### T-478 · The worker help says to read only the lines that are needed
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-478-claude
 - priority: P2 · difficulty: 1 · type: docs
 - milestone: T-476
 - why: Long file reads through sed and cat are the largest part of the output that agents read, and every later step of a session carries them along.
@@ -10873,7 +10876,10 @@
   4. - Never cut the output of a failed check so far that the error is missing. This rule saves reading, never checking.
 - accept: phase help worker prints the new section; no other text changed.
 - verify: cargo check --all-targets
+- commit: 316a01f6a2811092b7da2b44e7d7e68c1e572c58
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.6): added
+- note (2026-12-29, phase-T-478-claude): done — worker help now has a Reading Files section with the three read-only-what-you-need bullets; cargo check --all-targets passes
 
 ### T-479 · The tests of interrupted dispatches fit into 500 lines
 - status: done
@@ -10927,8 +10933,8 @@
 - note (2026-12-29, claude-opus-5.5): done — Registry folders dropped by their form; --explain compares outside paths
 
 ### T-483 · phase run test retries every given-back task that was created in the cycle
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-483-claude
 - priority: P2 · difficulty: 1 · type: bug
 - milestone: T-476
 - why: cycle_check_ids takes a task that was created in the cycle and never dispatched only while its check is pending. After a failed check the task is blocked and no longer pending, so it falls out of --retry-given-back. Seen with T-479 on 2026-12-29: its test passed again, but it stayed blocked and the cycle reached DONE.
@@ -10942,7 +10948,10 @@
   3. Add tests/run_given_back_created_tests.rs, built like run_test_checks_a_task_created_in_scope_during_the_cycle in tests/run_given_back_tests.rs: a blocked task that was created in the cycle and is in scope is among the IDs of the retry; one outside the scope, one that existed before the cycle, a deferred one and an open one that is not blocked are not.
 - accept: phase run test retries a blocked in-scope task that was created in the cycle and never dispatched, and phase status counts it as a task of the cycle; other blocked tasks are left alone.
 - verify: cargo test --test run_given_back_created_tests --test run_given_back_tests
+- commit: 61347235ebaca14af1619d100e7389f857a5f417
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-483-claude): done — phase run test retries every given-back task created in the cycle: blocked tasks in scope are added to the retry, the same conditions as pending ones; test added in tests/run_given_back_created_tests.rs
 
 ### T-484 · Version 2.4.1 and its changelog
 - status: open
