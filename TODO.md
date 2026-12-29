@@ -10346,6 +10346,7 @@
 - accept: The cases hold, and all existing select_rust_run and test_changed Rust tests pass.
 - verify: cargo test --test select_rust_run_one_build_tests --test select_rust_run_workspace_features_tests --test select_rust_run_traced_tests --test select_rust_run_list_leaves_tests --test test_changed_rust_build_depends_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): From T-456: when the PackageGraph does not know a package (for example because cargo metadata failed), its filter keeps the test programs of all packages. Two packages with a test program of the same name, or two with lib tests, would then collide. So without a graph for every selected package do not make the one call: build each package in a call of its own, as today. Add a test for it.
 
 ### T-458 · A fixed folder that git keeps at the commit to check
 - status: done
@@ -10371,8 +10372,9 @@
 - note (2026-12-29, phase-T-458-claude): done — src/land_tree.rs: prepare and tree_of, with tests/land_tree_tests.rs; clippy clean, tests run in TEST
 
 ### T-459 · The built-in Rust land check runs in the fixed folder
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-459-antigravity
+- claimed: 2026-12-29T11:10+01:00
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-448
 - why: GitHub #81: four false failures in about 50 landings, and a check may pass with a crate of another task.
@@ -10419,8 +10421,9 @@
 - note (2026-12-29, phase-T-460-claude): done — phase land <id> lands a follow-up of a done, landed task: phase checks the files, todo done is left out, todo gets a note
 
 ### T-461 · phase dispatch records the worker before it starts it
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-461-antigravity
+- claimed: 2026-12-29T11:10+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #82: a phase dispatch that was killed after the start left a worker that nobody knew. Its 10 minutes of finished work could not land.
@@ -10438,6 +10441,7 @@
 - accept: The cases hold and all dispatch tests pass.
 - verify: cargo test --test dispatch_interrupted_tests --test dispatch_refused_task_tests --test dispatch_adds_linked_worktree_tests --test dispatch_launch_accepted_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-461-antigravity): claimed beside T-459 (shared files)
 
 ### T-462 · phase run test starts no task check while the tests are red
 - status: done
