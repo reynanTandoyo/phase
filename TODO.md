@@ -10718,8 +10718,8 @@
 - note (2026-12-29, phase-T-471-antigravity): done — src/land_batch.rs, LandCheckLine::acquire_unless, and tests/land_batch_tests.rs; fmt, land check, and clippy clean, tests run in TEST
 
 ### T-472 · phase land checks all waiting tasks in one go
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-472-claude
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #84: with one check for all waiting tasks, seven finished tasks need one or two checks instead of seven or more, and tasks that depend on them can start earlier.
@@ -10738,9 +10738,12 @@
   7. tests/land_together_tests.rs with the exe and a slow fake cargo on PATH that counts its calls: three tasks that finish while a first check runs land after one more check; two tasks that only break together: the later one gets the error and the other lands; the leader is killed during the check: the next one leads and nobody hangs; a task with a new commit after its result is checked again; a task that lands without a check (no Rust file) in between does not void the pass.
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_together_tests --test land_fixed_folder_tests --test land_joining_uses_exe_tests --test land_cargo_dir_exe_tests --test land_todo_done_tests --test queue_land_check_tests
+- commit: 7dafeeabdd2a8ce73065cffde8cb72448ed0bbe0
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): From the review of T-471: combine() may put the leader itself into left_out when the target moved in the same lines. Then write the results of the others as usual, give the line back and rebase the leader again; the rebase reports the conflict as today. The leader must not loop: after two rounds without a result for it, it runs a check of its own as before. Also delete the result file when phase land ends for any reason, so that no old result stays.
 - note (2026-12-29, claude-opus-5.5): The first worker (Antigravity) stopped at its usage limit. Its unfinished src/cmd/land.rs is commit 8cf68ddf7a8ba2dca6413637186e702606153e82 (branch reynanTandoyo/t-472, based on d6e6f252). Take it over with git cherry-pick --no-commit 8cf68ddf, read all of it critically and keep what is right; you may rewrite parts. Still missing: src/cmd/status.rs (Checking line) and tests/land_together_tests.rs (at most 500 lines). live/rust_workspace.py already expects the journal key checked_with and the line 'Checking T-004, T-005 and T-006 together (' on stderr.
+- note (2026-12-29, phase-T-472-claude): done — phase land checks all waiting tasks for the built-in Rust check together (land_batch), members land without a second check, checked_with in report and journal, Checking line in phase status; tests/land_together_tests.rs; fmt and clippy clean, tests run in TEST
 
 ### T-473 · Python's search for plugins is no listing by a test
 - status: done
