@@ -10301,10 +10301,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-456 · The inputs of one Rust package can be read from a build of many
-- status: claimed
+- status: done
 - owner: phase-T-456-claude
-- claimed: 2026-12-29T10:52+01:00
-- session: 5dd99707-d361-4aab-a265-27f50002302f
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #74: PackageBuild::collect gives a package everything that its cargo call reported. In one call for all packages every test would then depend on every crate.
@@ -10321,7 +10319,10 @@
   6. tests/select_rust_run_closure_tests.rs builds the lists from JSON text, without cargo: three packages in one output, a uses low, b uses low and mid, low has a dev dependency on b: a gets the sources of a and low only; the build script of mid counts for b and not for a; the program of a bin of b is not in the programs of a; an unknown id keeps everything.
 - accept: The cases hold, and all existing select_rust_run tests pass.
 - verify: cargo test --test select_rust_run_closure_tests --test select_rust_run_build_depends_tests --test select_rust_run_traced_tests --test select_rust_run_same_program_tests
+- commit: 7f2506b204809e0d2ca2bb0b3fd1ed48c86158b6
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-456-claude): done — PackageGraph and BuildReport::of_package filter what a cargo call reported; RustBuild::add_package takes one package from it. Clippy clean, tests not run (CODE). When the graph does not know the package itself, test programs of all packages stay, so T-457 must build such a package in its own call.
 
 ### T-457 · All selected Rust test programs of a workspace are built in one cargo call
 - status: open
@@ -10393,10 +10394,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-460 · phase land takes a follow-up fix of a task that has landed
-- status: claimed
+- status: done
 - owner: phase-T-460-claude
-- claimed: 2026-12-29T10:53+01:00
-- session: 9ba41e0a-2482-49f4-9cc2-d19731e139ba
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #76: a worker that finds a mistake after its landing had no way to land the fix. It reopened its task, lost it to another task, and the orchestrator merged by hand. This happened twice in one hour.
@@ -10414,7 +10413,10 @@
   7. tests/land_follow_up_tests.rs with the fake todo of the land tests: a second commit lands and todo done is not called again; the note is written; a file outside is refused and nothing moves; no new commit is refused with the text; after phase leave it is refused; two follow-ups in a row work; phase leave after a follow-up removes the branch.
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_follow_up_tests --test land_todo_done_tests --test land_leave_already_tests --test land_joining_uses_exe_tests
+- commit: 9fe1934a6e6456cad76929787750a8c318eb94ae
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-460-claude): done — phase land <id> lands a follow-up of a done, landed task: phase checks the files, todo done is left out, todo gets a note
 
 ### T-461 · phase dispatch records the worker before it starts it
 - status: open
