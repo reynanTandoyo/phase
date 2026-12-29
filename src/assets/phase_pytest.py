@@ -9,7 +9,8 @@ The plugin also notes which folders other code lists (GitHub #78). When
 PHASE_PYTEST_LISTINGS names a file, the file gets the line `ok` and then one
 line per listing by os.listdir or os.scandir: the absolute path as JSON, or `*`
 for an open folder, which has no path. Listings by pytest itself and by the
-import system's cache of folders are left out. From reading alone, phase cannot
+import system's cache of folders are left out, and so is the search for plugins
+before the first conftest.py is loaded. From reading alone, phase cannot
 tell whether pytest or the code of a test listed the tests folder: the word rule
 of DEC-085 finds glob or os.walk in nearly every imported module of a real
 project, so one new test file ran 103 tests. phase reads this file back with
@@ -27,6 +28,10 @@ _PROBE = "PHASE_PYTEST_PROBE"
 _LISTINGS = "PHASE_PYTEST_LISTINGS"
 _LISTING_EVENTS = ("os.listdir", "os.scandir")
 _IMPORT_MODULES = ("importlib._bootstrap_external", "_frozen_importlib_external")
+
+# True once pytest has loaded its plugins. Until then it looks for them in every
+# folder of sys.path, also the project folder, and no code of a test has run.
+_plugins_loaded = False
 
 
 def _key(path):
@@ -90,6 +95,8 @@ def _note_listings():
                 return
             if name in _IMPORT_MODULES and frame.f_code.co_name == "_fill_cache":
                 return
+            if not _plugins_loaded and name.startswith("importlib.metadata"):
+                return
             line = _listing_line(args)
             if line not in seen:
                 seen.add(line)
@@ -112,6 +119,12 @@ if os.environ.get(_PROBE):
     with open(os.environ[_PROBE], "w") as _answer:
         _answer.write("ok")
     os._exit(0)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests():
+    global _plugins_loaded
+    _plugins_loaded = True
 
 
 def pytest_configure(config):

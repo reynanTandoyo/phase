@@ -117,6 +117,20 @@ fn a_plain_test_notes_no_folder() {
     assert_eq!(project.listed(), Some(Vec::new()));
 }
 
+/// pytest searches `sys.path` for plugins the same way at its start, which is no
+/// listing by a test.
+#[test]
+fn a_test_that_looks_for_installed_packages_notes_its_folder() {
+    notes_the_tests_folder(
+        r#"
+import importlib.metadata
+
+def test_a():
+    assert list(importlib.metadata.distributions())
+"#,
+    );
+}
+
 #[test]
 fn a_test_that_globs_its_folder_notes_it() {
     notes_the_tests_folder(
