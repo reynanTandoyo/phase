@@ -101,6 +101,8 @@ fn code_still_blocks_test_runs_wherever_a_command_starts() {
         "cargo fmt; cargo test --all",
         "FOO=1 cargo test",
         "sudo -u ci cargo test",
+        "tkr cargo test",
+        "rtk cargo test",
         "time cargo build",
         "bash -c 'cargo test'",
         "sh -lc \"cd x && cargo test\"",
@@ -147,6 +149,13 @@ fn code_allows_test_commands_inside_arguments_of_other_programs() {
         "git commit -m \"$(cat <<'EOF'\nT-054: guard\n\ncargo test runs in TEST; don't run it now\nEOF\n)\"",
         "echo done # cargo test later",
     ] {
+        assert!(!code_blocks(command), "CODE should allow `{command}`");
+    }
+}
+
+#[test]
+fn output_shorteners_do_not_block_other_commands_in_code() {
+    for command in ["tkr git status", "rtk git status"] {
         assert!(!code_blocks(command), "CODE should allow `{command}`");
     }
 }

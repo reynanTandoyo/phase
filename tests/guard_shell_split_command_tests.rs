@@ -99,6 +99,13 @@ fn wrappers_are_skipped() {
         "start /b /wait cargo test",
         "start \"title\" /min cargo test",
         "sudo env FOO=1 time cargo test",
+        "tkr cargo test",
+        "tkr --hook --session abc cargo test",
+        "TOKRIM_HOOK=1 tkr cargo test",
+        "tkr audit -- cargo test",
+        "rtk cargo test",
+        "rtk test cargo test",
+        "rtk err cargo test",
     ] {
         assert_starts(command, &["cargo test"]);
     }

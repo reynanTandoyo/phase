@@ -39,8 +39,11 @@ const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until"
 /// Segments end at unquoted `;`, `&`, `|`, `&&`, `||`, line breaks, `(`, `)`,
 /// `{` and `}`. Leading `NAME=value` assignments, redirections, shell keywords
 /// and the wrappers `sudo`, `doas`, `time`, `env`, `nohup`, `command`,
-/// `builtin`, `exec`, `nice`, `timeout`, `xargs`, `call` and `start` are
-/// skipped. A quoted or path-qualified command word is given unquoted, and a
+/// `builtin`, `exec`, `nice`, `timeout`, `xargs`, `call`, `start`, `tkr` and
+/// `rtk` are skipped. After the options of `tkr` its subcommand `audit` is
+/// skipped too, and after the options of `rtk` one of `err`, `test`, `summary`
+/// or `proxy`, when it comes next; the options behind it are skipped as well.
+/// A quoted or path-qualified command word is given unquoted, and a
 /// second time by its file name without `.exe`, `.cmd`, `.bat` or `.com` when
 /// that differs (`C:\bin\cargo.exe test` also gives `cargo test`). Runner
 /// prefixes give a start for the whole command and one for the program they
@@ -800,10 +803,33 @@ fn skip_wrapper(name: &str, words: &[Word], index: usize) -> Option<usize> {
         "timeout" => (&["-s", "-k"], 1),
         "xargs" => (&["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"], 0),
         "start" => return Some(skip_start(words, index)),
+        "tkr" => return Some(skip_subcommand(words, index, &["--session"], &["audit"])),
+        "rtk" => {
+            let subcommands = &["err", "test", "summary", "proxy"];
+            return Some(skip_subcommand(words, index, &[], subcommands));
+        }
         _ => return None,
     };
     let next = skip_options(words, index + 1, with_value);
     Some(next + positional)
+}
+
+/// The index after the options of the output shortener at `words[index]`, its
+/// subcommand when that is one of `subcommands` and comes next, and the options
+/// behind the subcommand. `--` ends either round of options.
+fn skip_subcommand(
+    words: &[Word],
+    index: usize,
+    with_value: &[&str],
+    subcommands: &[&str],
+) -> usize {
+    let next = skip_options(words, index + 1, with_value);
+    match words.get(next) {
+        Some(word) if subcommands.contains(&word.value.as_str()) => {
+            skip_options(words, next + 1, with_value)
+        }
+        _ => next,
+    }
 }
 
 /// The index after the dash options at `words[index..]`. An option named in
