@@ -10810,10 +10810,8 @@
 - note (2026-12-29, claude-opus-5.6): added
 
 ### T-475 · Measure what is left of the Rust build and what doc tests cost in a large workspace
-- status: claimed
+- status: done
 - owner: claude-opus-5.5
-- claimed: 2026-12-29T19:08+01:00
-- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P2 · difficulty: 2 · type: chore
 - milestone: T-474
 - why: Only the time left after T-457 can be saved by starting tests during the build. A dry run in the same workspace on 2026-12-29 chose the doc tests of all 38 packages: 7 run every time, 31 because of changed files, although a package uses only about 5 local packages. Their time is not known.
@@ -10831,7 +10829,10 @@
   6. Record the numbers with dossier found and show them to the owner with a recommendation. Proposed limits: starting tests early needs 3 minutes or more in the first case, T-485 and T-481 one minute or more each; drop what stays below. Delete the clone.
 - accept: The dossier holds the build time, the test time, the time of the doc tests and the possible saving of each of the three ideas, and the owner has the recommendation.
 - verify: dossier check
+- commit: 7fd4982
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.6): added
+- note (2026-12-29, claude-opus-5.5): done — One call for doc tests (T-481) saves 5.7 minutes after a change in a shared crate; T-485 saves under 40 s and starting tests early at best 82 s, both below the limits
 
 ### T-476 · [M62] The guard sees through output shorteners, and workers read less per command
 - status: done
