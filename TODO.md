@@ -10799,33 +10799,35 @@
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — The search for plugins before the first conftest.py is ignored; tried with pytest 9 and Python 3.12
 
-### T-474 · [M61] Rust tests start while cargo still builds, if a measurement shows that it pays
+### T-474 · [M61] Large Rust workspaces: less waiting for the build and fewer doc tests, if a measurement shows that it pays
 - status: open
 - owner: —
 - priority: P2 · type: milestone
-- goal: It is known from a measurement in a large Rust workspace how much time phase test-changed would save by starting each test program as soon as it is built. When that is worth it, the change is planned as tasks here; else the idea is dropped with the numbers in the dossier.
+- goal: It is known from one measurement in a large Rust workspace how much time phase test-changed would save by starting test programs during the build, by choosing doc tests only for packages that use the changed code, and by running doc tests in one cargo call. What pays is built and released; the rest is dropped with the numbers in the dossier.
 - why: phase starts the first Rust test only after the whole build. The one build of T-457 removes most of the build time of GitHub #74 (26 of 47 minutes); what is left decides whether more work pays. Idea from the --stream pass of github.com/Capataina/Galvanize.
-- summary: Find out whether large Rust projects get faster test runs when tests start during the build.
+- summary: Find out what still makes test runs slow in large Rust projects, and fix only what is worth it.
 - depends: T-448
 - note (2026-12-29, claude-opus-5.6): added
 
-### T-475 · Measure what is left of the Rust build in a large workspace after the one build
+### T-475 · Measure what is left of the Rust build and what doc tests cost in a large workspace
 - status: open
 - owner: —
 - priority: P2 · difficulty: 2 · type: chore
 - milestone: T-474
-- why: Only the time left after T-457 can be saved by starting tests during the build.
-- summary: Measure how long tests wait for the build in a large project, and decide whether starting them earlier is worth the work.
+- why: Only the time left after T-457 can be saved by starting tests during the build. A dry run in the same workspace on 2026-12-29 chose the doc tests of all 38 packages: 7 run every time, 31 because of changed files, although a package uses only about 5 local packages. Their time is not known.
+- summary: Measure how long tests wait for the build and how long doc tests take in a large project, and decide which of the three ideas is worth the work.
+- final: Three measurements in a foreign project that need judgement; splitting them would repeat the long warm build.
 - depends: T-448
 - files: DOSSIER/
 - read: src/select/rust_run.rs, src/cmd/test_changed.rs
 - steps:
-  1. Wait until 2.4.0 is installed. Use the Rust workspace of GitHub #74 (30+ crates), with no cycle running there and nothing else heavy in phase queue. Change no file that is kept: use a worktree of its own for the edits.
-  2. Two cases: a change in the lowest crate, and a change in a crate that nothing depends on. Warm the build first, then make the edit.
-  3. For each case note the time of the one cargo call, when each test program is reported in its JSON messages (a small script that puts a time on every compiler-artifact line with an executable), and the time that the selected tests run after it.
-  4. Work out the saving: play the test times through the jobs of phase, once with all programs ready at the end of the build and once with each ready at its own time. A test that starts a program of the project waits for that program. This is the best case, because tests and compiler share the cores; say so.
-  5. Record the numbers with dossier found and show them to the owner with a recommendation. Proposed limit: go on when the first case saves 3 minutes or more, else drop the milestone.
-- accept: The dossier holds the build time, the test time and the possible saving of both cases, and the owner has the recommendation.
+  1. No cycle is needed for this. Take a local clone of the Rust workspace of GitHub #74 (30+ crates) in a new folder in C:\tmp, never the project itself. Start when phase queue shows nothing else running, and only with 2.4.0 or newer.
+  2. Two cases: a change in the lowest crate, and a change in a crate that nothing depends on. Warm the build first with cargo test --workspace --no-run, then make the edit.
+  3. Build: note the time of the one cargo call, when each test program is reported in its JSON messages (a small script that puts a time on every compiler-artifact line with an executable), and the time that the selected tests run after it. Play the test times through the jobs of phase, once with all programs ready at the end of the build and once with each ready at its own time. A test that starts a program of the project waits for that program. This is the best case, because tests and compiler share the cores; say so.
+  4. Doc tests: for the first case note for each package the time of cargo test -p <package> --doc, how many local crates it compiles and how many doc tests run. Sum up all packages, and only those that use the changed crate: the difference is what T-485 saves.
+  5. Then make the same edit again and time one cargo test --workspace --doc --no-fail-fast: against the sum of the single calls this is what T-481 saves.
+  6. Record the numbers with dossier found and show them to the owner with a recommendation. Proposed limits: starting tests early needs 3 minutes or more in the first case, T-485 and T-481 one minute or more each; drop what stays below. Delete the clone.
+- accept: The dossier holds the build time, the test time, the time of the doc tests and the possible saving of each of the three ideas, and the owner has the recommendation.
 - verify: dossier check
 - note (2026-12-29, claude-opus-5.6): added
 
@@ -10980,6 +10982,49 @@
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-484-claude): done — Version set to 2.4.1 in Cargo.toml and Cargo.lock; CHANGELOG.md has the 2.4.1 section with T-477, T-478, T-483 and the agents/skill install note; cargo check --locked passes
 
+### T-485 · A change in one package selects no doc tests of packages that do not use it
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: feature
+- milestone: T-474
+- why: doc_inputs takes every .rs and .md file of the workspace, because a macro can include a document from anywhere. So one changed file selects every doc unit without doc tests.
+- summary: Changing one part of a large Rust project no longer starts the doc tests of all other parts.
+- final: A mistake here would leave out a needed test, so it needs careful judgement.
+- depends: T-475
+- files: src/select/rust_run.rs, src/select/rust.rs, src/cmd/test_changed.rs, tests/select_rust_run_doc_packages_tests.rs, live/rust_workspace.py, README.md
+- read: tests/select_rust_run_doc_inputs_tests.rs, tests/select_rust_run_doc_units_tests.rs
+- steps:
+  1. Only when T-475 shows that it pays. It changes a sentence of DEC-082, so record the new decision with the owner's yes first.
+  2. In doc_inputs leave out the .rs and .md files, and the searches, of folders that belong to a workspace package the unit does not use. Files outside every package, such as a README at the root, stay inputs.
+  3. Keep every file in such a folder that the sources of the used packages can reach: go through all .rs files of the used packages, also those in no module tree, and take each text with .. or an absolute path in it, resolved from the folder of the file and from the folder of the package. A file it names is an input; for a folder all .rs and .md files below it and its search are.
+  4. Keep the rule of today for the whole unit when a used package has an include, include_str, include_bytes or path attribute whose path is not plain text, a file that cannot be parsed, or a link that git lists.
+  5. Tests: a change in an unused package selects nothing; a change in a used one, in a README at the root, in a file named by include_str or by an argument of an unknown macro in an unused package's folder selects the unit; a computed path keeps the rule of today. Add the first case to live/rust_workspace.py.
+  6. Correct the paragraph about doc tests in README.md.
+- accept: In a workspace a changed .rs or .md file of a package that the unit neither uses nor names selects no doc unit; every file that can reach its docs still does.
+- verify: cargo test --test select_rust_run_doc_packages_tests --test select_rust_run_doc_inputs_tests --test select_rust_run_doc_units_tests
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-481 · The doc tests of a Rust workspace run in one cargo call
+- status: open
+- owner: —
+- priority: P2 · difficulty: 3 · type: feature
+- milestone: T-474
+- why: cargo test -p <package> --doc uses the features of that package, so a shared crate is compiled once more for each set of features (3 extra builds for 3 packages in the live check of 2.4.0). With --workspace the features are those of the one build.
+- summary: Doc tests of a large Rust project no longer compile the same shared parts again for each package.
+- final: Splitting one output into safe results for many packages needs judgement.
+- depends: T-475, T-485
+- files: src/select/rust_run.rs, tests/select_rust_run_doc_one_call_tests.rs, live/rust_workspace.py, README.md
+- read: tests/select_rust_run_one_build_tests.rs, src/cmd/test_changed.rs
+- steps:
+  1. Only when T-475 shows that it pays for the packages that T-485 still selects.
+  2. Run the selected doc units of a workspace in one cargo test --workspace --doc --no-fail-fast with the rust_args of the project, but only when two or more are selected; one alone runs as today. A list of -p options is no way out: it changes the features of the shared crates.
+  3. Split the output by the Doc-tests headings and give each selected unit its own result, its number of doc tests and its time. Packages that were not selected run too: their results are recorded for nobody.
+  4. When the output cannot be split without doubt, or a package does not compile, run the selected units one by one as today. A unit must never count as passed without its own result.
+  5. Tests with recorded cargo output: all pass, one fails, one does not compile, headings missing. In live/rust_workspace.py count that low is compiled at most once more for all doc tests.
+- accept: Two or more selected doc units of a workspace compile a shared crate at most once, and each unit gets its own result as before.
+- verify: cargo test --test select_rust_run_doc_one_call_tests --test select_rust_run_doc_units_tests
+- note (2026-12-29, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
@@ -10988,11 +11033,3 @@
 - type: idea
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): dropped — Planned as a task of the new milestone about faster runs.
-
-### T-481 · Doc tests of a Rust workspace share the build of its test programs
-- status: open
-- owner: —
-- priority: P3 · difficulty: 3 · type: feature
-- why: cargo test --doc runs per package with the features of that package, so a shared crate is compiled once more for each set of features (seen in the live check: 3 extra builds for 3 packages)
-- accept: A measurement in a large workspace says whether it pays; if so, all selected doc units of a workspace compile a shared crate once
-- note (2026-12-29, claude-opus-5.5): added
