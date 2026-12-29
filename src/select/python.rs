@@ -21,11 +21,14 @@
 //! submodule cannot be found) marks the test unit [`Deps::Global`] so a needed
 //! test is never skipped (DEC-043).
 //!
-//! Folders that pytest lists (T-375, DEC-085): pytest and the import system list
-//! the folders from the project folder to a test file at every start.
-//! [`PytestListings`] digests such a folder without the names of other test
-//! files, so a new test file does not change it, and says which units have code
-//! that could look into a folder: for these every name counts.
+//! Folders that pytest lists (T-375, DEC-085, refined by GitHub #78 / DEC-098):
+//! pytest and the import system list the folders from the project folder to a
+//! test file at every start. [`PytestListings`] digests such a folder without
+//! the names of other test files, so a new test file does not change it. The
+//! pytest plugin notes which folders other code actually listed; the word rule
+//! ([`PytestListings::could_look_into_folders`]) is the fallback when the
+//! plugin could not report or the pytest process read compiled code of the
+//! repository ([`is_repo_compiled_code`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -1352,15 +1355,19 @@ fn relative_base_dir(current_file: &str, level: usize, project_dir: &str) -> Opt
 }
 
 // ============================================================================
-// Folders that pytest lists (T-375, DEC-085)
+// Folders that pytest lists (T-375, DEC-085, refined by GitHub #78 / DEC-098)
 // ============================================================================
 
 /// Starts the digest of a folder without the names of other test files, see
 /// [`PytestListings`]. The digest of a whole listing never starts so: a record
-/// with one kind does not match the other.
+/// with one kind does not match the other. Records without this form come from
+/// an older phase (or from a unit whose own code listed the folder), so each
+/// such unit is selected once more by the next new file.
 pub const WITHOUT_TESTS: &str = "without-tests:";
 
-/// Code that has one of these words could look into a folder (DEC-085).
+/// Code that has one of these words could look into a folder (DEC-085,
+/// fallback rule under GitHub #78 / DEC-098 when the pytest plugin gave no
+/// listings or compiled repository code ran in the pytest process).
 const FOLDER_WORDS: [&str; 9] = [
     "listdir",
     "scandir",
@@ -1373,15 +1380,39 @@ const FOLDER_WORDS: [&str; 9] = [
     "walk_packages",
 ];
 
+/// True when `path` (a normalized observation path, see
+/// [`crate::select::trace::Normalizer`]) is a file of the repository that ends
+/// in `.pyd` or `.dll` and lies outside a `site-packages` folder (DEC-085,
+/// refined by GitHub #78 / DEC-098). Compiled code loaded into the pytest
+/// process can list a folder without Python's audit hook noticing, so phase
+/// falls back to the word rule of [`PytestListings::could_look_into_folders`].
+pub fn is_repo_compiled_code(path: &str) -> bool {
+    if path.starts_with(trace::ABS_PREFIX) {
+        return false;
+    }
+    let is_compiled = path
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(b".pyd") || ext.eq_ignore_ascii_case(b".dll"));
+    if !is_compiled {
+        return false;
+    }
+    !parent_dir(path)
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case("site-packages"))
+}
+
 /// Digests the folders that only pytest itself listed for a unit, without the
-/// names of other test files.
+/// names of other test files (DEC-085, refined by GitHub #78 / DEC-098).
 ///
-/// Such a listing says nothing about the test, unless its own code could look
-/// into a folder ([`PytestListings::could_look_into_folders`]). All other names
-/// count, since a new `conftest.py` or module can change any test. So does the
-/// name of a test file that the code of the unit names
-/// ([`PytestListings::named_tests`]): the import system finds out from the
-/// listing alone that a module is missing.
+/// Such a listing says nothing about the test when the pytest plugin saw no
+/// other code list the folder (or, as fallback when the plugin gave no notes or
+/// the pytest process read repository compiled code, when the unit's own code
+/// could not look into a folder, [`PytestListings::could_look_into_folders`]).
+/// All other names count, since a new `conftest.py`, `__init__.py` or normal
+/// module can change any test. So does the name of a test file that the code of
+/// the unit names ([`PytestListings::named_tests`]): the import system finds
+/// out from the listing alone that a module is missing.
 pub struct PytestListings<'a> {
     root: &'a Path,
     universe: &'a FileUniverse,
@@ -1449,6 +1480,11 @@ impl<'a> PytestListings<'a> {
     /// True when the own code of `unit` could look into a folder: one of
     /// [`FOLDER_WORDS`] stands in its test file, its `conftest.py` chain or a
     /// repository file it imports, or an import cannot be resolved.
+    ///
+    /// Under DEC-085 as refined by GitHub #78 (DEC-098), this word rule is the
+    /// fallback used only when the pytest plugin could not report which folders
+    /// other code listed or when the pytest process read compiled repository
+    /// code ([`is_repo_compiled_code`]).
     ///
     /// `read` are the repository files that its pytest process read. The import
     /// graph does not find a module next to the test file, but the trace does.

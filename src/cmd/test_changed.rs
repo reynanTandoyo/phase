@@ -51,14 +51,20 @@
 //! of its own is offered to the shared call again ([`Plan::is_offered`]), and it
 //! loses the mark when its own processes use no path of the mark there (GitHub #71).
 //!
-//! Folders that pytest lists (T-375, DEC-085): pytest and the import system list
-//! the folders above a test file at every start, which says nothing about the
-//! test. The raw logs of the tracer tell what the pytest process listed and what
-//! the programs around it did ([`split_off_pytest`]). Where only pytest listed a
-//! folder, and the unit's own code could not look into one
-//! ([`PytestListings::could_look_into_folders`]), its digest leaves out the names
-//! of other test files, and a file that another unit writes there is no clash. So
-//! a new test file selects only itself.
+//! Folders that pytest lists (T-375, DEC-085, refined by GitHub #78 / DEC-098):
+//! pytest and the import system list the folders above a test file at every
+//! start, which says nothing about the test. The raw logs of the tracer tell
+//! what the pytest process listed and what the programs around it did
+//! ([`split_off_pytest`]), and the pytest plugin notes which folders other code
+//! inside pytest actually listed ([`python_run::read_listings`]). Where only
+//! pytest listed a folder, its digest leaves out the names of other test files
+//! ([`WITHOUT_TESTS`]), and a file that another unit writes there is no clash;
+//! the word rule ([`PytestListings::could_look_into_folders`]) decides only as
+//! a fallback when the plugin gave no listings or the pytest process read a
+//! repository `.pyd` or `.dll` outside `site-packages`
+//! ([`is_repo_compiled_code`]). Records without the `WITHOUT_TESTS` form come
+//! from an older phase and are selected once more by the next new file. So a
+//! new test file selects only itself and the tests that really list the folder.
 //!
 //! Fails only under the tracer (T-348): a unit that failed under the tracer and
 //! passed without it always runs. Later runs start it once, untraced, beside
@@ -191,7 +197,10 @@ use crate::select::engine::{
 use crate::select::js::NODE_KIND;
 use crate::select::js_run::{JsRunner, JsRunnerKind};
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
-use crate::select::python::{PytestListings, WITHOUT_TESTS, folders_to_test};
+use crate::select::python::{
+    PytestListings, WITHOUT_TESTS, folders_to_test, is_repo_compiled_code,
+};
+use crate::select::python_run;
 use crate::select::rule;
 use crate::select::rust_run::{
     CargoOutputs, DOC_SEARCH_PATTERNS, JudgedOutputs, RunFindings, RustBuild, RustRunner,
@@ -3941,23 +3950,37 @@ impl TracedRuns<'_> {
     }
 
     /// Notes the folders that only the pytest process of `job` listed in the run
-    /// that just ended (T-375). Nothing is noted, so every listing counts in
-    /// full, when the unit's own code could look into a folder, when the logs do
-    /// not show the pytest process, and for other stacks.
+    /// that just ended (T-375, DEC-085, refined by GitHub #78 / DEC-098).
+    ///
+    /// With the listings of the pytest plugin ([`python_run::read_listings`]),
+    /// words in the code do not matter: a folder counts in full when the plugin
+    /// noted it or another process of the unit listed it, and otherwise the
+    /// names of other test files are left out ([`WITHOUT_TESTS`]). Falls back
+    /// to the word rule ([`PytestListings::could_look_into_folders`]) when the
+    /// plugin gave no listings (`None`) or the pytest process read a repository
+    /// `.pyd` or `.dll` outside `site-packages` ([`is_repo_compiled_code`]).
+    /// Nothing is noted when the logs do not show the pytest process, and for
+    /// other stacks.
     fn note_pytest_folders(&self, job: &TracedJob<'_>, recorder: &mut Recorder) {
         let id = &job.unit.id;
         recorder.pytest_folders.remove(id);
-        if job.unit.stack != Stack::Python || self.listings.could_look_into_folders(job.unit, []) {
+        if job.unit.stack != Stack::Python {
             return;
         }
         let Some((pytest, others)) = split_off_pytest(job) else {
             return;
         };
         let pytest = self.normalizer.normalize(&pytest).observations;
-        let read = read_paths(&pytest);
-        if self.listings.could_look_into_folders(job.unit, read) {
+        let plugin = self.plugin_listed_folders(job);
+        let fallback_to_words = plugin.is_none() || read_paths(&pytest).any(is_repo_compiled_code);
+        if fallback_to_words
+            && self
+                .listings
+                .could_look_into_folders(job.unit, read_paths(&pytest))
+        {
             return;
         }
+        let by_plugin = plugin.unwrap_or_default();
         let others = TraceLog {
             listed: others.listed,
             searched: others.searched,
@@ -3973,7 +3996,9 @@ impl TracedRuns<'_> {
         };
         let by_others = listed_in(&others);
         let mut listed = listed_in(&pytest);
-        listed.retain(|folder| !by_others.contains(folder));
+        listed.retain(|folder| {
+            !by_others.contains(folder) && !by_plugin.contains(&folder.to_lowercase())
+        });
         let searched = others
             .into_iter()
             .filter(|it| {
@@ -3983,6 +4008,43 @@ impl TracedRuns<'_> {
         recorder
             .pytest_folders
             .insert(id.clone(), PytestFolders { listed, searched });
+    }
+
+    /// Normalized folders that the pytest plugin noted as listed by code other
+    /// than pytest ([`python_run::read_listings`]), in lower case so they
+    /// compare without regard to case (DEC-085, refined by GitHub #78 /
+    /// DEC-098). `None` when the listings file is missing, incomplete, or holds
+    /// a path that cannot be normalized.
+    fn plugin_listed_folders(&self, job: &TracedJob<'_>) -> Option<BTreeSet<String>> {
+        let paths = python_run::read_listings(&pytest_listings_path(job))?;
+        let mut log = TraceLog::default();
+        for path in paths {
+            if path.is_empty() {
+                return None;
+            }
+            let fs_path = Path::new(&path);
+            if fs_path.is_absolute() {
+                log.listed.insert(
+                    crate::git::normalize_path(fs_path)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            log.listed.insert(path);
+        }
+        let observed = self.normalizer.normalize(&log);
+        if observed.untraceable.is_some() {
+            return None;
+        }
+        let folders = observed
+            .observations
+            .into_iter()
+            .filter_map(|it| match it {
+                Observation::Listed(folder) => Some(folder.to_lowercase()),
+                _ => None,
+            })
+            .collect();
+        Some(folders)
     }
 
     /// Digests the folders from the project folder to the test file of `unit`
@@ -4460,7 +4522,7 @@ fn shown_path(path: &str) -> String {
 }
 
 /// The folders that only the pytest process of a unit listed, when that says
-/// nothing about the unit (T-375).
+/// nothing about the unit (T-375, DEC-085, refined by GitHub #78 / DEC-098).
 #[derive(Debug, Clone, Default)]
 struct PytestFolders {
     /// The folders, by [`clash_key`].
@@ -4468,6 +4530,18 @@ struct PytestFolders {
     /// The searches with a pattern in these folders by the other processes, such
     /// as that of cmd for the program it starts.
     searched: BTreeSet<Observation>,
+}
+
+/// The file in which the pytest plugin notes the folders that other code listed
+/// (matches `PLUGIN_LISTINGS_VAR` and `LISTINGS_FILENAME` in
+/// `src/select/python_run.rs`).
+fn pytest_listings_path(job: &TracedJob<'_>) -> PathBuf {
+    job.command
+        .env
+        .iter()
+        .find(|(key, _)| key == "PHASE_PYTEST_LISTINGS")
+        .map(|(_, value)| PathBuf::from(value))
+        .unwrap_or_else(|| job.dir.join("listings.txt"))
 }
 
 /// What the pytest process of `job` and what all other processes of its last run
