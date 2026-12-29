@@ -10482,10 +10482,8 @@
 - note (2026-12-29, phase-T-462-claude): done — A red test_cmd now runs no task check and no given-back retry; the pending checks are listed in deferred_checks.not_run. Also changed tests/run_stages_tests.rs. Changes DEC-071 and GitHub #19 in one point: one report no longer lists failing tests and failing checks together.
 
 ### T-463 · phase knows why a task check is not covered
-- status: claimed
+- status: done
 - owner: phase-T-463-claude
-- claimed: 2026-12-29T10:55+01:00
-- session: 54978cc7-b63c-443b-a7b6-4d5d0bcdb595
 - priority: P0 · difficulty: 2 · type: feature
 - milestone: T-448
 - why: GitHub #83: the project could not find out why its checks ran a second time.
@@ -10501,19 +10499,23 @@
   5. tests/select_covered_reasons_tests.rs: one case for each text. Also the form of the report: cd app; flutter test test/a_test.dart test/b_test.dart with the ; of PowerShell is covered when both passed, and names b when b failed.
 - accept: The cases hold and all existing select_covered tests pass unchanged.
 - verify: cargo test --test select_covered_reasons_tests --test select_covered_tests --test select_covered_projects_tests --test select_covered_workspace_features_tests
+- commit: 2d2e7064ead6a9fe4ab9c18ee5dd7d71f4f9794a
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-463-claude): files added: src/cmd/test_changed.rs, tests/support/covered.rs — report() and units_of have new return types
+- note (2026-12-29, phase-T-463-claude): done — Proof::check and CheckFiles::report give the reason why a check is not covered; test_changed.rs and tests/support/covered.rs adapted with coordinator's approval; clippy clean, tests run in TEST
 
 ### T-464 · Covered task checks count and are named in every run
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-464-antigravity
+- claimed: 2026-12-29T11:23+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #83: one failed test switched the coverage off for all checks, and nothing said so. 57 checks ran a second time for 7 minutes.
 - summary: The checks of finished tasks no longer run a second time when their tests just passed, and phase says how many it left out.
 - final: Two commands have to agree on the result of a run
 - depends: T-462,T-463
-- files: src/cmd/test_changed.rs, src/cmd/run.rs, tests/test_changed_covered_when_red_tests.rs
+- files: src/cmd/test_changed.rs, src/cmd/run.rs, tests/test_changed_covered_when_red_tests.rs, tests/test_changed_covered_tests.rs, tests/run_covered_task_checks_tests.rs, tests/retry_alone_check_task_tests.rs
 - read: src/select/covered.rs, tests/test_changed_covered_tests.rs, tests/run_covered_task_checks_tests.rs, tests/support/covered_run.rs
 - steps:
   1. report_covered_checks in src/cmd/test_changed.rs returns early when the run failed. Take that out: a check whose units all passed is reported also when other units failed.
@@ -10524,6 +10526,8 @@
 - accept: The cases hold.
 - verify: cargo test --test test_changed_covered_when_red_tests --test test_changed_covered_tests --test run_covered_task_checks_tests --test retry_alone_run_failed_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-464-antigravity): claimed beside T-454, T-455 (shared files)
+- note (2026-12-29, phase-T-464-antigravity): files added: tests/test_changed_covered_tests.rs, tests/run_covered_task_checks_tests.rs, tests/retry_alone_check_task_tests.rs — they expect the old coverage rules
 
 ### T-465 · Help texts for 2.4.0
 - status: open
@@ -10630,10 +10634,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-470 · A path inside its own package makes no land check needed
-- status: claimed
+- status: done
 - owner: phase-T-470-claude
-- claimed: 2026-12-29T10:58+01:00
-- session: aa2b58d3-d1e2-4516-bcab-5a4739854932
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-448
 - why: GitHub #84: vendor/tauri/build.rs names ./scripts/bundle.global.js of its own package. phase took the word scripts for the folder scripts at the root of the repository, so a changed .mjs file there compiled the whole workspace.
@@ -10648,12 +10650,14 @@
   5. tests/presets_own_package_paths_tests.rs, with the helpers of tests/presets_references_file_tests.rs: vendor/tauri/build.rs with PathBuf::from("./scripts/bundle.global.js") and a .parent() elsewhere, the file exists in vendor/tauri/scripts: a changed scripts/y.mjs is independent. The same with the file missing there, with a file of the same path at the root, with join("scripts"), and with ../../scripts/x.js: referenced. A changed vendor/tauri/scripts/bundle.global.js is affected as today.
 - accept: The cases hold and tests/presets_references_file_tests.rs passes unchanged.
 - verify: cargo test --test presets_own_package_paths_tests --test presets_references_file_tests
+- commit: 14cacff5ef030b64201527c0b5e8752c3722b605
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-470-claude): done — Own-package literals leave their parts out of the land check; new test file covers the five cases from the brief; check and clippy pass, tests deferred to TEST
 
 ### T-471 · Finished tasks that wait for the land check can be put together
-- status: claimed
+- status: done
 - owner: phase-T-471-antigravity
-- claimed: 2026-12-29T11:00+01:00
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #84: seven finished tasks waited for a check of their own, 8 to 11 minutes each. Tasks that ran side by side change different files, so one check can judge them together.
@@ -10672,7 +10676,10 @@
   7. tests/land_batch_tests.rs with a real git repository and a fake check: three members pass with one check; the second of four is bad: it fails, the first passes, two are undecided, with at most three checks; two members that only break together: the later one fails; a conflict is left out; a dead process and another check command are no members; a result for an old commit is ignored; the branches and git status are the same afterwards.
 - accept: The cases hold.
 - verify: cargo test --test land_batch_tests --test queue_land_check_tests
+- commit: 92d0163b47d7f8a336a1b020f9f88fe3c9500a7f
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-471-antigravity): done — src/land_batch.rs, LandCheckLine::acquire_unless, and tests/land_batch_tests.rs; fmt, land check, and clippy clean, tests run in TEST
 
 ### T-472 · phase land checks all waiting tasks in one go
 - status: open
@@ -10696,6 +10703,7 @@
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_together_tests --test land_fixed_folder_tests --test land_joining_uses_exe_tests --test land_cargo_dir_exe_tests --test land_todo_done_tests --test queue_land_check_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): From the review of T-471: combine() may put the leader itself into left_out when the target moved in the same lines. Then write the results of the others as usual, give the line back and rebase the leader again; the rebase reports the conflict as today. The leader must not loop: after two rounds without a result for it, it runs a check of its own as before. Also delete the result file when phase land ends for any reason, so that no old result stays.
 
 ### T-473 · Python's search for plugins is no listing by a test
 - status: done
@@ -10744,6 +10752,52 @@
   5. Record the numbers with dossier found and show them to the owner with a recommendation. Proposed limit: go on when the first case saves 3 minutes or more, else drop the milestone.
 - accept: The dossier holds the build time, the test time and the possible saving of both cases, and the owner has the recommendation.
 - verify: dossier check
+- note (2026-12-29, claude-opus-5.6): added
+
+### T-476 · [M62] The guard sees through output shorteners, and workers read less per command
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: phase guard judges a command behind tkr or rtk like the command itself, and the worker help tells workers to read only the lines they need.
+- why: In CODE the guard blocks cargo test but lets tkr cargo test and rtk cargo test through (tried on 2026-12-29). In 128 sessions of 7 days most tool output came from shell commands, and sed and cat calls often gave 10 to 15 KB each.
+- summary: Closes a gap through which tests and builds could start too early, and makes workers use less of the weekly limit.
+- depends: T-448
+- note (2026-12-29, claude-opus-5.6): added
+
+### T-477 · phase guard judges the command behind tkr and rtk
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-476
+- why: Both programs run the command that follows them, so tests and builds start in CODE although they are blocked there.
+- summary: Two tools that shorten output can no longer be used to get past the rules of a phase.
+- files: src/guard/shell.rs, tests/guard_shell_split_command_tests.rs, tests/guard_rules_commands_chained_tests.rs
+- read: tests/guard_shell_powershell_quoting_tests.rs
+- steps:
+  1. In skip_wrapper in src/guard/shell.rs add two names. tkr: options with a value are --session; after the options the word audit is skipped too when it comes next, with the options behind it (tkr audit -- cargo test). rtk: no options with a value; after the options one of the words err, test, summary, proxy is skipped too when it comes next, with the options behind it (rtk test cargo test).
+  2. Use skip_options for both rounds of options, so -- ends them. Do not treat unknown programs as wrappers: echo cargo test must stay allowed.
+  3. Add both names to the list of wrappers in the doc comment at the top of the file.
+  4. In tests/guard_shell_split_command_tests.rs add to the list that holds nohup cargo test: tkr cargo test, tkr --hook --session abc cargo test, TOKRIM_HOOK=1 tkr cargo test, tkr audit -- cargo test, rtk cargo test, rtk test cargo test, rtk err cargo test.
+  5. In tests/guard_rules_commands_chained_tests.rs add tkr cargo test and rtk cargo test beside sudo -u ci cargo test, and check that tkr git status and rtk git status stay allowed.
+- accept: In CODE every command of step 4 is refused like cargo test; tkr git status, rtk git status and echo cargo test are allowed.
+- verify: cargo test --test guard_shell_split_command_tests --test guard_rules_commands_chained_tests
+- note (2026-12-29, claude-opus-5.6): added
+
+### T-478 · The worker help says to read only the lines that are needed
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: docs
+- milestone: T-476
+- why: Long file reads through sed and cat are the largest part of the output that agents read, and every later step of a session carries them along.
+- summary: Workers get a short rule to read parts of files instead of whole files.
+- files: src/assets/worker.md
+- steps:
+  1. In src/assets/worker.md add a section ## Reading Files before ## The Machine Queue with the three bullets of steps 2 to 4 and nothing else.
+  2. - Search first, with line numbers, then read only the part you need, about 150 lines at a time. Print a whole file only when it is short or you need all of it.
+  3. - Do not read the same lines again unless the file changed. For a long diff look at git diff --stat first, then at single files.
+  4. - Never cut the output of a failed check so far that the error is missing. This rule saves reading, never checking.
+- accept: phase help worker prints the new section; no other text changed.
+- verify: cargo check --all-targets
 - note (2026-12-29, claude-opus-5.6): added
 
 ## Ideas
