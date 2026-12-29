@@ -43,7 +43,11 @@ pub struct DocResult {
 /// - there are not as many test lines as the `running N tests` lines say;
 /// - a test line lies in no package folder;
 /// - cargo failed and names no package, or it succeeded and names one;
-/// - a test failed in the folder of a package that cargo does not name.
+/// - a test failed in the folder of a package that cargo does not name;
+/// - a library took over a source file from the folder of another package
+///   (`#[path]`), so that its doc tests look like those of the other one. Each
+///   library prints a block of its own, also for no tests: then a block holds
+///   tests of two packages, or fewer blocks are empty than packages have no test.
 pub fn doc_results(
     selected: &[&str],
     libraries: &[DocLibrary],
@@ -78,22 +82,33 @@ pub fn doc_results(
         return None;
     }
 
-    let mut announced = 0_usize;
-    // The package of each doc test.
-    let mut tests: Vec<&str> = Vec::new();
+    // How many tests each block announces, and the packages of those it lists.
+    let mut blocks: Vec<(usize, Vec<&str>)> = Vec::new();
     for line in stdout.lines().map(without_colors) {
         let line = line.trim();
         if let Some(count) = announced_tests(line) {
-            announced = announced.checked_add(count)?;
+            blocks.push((count, Vec::new()));
         } else if let Some((name, outcome)) = test_line(line) {
             let package = owner(libraries, name)?;
             if outcome.starts_with("FAILED") && !failed.contains(package) {
                 return None;
             }
-            tests.push(package);
+            blocks.last_mut()?.1.push(package);
         }
     }
-    if tests.len() != announced {
+    let fits = |(count, tests): &(usize, Vec<&str>)| {
+        tests.len() == *count && tests.windows(2).all(|pair| pair[0] == pair[1])
+    };
+    let tests_of = |package: &str| -> usize {
+        let blocks = blocks.iter().map(|(_, tests)| tests);
+        blocks
+            .filter(|tests| tests.first() == Some(&package))
+            .map(Vec::len)
+            .sum()
+    };
+    let without_tests = ran.iter().filter(|package| tests_of(package) == 0).count();
+    let empty_blocks = blocks.iter().filter(|(count, _)| *count == 0).count();
+    if !blocks.iter().all(fits) || empty_blocks < without_tests {
         return None;
     }
 
@@ -102,7 +117,7 @@ pub fn doc_results(
         .map(|package| {
             ran.contains(package).then(|| DocResult {
                 passed: !failed.contains(package),
-                doc_tests: tests.iter().filter(|owner| *owner == package).count(),
+                doc_tests: tests_of(package),
             })
         })
         .collect()

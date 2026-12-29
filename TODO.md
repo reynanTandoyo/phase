@@ -11036,8 +11036,8 @@
 - note (2026-12-29, phase-T-481-claude): done — Two or more selected doc units run in one cargo test --workspace --doc; an uncertain result falls back to single calls. Tests not run yet (CODE).
 
 ### T-486 · Version 2.4.2 and its changelog
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-486-antigravity
 - priority: P2 · difficulty: 1 · type: chore
 - milestone: T-474
 - why: The faster doc tests reach the other projects through a release.
@@ -11049,6 +11049,21 @@
   2. Add a section 2.4.2 above 2.4.1 in CHANGELOG.md in the same form, with one line for T-481: the selected doc tests of a workspace run in one cargo call, in a workspace of 39 packages about 95 s instead of 436 s after a change in a shared crate (FND-079).
 - accept: Cargo.toml and Cargo.lock say 2.4.2 and CHANGELOG.md has the section.
 - verify: cargo check --locked
+- commit: df7238145ddcc16c1f3483e2f17953676e3896c1
+- by: Reynan Henry Tandoyo
+- note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-486-antigravity): done — Set version to 2.4.2 in Cargo.toml and Cargo.lock, and added 2.4.2 section to CHANGELOG.md for T-481 (FND-079). cargo check --locked passed.
+
+### T-487 · A source file of another package leaves the result of the one doc test call open
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-474
+- why: With #[path] a library can test a file in the folder of another package. It would count as a library without doc tests, and phase could skip it later.
+- summary: Doc tests in a borrowed source file are never counted for the wrong package.
+- files: src/select/rust_doc_call.rs, tests/select_rust_doc_call_tests.rs
+- accept: A block with tests of two packages, or fewer empty blocks than packages without tests, makes the units run one by one.
+- verify: cargo test --test select_rust_doc_call_tests
 - note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas

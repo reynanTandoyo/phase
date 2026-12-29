@@ -114,6 +114,22 @@ fn a_package_that_is_not_selected_may_fail() {
     );
 }
 
+/// A library can take over a source file of another package with `#[path]`. Its
+/// doc tests then look like those of the other package, and it would count as a
+/// library without any, which phase may skip.
+#[test]
+fn tests_in_a_file_of_another_package_leave_the_result_open() {
+    // `low` prints a test that lies in the folder of `inner`.
+    let taken = "running 1 test\ntest crates\\app\\inner\\src\\lib.rs - one (line 1) ... ok\n";
+    let stdout = STDOUT.replace("running 0 tests\n", taken);
+    assert_eq!(read(&stdout, STDERR, true), None);
+    // `my-app` prints one next to its own.
+    let stdout = STDOUT
+        .replace("running 2 tests", "running 3 tests")
+        .replace("two (line 9) ... ignored\n", "two (line 9) ... ignored\ntest crates\\app\\inner\\src\\lib.rs - one (line 1) ... ok\n");
+    assert_eq!(read(&stdout, STDERR, true), None);
+}
+
 #[test]
 fn a_compile_fail_test_counts() {
     let stdout = STDOUT.replace("one (line 1) ... ok", "one (line 1) - compile fail ... ok");
