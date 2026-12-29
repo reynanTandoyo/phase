@@ -10799,13 +10799,13 @@
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — The search for plugins before the first conftest.py is ignored; tried with pytest 9 and Python 3.12
 
-### T-474 · [M61] Large Rust workspaces: less waiting for the build and fewer doc tests, if a measurement shows that it pays
+### T-474 · [M61] The doc tests of a large Rust workspace run in one cargo call
 - status: open
 - owner: —
 - priority: P2 · type: milestone
-- goal: It is known from one measurement in a large Rust workspace how much time phase test-changed would save by starting test programs during the build, by choosing doc tests only for packages that use the changed code, and by running doc tests in one cargo call. What pays is built and released; the rest is dropped with the numbers in the dossier.
+- goal: phase test-changed runs the selected doc tests of a Rust workspace in one cargo call, so shared crates are not compiled again for each package, and each unit still gets its own safe result. Released as 2.4.2. The measurement of T-475 ruled out starting tests during the build and choosing doc tests by used package.
 - why: phase starts the first Rust test only after the whole build. The one build of T-457 removes most of the build time of GitHub #74 (26 of 47 minutes); what is left decides whether more work pays. Idea from the --stream pass of github.com/Capataina/Galvanize.
-- summary: Find out what still makes test runs slow in large Rust projects, and fix only what is worth it.
+- summary: Large Rust projects lose minutes per test run on doc tests; one call makes that short.
 - depends: T-448
 - note (2026-12-29, claude-opus-5.6): added
 
@@ -10986,7 +10986,7 @@
 - note (2026-12-29, phase-T-484-claude): done — Version set to 2.4.1 in Cargo.toml and Cargo.lock; CHANGELOG.md has the 2.4.1 section with T-477, T-478, T-483 and the agents/skill install note; cargo check --locked passes
 
 ### T-485 · A change in one package selects no doc tests of packages that do not use it
-- status: open
+- status: dropped
 - owner: —
 - priority: P2 · difficulty: 3 · type: feature
 - milestone: T-474
@@ -11006,26 +11006,46 @@
 - accept: In a workspace a changed .rs or .md file of a package that the unit neither uses nor names selects no doc unit; every file that can reach its docs still does.
 - verify: cargo test --test select_rust_run_doc_packages_tests --test select_rust_run_doc_inputs_tests --test select_rust_run_doc_units_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): dropped — Measured (FND-079): saves at most about 38 s, and nothing once all doc tests run in one call; the owner agreed on 2026-12-29
 
 ### T-481 · The doc tests of a Rust workspace run in one cargo call
 - status: open
 - owner: —
 - priority: P2 · difficulty: 3 · type: feature
 - milestone: T-474
-- why: cargo test -p <package> --doc uses the features of that package, so a shared crate is compiled once more for each set of features (3 extra builds for 3 packages in the live check of 2.4.0). With --workspace the features are those of the one build.
+- why: cargo test -p <package> --doc runs once per package with the features of that package. Measured in a workspace of 39 packages (FND-079): 436 s in 37 calls against 95 s in one after a change in a shared crate, 1317 s against 80 s in the first run after an update.
 - summary: Doc tests of a large Rust project no longer compile the same shared parts again for each package.
 - final: Splitting one output into safe results for many packages needs judgement.
-- depends: T-475, T-485
-- files: src/select/rust_run.rs, tests/select_rust_run_doc_one_call_tests.rs, live/rust_workspace.py, README.md
-- read: tests/select_rust_run_one_build_tests.rs, src/cmd/test_changed.rs
+- files: src/select/rust_run.rs, src/select/rust_doc_call.rs, src/select/mod.rs, tests/select_rust_doc_call_tests.rs, live/rust_workspace.py, README.md
+- read: tests/select_rust_run_doc_units_tests.rs, tests/select_rust_run_one_build_tests.rs, src/cmd/test_changed.rs
 - steps:
-  1. Only when T-475 shows that it pays for the packages that T-485 still selects.
-  2. Run the selected doc units of a workspace in one cargo test --workspace --doc --no-fail-fast with the rust_args of the project, but only when two or more are selected; one alone runs as today. A list of -p options is no way out: it changes the features of the shared crates.
-  3. Split the output by the Doc-tests headings and give each selected unit its own result, its number of doc tests and its time. Packages that were not selected run too: their results are recorded for nobody.
-  4. When the output cannot be split without doubt, or a package does not compile, run the selected units one by one as today. A unit must never count as passed without its own result.
-  5. Tests with recorded cargo output: all pass, one fails, one does not compile, headings missing. In live/rust_workspace.py count that low is compiled at most once more for all doc tests.
-- accept: Two or more selected doc units of a workspace compile a shared crate at most once, and each unit gets its own result as before.
-- verify: cargo test --test select_rust_run_doc_one_call_tests --test select_rust_run_doc_units_tests
+  1. New module src/select/rust_doc_call.rs with a function that takes the selected doc units (each with its package name, the crate name of its library and the folder of its package relative to the workspace), the stdout, the stderr and the success of one cargo test --workspace --doc --no-fail-fast, and gives for each unit passed and its number of doc tests, or None when that is not certain. It runs nothing, so tests can feed it text.
+  2. What cargo 1.100 prints: stderr has one line '   Doc-tests <crate name>' per library, and after a failed one 'error: doctest failed, to rerun pass `-p <package> --doc`'. stdout has 'running N tests' and one line 'test <path> - <item> (line n) ... ok' (or FAILED, ignored, also ' - compile fail ... ok') per doc test; <path> starts with the folder of the package, with \ on Windows. One library can print several 'running' blocks. When a package does not compile, there is no Doc-tests line at all.
+  3. A unit passed when its Doc-tests line is there and no failed line names its package. Its number of doc tests is the number of test lines whose path lies in the folder of its package; the deepest package folder wins.
+  4. Give None when: a selected unit has no Doc-tests line; two libraries of the workspace have the same crate name; the test lines are not as many as the sum of the 'running N tests' lines; a test line lies in no package folder; cargo failed without a failed line, or succeeded with one.
+  5. In RustRunner::run_with_findings in src/select/rust_run.rs run the doc units of a workspace this way when two or more are selected and their packages did not fail to build. Use the rust_args as workspace_build_args does and give --no-fail-fast only once; when the rust_args name packages (-p, --package, --exclude), keep single calls. Emit one step per unit, each with an equal share of the time, and fill findings.doc_tests. On None run these units one by one with run_unit as today, and say so in one line.
+  6. Order of the results: as the units were given.
+  7. Tests in tests/select_rust_doc_call_tests.rs with text: all pass; one fails; a compile fail test; several blocks for one library; no doc tests at all; each case of None. One test with real cargo and three small packages without dependencies: one has a failing doc test, and only its unit fails.
+  8. live/rust_workspace.py: in the first run count how often low is compiled for doc tests (what builds_of_low leaves out today) and check that it is at most once.
+  9. README.md: correct what it says about how doc tests run.
+- accept: Two or more selected doc units of a workspace run in one cargo call and each gets its own result and number of doc tests; whenever the output is not certain, or a package does not compile, they run one by one as before.
+- verify: cargo test --test select_rust_doc_call_tests --test select_rust_run_doc_units_tests --test select_rust_run_doc_inputs_tests
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-486 · Version 2.4.2 and its changelog
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: chore
+- milestone: T-474
+- why: The faster doc tests reach the other projects through a release.
+- summary: The faster doc tests get a version number and an entry in the list of changes.
+- depends: T-481
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md
+- steps:
+  1. Set version to 2.4.2 in Cargo.toml and run cargo check so that Cargo.lock follows.
+  2. Add a section 2.4.2 above 2.4.1 in CHANGELOG.md in the same form, with one line for T-481: the selected doc tests of a workspace run in one cargo call, in a workspace of 39 packages about 95 s instead of 436 s after a change in a shared crate (FND-079).
+- accept: Cargo.toml and Cargo.lock say 2.4.2 and CHANGELOG.md has the section.
+- verify: cargo check --locked
 - note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas
