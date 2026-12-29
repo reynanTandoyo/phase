@@ -332,8 +332,10 @@ where
 
 /// The IDs `phase run test` checks and `phase status` calls this cycle's: the
 /// tasks open at start and dispatched ([`CycleState::cycle_task_ids`], DEC-038)
-/// plus every task with a pending deferred check that was created during the
-/// cycle and is in its scope (T-161). Both commands call this, so they agree.
+/// plus every task created during the cycle that is in its scope (T-161) and
+/// either has a pending deferred check or is blocked, because a failed check
+/// blocks its task (T-483). Tasks that are milestones or deferred
+/// ([`gates::is_deferred`]) are left out. Both commands call this, so they agree.
 pub fn cycle_check_ids<T>(state: &CycleState, todo: &T) -> Vec<String>
 where
     T: TodoInspector + ?Sized,
@@ -346,23 +348,39 @@ where
 }
 
 /// [`cycle_check_ids`] for a caller that already holds todo's pending deferred
-/// checks.
+/// checks. The blocked tasks come from `todo.open_tasks()`; when that fails,
+/// none is added.
 pub fn cycle_check_ids_among<T>(state: &CycleState, todo: &T, pending: &[String]) -> Vec<String>
 where
     T: TodoInspector + ?Sized,
 {
     let mut ids = state.cycle_task_ids();
-    for id in pending {
-        if ids.iter().any(|known| known.eq_ignore_ascii_case(id)) || !state.is_created_in_cycle(id)
+    // Without a start maximum no task counts as created in the cycle.
+    if state.start_max_task_id.is_none() {
+        return ids;
+    }
+    // A task whose check failed is blocked, so it is no longer pending: the
+    // blocked tasks of todo are candidates too (T-483).
+    let blocked = todo
+        .open_tasks()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|task| task.status.eq_ignore_ascii_case("blocked"))
+        .map(|task| task.id);
+    for id in pending.iter().cloned().chain(blocked) {
+        if ids.iter().any(|known| known.eq_ignore_ascii_case(&id))
+            || !state.is_created_in_cycle(&id)
+            || gates::is_deferred(&id, state)
         {
             continue;
         }
         // A task todo cannot show cannot be placed in the scope: leave it out.
+        // A milestone has no check and no worker, so it is left out too.
         if todo
-            .task(id)
-            .is_ok_and(|task| gates::is_in_scope(&task, state))
+            .task(&id)
+            .is_ok_and(|task| !task.is_milestone && gates::is_in_scope(&task, state))
         {
-            ids.push(id.clone());
+            ids.push(id);
         }
     }
     ids
