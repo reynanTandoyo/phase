@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.1 (2026-12-29)
+
+M62: The guard sees through output shorteners, and workers read less per command. **Note:** run `phase agents install` and `phase skill install` once in each project to get the new texts.
+
+- `phase guard` judges the command behind `tkr` and `rtk` like the command itself, skipping their options and subcommand (T-477).
+- The worker help has a Reading Files section that tells workers to read only the lines they need (T-478).
+- `phase run test` retries every given-back task created in the cycle: blocked tasks in scope join the retry under the same conditions as pending ones (T-483).
+
 ## 2.4.0 (2026-12-29)
 
 M60: GitHub #74 to #86: fewer needless tests, one Rust build, safe and fast landings. **Note:** after the update most Rust and Flutter tests run once more, because the programs are built in another way and some records have a new form; run `phase agents install` and `phase skill install` once in each project to get the new texts.
