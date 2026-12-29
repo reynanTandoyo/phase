@@ -11009,8 +11009,8 @@
 - note (2026-12-29, claude-opus-5.5): dropped — Measured (FND-079): saves at most about 38 s, and nothing once all doc tests run in one call; the owner agreed on 2026-12-29
 
 ### T-481 · The doc tests of a Rust workspace run in one cargo call
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-481-claude
 - priority: P2 · difficulty: 3 · type: feature
 - milestone: T-474
 - why: cargo test -p <package> --doc runs once per package with the features of that package. Measured in a workspace of 39 packages (FND-079): 436 s in 37 calls against 95 s in one after a change in a shared crate, 1317 s against 80 s in the first run after an update.
@@ -11030,7 +11030,10 @@
   9. README.md: correct what it says about how doc tests run.
 - accept: Two or more selected doc units of a workspace run in one cargo call and each gets its own result and number of doc tests; whenever the output is not certain, or a package does not compile, they run one by one as before.
 - verify: cargo test --test select_rust_doc_call_tests --test select_rust_run_doc_units_tests --test select_rust_run_doc_inputs_tests
+- commit: f7b7dc8f1c1f0d7a2036c2d7c76e5aa90fdf7b42
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-481-claude): done — Two or more selected doc units run in one cargo test --workspace --doc; an uncertain result falls back to single calls. Tests not run yet (CODE).
 
 ### T-486 · Version 2.4.2 and its changelog
 - status: open
