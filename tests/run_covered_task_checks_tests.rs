@@ -97,7 +97,7 @@ fn no_wave_runs_when_test_cmd_covered_every_check() {
 }
 
 #[test]
-fn a_failed_test_cmd_marks_nothing_and_leaves_its_reported_checks_pending() {
+fn a_failed_test_cmd_marks_nothing_and_runs_no_check() {
     let env = TestRepo::new();
     let cmd = covering_cmd(&["T-001"], "exit 1");
     env.write_accepted_config(&cmd, "exit 0", "exit 0");
@@ -106,19 +106,16 @@ fn a_failed_test_cmd_marks_nothing_and_leaves_its_reported_checks_pending() {
     let err = run_with_verifier(&run_test_args(), &env.ctx(), &wave).unwrap_err();
 
     assert!(wave.marked.borrow().is_empty());
-    assert_eq!(wave.wave_only_args(), vec![Some(ids(&["T-002", "T-003"]))]);
-    assert!(
-        err.to_string().ends_with("stay pending: T-001"),
-        "the output names the checks that did not run: {err}"
-    );
-    assert_eq!(
-        last_run_details(&env)["deferred_checks"]["covered"],
-        json!([])
-    );
+    assert_eq!(wave.call_count(), 0);
+    assert!(wave.retry_only_args().is_empty());
+    assert!(err.to_string().ends_with("TEST remains open"), "{err}");
+    let checks = last_run_details(&env)["deferred_checks"].clone();
+    assert_eq!(checks["covered"], json!([]));
+    assert_eq!(checks["not_run"], json!(["T-001", "T-002", "T-003"]));
 }
 
 #[test]
-fn a_failed_test_cmd_leaves_its_reported_checks_out_of_a_wave_over_every_task() {
+fn a_failed_test_cmd_runs_no_check_over_every_task() {
     let env = TestRepo::new();
     env.write_accepted_toml(&format!(
         "test_cmd = '{}'\nbuild_cmd = \"exit 0\"\nlive_check_cmd = \"exit 0\"\ndeferred_checks = \"all\"\n",
@@ -129,8 +126,12 @@ fn a_failed_test_cmd_leaves_its_reported_checks_out_of_a_wave_over_every_task() 
     run_with_verifier(&run_test_args(), &env.ctx(), &wave).unwrap_err();
 
     assert!(wave.marked.borrow().is_empty());
-    assert_eq!(wave.retry_only_args(), vec![None]);
-    assert_eq!(wave.wave_only_args(), vec![Some(ids(&["T-002", "T-003"]))]);
+    assert!(wave.retry_only_args().is_empty());
+    assert!(wave.wave_only_args().is_empty());
+    assert_eq!(
+        last_run_details(&env)["deferred_checks"]["not_run"],
+        json!(["T-001", "T-002", "T-003", "T-009"])
+    );
 }
 
 #[test]

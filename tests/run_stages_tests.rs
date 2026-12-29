@@ -265,7 +265,7 @@ fn a_failing_test_cmd_after_passing_stages_fails_as_before() {
             .starts_with("test command failed with exit code 1"),
         "{err}"
     );
-    assert_eq!(wave.call_count(), 1);
+    assert_eq!(wave.call_count(), 0, "no task check while test_cmd is red");
     let state = env.store.read_unlocked().unwrap();
     assert!(state.test_stamp.is_none());
     assert_eq!(state.runs.test.unwrap().exit_code, 1);

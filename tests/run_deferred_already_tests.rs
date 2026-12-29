@@ -146,8 +146,8 @@ fn run_test_leaves_test_open_on_failure() {
     assert!(!err.fixes().is_empty());
     assert_eq!(
         wave.call_count(),
-        1,
-        "the deferred wave runs even when test_cmd fails"
+        0,
+        "no task check runs while test_cmd is red"
     );
 
     let state = env.store.read_unlocked().unwrap();
@@ -210,7 +210,7 @@ fn run_test_runs_test_cmd_and_fails_without_stamp_when_deferred_checks_fail() {
 }
 
 #[test]
-fn run_test_reports_failed_task_checks_and_failed_test_cmd_in_one_run() {
+fn run_test_reports_only_the_failed_test_cmd_while_it_is_red() {
     let env = TestRepo::new();
     env.write_accepted_config("exit 1", "exit 0", "exit 0");
     env.enter_test_with_cycle_task();
@@ -225,30 +225,16 @@ fn run_test_reports_failed_task_checks_and_failed_test_cmd_in_one_run() {
         &wave,
     )
     .unwrap_err();
-    assert_eq!(wave.call_count(), 1);
+    assert_eq!(wave.call_count(), 0);
     assert_eq!(err.code(), "command_failed");
     assert_eq!(err.exit_code(), EXIT_REFUSED);
     let message = err.to_string();
     assert!(
-        message.starts_with(
-            "deferred task checks failed for T-002, T-003 and test command failed with exit code 1"
-        ),
+        message.starts_with("test command failed with exit code 1"),
         "{message}"
     );
     assert!(message.ends_with("TEST remains open"), "{message}");
-    let hint = err.hint().expect("a hint names each failed check");
-    assert!(
-        hint.contains("T-002 (exit 1, test foo failed, log: .todo/logs/T-002.log)")
-            && hint.contains("T-003 (exit 2, assertion failed)"),
-        "{hint}"
-    );
-    assert_eq!(
-        err.fixes(),
-        &[
-            "todo show T-002 T-003".to_owned(),
-            "phase run test".to_owned(),
-        ]
-    );
+    assert_eq!(err.fixes(), &["phase run test".to_owned()]);
 
     let state = env.store.read_unlocked().unwrap();
     assert_eq!(state.phase, PhaseKind::Test);
@@ -261,7 +247,7 @@ fn run_test_reports_failed_task_checks_and_failed_test_cmd_in_one_run() {
 #[test]
 fn run_test_journals_the_failed_task_checks_next_to_the_test_result() {
     let env = TestRepo::new();
-    env.write_accepted_config("exit 1", "exit 0", "exit 0");
+    env.write_accepted_config("exit 0", "exit 0", "exit 0");
     env.enter_test_with_cycle_task();
     let wave = two_failing_checks_wave();
 
@@ -282,7 +268,7 @@ fn run_test_journals_the_failed_task_checks_next_to_the_test_result() {
         .rfind(|entry| entry["action"] == "run_test")
         .expect("the run is journaled");
     let details = &entry["details"];
-    assert_eq!(details["exit_code"], json!(1));
+    assert_eq!(details["exit_code"], json!(0));
     assert_eq!(details["outcome"], json!("fail"));
     let failed = details["deferred_checks"]["failed"]
         .as_array()

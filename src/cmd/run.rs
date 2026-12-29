@@ -7,7 +7,8 @@
 //! and, when the project wants it, its failed steps once more, alone (DEC-075, see
 //! [`crate::cmd::retry_alone`]), marks the task checks it reports as covered,
 //! retries the tasks a failed check gave back and runs the other deferred task
-//! checks via `todo verify --wave` (DEC-071), stamps `HEAD` on completion, and
+//! checks via `todo verify --wave` (DEC-071; none of this while `test_cmd` is
+//! red), stamps `HEAD` on completion, and
 //! bounces failed builds back to `CODE`. A cycle gets no test stamp unless
 //! `phase test-changed` chose its tests (DEC-079, see [`crate::select::rule`]).
 //! In `DONE` and `OFF` the three targets are plain runs instead, see
@@ -1002,11 +1003,10 @@ const TIMEOUT_HINT_SUFFIX: &str =
     "; raise verify_timeout_seconds in todo.toml if a slow check needs more time";
 
 /// The error of a `phase run test` that failed because task checks (the retry of
-/// given-back tasks or the deferred wave) failed, `test_cmd` having run as well
-/// (GitHub #19). `test_part` is `Ok(note)` when `test_cmd` passed, or
-/// `Err(message)` with the test failure message when it failed; the error then
-/// names both lists. TEST stays open either way.
-fn deferred_checks_failure(failed: &[CheckFailure], test_part: Result<&str, &str>) -> PhaseError {
+/// given-back tasks or the deferred wave) failed (GitHub #19). `test_note` says
+/// how `test_cmd` passed: no check runs after a failed `test_cmd`. TEST stays
+/// open.
+fn deferred_checks_failure(failed: &[CheckFailure], test_note: &str) -> PhaseError {
     let ids = failed_task_ids(failed);
     let summary = failed_checks_summary(failed);
     let fixes = ids.join(" ");
@@ -1015,24 +1015,43 @@ fn deferred_checks_failure(failed: &[CheckFailure], test_part: Result<&str, &str
     } else {
         ""
     };
-    let error = match test_part {
-        Ok(note) => {
-            PhaseError::command_failed(format!(
-                "deferred task checks failed: {summary}; {note}; TEST remains open"
-            ))
-            .with_hint(format!("{DEFERRED_FAILURE_HINT}{timeout_suffix}"))
-        }
-        Err(test_message) => PhaseError::command_failed(format!(
-            "deferred task checks failed for {} and {test_message}",
-            ids.join(", ")
-        ))
-        .with_hint(format!(
-            "failed task checks: {summary}. Fix them and the failing tests, then run `phase run test` once more; it retries the tasks a failed check gave back{timeout_suffix}"
-        )),
+    PhaseError::command_failed(format!(
+        "deferred task checks failed: {summary}; {test_note}; TEST remains open"
+    ))
+    .with_hint(format!("{DEFERRED_FAILURE_HINT}{timeout_suffix}"))
+    .with_fix(format!("todo show {fixes}"))
+    .with_fix("phase run test")
+}
+
+/// The outcome of the task checks after a failed `test_cmd`: todo is not
+/// called, so no check runs, no task is given back and every check of `pending`
+/// stays pending for the next run.
+fn checks_not_run(ctx: &Ctx, pending: &[String]) -> DeferredChecksOutcome {
+    let human = if pending.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "task checks: {} not run, because test_cmd failed; they stay pending for the next run",
+            pending.len()
+        )
     };
-    error
-        .with_fix(format!("todo show {fixes}"))
-        .with_fix("phase run test")
+    if !human.is_empty() {
+        echo_line(ctx, &human);
+    }
+    DeferredChecksOutcome {
+        value: json!({
+            "checked": 0,
+            "passed": [],
+            "retried": [],
+            "given_back": [],
+            "without_check": null,
+            "not_run": pending,
+        }),
+        human,
+        failures: Vec::new(),
+        checks_ms: 0,
+        any_ran: false,
+    }
 }
 
 /// Names the tasks a check step covers, for the progress lines of `phase run test`.
@@ -1587,10 +1606,8 @@ enum TestResult {
 struct Coverage {
     /// The checks marked as verified; they do not run.
     covered: Vec<String>,
-    /// The checks that neither run nor count as verified, because the
-    /// `test_cmd` that reported them failed.
-    left_pending: Vec<String>,
-    /// The human line about the report; `None` without a reported check.
+    /// The human line about the report; `None` without a reported check or
+    /// after a failed `test_cmd`.
     line: Option<String>,
     /// Warnings for the report of the run.
     warnings: Vec<String>,
@@ -1619,7 +1636,7 @@ where
             unknown.join(", ")
         ));
     }
-    if reported.is_empty() {
+    if reported.is_empty() || result == TestResult::Failed {
         return coverage;
     }
     let line = if head_changed {
@@ -1654,13 +1671,8 @@ where
                 "task checks: some steps of test_cmd passed only when alone, so none counts as covered"
                     .to_owned()
             }
-            TestResult::Failed => {
-                coverage.left_pending = reported;
-                format!(
-                    "task checks: test_cmd failed, so the checks it reported did not run and stay pending: {}",
-                    coverage.left_pending.join(", ")
-                )
-            }
+            // Returned above: no check runs after a failed test_cmd.
+            TestResult::Failed => return coverage,
         }
     };
     coverage.line = Some(line);
@@ -2378,7 +2390,9 @@ where
         echo_line(ctx, line);
     }
     let checks_start = Instant::now();
-    let deferred = if matches!(scope.as_deref(), Some([])) {
+    let deferred = if test_result == TestResult::Failed {
+        Ok(checks_not_run(ctx, &check_report.pending))
+    } else if matches!(scope.as_deref(), Some([])) {
         // No task of this cycle to check: neither todo step runs.
         echo_line(ctx, "No cycle tasks to check.");
         Ok(DeferredChecksOutcome {
@@ -2395,15 +2409,11 @@ where
             any_ran: false,
         })
     } else {
-        let wave_only = match &scope {
-            Some(ids) => Some(without_ids(
-                &without_ids(ids, &coverage.covered),
-                &coverage.left_pending,
-            )),
-            // todo itself skips the checks that are marked by now.
-            None if coverage.left_pending.is_empty() => None,
-            None => Some(without_ids(&check_report.pending, &coverage.left_pending)),
-        };
+        // With every task in scope (`None`), todo itself skips the checks
+        // that are marked by now.
+        let wave_only = scope
+            .as_ref()
+            .map(|ids| without_ids(ids, &coverage.covered));
         run_deferred_checks(ctx, verifier, scope.as_deref(), wave_only.as_deref())
     };
     // Fallback usage for quiet callers and when no whole-run Job Object was
@@ -2441,7 +2451,7 @@ where
     lines.push(deferred_human);
     let deferred_human = lines.join("\n");
 
-    // GitHub #19: failed task checks fail the run, and one report lists both.
+    // GitHub #19: failed task checks fail the run.
     let test_passed = test_result != TestResult::Failed;
     let passed = test_passed
         && unselected.is_none()
@@ -2547,7 +2557,7 @@ where
                 PhaseError::command_failed(format!("{note}; TEST remains open"))
             } else {
                 attach_shared_failure_hint(
-                    deferred_checks_failure(&deferred_failures, Ok(&note)),
+                    deferred_checks_failure(&deferred_failures, &note),
                     &neighbours,
                 )
             };
@@ -2620,25 +2630,9 @@ where
             test_message.push_str("; ");
             test_message.push_str(&retry.failure_text());
         }
-        if !coverage.left_pending.is_empty() {
-            test_message.push_str(&format!(
-                "; the task checks test_cmd reported as covered did not run and stay pending: {}",
-                coverage.left_pending.join(", ")
-            ));
-        }
-
+        // Task checks fail or cannot run only after a test_cmd that did not
+        // fail.
         if let Some(error) = checks_error {
-            let error = if test_passed {
-                error
-            } else {
-                PhaseError::command_failed(format!(
-                    "{test_message}; the task checks could not run: {error}"
-                ))
-                .with_hint(
-                    "fix the failing tests and what todo reports, then run `phase run test` again",
-                )
-                .with_fix("phase run test")
-            };
             return Err(attach_shared_failure_hint(error, &neighbours));
         }
 
@@ -2647,18 +2641,17 @@ where
                 "test command passed only after a second run, alone, of {}, but no stamp is written while task checks fail",
                 passed_only_alone.join(", ")
             );
-            let test_part = match test_result {
-                TestResult::Passed => Ok(
-                    "test command passed (exit 0), but no stamp is written while task checks fail",
-                ),
-                TestResult::Excused => Ok(
-                    "test command passed with its accepted baseline, but no stamp is written while task checks fail",
-                ),
-                TestResult::PassedAlone => Ok(passed_alone_note.as_str()),
-                TestResult::Failed => Err(test_message.as_str()),
+            let test_note = match test_result {
+                TestResult::Excused => {
+                    "test command passed with its accepted baseline, but no stamp is written while task checks fail"
+                }
+                TestResult::PassedAlone => passed_alone_note.as_str(),
+                TestResult::Passed | TestResult::Failed => {
+                    "test command passed (exit 0), but no stamp is written while task checks fail"
+                }
             };
             return Err(attach_shared_failure_hint(
-                deferred_checks_failure(&deferred_failures, test_part),
+                deferred_checks_failure(&deferred_failures, test_note),
                 &neighbours,
             ));
         }
