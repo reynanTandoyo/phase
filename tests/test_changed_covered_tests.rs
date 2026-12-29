@@ -71,7 +71,7 @@ fn pytest_checks_are_covered_by_a_run_and_again_when_nothing_changed() {
 }
 
 #[test]
-fn a_failed_run_covers_nothing_and_the_next_one_counts_its_passes() {
+fn a_failed_run_reports_only_passed_checks_and_the_next_one_counts_its_passes() {
     let env = RunTest::new();
     let project = PyProject::new(&[], None);
     let file = env.lists(&project.repo.phase_dir(), &[A, B, A_AND_B]);
@@ -84,7 +84,16 @@ fn a_failed_run_covers_nothing_and_the_next_one_counts_its_passes() {
         .expect("run");
     assert!(failed.failed.is_some(), "{}", failed.human);
     assert!(results_passed(&failed, PY_A));
-    file.assert_nothing(&failed);
+    assert_eq!(file.lines(), [A]);
+    assert_eq!(failed.data["covered_checks"], json!([A]));
+    assert_eq!(
+        failed.data["not_covered"],
+        json!([
+            { "task": B, "reason": format!("{PY_B} did not pass in this run") },
+            { "task": A_AND_B, "reason": format!("{PY_B} did not pass in this run") },
+        ])
+    );
+    fs::write(&file.0, "").expect("empty the report");
 
     let tracer = project.tracer(&[], Duration::ZERO);
     let fixed = project.run(&args(), &tracer.factory()).expect("run");

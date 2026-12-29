@@ -75,7 +75,7 @@ fn covered_checks_are_marked_after_a_pass_and_do_not_run() {
     assert!(
         report
             .human
-            .contains("task checks: 2 covered by test_cmd, 1 to run"),
+            .contains("task checks: 2 covered by this run, 1 to run"),
         "{}",
         report.human
     );
@@ -215,7 +215,9 @@ fn a_report_of_an_earlier_run_does_not_count() {
     );
     assert_eq!(report.data["deferred_checks"]["covered"], json!([]));
     assert!(
-        !report.human.contains("covered by test_cmd"),
+        report
+            .human
+            .contains("task checks: 0 covered by this run, 3 to run"),
         "{}",
         report.human
     );

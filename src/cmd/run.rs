@@ -1614,9 +1614,9 @@ struct Coverage {
 }
 
 /// Marks the checks that `test_cmd` reported, as [`CheckReport::read`] gives
-/// them, as verified, but only when it exited 0 and HEAD is still the commit the
-/// run started on (DEC-071). When todo cannot mark them, they run like the
-/// others. `pending` is the number of pending checks.
+/// them, as verified, when every step passed (directly or alone) and HEAD is
+/// still the commit the run started on (DEC-071). When todo cannot mark them,
+/// they run like the others. `pending` is the number of pending checks.
 fn apply_coverage<W>(
     (reported, unknown): (Vec<String>, Vec<String>),
     pending: usize,
@@ -1636,40 +1636,41 @@ where
             unknown.join(", ")
         ));
     }
-    if reported.is_empty() || result == TestResult::Failed {
+    if pending == 0 || result == TestResult::Failed {
         return coverage;
     }
-    let line = if head_changed {
+    let line = if head_changed && !reported.is_empty() {
         "task checks: HEAD changed during the run, so none counts as covered by test_cmd".to_owned()
     } else {
         match result {
-            TestResult::Passed => {
-                let cmd = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
-                let note = format!("covered by test_cmd `{cmd}`, which passed on commit {sha}");
-                match verifier.mark_verified("phase", &reported, &note) {
-                    Ok(marked) => {
-                        coverage.covered = reported
-                            .into_iter()
-                            .filter(|id| has_id(&marked, id))
-                            .collect();
+            TestResult::Passed | TestResult::PassedAlone => {
+                if !reported.is_empty() {
+                    let cmd = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let note = format!("covered by test_cmd `{cmd}`, which passed on commit {sha}");
+                    match verifier.mark_verified("phase", &reported, &note) {
+                        Ok(marked) => {
+                            coverage.covered = reported
+                                .into_iter()
+                                .filter(|id| has_id(&marked, id))
+                                .collect();
+                        }
+                        Err(err) => coverage.warnings.push(format!(
+                            "warning: todo could not mark the covered task checks, so they run: {err}"
+                        )),
                     }
-                    Err(err) => coverage.warnings.push(format!(
-                        "warning: todo could not mark the covered task checks, so they run: {err}"
-                    )),
                 }
                 format!(
-                    "task checks: {} covered by test_cmd, {} to run",
+                    "task checks: {} covered by this run, {} to run",
                     coverage.covered.len(),
                     pending.saturating_sub(coverage.covered.len())
                 )
             }
-            TestResult::Excused => {
+            TestResult::Excused if !reported.is_empty() => {
                 "task checks: test_cmd passed only with its accepted baseline, so none counts as covered"
                     .to_owned()
             }
-            TestResult::PassedAlone => {
-                "task checks: some steps of test_cmd passed only when alone, so none counts as covered"
-                    .to_owned()
+            TestResult::Excused => {
+                format!("task checks: 0 covered by this run, {pending} to run")
             }
             // Returned above: no check runs after a failed test_cmd.
             TestResult::Failed => return coverage,
@@ -2288,7 +2289,7 @@ where
     let mut changed = changed_by_command(&before, &after, config.clean_ignore());
     changed.extend(stage_changed);
     // Read before a second run, whose wait lets other runs replace the file.
-    let reported_checks = check_report.read();
+    let mut reported_checks = check_report.read();
     // PHASE-STEP lines of the stages and of test_cmd are the steps of one run.
     let cmd_steps = steps::parse_steps(&outcome.stdout, &outcome.stderr);
     let cmd_failed_steps = cmd_steps.failed_names();
@@ -2342,6 +2343,19 @@ where
     // The second run added its marks to the same file.
     let selection = selection_file.read(repo.root());
     let passed_alone = retry.as_ref().is_some_and(Retry::passed);
+    if passed_alone {
+        let (known, unknown) = check_report.read();
+        for id in known {
+            if !has_id(&reported_checks.0, &id) {
+                reported_checks.0.push(id);
+            }
+        }
+        for id in unknown {
+            if !has_id(&reported_checks.1, &id) {
+                reported_checks.1.push(id);
+            }
+        }
+    }
     let second_run = retry.as_ref().and_then(|retry| retry.second.as_ref());
     changed.extend(second_run.iter().flat_map(|run| run.changed.clone()));
     changed.sort();
@@ -2359,12 +2373,12 @@ where
     // DEC-071: the task checks run after test_cmd, without the ones it covered.
     let test_result = if outcome.success() {
         TestResult::Passed
+    } else if !baseline_failures.is_empty() {
+        TestResult::Excused
     } else if passed_alone {
         TestResult::PassedAlone
-    } else if baseline_failures.is_empty() {
-        TestResult::Failed
     } else {
-        TestResult::Excused
+        TestResult::Failed
     };
     // DEC-079: what ran decides, not the text of test_cmd.
     let unselected: Option<String> = test_rule

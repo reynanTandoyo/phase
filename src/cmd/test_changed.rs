@@ -150,9 +150,10 @@
 //! [`select::mark`]. An audit also writes [`LastAudit`]. A file that cannot be
 //! written is a warning, never a failure.
 //!
-//! Task checks (T-386, DEC-087): a run that passed also adds the ID of every
-//! pending task check that it covered to the file `phase run test` named, see
-//! [`select::covered`], so these tests do not run a second time.
+//! Task checks (T-386, DEC-087): every run adds the ID of every pending task
+//! check that it covered to the file `phase run test` named, see
+//! [`select::covered`], so these tests do not run a second time, and says why
+//! each other check runs again.
 //!
 //! Exceptions (DEC-079): the units of a stack with an accepted
 //! `[[test_select.exception]]` are left out, because the project runs them
@@ -251,6 +252,10 @@ pub const OLD_ENV_DIGEST_NOTE: &str = "Note: pass records from before the update
 /// The most names one line of the report about lib units holds; `--json` has
 /// all of them.
 const MAX_NAMES: usize = 10;
+
+/// The most uncovered task checks listed in the human report; `--json` has all
+/// of them.
+const MAX_NOT_COVERED_SHOWN: usize = 5;
 
 /// The shortest time between two additions to the pass store while traced units
 /// finish ([`PassStore::add`]). Its main file is always written at the end.
@@ -2067,8 +2072,9 @@ fn run_audit(
 }
 
 /// Tells the `phase run test` around this run, if any, which of its task checks
-/// this run covered (DEC-087), and adds them to `report`. A failed run covers
-/// none.
+/// this run covered (DEC-087), and adds them and the uncovered ones with their
+/// reasons to `report`. A check whose units all passed is reported also when
+/// other units failed.
 fn report_covered_checks(
     repo: &Repo,
     ctx: &Ctx,
@@ -2076,9 +2082,6 @@ fn report_covered_checks(
     outcome: &Executed,
     report: &mut Report,
 ) {
-    if report.failed.is_some() {
-        return;
-    }
     let Some(files) = CheckFiles::from_env(&repo.phase_dir()) else {
         return;
     };
@@ -2102,14 +2105,31 @@ fn report_covered_checks(
         js_runner: plan.js_runner.as_deref(),
     };
     match files.report(&proof) {
-        Ok((covered, _)) => {
+        Ok((covered, not_covered)) => {
             if !covered.is_empty() {
                 report.human.push_str(&format!(
                     "\nTask checks covered by this run: {}",
                     covered.join(", ")
                 ));
             }
+            for (task, reason) in not_covered.iter().take(MAX_NOT_COVERED_SHOWN) {
+                report
+                    .human
+                    .push_str(&format!("\n{task}: runs again, {reason}"));
+            }
+            if not_covered.len() > MAX_NOT_COVERED_SHOWN {
+                report.human.push_str(&format!(
+                    "\nand {} more",
+                    not_covered.len() - MAX_NOT_COVERED_SHOWN
+                ));
+            }
             report.data["covered_checks"] = json!(covered);
+            report.data["not_covered"] = json!(
+                not_covered
+                    .iter()
+                    .map(|(task, reason)| json!({ "task": task, "reason": reason }))
+                    .collect::<Vec<_>>()
+            );
         }
         Err(error) => warn_line(
             ctx,

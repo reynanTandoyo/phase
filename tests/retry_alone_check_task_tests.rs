@@ -8,7 +8,7 @@ use serde_json::json;
 use support::*;
 
 #[test]
-fn no_task_check_counts_as_covered_after_a_second_run() {
+fn covered_task_checks_count_after_a_second_run() {
     let first = format!("cover T-001\n{TWO_FAIL}");
     let second = format!("cover T-001\n{BOTH_PASS}");
     let env = Env::new(RETRY_ON, &[&first, &second]);
@@ -20,12 +20,13 @@ fn no_task_check_counts_as_covered_after_a_second_run() {
 
     let report = env.run_with(&checks).unwrap();
 
-    assert!(checks.marked.borrow().is_empty());
-    assert_eq!(*checks.ran.borrow(), ["T-001", "T-002"]);
+    assert_eq!(*checks.marked.borrow(), ["T-001"]);
+    assert_eq!(*checks.ran.borrow(), ["T-002"]);
+    assert_eq!(report.data["deferred_checks"]["covered"], json!(["T-001"]));
     assert!(
         report
             .human
-            .contains("passed only when alone, so none counts as covered"),
+            .contains("task checks: 1 covered by this run, 1 to run"),
         "{}",
         report.human
     );
