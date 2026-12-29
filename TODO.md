@@ -11134,8 +11134,8 @@
 - note (2026-12-29, phase-T-490-antigravity): done — PHASE_RUN_STARTED_AT set in FirstRun::run_again and stripped in PHASE_RUN_VARS; test-changed skips Untraceable units not in PHASE_RERUN_STEPS that passed since PHASE_RUN_STARTED_AT with Reason::PassedEarlierInRun while keeping DEC-079 marks complete; README and tests added.
 
 ### T-491 · Version 2.4.3 and its changelog
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · difficulty: 1 · type: chore
 - milestone: T-488
 - why: The quick repeat reaches the other projects through a release.
@@ -11147,7 +11147,10 @@
   2. Add a section 2.4.3 above 2.4.2 in CHANGELOG.md in the same form, with one line for each of T-489 and T-490 that names #87.
 - accept: Cargo.toml and Cargo.lock say 2.4.3 and CHANGELOG.md has the section with two lines.
 - verify: cargo check --locked
+- commit: 002f4db
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done
 
 ### T-492 · Queue tests and messages follow the repeat in place
 - status: done
