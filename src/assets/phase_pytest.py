@@ -4,8 +4,19 @@ When pytest is asked to run named test files, it still looks at the attributes
 of every file next to them and in each folder above them. The tracer of phase
 cannot tell this from reading, so each of these files would become an input of
 the test (GitHub #59). This plugin ignores them before pytest looks.
+
+The plugin also notes which folders other code lists (GitHub #78). When
+PHASE_PYTEST_LISTINGS names a file, the file gets the line `ok` and then one
+line per listing by os.listdir or os.scandir: the absolute path as JSON, or `*`
+for an open folder, which has no path. Listings by pytest itself and by the
+import system's cache of folders are left out. From reading alone, phase cannot
+tell whether pytest or the code of a test listed the tests folder: the word rule
+of DEC-085 finds glob or os.walk in nearly every imported module of a real
+project, so one new test file ran 103 tests. phase reads this file back with
+read_listings in src/select/python_run.rs.
 """
 
+import json
 import os
 import sys
 
@@ -13,6 +24,9 @@ import pytest
 
 _NAME = "phase_pytest"
 _PROBE = "PHASE_PYTEST_PROBE"
+_LISTINGS = "PHASE_PYTEST_LISTINGS"
+_LISTING_EVENTS = ("os.listdir", "os.scandir")
+_IMPORT_MODULES = ("importlib._bootstrap_external", "_frozen_importlib_external")
 
 
 def _key(path):
@@ -35,7 +49,63 @@ def _restore_environment():
             del os.environ["PYTHONPATH"]
 
 
+def _append(path, line):
+    with open(path, "a", encoding="utf-8") as out:
+        out.write(line + "\n")
+
+
+def _listing_line(args):
+    """The line for one listing: the absolute path as JSON, or `*` for an open
+    folder, which is a file descriptor and has no path."""
+    target = args[0] if args else None
+    if isinstance(target, int):
+        return "*"
+    if target is None:
+        # os.listdir() and os.scandir() without a path list the current folder.
+        target = os.getcwd()
+    return json.dumps(os.path.abspath(os.fsdecode(target)))
+
+
+def _note_listings():
+    """Takes PHASE_PYTEST_LISTINGS out of the environment at once, writes `ok`
+    to the file it named and notes in that file the folders other code lists."""
+    path = os.environ.pop(_LISTINGS, "")
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("ok\n")
+    except OSError:
+        # Without `ok` phase reads no listings and keeps its word rule.
+        return
+    seen = set()
+
+    def on_event(event, args):
+        if event not in _LISTING_EVENTS:
+            return
+        try:
+            frame = sys._getframe(1)
+            name = frame.f_globals.get("__name__") or ""
+            if name == "_pytest" or name.startswith("_pytest."):
+                return
+            if name in _IMPORT_MODULES and frame.f_code.co_name == "_fill_cache":
+                return
+            line = _listing_line(args)
+            if line not in seen:
+                seen.add(line)
+                _append(path, line)
+        except Exception:
+            # No exception may leave a listing; `*` says the list is not known.
+            try:
+                _append(path, "*")
+            except Exception:
+                pass
+
+    sys.addaudithook(on_event)
+
+
 _restore_environment()
+_note_listings()
 
 if os.environ.get(_PROBE):
     # phase only asks whether pytest can load this file.

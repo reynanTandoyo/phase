@@ -67,6 +67,12 @@ const PLUGIN_SUBDIR: &str = "pytest-plugin";
 /// Names the file the plugin writes when phase only asks whether it loads.
 const PLUGIN_PROBE_VAR: &str = "PHASE_PYTEST_PROBE";
 
+/// Names the file in which the plugin notes the folders that other code lists.
+const PLUGIN_LISTINGS_VAR: &str = "PHASE_PYTEST_LISTINGS";
+
+/// The file of one unit run, in its report folder, that holds those listings.
+const LISTINGS_FILENAME: &str = "listings.txt";
+
 /// How long pytest may take to load the plugin.
 const PLUGIN_TIME_LIMIT: Duration = Duration::from_secs(60);
 
@@ -219,7 +225,18 @@ impl StackRunner for PythonRunner {
     ) -> Result<Option<UnitCommand>, PhaseError> {
         let cwd = project_cwd(root, project);
         let report = report_dir.join(REPORT_FILENAME);
-        let (base_cmd, env) = self.file_run_command(root, &cwd);
+        let (base_cmd, mut env) = self.file_run_command(root, &cwd);
+        // An old listings file is no answer for this run; it goes first.
+        let listings = report_dir.join(LISTINGS_FILENAME);
+        let _ = fs::remove_file(&listings);
+        // The environment has the plugin's folder only when the plugin loads,
+        // and only then does the plugin write the listings file.
+        if !env.is_empty() {
+            env.push((
+                OsString::from(PLUGIN_LISTINGS_VAR),
+                listings.into_os_string(),
+            ));
+        }
         let command = build_pytest_command(&base_cmd, &report, &project.dir, &[unit]);
         Ok(Some(UnitCommand {
             command,
@@ -302,6 +319,22 @@ fn loadable_plugin(root: &Path, cwd: &Path, base_cmd: &str) -> Option<PathBuf> {
     let loaded = asked.is_ok() && fs::read(&answer).is_ok_and(|text| !text.is_empty());
     let _ = fs::remove_file(&answer);
     loaded.then_some(folder)
+}
+
+/// The folders that the plugin noted in the listings file `path` during a run
+/// of one unit (see `phase_pytest.py`): the paths in the file, in order. `None`
+/// when the file is missing, its first line is not `ok`, or a line is no JSON
+/// string; a `*` line, for a folder without a path, is no JSON string either.
+/// Then phase cannot tell which code listed which folder.
+pub fn read_listings(path: &Path) -> Option<Vec<String>> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != "ok" {
+        return None;
+    }
+    lines
+        .map(|line| serde_json::from_str::<String>(line).ok())
+        .collect()
 }
 
 /// The results of `units` from the JUnit report at `report_path` after a
