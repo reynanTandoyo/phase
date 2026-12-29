@@ -11118,7 +11118,7 @@
 - why: phase test-changed does not look at PHASE_RETRY_ALONE, so it picks every unit that always runs again (8 units in GitHub #87), although the files are the same and they passed minutes before.
 - summary: A repeat runs only what failed, not the tests that always run.
 - depends: T-489
-- files: src/cmd/test_changed.rs, src/cmd/retry_alone.rs, README.md, tests/test_changed_repeat_tests.rs
+- files: src/cmd/test_changed.rs, src/cmd/retry_alone.rs, src/cmd/run.rs, src/select/engine.rs, README.md, tests/test_changed_repeat_tests.rs
 - read: src/select/engine.rs, src/select/store.rs, tests/support/test_changed_1.rs, tests/support/test_changed_2.rs
 - steps:
   1. In FirstRun::run_again set PHASE_RUN_STARTED_AT to the time at which this phase run test began (RFC 3339, UTC), next to PHASE_RERUN_STEPS and PHASE_RETRY_ALONE. Name it in the list of variables that phase takes out of the environment, as the others are.
@@ -11129,6 +11129,7 @@
 - accept: In a repeat only the failed units run, and units that have not passed since the start of this phase run test.
 - verify: cargo test --test test_changed_repeat_tests --test retry_alone_run_failed_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): forced set (owner was phase-T-490-antigravity)
 
 ### T-491 · Version 2.4.3 and its changelog
 - status: open
