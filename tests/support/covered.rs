@@ -57,6 +57,7 @@ impl Run {
                 .flat_map(unit_ids)
                 .filter(|id| Some(*id) != self.failed)
                 .collect(),
+            failed: self.failed.into_iter().collect(),
             without_unit: self.without_unit.clone(),
             rust_args: &self.rust_args,
             python_runner: self.python_runner,
@@ -69,6 +70,7 @@ impl Run {
         let proof = self.proof();
         let units = proof
             .units_of(command)
+            .ok()
             .map(|units| units.iter().map(|unit| unit.id.clone()).collect());
         assert_eq!(proof.covers(command), units.is_some(), "{command}");
         units.map(|units: BTreeSet<String>| units.into_iter().collect())

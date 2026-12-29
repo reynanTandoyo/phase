@@ -3,7 +3,8 @@
 //! `phase run test` names two files (DEC-071): the list of the pending task
 //! checks ([`TASK_CHECKS_PATH_VAR`]) and the one that takes the IDs of the tasks
 //! whose check need not run any more ([`COVERED_CHECKS_PATH_VAR`]).
-//! [`CheckFiles::report`] adds the ID of every check that [`Proof::covers`].
+//! [`CheckFiles::report`] adds the ID of every check that [`Proof::check`]
+//! accepts, and says why it did not accept each other one (T-463).
 //!
 //! A wrong yes skips a check, a wrong no only runs some tests twice. So a check
 //! is covered only when phase understands all of it: plain calls of `cargo test`,
@@ -71,6 +72,9 @@ const PYTHON_FILE_SKIPS: [&str; 2] = ["importorskip", "allow_module_level"];
 /// call with other files.
 const DART_TEST: &str = r"\btest(Widgets)?\s*\(";
 
+/// The most characters of the reason why a check is not covered.
+const REASON_CHARS: usize = 160;
+
 // ------------------------------------------------- the files of phase run test
 
 /// The two files that `phase run test` named for its commands.
@@ -105,15 +109,26 @@ impl CheckFiles {
             .then_some(Self { list, report })
     }
 
-    /// Adds the ID of every listed check that `proof` covers to the report and
-    /// returns these IDs.
-    pub fn report(&self, proof: &Proof<'_>) -> Result<Vec<String>, PhaseError> {
-        let covered: Vec<String> = fs::read_to_string(&self.list)?
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Check>(line).ok())
-            .filter(|check| proof.covers(&check.verify))
-            .map(|check| check.task)
-            .collect();
+    /// Adds the ID of every listed check that `proof` covers to the report.
+    /// Returns these IDs, and each other task with the reason of
+    /// [`Proof::check`].
+    #[allow(clippy::type_complexity)]
+    pub fn report(
+        &self,
+        proof: &Proof<'_>,
+    ) -> Result<(Vec<String>, Vec<(String, String)>), PhaseError> {
+        let mut covered = Vec::new();
+        let mut others = Vec::new();
+        let list = fs::read_to_string(&self.list)?;
+        for line in list.lines() {
+            let Ok(check) = serde_json::from_str::<Check>(line) else {
+                continue;
+            };
+            match proof.check(&check.verify) {
+                Ok(()) => covered.push(check.task),
+                Err(reason) => others.push((check.task, reason)),
+            }
+        }
         if !covered.is_empty() {
             // One write, so the lines of two calls at the same time do not mix.
             // The first line break ends a line that a script left open.
@@ -123,7 +138,7 @@ impl CheckFiles {
                 .open(&self.report)?
                 .write_all(format!("\n{}\n", covered.join("\n")).as_bytes())?;
         }
-        Ok(covered)
+        Ok((covered, others))
     }
 }
 
@@ -155,6 +170,8 @@ pub struct Proof<'a> {
     pub projects: &'a [Project],
     /// See [`passed_units`].
     pub passed: BTreeSet<&'a str>,
+    /// The ids of the units that ran in this run and did not pass.
+    pub failed: BTreeSet<&'a str>,
     /// The test files that a project's own runner runs, but that have no unit.
     pub without_unit: BTreeSet<&'a str>,
     /// The `[test_select] rust_args`.
@@ -168,69 +185,106 @@ pub struct Proof<'a> {
 impl Proof<'_> {
     /// True when every unit that the check `command` names has passed.
     pub fn covers(&self, command: &str) -> bool {
-        self.units_of(command).is_some_and(|units| {
-            units
-                .iter()
-                .all(|unit| self.passed.contains(unit.id.as_str()))
-        })
+        self.check(command).is_ok()
+    }
+
+    /// Ok when every unit that the check `command` names has passed, else the
+    /// first reason found why it is not covered, as one short line.
+    pub fn check(&self, command: &str) -> Result<(), String> {
+        let units = self.units_of(command)?;
+        let Some(open) = units
+            .iter()
+            .find(|unit| !self.passed.contains(unit.id.as_str()))
+        else {
+            return Ok(());
+        };
+        let id = open.id.as_str();
+        Err(one_line(&if self.failed.contains(id) {
+            format!("{id} did not pass in this run")
+        } else {
+            format!("{id} never passed")
+        }))
     }
 
     /// The units that the check `command` runs, at least one for each of its
-    /// calls. `None` when a part of it is not understood or has no unit.
-    pub fn units_of(&self, command: &str) -> Option<Vec<&TestUnit>> {
-        let parts = split_command(command)?;
+    /// calls. The reason when a part of it is not understood or has no unit.
+    pub fn units_of(&self, command: &str) -> Result<Vec<&TestUnit>, String> {
+        let whole = || not_understood(command.trim());
+        let parts = split_command(command).ok_or_else(whole)?;
         let (folder, calls) = match parts.split_first() {
-            Some((first, rest)) if first.first() == Some(&"cd") => match first.as_slice() {
-                [_, folder] => (folder_below("", folder)?, rest),
-                _ => return None,
-            },
+            Some(((text, first), rest)) if first.first() == Some(&"cd") => {
+                let folder = match first.as_slice() {
+                    [_, folder] => folder_below("", folder),
+                    _ => None,
+                };
+                (folder.ok_or_else(|| not_understood(text))?, rest)
+            }
             _ => (String::new(), parts.as_slice()),
         };
         let mut units = Vec::new();
-        for call in calls {
-            let named = self.units_of_call(call, &folder)?;
+        for (text, words) in calls {
+            let named = self.units_of_call(text, words, &folder)?;
             if named.is_empty() {
-                return None;
+                return Err(not_understood(text));
             }
             units.extend(named);
         }
-        (!units.is_empty()).then_some(units)
+        if units.is_empty() {
+            return Err(whole());
+        }
+        Ok(units)
     }
 
-    fn units_of_call(&self, words: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
+    fn units_of_call(
+        &self,
+        call: &str,
+        words: &[&str],
+        folder: &str,
+    ) -> Result<Vec<&TestUnit>, String> {
+        let other = || not_understood(call);
         if let ["cargo", "test", args @ ..] = words {
-            return self.rust_units(args, folder);
+            return self.rust_units(call, args, folder);
         }
         // Only cargo knows patterns, the others take the names of files.
         if words.iter().any(|word| is_pattern(word)) {
-            return None;
+            return Err(other());
         }
-        let (words, folder) = without_launcher(words, folder)?;
+        let (words, folder) = without_launcher(words, folder).ok_or_else(other)?;
         match words {
             ["vitest", "run", args @ ..] => {
-                self.js_units("vitest", &without_project(args)?, &folder)
+                let files = without_project(args).ok_or_else(other)?;
+                self.js_units(call, "vitest", &files, &folder)
             }
-            ["jest", files @ ..] => self.js_units("jest", files, &folder),
+            ["jest", files @ ..] => self.js_units(call, "jest", files, &folder),
             ["pytest", args @ ..] => {
                 let mut files = args.to_vec();
                 files.retain(|arg| !PYTEST_FLAGS.contains(arg));
-                self.python_units(&files, &folder)
+                self.python_units(call, &files, &folder)
             }
-            ["flutter", "test", files @ ..] => self.flutter_units(files, &folder),
-            _ => None,
+            ["flutter", "test", files @ ..] => self.flutter_units(call, files, &folder),
+            _ => Err(other()),
         }
     }
 
     /// The units of `cargo test <args>` in `folder`.
-    fn rust_units(&self, args: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
-        let call = CargoCall::read(args)?;
+    fn rust_units(
+        &self,
+        text: &str,
+        args: &[&str],
+        folder: &str,
+    ) -> Result<Vec<&TestUnit>, String> {
+        let other = || not_understood(text);
+        let call = CargoCall::read(args).ok_or_else(other)?;
         if !has_only_options_of(&call.options, self.rust_args) {
-            return None;
+            return Err(other());
         }
         let folder = match call.manifest {
             Some("Cargo.toml") => folder.to_string(),
-            Some("/Cargo.toml") => return None,
-            Some(path) => folder_below(folder, path.strip_suffix("/Cargo.toml")?)?,
+            Some("/Cargo.toml") => return Err(other()),
+            Some(path) => path
+                .strip_suffix("/Cargo.toml")
+                .and_then(|path| folder_below(folder, path))
+                .ok_or_else(other)?,
             None => folder.to_string(),
         };
         let folder = folder.as_str();
@@ -238,11 +292,12 @@ impl Proof<'_> {
             .projects
             .iter()
             .filter(|project| project.stack == Stack::Rust && in_dir(folder, &project.dir))
-            .max_by_key(|project| project.dir.len())?;
+            .max_by_key(|project| project.dir.len())
+            .ok_or_else(other)?;
         let manifest = path_in(folder, "Cargo.toml");
         // A crate in the folder of a workspace need not belong to it.
         if project.dir != folder && !project.global_files.contains(&manifest) {
-            return None;
+            return Err(other());
         }
         let known: BTreeSet<&str> = project
             .units
@@ -253,18 +308,20 @@ impl Proof<'_> {
         let (packages, whole) = if call.workspace {
             (known, true)
         } else if call.packages.is_empty() {
-            default_packages(&self.root.join(manifest), known)?
+            default_packages(&self.root.join(manifest), known).ok_or_else(other)?
         } else {
             (call.packages, false)
         };
         // phase built with the features of the whole workspace, a smaller call
         // builds such a package without them and so runs other tests.
         if !whole
-            && packages
+            && let Some(package) = packages
                 .iter()
-                .any(|package| project.workspace_features.contains_key(*package))
+                .find(|package| project.workspace_features.contains_key(**package))
         {
-            return None;
+            return Err(one_line(&format!(
+                "the check builds {package} without the features of the workspace"
+            )));
         }
         // Built together, packages can turn on the features of each other, and
         // then cargo also runs the targets that phase left out.
@@ -273,7 +330,7 @@ impl Proof<'_> {
             .iter()
             .any(|target| packages.contains(target.package.as_str()));
         if packages.len() > 1 && has_left_out {
-            return None;
+            return Err(other());
         }
         let mut units = Vec::new();
         for package in packages {
@@ -288,11 +345,11 @@ impl Proof<'_> {
                         .filter(|unit| unit.run.package == package && target.holds(&unit.run)),
                 );
                 if units.len() == count || self.takes_without_unit(project, package, target) {
-                    return None;
+                    return Err(other());
                 }
             }
         }
-        Some(units)
+        Ok(units)
     }
 
     /// True when `target` is a pattern that may also take a target of `package`
@@ -341,13 +398,20 @@ impl Proof<'_> {
     }
 
     /// The units of `vitest run <files>` or `jest <files>` in `folder`.
-    fn js_units(&self, program: &str, files: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
+    fn js_units(
+        &self,
+        call: &str,
+        program: &str,
+        files: &[&str],
+        folder: &str,
+    ) -> Result<Vec<&TestUnit>, String> {
+        let other = || not_understood(call);
         let runner = JsRunner::new(self.js_runner.map(str::to_string));
         let runner = runner.resolve_runner(self.root, &self.root.join(folder));
         if !names_program(&runner.command, program) {
-            return None;
+            return Err(other());
         }
-        let mut units = self.file_units(Stack::Js, files, folder)?;
+        let mut units = self.file_units(call, Stack::Js, files, folder)?;
         // Both programs take a file as a filter, so it can name others too.
         for file in files {
             if self
@@ -355,7 +419,7 @@ impl Proof<'_> {
                 .iter()
                 .any(|other| filter_takes(file, other))
             {
-                return None;
+                return Err(other());
             }
             units.extend(
                 self.projects
@@ -372,65 +436,129 @@ impl Proof<'_> {
             .iter()
             .all(|unit| unit.run.kind != NODE_KIND)
             .then_some(units)
+            .ok_or_else(other)
     }
 
     /// The units of `pytest <files>` in `folder`.
-    fn python_units(&self, files: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
+    fn python_units(
+        &self,
+        call: &str,
+        files: &[&str],
+        folder: &str,
+    ) -> Result<Vec<&TestUnit>, String> {
+        let other = || not_understood(call);
         let runner = PythonRunner::new(self.python_runner.map(str::to_string));
         let command = runner.resolve_command(&self.root.join(folder));
         if !names_program(&command, "pytest") {
-            return None;
+            return Err(other());
         }
-        let units = self.file_units(Stack::Python, files, folder)?;
+        let units = self.file_units(call, Stack::Python, files, folder)?;
         let may_be_skipped = |text: &str| PYTHON_FILE_SKIPS.iter().any(|skip| text.contains(skip));
-        self.each_file(&units, |text| {
+        let bad = self.first_bad_file(&units, |text| {
             finds(PYTHON_TEST, text) && !may_be_skipped(text)
-        })
-        .then_some(units)
+        });
+        match bad {
+            Some(_) => Err(other()),
+            None => Ok(units),
+        }
     }
 
     /// The units of `flutter test <files>` in `folder`. phase runs the files of a
     /// package without Flutter with `dart test`.
-    fn flutter_units(&self, files: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
+    fn flutter_units(
+        &self,
+        call: &str,
+        files: &[&str],
+        folder: &str,
+    ) -> Result<Vec<&TestUnit>, String> {
         let pubspec = self.root.join(folder).join("pubspec.yaml");
-        if !parse_pubspec(&fs::read_to_string(pubspec).ok()?, folder).is_flutter {
-            return None;
+        let is_flutter =
+            fs::read_to_string(pubspec).is_ok_and(|text| parse_pubspec(&text, folder).is_flutter);
+        if !is_flutter {
+            return Err(not_understood(call));
         }
-        let units = self.file_units(Stack::Dart, files, folder)?;
-        self.each_file(&units, |text| finds(DART_TEST, text))
-            .then_some(units)
+        let units = self.file_units(call, Stack::Dart, files, folder)?;
+        let bad = self.first_bad_file(&units, |text| finds(DART_TEST, text));
+        // The units stand in the order of the files.
+        match bad.and_then(|index| files.get(index)) {
+            Some(file) => Err(one_line(&format!(
+                "{file} has no test( call that phase finds"
+            ))),
+            None => Ok(units),
+        }
     }
 
     /// The unit of each of `files`, all test files of the project in `folder`.
-    /// `None` when there is no file, or one is an option, a folder or unknown.
-    fn file_units(&self, stack: Stack, files: &[&str], folder: &str) -> Option<Vec<&TestUnit>> {
+    /// The reason when there is no file, or one is an option, a folder or
+    /// unknown.
+    fn file_units(
+        &self,
+        call: &str,
+        stack: Stack,
+        files: &[&str],
+        folder: &str,
+    ) -> Result<Vec<&TestUnit>, String> {
+        if files.is_empty() {
+            return Err(not_understood(call));
+        }
         let project = self
             .projects
             .iter()
-            .find(|project| project.stack == stack && project.dir == folder)?;
-        if files.is_empty() {
-            return None;
-        }
+            .find(|project| project.stack == stack && project.dir == folder);
         files
             .iter()
             .map(|file| {
                 let path = path_in(folder, without_dot(file));
                 project
-                    .units
-                    .iter()
-                    .find(|unit| unit_test_file(unit).as_ref() == Some(&path))
+                    .and_then(|project| {
+                        project
+                            .units
+                            .iter()
+                            .find(|unit| unit_test_file(unit).as_ref() == Some(&path))
+                    })
+                    .ok_or_else(|| {
+                        if file.starts_with('-') {
+                            not_understood(call)
+                        } else {
+                            one_line(&format!("{file} has no test unit"))
+                        }
+                    })
             })
             .collect()
     }
 
-    /// True when `is_good` accepts the text of the test file of each of `units`.
-    fn each_file(&self, units: &[&TestUnit], is_good: impl Fn(&str) -> bool) -> bool {
-        units.iter().all(|unit| {
-            unit_test_file(unit)
+    /// The place in `units` of the first one whose test file `is_good` does not
+    /// accept or that cannot be read.
+    fn first_bad_file(&self, units: &[&TestUnit], is_good: impl Fn(&str) -> bool) -> Option<usize> {
+        units.iter().position(|unit| {
+            !unit_test_file(unit)
                 .and_then(|path| fs::read_to_string(self.root.join(path)).ok())
                 .is_some_and(|text| is_good(&text))
         })
     }
+}
+
+/// `text` as one line of at most [`REASON_CHARS`] characters.
+fn one_line(text: &str) -> String {
+    let line = text.replace(char::is_control, " ");
+    if line.chars().count() <= REASON_CHARS {
+        return line;
+    }
+    let start: String = line.chars().take(REASON_CHARS - 3).collect();
+    format!("{start}...")
+}
+
+/// The reason for `call` when no more exact one is known. A long call is cut, so
+/// that the end of the line stays.
+fn not_understood(call: &str) -> String {
+    let room = REASON_CHARS - "'' is not understood".len();
+    let call = if call.chars().count() <= room {
+        call.to_string()
+    } else {
+        let start: String = call.chars().take(room - 3).collect();
+        format!("{start}...")
+    };
+    one_line(&format!("'{call}' is not understood"))
 }
 
 /// `path` in the repository-relative `folder`; empty is the root.
@@ -735,26 +863,31 @@ fn default_packages<'a>(
 
 // ------------------------------------------------------- the text of a check
 
-/// The calls in `command`, which `&&` or `;` separate, each as its words. `None`
+/// The calls in `command`, which `&&` or `;` separate, each as its text
+/// and its words. `None`
 /// when a character stands in it that a shell may give a meaning: todo runs a
 /// check with PowerShell on Windows and with `sh` elsewhere, and what is left
 /// means the same in both. `*` and `?` stand only in a quoted word, because `sh`
 /// may expand them in another one.
-fn split_command(command: &str) -> Option<Vec<Vec<&str>>> {
-    let mut calls = vec![Vec::new()];
-    let mut rest = command.trim();
+fn split_command(command: &str) -> Option<Vec<(&str, Vec<&str>)>> {
+    let command = command.trim();
+    let mut calls = Vec::new();
+    let mut words = Vec::new();
+    let mut start = command;
+    let mut rest = command;
     while !rest.is_empty() {
         if let Some(next) = rest.strip_prefix("&&").or_else(|| rest.strip_prefix(';')) {
-            calls.push(Vec::new());
+            let call = start.get(..start.len() - rest.len())?.trim_end();
+            calls.push((call, std::mem::take(&mut words)));
             rest = next.trim_start();
+            start = rest;
             continue;
         }
-        let call = calls.last_mut()?;
         // PowerShell prints a quoted word at the start instead of running it.
         let quote = rest
             .chars()
             .next()
-            .filter(|c| matches!(c, '"' | '\'') && !call.is_empty());
+            .filter(|c| matches!(c, '"' | '\'') && !words.is_empty());
         let (word, next) = match quote {
             Some(quote) => rest.get(1..)?.split_once(quote)?,
             None => rest.split_at(rest.find(|c: char| !is_plain(c)).unwrap_or(rest.len())),
@@ -765,10 +898,14 @@ fn split_command(command: &str) -> Option<Vec<Vec<&str>>> {
         if word.is_empty() || !word.chars().all(is_known) || !is_whole {
             return None;
         }
-        call.push(word);
+        words.push(word);
         rest = next.trim_start_matches([' ', '\t']);
     }
-    calls.iter().all(|call| !call.is_empty()).then_some(calls)
+    calls.push((start, words));
+    calls
+        .iter()
+        .all(|(_, words)| !words.is_empty())
+        .then_some(calls)
 }
 
 /// True for a character that means only itself in a word of any shell.

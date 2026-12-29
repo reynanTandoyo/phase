@@ -2078,6 +2078,12 @@ fn report_covered_checks(
         root: &plan.root,
         projects: &plan.projects,
         passed: passed_units(&plan.selection, &outcome.results),
+        failed: outcome
+            .results
+            .iter()
+            .filter(|result| !result.passed)
+            .map(|result| result.id.as_str())
+            .collect(),
         without_unit: answers
             .flat_map(|answer| answer.not_in_git.iter().chain(&answer.ignored))
             .map(String::as_str)
@@ -2087,7 +2093,7 @@ fn report_covered_checks(
         js_runner: plan.js_runner.as_deref(),
     };
     match files.report(&proof) {
-        Ok(covered) => {
+        Ok((covered, _)) => {
             if !covered.is_empty() {
                 report.human.push_str(&format!(
                     "\nTask checks covered by this run: {}",
