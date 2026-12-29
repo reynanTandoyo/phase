@@ -96,7 +96,7 @@ def setup():
     (LAB/'bin').mkdir()
     must(['rustc','-o',LAB/'bin'/'todo.exe',LAB/'todo.rs'], LAB)
     write(R, {'.gitignore':'target/\n',
-        'phase.toml':'presets = ["rust"]\nlive_check_cmd = "exit 0"\n[runners.claude]\nlaunch = "exit 0"\n[runners.antigravity]\nlaunch = "exit 0"\n',
+        'phase.toml':'presets = ["rust"]\ntest_cmd = "phase test-changed"\nlive_check_cmd = "exit 0"\n[runners.claude]\nlaunch = "exit 0"\n[runners.antigravity]\nlaunch = "exit 0"\n',
         'Cargo.toml':'[workspace]\nmembers = ["low","a","b","c","d"]\nresolver = "2"\n',
         'low/Cargo.toml': manifest('low', '[features]\nx = []\ny = []\n'), 'low/build.rs': BUILD, 'low/here.txt':'here\n', 'low/web/x.js':'// x\n',
         'low/src/lib.rs':'include!(concat!(env!("OUT_DIR"), "/here.rs"));\n' + DOC,
