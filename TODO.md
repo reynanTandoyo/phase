@@ -10911,3 +10911,11 @@
 - type: idea
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): dropped — Planned as a task of the new milestone about faster runs.
+
+### T-481 · Doc tests of a Rust workspace share the build of its test programs
+- status: open
+- owner: —
+- priority: P3 · difficulty: 3 · type: feature
+- why: cargo test --doc runs per package with the features of that package, so a shared crate is compiled once more for each set of features (seen in the live check: 3 extra builds for 3 packages)
+- accept: A measurement in a large workspace says whether it pays; if so, all selected doc units of a workspace compile a shared crate once
+- note (2026-12-29, claude-opus-5.5): added
