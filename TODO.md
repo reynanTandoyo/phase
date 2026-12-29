@@ -10142,13 +10142,15 @@
 - note (2026-12-27, claude-opus-5.5): done — The release build took 57 seconds in the measurement, and phase is as fast as before
 
 ### T-448 · [M60] GitHub #74 to #84: fewer needless tests, one Rust build, safe and fast landings
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · type: milestone
 - goal: phase test-changed builds a Rust workspace in one call, and build numbers, Flutter's own files, a new pytest file and files of other stacks select no test that does not need them. phase run test starts no task check while the tests are red and says which checks the run covered. phase land checks exactly the code that lands, compiles only what changed, checks all waiting tasks together, takes a follow-up fix, and knows every worker that phase dispatch started. Released as 2.4.0.
 - why: In two projects needless tests, repeated compiling and repeated checks cost 7 to 26 minutes per run, about one landing per cycle failed for a reason outside its task, and a landing could pass with code that is not the code being landed.
 - summary: Test runs get shorter in the other projects, and workers land their work without false errors.
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done — Released as 2.4.0
 
 ### T-449 · Flutter's version check and lock files are no input of a test
 - status: done
@@ -10874,8 +10876,8 @@
 - note (2026-12-29, claude-opus-5.6): added
 
 ### T-479 · The tests of interrupted dispatches fit into 500 lines
-- status: blocked
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-448
 - why: tests/dispatch_interrupted_tests.rs has 533 lines and the limit is 500.
@@ -10887,10 +10889,12 @@
 - accept: No test file has more than 500 lines.
 - verify: cargo test --test test_size_tests --test dispatch_interrupted_tests --test dispatch_unconfirmed_tests
 - attempts: 1
+- verified: 2026-12-29
 - commit: db15bdd21c3a38a331abb2864d1efd6f1c7cdb68
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — Split into two files; clippy clean
 - note (2026-12-29, phase): stuck — verify failed after done: killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms_it | test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s | error: test failed, to rerun pass `--test dispatch_interrupted_tests`
+- note (2026-12-29, claude-opus-5.5): done — verify passed again after give-back
 
 ### T-480 · Live check: a land check never uses the code of another task
 - status: done
@@ -10921,6 +10925,16 @@
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — Registry folders dropped by their form; --explain compares outside paths
+
+### T-483 · phase run test also retries the failed check of an adopted task
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: bug
+- why: T-479 was created and adopted in the cycle; after its check failed once, it was left out of --retry-given-back, stayed blocked, and the gates still let the cycle reach DONE
+- files: src/cmd/run.rs, src/state.rs
+- fix: The cycle's task IDs (cycle_check_ids, cycle_task_ids) also take the adopted tasks; the gate before BUILD names an in-scope task that a failed check left blocked
+- accept: An adopted task whose check failed is retried by the next phase run test; a blocked in-scope task stops the way to BUILD
+- note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas
 
