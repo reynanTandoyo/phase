@@ -10281,14 +10281,15 @@
 - note (2026-12-29, phase-T-454-antigravity): claimed beside T-451, T-463 (shared files)
 
 ### T-455 · A file that no doc comment can come from selects no Rust doc test
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-455-antigravity
+- claimed: 2026-12-29T11:12+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #80: with the workspace at the root of the repository every changed file, also a Vitest file, selected 30 doc units that hold no doc test (108 seconds).
 - summary: A change in the web part of a project no longer runs the doc tests of its Rust packages.
 - final: Has to decide between two kinds of folder observations
-- files: src/select/rust_run.rs, src/cmd/test_changed.rs, tests/select_rust_run_doc_inputs_tests.rs
+- files: src/select/rust_run.rs, src/cmd/test_changed.rs, tests/select_rust_run_doc_inputs_tests.rs, tests/select_rust_run_doc_units_tests.rs
 - read: src/select/trace.rs, tests/select_rust_run_doc_units_tests.rs, tests/support/select_rust_run.rs
 - steps:
   1. doc_inputs in src/select/rust_run.rs calls add_folder for the folder of the workspace, which takes every file that git lists there. From that folder take only files that end in .rs or .md (without regard to case).
@@ -10299,6 +10300,8 @@
 - accept: The cases hold.
 - verify: cargo test --test select_rust_run_doc_inputs_tests --test select_rust_run_doc_units_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-455-antigravity): claimed beside T-451, T-454, T-463 (shared files)
+- note (2026-12-29, phase-T-455-antigravity): files added: tests/select_rust_run_doc_units_tests.rs — it checks the old inputs
 
 ### T-456 · The inputs of one Rust package can be read from a build of many
 - status: done
@@ -10333,7 +10336,7 @@
 - summary: Rust tests of a large project are built together, so shared code is compiled once and all cores are used.
 - final: The core of the Rust runner; failures and fallbacks need decisions
 - depends: T-456
-- files: src/select/rust_run.rs, src/select/covered.rs, tests/select_rust_run_one_build_tests.rs
+- files: src/select/rust_run.rs, tests/select_rust_run_one_build_tests.rs
 - read: src/cmd/test_changed.rs, tests/select_rust_run_workspace_features_tests.rs, tests/support/select_rust_run.rs
 - steps:
   1. In RustBuild::build, when the project is a workspace with at least two packages: one call cargo test <rust_args> --workspace --no-run --no-fail-fast --message-format=json with the target options of all selected units together: --lib when a lib unit is selected, --test, --bin, --example, --bench with each selected name once. A project with one package keeps its call of today.
@@ -10347,6 +10350,7 @@
 - verify: cargo test --test select_rust_run_one_build_tests --test select_rust_run_workspace_features_tests --test select_rust_run_traced_tests --test select_rust_run_list_leaves_tests --test test_changed_rust_build_depends_tests
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): From T-456: when the PackageGraph does not know a package (for example because cargo metadata failed), its filter keeps the test programs of all packages. Two packages with a test program of the same name, or two with lib tests, would then collide. So without a graph for every selected package do not make the one call: build each package in a call of its own, as today. Add a test for it.
+- note (2026-12-29, claude-opus-5.5): Leave src/select/covered.rs alone: the orchestrator checks its comment on workspace features after T-463 has landed.
 
 ### T-458 · A fixed folder that git keeps at the commit to check
 - status: done
@@ -10381,7 +10385,7 @@
 - summary: A landing no longer fails or passes because of the files of another task.
 - final: Two locks and several ways into the check
 - depends: T-458
-- files: src/cmd/land.rs, src/cmd/finish.rs, tests/land_fixed_folder_tests.rs, tests/land_cargo_dir_exe_tests.rs
+- files: src/cmd/land.rs, src/cmd/finish.rs, tests/land_fixed_folder_tests.rs, tests/land_cargo_dir_exe_tests.rs, tests/land_joining_uses_exe_tests.rs
 - read: src/land_tree.rs, src/queue.rs, tests/queue_land_check_tests.rs, tests/support/land_helpers.rs
 - steps:
   1. execute_land_check in src/cmd/land.rs: whenever shared_rust_target_dir gives the shared folder, the check runs in land_tree::prepare(main root, land_tree::tree_of(worktree, include_uncommitted)) instead of the worktree. include_uncommitted is true only for phase land --check. PHASE_* variables, priority and CARGO_TARGET_DIR stay as they are.
@@ -10394,6 +10398,8 @@
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_fixed_folder_tests --test land_cargo_dir_exe_tests --test land_builtin_outside_tests --test land_flag_check_tests --test queue_land_check_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): files added: tests/land_joining_uses_exe_tests.rs — its test expects that the check under the land lock does not wait for the check line
+- note (2026-12-29, claude-opus-5.5): forced set (owner was phase-T-459-antigravity)
 
 ### T-460 · phase land takes a follow-up fix of a task that has landed
 - status: done
@@ -10429,7 +10435,7 @@
 - why: GitHub #82: a phase dispatch that was killed after the start left a worker that nobody knew. Its 10 minutes of finished work could not land.
 - summary: A started worker can always land its work, even when the command that started it was interrupted.
 - final: State, dispatch, status and landing have to agree
-- files: src/state.rs, src/cmd/dispatch.rs, src/cmd/status.rs, src/cmd/land.rs, tests/dispatch_interrupted_tests.rs
+- files: src/state.rs, src/cmd/dispatch.rs, src/cmd/status.rs, src/cmd/land.rs, tests/dispatch_interrupted_tests.rs, tests/guard_protect_prompt_name_tests.rs, tests/land_cherry_picked_tests.rs, tests/next_help_tests.rs, tests/owner_tests.rs, tests/probe_core_behavior_tests.rs, tests/run_given_back_tests.rs, tests/state_returns_key_tests.rs, tests/support/adopt.rs, tests/support/finish.rs, tests/support/gates.rs, tests/support/land_1.rs, tests/support/lifecycle.rs
 - read: src/gates.rs, src/cmd/finish.rs, tests/support/dispatch_1.rs, tests/dispatch_refused_task_tests.rs
 - steps:
   1. DispatchRecord in src/state.rs gets unconfirmed: bool with #[serde(default, skip_serializing_if = "std::ops::Not::not")], so an older state keeps its hash. Doc comment: the launch of this worker had not returned yet when the record was written.
@@ -10442,6 +10448,7 @@
 - verify: cargo test --test dispatch_interrupted_tests --test dispatch_refused_task_tests --test dispatch_adds_linked_worktree_tests --test dispatch_launch_accepted_tests
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-461-antigravity): claimed beside T-459 (shared files)
+- note (2026-12-29, phase-T-461-antigravity): files added: tests/guard_protect_prompt_name_tests.rs, tests/land_cherry_picked_tests.rs, tests/next_help_tests.rs, tests/owner_tests.rs, tests/probe_core_behavior_tests.rs, tests/run_given_back_tests.rs, tests/state_returns_key_tests.rs, tests/support/adopt.rs, tests/support/finish.rs, tests/support/gates.rs, tests/support/land_1.rs, tests/support/lifecycle.rs — the new field unconfirmed in DispatchRecord
 
 ### T-462 · phase run test starts no task check while the tests are red
 - status: done
