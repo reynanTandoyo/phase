@@ -11077,13 +11077,15 @@
 - note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit b1e8a0c7f92b161cf042c1d1451589d6e26c31d1
 
 ### T-488 · [M63] GitHub #87: repeating one failed test takes seconds, not a new place in the queue
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: With retry_failed_alone = true a failed step is repeated at once in the place that phase run test already holds, and only the failed steps run. phase waits for a run without neighbours only when a step fails again while another project was beside it. Released as 2.4.3.
 - why: GitHub #87: a test of 1.1 s was repeated after 47 min 25 s of waiting, because phase gives its place back before the repeat, even when nobody is beside it, and a run that wants to be alone goes first. The repeat also ran 8 units again that had passed minutes before.
 - summary: One failed test no longer makes a project wait behind another one before it may run again.
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done
 
 ### T-489 · A failed step is repeated in the place that the run holds
 - status: done
@@ -11104,10 +11106,12 @@
   7. Tests: a step that passes in the first repeat gives no new wait and one repeat; one that fails twice without a neighbour gives one repeat; one that fails beside a neighbour and passes after retake_alone gives two and passes; one that fails each time fails the run; a file changed between the two repeats makes the result not count.
 - accept: A step that passes in the repeat needs no second place in the queue; only a step that fails again beside another project waits for a run without neighbours.
 - verify: cargo test --test retry_alone_keeps_place_tests --test retry_alone_run_failed_tests --test retry_alone_check_task_tests
+- verified: 2026-12-29
 - commit: 290c2fe370f1a3e27b9e4886c7146533959969de
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-489-claude): done — Failed steps repeat in the held seat; wait without neighbours only when one fails again beside a neighbour. Tests written, not yet run.
+- note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 90abf2d21674d7a49c72daf88e719700ca015ba7
 
 ### T-490 · The repeat of failed steps leaves out units that passed in the same run
 - status: done
@@ -11127,11 +11131,13 @@
   5. Say it in README.md where the repeat is described.
 - accept: In a repeat only the failed units run, and units that have not passed since the start of this phase run test.
 - verify: cargo test --test test_changed_repeat_tests --test retry_alone_run_failed_tests
+- verified: 2026-12-29
 - commit: e1490a0d4fdbc48e3cb48fa1860f0ad84681b146
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): forced set (owner was phase-T-490-antigravity)
 - note (2026-12-29, phase-T-490-antigravity): done — PHASE_RUN_STARTED_AT set in FirstRun::run_again and stripped in PHASE_RUN_VARS; test-changed skips Untraceable units not in PHASE_RERUN_STEPS that passed since PHASE_RUN_STARTED_AT with Reason::PassedEarlierInRun while keeping DEC-079 marks complete; README and tests added.
+- note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 90abf2d21674d7a49c72daf88e719700ca015ba7
 
 ### T-491 · Version 2.4.3 and its changelog
 - status: done
@@ -11147,6 +11153,7 @@
   2. Add a section 2.4.3 above 2.4.2 in CHANGELOG.md in the same form, with one line for each of T-489 and T-490 that names #87.
 - accept: Cargo.toml and Cargo.lock say 2.4.3 and CHANGELOG.md has the section with two lines.
 - verify: cargo check --locked
+- verified: 2026-12-29
 - commit: 002f4db
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -11162,10 +11169,12 @@
 - files: tests/queue_run_plain_alone_exe_tests.rs, tests/support/queue_run_1.rs, tests/support/queue_run_2.rs, tests/support/queue_run_helpers.rs, tests/retry_alone_check_task_tests.rs, tests/retry_alone_run_failed_tests.rs, src/cmd/run.rs, src/cmd/init.rs, src/cmd/status.rs, src/config.rs, src/accepted.rs, src/history.rs, src/state.rs, src/assets/SKILL.md
 - accept: The three tests set up a neighbour and a first repeat that fails; no text names DEC-075 as the rule in force.
 - verify: cargo test --test queue_run_plain_alone_exe_tests --test retry_alone_check_task_tests
+- verified: 2026-12-29
 - commit: ee956bb
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done
+- note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 90abf2d21674d7a49c72daf88e719700ca015ba7
 
 ## Ideas
 
