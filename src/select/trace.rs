@@ -22,7 +22,8 @@
 //!   `.dart_tool/hooks_runner` are dropped and left out of listings the same way
 //!   ([`is_flutter_hook_note`], GitHub #72); Flutter's notes in the `bin/cache`
 //!   folder of its SDK are dropped and left out the same way
-//!   ([`is_flutter_sdk_note`], GitHub #77); a `__pycache__` `.pyc` read becomes a
+//!   ([`is_flutter_sdk_note`], GitHub #77), and so are the packages that cargo
+//!   downloads for every project ([`is_cargo_registry`], GitHub #86); a `__pycache__` `.pyc` read becomes a
 //!   read of its source (PEP 3147) and every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
@@ -331,6 +332,12 @@ const CARGO_RUSTC_INFO: &str = ".rustc_info.json";
 /// holds it is a cargo target folder, and [`CARGO_RUSTC_INFO`] there is no
 /// input.
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
+
+/// The folder in cargo's home for what cargo downloads from a registry, which
+/// also holds [`CACHEDIR_TAG`], and its folders for the index, the packed and
+/// the unpacked packages (GitHub #86).
+const CARGO_REGISTRY: &str = "registry";
+const CARGO_REGISTRY_FOLDERS: [&str; 3] = ["index", "cache", "src"];
 
 /// Vitest 5's cache folder. Its module manifest `_manifest-<name>-<8 hex>.json`
 /// lies directly in it; Vitest writes it when a key changed and reads it only
@@ -1242,6 +1249,7 @@ impl Normalizer {
             || self.is_vitest_cache_file(&abs)
             || self.is_flutter_hook_file(&abs)
             || self.is_flutter_sdk_file(&abs)
+            || self.is_cargo_registry_file(&abs)
         {
             return Ok(Place::Dropped);
         }
@@ -1318,6 +1326,12 @@ impl Normalizer {
     /// see [`is_flutter_sdk_note`].
     fn is_flutter_sdk_file(&self, abs: &AbsPath) -> bool {
         is_flutter_sdk_note(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
+    }
+
+    /// True when `abs` is something cargo downloads for every project, see
+    /// [`is_cargo_registry`].
+    fn is_cargo_registry_file(&self, abs: &AbsPath) -> bool {
+        is_cargo_registry(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
     }
 
     /// True when `path` is `root` or lies below it.
@@ -1898,9 +1912,9 @@ fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
 /// - Folders ([`DIR`]), missing paths ([`ABSENT`]) and unreadable paths
 ///   ([`UNREADABLE`]) compare by exact digest equality.
 pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bool {
-    // A record of an older phase may still have one of Flutter's notes.
+    // A record of an older phase may still have one of these files.
     let file = Path::new(path.strip_prefix(ABS_PREFIX).unwrap_or(path));
-    if is_flutter_hook_note(file) || is_flutter_sdk_note(file) {
+    if is_flutter_hook_note(file) || is_flutter_sdk_note(file) || is_cargo_registry(file) {
         return true;
     }
     if recorded == OUTPUT {
@@ -2300,6 +2314,26 @@ fn is_flutter_sdk_note(path: &Path) -> bool {
         && dir
             .parent()
             .is_some_and(|bin| bin.join("flutter.bat").is_file() || bin.join("flutter").is_file())
+}
+
+/// True when `path` is the `index`, `cache` or `src` folder of a cargo registry
+/// or lies below one (see [`CARGO_REGISTRY`], GitHub #86). All projects of the
+/// PC share these files, so another project's `cargo update` rewrites them.
+/// Which packages cargo takes from there is fixed by `Cargo.lock`, which cargo
+/// reads too. It looks at the form of the path and not at `CARGO_HOME`, because
+/// a test can set another one.
+fn is_cargo_registry(path: &Path) -> bool {
+    let named = |dir: &Path, name: &str| {
+        dir.file_name()
+            .is_some_and(|found| found.eq_ignore_ascii_case(name))
+    };
+    path.ancestors()
+        .zip(path.ancestors().skip(1))
+        .any(|(dir, parent)| {
+            named(parent, CARGO_REGISTRY)
+                && CARGO_REGISTRY_FOLDERS.iter().any(|name| named(dir, name))
+                && is_cargo_target_folder(parent)
+        })
 }
 
 /// The folded name of the folder `up` levels above `dir` (0 is `dir` itself),

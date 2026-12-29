@@ -158,6 +158,36 @@ fn explain_says_a_unit_looked_for_a_path_while_it_was_missing() {
     assert_eq!(report.data["explain"][0]["units"][0]["selected"], true);
 }
 
+/// The dry run names files outside the repository as a reason, so `--explain`
+/// has to know them too (GitHub #86).
+#[test]
+fn explain_knows_a_file_outside_the_repository() {
+    // Not in the temporary folder, whose files are no inputs.
+    let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let outside = outside.to_str().expect("a readable path");
+    let project = PyProject::new(&[], None);
+    let tracer = FakeTracer::new(FakeState {
+        root: project.repo.root().to_path_buf(),
+        reads: BTreeMap::from([("tests/test_a.py".to_string(), vec![outside.to_string()])]),
+        ..FakeState::default()
+    });
+    project.run(&args(), &tracer.factory()).expect("traced run");
+
+    let slashes = outside.replace('\\', "/");
+    let other = format!("{slashes}.none");
+    let report = project
+        .run(&explain(&[outside, &slashes, &other]), &tracer.factory())
+        .expect("explain");
+    assert_eq!(explained(&report, 0), [pair(PY_A, "read it")]);
+    assert_eq!(explained(&report, 1), [pair(PY_A, "read it")]);
+    assert_eq!(explained(&report, 2), []);
+    assert!(
+        report.human.contains("no test unit has it as an input"),
+        "{}",
+        report.human
+    );
+}
+
 #[test]
 fn explain_says_a_rust_unit_compiled_a_source_and_a_unit_wrote_a_path() {
     let project = Project::new();

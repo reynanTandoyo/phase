@@ -1802,7 +1802,8 @@ fn traced_pass_of<'a>(plan: &'a Plan, id: &str) -> Option<&'a TracedPass> {
 
 /// What the unit's last traced pass did with `path` in the checkout at `root`
 /// (words and one-word kind), in a fixed order: the observations, then the
-/// static import. A search of a folder counts only for the paths it finds, and
+/// static import. An absolute `path` names a file outside the repository
+/// (GitHub #86). A search of a folder counts only for the paths it finds, and
 /// the words name its pattern. A listing [`WITHOUT_TESTS`] does not count when
 /// `is_left_out` says that it leaves out the name of `path`.
 fn observed_facts(
@@ -1814,32 +1815,62 @@ fn observed_facts(
 ) -> Vec<(String, &'static str)> {
     let static_import = matches!(&unit.deps, Deps::Files(files) if files.contains(path));
     let rust = unit.stack == crate::select::Stack::Rust;
-    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    // An outside file stands in the records behind `abs:`, with the separators
+    // of the system.
+    let outside = Path::new(path)
+        .is_absolute()
+        .then(|| {
+            format!(
+                "{}{}",
+                trace::ABS_PREFIX,
+                Path::new(path).components().as_path().display()
+            )
+        })
+        .map(|path| {
+            if cfg!(windows) {
+                path.replace('/', "\\")
+            } else {
+                path
+            }
+        });
+    let path = outside.as_deref().unwrap_or(path);
+    let same = |a: &str, b: &str| {
+        a == b || (cfg!(windows) && outside.is_some() && a.eq_ignore_ascii_case(b))
+    };
+    let on_disk = root.join(path.strip_prefix(trace::ABS_PREFIX).unwrap_or(path));
+    let separator = if outside.is_some() {
+        std::path::MAIN_SEPARATOR
+    } else {
+        '/'
+    };
+    let folder = path.rsplit_once(separator).map_or("", |(folder, _)| folder);
     let mut facts = Vec::new();
     let mut seen = BTreeSet::new();
     for (observation, digest) in &traced.observations {
         let fact = match observation {
             // The compiler read a source of a Rust test binary: its
             // dep-info lists it, the program never opens it.
-            Observation::Read(p) if p == path && rust && static_import => {
+            Observation::Read(p) if same(p, path) && rust && static_import => {
                 ("compiled it", "compiled")
             }
-            Observation::Read(p) if p == path => ("read it", "read"),
-            Observation::Listed(p) if p == path => ("listed it", "listed"),
-            Observation::Listed(p) if p == folder && !path.is_empty() => {
+            Observation::Read(p) if same(p, path) => ("read it", "read"),
+            Observation::Listed(p) if same(p, path) => ("listed it", "listed"),
+            Observation::Listed(p) if same(p, folder) && !path.is_empty() => {
                 if digest.starts_with(WITHOUT_TESTS) && is_left_out() {
                     continue;
                 }
                 ("listed its folder", "listed-folder")
             }
-            Observation::Searched { folder: p, .. } if p == path => ("listed it", "listed"),
+            Observation::Searched { folder: p, .. } if same(p, path) => ("listed it", "listed"),
             Observation::Searched { folder: p, pattern }
-                if p == folder && trace::search_finds(pattern, &root.join(path)) =>
+                if same(p, folder) && trace::search_finds(pattern, &on_disk) =>
             {
                 ("listed its folder", "listed-folder")
             }
-            Observation::Absent(p) if p == path => ("looked for it while it was missing", "absent"),
-            Observation::Written(p) if p == path => ("wrote it", "written"),
+            Observation::Absent(p) if same(p, path) => {
+                ("looked for it while it was missing", "absent")
+            }
+            Observation::Written(p) if same(p, path) => ("wrote it", "written"),
             _ => continue,
         };
         let (words, how) = fact;
@@ -1900,7 +1931,9 @@ fn input_kind(project: &Project, unit: &TestUnit, path: &str) -> &'static str {
 }
 
 fn no_unit_note(plan: &Plan, path: &str) -> String {
-    if !plan.universe.contains(path) {
+    if Path::new(path).is_absolute() {
+        "no test unit has it as an input".to_string()
+    } else if !plan.universe.contains(path) {
         "not a file of the repository, so no unit has it as an input".to_string()
     } else if is_ignored(path, &plan.ignore) {
         "matches the ignore list, so no unit has it as an input".to_string()

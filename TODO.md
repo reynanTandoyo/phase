@@ -10903,6 +10903,17 @@
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — live/rust_workspace.py checks both cases of GitHub #85 with real cargo
 
+### T-482 · Cargo's downloads for all projects are no input of a test, and --explain knows outside files
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-448
+- why: GitHub #86: another project's cargo update selected 34 units, and --explain said that no unit has the file as an input
+- files: src/select/trace.rs, src/cmd/test_changed.rs, tests/select_trace_cargo_registry_tests.rs, tests/test_changed_explain_tests.rs, README.md, CHANGELOG.md
+- accept: The index, cache and src folders of a cargo registry are dropped and match in old records; --explain names the units that read a file outside the repository
+- verify: cargo test --test select_trace_cargo_registry_tests --test test_changed_explain_tests
+- note (2026-12-29, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
