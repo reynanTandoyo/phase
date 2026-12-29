@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::accepted::{self, ACCEPT_COMMAND, Change, ChangeKind};
 use crate::build_cache::{build_cache_status, format_bytes, format_gb};
 use crate::cli::StatusArgs;
+use crate::cmd::land::checking_tasks;
 use crate::cmd::lifecycle::{
     config_warnings, cycle_check_ids_among, format_cycle_times, is_active, scope_text,
 };
@@ -42,7 +43,9 @@ use crate::guard::{shell, whole_suite};
 use crate::integrity;
 use crate::levels;
 use crate::next;
-use crate::queue::{self, LandLine, LandSnapshot, Lane, Snapshot, Target, spoken_duration};
+use crate::queue::{
+    self, LandCheckLine, LandLine, LandSnapshot, Lane, Snapshot, Target, spoken_duration,
+};
 use crate::select::Stack;
 use crate::select::mark::{LastAudit, TestSelection};
 use crate::select::rule;
@@ -186,6 +189,8 @@ pub struct StatusData {
     pub queue: StatusQueueData,
     /// Who lands in this repository and who waits, in order (DEC-070).
     pub land: LandSnapshot,
+    /// Whose land check runs and who waits for one, in order (DEC-099).
+    pub land_check_line: LandSnapshot,
     /// Whether state and journal verify against the hash chain.
     pub integrity: IntegrityStatus,
     /// The rules of the current cycle that were loosened, oldest first.
@@ -929,6 +934,7 @@ where
         build_cache,
         queue,
         land: LandLine::at(repo.phase_dir()).snapshot(),
+        land_check_line: LandCheckLine::at(repo.phase_dir()).snapshot(),
         integrity,
         bypassed,
     };
@@ -1675,6 +1681,7 @@ fn header_lines(data: &StatusData) -> Vec<String> {
         lines.push(format!("Queue: {summary}"));
     }
     lines.extend(land_line(&data.land, Utc::now()));
+    lines.extend(checking_line(&data.land_check_line, Utc::now()));
     lines.extend(bypass_lines(&data.bypassed));
     lines
 }
@@ -1918,6 +1925,39 @@ fn land_line(land: &LandSnapshot, now: DateTime<Utc>) -> Option<String> {
         line.push_str(&format!("; waiting: {}", tasks.join(", ")));
     }
     Some(line)
+}
+
+/// The `Checking:` line, only while a shared land check runs or somebody waits
+/// for one (DEC-099). Tasks that are part of the running check do not wait.
+fn checking_line(line: &LandSnapshot, now: DateTime<Utc>) -> Option<String> {
+    if !line.busy && line.waiting.is_empty() {
+        return None;
+    }
+    let mut checked: Vec<&str> = Vec::new();
+    let mut text = match &line.holder {
+        Some(holder) => {
+            checked = checking_tasks(holder.reason.as_deref())
+                .unwrap_or_else(|| vec![holder.task.as_str()]);
+            let together = if checked.len() > 1 { " together" } else { "" };
+            format!(
+                "Checking: {}{together} for {}",
+                checked.join(", "),
+                spoken_duration(holder.elapsed_ms(now))
+            )
+        }
+        None if line.busy => "Checking: another phase process".to_owned(),
+        None => "Checking: nobody yet".to_owned(),
+    };
+    let waiting: Vec<&str> = line
+        .waiting
+        .iter()
+        .map(|waiter| waiter.task.as_str())
+        .filter(|task| !checked.contains(task))
+        .collect();
+    if !waiting.is_empty() {
+        text.push_str(&format!("; waiting: {}", waiting.join(", ")));
+    }
+    Some(text)
 }
 
 fn stamp_text(stamp: Option<&StampStatus>) -> String {
