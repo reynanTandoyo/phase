@@ -17,7 +17,7 @@ use support1::*;
 use support2::*;
 
 #[test]
-fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line() {
+fn under_lock_rust_check_uses_shared_target_dir_and_waits_on_land_check_line() {
     let env = TestRepo::new();
     setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
     env.use_builtin_rust_land_check();
@@ -30,6 +30,7 @@ fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line(
     let log = env.tmp.path().join("cargo-events.log");
     let land_line = LandLine::at(env.repo.phase_dir());
     let check_line = LandCheckLine::at(env.repo.phase_dir());
+    let expected_dir = shared_land_check_target_dir(env.root());
 
     let out = thread::scope(|scope| {
         let land_holder = land_line.acquire("T-009", |_| {}).unwrap();
@@ -53,6 +54,7 @@ fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line(
             !check_line.snapshot().busy,
             "pre-lock check must have released land-check line"
         );
+        assert_eq!(parse_cargo_events(&log).len(), 2);
 
         // Hold the land-check line while forcing T-001 to repeat its check under the land lock.
         let check_holder = check_line
@@ -65,18 +67,40 @@ fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line(
         );
         drop(land_holder);
 
-        let out = t1.join().unwrap();
+        let deadline = Instant::now();
+        while !check_line
+            .snapshot()
+            .waiting
+            .iter()
+            .any(|entry| entry.task == "T-001")
+        {
+            assert!(
+                deadline.elapsed() < Duration::from_secs(120),
+                "T-001 under-lock check never joined land-check line"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(300));
         assert_eq!(
-            check_line
+            land_line
                 .snapshot()
                 .holder
                 .as_ref()
                 .map(|h| h.task.as_str()),
-            Some("T-008")
+            Some("T-001")
         );
-        assert!(check_line.snapshot().waiting.is_empty());
+        assert_eq!(
+            parse_cargo_events(&log).len(),
+            2,
+            "under-lock check must wait while another process holds LandCheckLine"
+        );
+        assert!(
+            !expected_dir.join("tree/crates/app/src/other.rs").exists(),
+            "under-lock check must wait before preparing target/phase-land-check/tree"
+        );
+
         drop(check_holder);
-        out
+        t1.join().unwrap()
     });
 
     assert!(
@@ -89,7 +113,6 @@ fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line(
     assert_eq!(events.len(), 4, "{events:?}");
     let (pairs, remainder) = events.as_chunks::<2>();
     assert!(remainder.is_empty(), "{events:?}");
-    let expected_dir = shared_land_check_target_dir(env.root());
     for [enter, leave] in pairs {
         assert_eq!(enter.0, "enter", "{events:?}");
         assert_eq!(leave.0, "leave", "{events:?}");
@@ -100,9 +123,13 @@ fn under_lock_rust_check_uses_shared_target_dir_without_joining_land_check_line(
             enter.2
         );
     }
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !String::from_utf8_lossy(&out.stderr).contains("waiting for the land check"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        stderr.contains("waiting for the land check, held by T-008 (pid "),
+        "{stderr}"
     );
+    assert!(expected_dir.join("tree/crates/app/src/other.rs").is_file());
+    assert!(expected_dir.join("tree.index").is_file());
+    assert!(!check_line.snapshot().busy);
+    assert!(check_line.snapshot().waiting.is_empty());
 }

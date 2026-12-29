@@ -258,6 +258,10 @@ fn fresh_worktrees_share_cargo_target_dir_and_check_one_after_the_other() {
     assert!(stderr2.contains("; 1 ahead of you"), "{stderr2}");
     assert!(!check_line.snapshot().busy);
     assert!(check_line.snapshot().waiting.is_empty());
+    assert!(expected_dir.join("tree").is_dir());
+    assert!(expected_dir.join("tree.index").is_file());
+    assert!(expected_dir.join("tree/crates/app/src/one.rs").is_file());
+    assert!(expected_dir.join("tree/crates/app/src/two.rs").is_file());
 }
 
 #[test]
@@ -292,6 +296,11 @@ fn worktree_with_own_target_folder_does_not_wait_and_gets_no_cargo_target_dir() 
         !String::from_utf8_lossy(&out.stderr).contains("waiting for the land check"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !shared_land_check_target_dir(env.root())
+            .join("tree")
+            .exists()
     );
 }
 
@@ -335,6 +344,11 @@ fn existing_cargo_target_dir_is_kept_and_does_not_wait() {
         custom_target.display(),
         events[0].2
     );
+    assert!(
+        !shared_land_check_target_dir(env.root())
+            .join("tree")
+            .exists()
+    );
 }
 
 #[test]
@@ -366,6 +380,11 @@ fn owner_land_check_cmd_gets_no_cargo_target_dir_and_does_not_wait() {
     let events = parse_cargo_events(&log);
     assert_eq!(events.len(), 2, "{events:?}");
     assert_eq!(events[0].2, UNSET_TARGET_DIR, "{events:?}");
+    assert!(
+        !shared_land_check_target_dir(env.root())
+            .join("tree")
+            .exists()
+    );
 }
 
 #[test]
@@ -408,4 +427,9 @@ fn shared_target_folder_is_not_used_when_git_does_not_ignore_it() {
     let events = parse_cargo_events(&log);
     assert_eq!(events.len(), 2, "{events:?}");
     assert_eq!(events[0].2, UNSET_TARGET_DIR, "{events:?}");
+    assert!(
+        !shared_land_check_target_dir(env.root())
+            .join("tree")
+            .exists()
+    );
 }

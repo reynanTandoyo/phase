@@ -173,7 +173,8 @@ impl CleanData {
 }
 
 /// What happened with `<main checkout>/target/phase-land-check`, the shared
-/// target folder of the built-in Rust land check (T-304).
+/// target folder and fixed checkout tree of the built-in Rust land check
+/// (T-304, T-459).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LandCheckCacheData {
     /// Full path of `<main checkout>/target/phase-land-check`.
@@ -683,7 +684,8 @@ fn restore_line_endings(path: &Path) -> Result<(), String> {
 }
 
 /// Inspects and (unless `dry_run`) removes `<main_root>/target/phase-land-check`
-/// without following any symlinks or Windows junctions (T-304).
+/// (including its `tree/` checkout and `tree.index`) without following any
+/// symlinks or Windows junctions (T-304, T-459).
 ///
 /// `cargo clean --profile dev` keeps `target/phase-land-check`, so `phase finish`
 /// deletes it itself. Returns `None` when the folder does not exist.
@@ -769,7 +771,7 @@ fn clean_land_check_cache(main_root: &Path, dry_run: bool) -> Option<LandCheckCa
 /// Removes the directory `root` and everything inside it iteratively without
 /// following symlinks or Windows junctions. Links inside `root` are unlinked
 /// themselves without touching their targets.
-fn remove_dir_no_follow(root: &Path) -> io::Result<()> {
+pub(crate) fn remove_dir_no_follow(root: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(root)?;
     if is_link_or_junction(&meta) || !meta.is_dir() {
         return Err(io::Error::new(
