@@ -673,6 +673,47 @@ pub fn without_tool_inputs(
     });
 }
 
+/// Returns the `Read(<project_dir>/pubspec.yaml)` observation when the shared
+/// part of a split Flutter call read the package's own `pubspec.yaml` and the
+/// unit's own processes did not (GitHub #79). Only the package's own
+/// `pubspec.yaml` matches: path dependencies and `pubspec.lock` stay as they
+/// are. `project_dir` is repository-relative.
+pub fn shared_only_pubspec(
+    shared: &BTreeSet<Observation>,
+    own: Option<&BTreeSet<Observation>>,
+    project_dir: &str,
+) -> Option<Observation> {
+    let expected = project_pubspec_path(project_dir);
+    let matches = |path: &str| {
+        !path.starts_with(ABS_PREFIX) && same_repo_path(&normalize_path(path), &expected)
+    };
+    let read = shared
+        .iter()
+        .find(|obs| matches!(obs, Observation::Read(path) if matches(path)))?;
+    if own.is_some_and(|own| own.iter().any(|obs| matches(obs.path()))) {
+        return None;
+    }
+    Some(read.clone())
+}
+
+fn project_pubspec_path(project_dir: &str) -> String {
+    let dir = normalize_path(project_dir);
+    let dir = dir.trim_end_matches('/');
+    if dir.is_empty() {
+        "pubspec.yaml".to_string()
+    } else {
+        format!("{dir}/pubspec.yaml")
+    }
+}
+
+fn same_repo_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a == b || a.to_lowercase() == b.to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 /// Normalizes a suite path: `/` separators, no `./` prefix, and no `file://`
 /// scheme (a `file:///C:/x` URI becomes `C:/x`).
 fn normalize_suite_path(path: &str) -> String {
@@ -788,5 +829,69 @@ fn shell_quote(arg: &str) -> String {
         format!("\"{}\"", arg.replace('"', "\\\""))
     } else {
         format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_only_pubspec_matches_only_the_projects_own_pubspec_when_not_in_own() {
+        let read = |path: &str| Observation::Read(path.to_string());
+        let shared = BTreeSet::from([
+            read("app/pubspec.yaml"),
+            read("app/pubspec.lock"),
+            read("packages/core/pubspec.yaml"),
+            read("pubspec.yaml"),
+            read(&format!("{ABS_PREFIX}C:\\outside\\pubspec.yaml")),
+        ]);
+
+        assert_eq!(
+            shared_only_pubspec(&shared, None, "app"),
+            Some(read("app/pubspec.yaml"))
+        );
+        assert_eq!(
+            shared_only_pubspec(
+                &shared,
+                Some(&BTreeSet::from([read("app/test/a.json")])),
+                "app"
+            ),
+            Some(read("app/pubspec.yaml"))
+        );
+        assert_eq!(
+            shared_only_pubspec(
+                &shared,
+                Some(&BTreeSet::from([read("packages/core/pubspec.yaml")])),
+                "app"
+            ),
+            Some(read("app/pubspec.yaml"))
+        );
+        assert_eq!(
+            shared_only_pubspec(
+                &shared,
+                Some(&BTreeSet::from([read("app/pubspec.yaml")])),
+                "app"
+            ),
+            None
+        );
+        assert_eq!(
+            shared_only_pubspec(
+                &shared,
+                Some(&BTreeSet::from([Observation::Written(
+                    "app/pubspec.yaml".to_string()
+                )])),
+                "app"
+            ),
+            None
+        );
+        assert_eq!(
+            shared_only_pubspec(&shared, None, ""),
+            Some(read("pubspec.yaml"))
+        );
+        assert_eq!(shared_only_pubspec(&shared, None, "other"), None);
+
+        let only_written = BTreeSet::from([Observation::Written("app/pubspec.yaml".to_string())]);
+        assert_eq!(shared_only_pubspec(&only_written, None, "app"), None);
     }
 }

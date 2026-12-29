@@ -191,7 +191,7 @@ use crate::git::Repo;
 use crate::queue::Target;
 use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
 use crate::select::covered::{CheckFiles, Proof, passed_units};
-use crate::select::dart_run::without_tool_inputs;
+use crate::select::dart_run::{shared_only_pubspec, without_tool_inputs};
 use crate::select::engine::{
     NoHistoryBase, TraceContext, changed_paths, select_since, select_traced_since, traced_inputs,
 };
@@ -3333,7 +3333,7 @@ impl TracedRuns<'_> {
             .iter()
             .map(|job| recorder.store.serial_cause(&job.unit.id).cloned())
             .collect();
-        self.record_passes(&passes, recorder);
+        self.record_passes(&passes, &BTreeMap::new(), recorder);
         for (job, mark) in jobs.iter().zip(marks) {
             let id = &job.unit.id;
             echo_line(self.ctx, &step_line(id, "skipped", 0.0));
@@ -3642,7 +3642,7 @@ impl TracedRuns<'_> {
         }
         echo_output(echo, outcome);
         echo_line(self.ctx, &format_step_line(&result));
-        self.record_passes(&files.passes, recorder);
+        self.record_passes(&files.passes, &files.shared_only_pubspec, recorder);
         self.record_program(job, trace, recorder);
         recorder.results.push(result);
         Vec::new()
@@ -3704,7 +3704,7 @@ impl TracedRuns<'_> {
             recorder.warnings.push(warning);
         }
         traces.extend(files.own);
-        self.record_passes(&files.passes, recorder);
+        self.record_passes(&files.passes, &files.shared_only_pubspec, recorder);
         for result in passed.iter().filter_map(|job| passed_result(job)) {
             echo_line(self.ctx, &format_step_line(result));
             recorder.results.push(result.clone());
@@ -3801,7 +3801,7 @@ impl TracedRuns<'_> {
                 again.unshared.push((job, reason));
             }
         }
-        self.record_passes(&passes, recorder);
+        self.record_passes(&passes, &BTreeMap::new(), recorder);
         for (id, mark) in offered {
             match mark {
                 Some(cause) => recorder.store.mark_serial_because(id, cause),
@@ -3880,7 +3880,7 @@ impl TracedRuns<'_> {
             );
             echo_line(self.ctx, &format_step_line(&result));
             self.note_pytest_folders(job, recorder);
-            self.record_passes(&files.passes, recorder);
+            self.record_passes(&files.passes, &files.shared_only_pubspec, recorder);
             self.record_program(job, &trace, recorder);
             if let Some(cause) = cause {
                 recorder.store.mark_serial_because(&job.unit.id, cause);
@@ -4098,11 +4098,43 @@ impl TracedRuns<'_> {
         }
     }
 
+    /// Replaces the digest of a package's own `pubspec.yaml` with
+    /// `without-version:<sha256>` when it came only from the shared part of a
+    /// split Flutter call (GitHub #79). Without that digest the whole-file
+    /// digest stays, which is always safe.
+    fn leave_out_pubspec_version(
+        &self,
+        pubspec: &Observation,
+        observations: &mut BTreeMap<Observation, String>,
+        cache: &mut BTreeMap<String, Option<String>>,
+    ) {
+        if !matches!(pubspec, Observation::Read(_)) || !observations.contains_key(pubspec) {
+            return;
+        }
+        let path = pubspec.path();
+        let digest = cache.entry(path.to_string()).or_insert_with(|| {
+            let on_disk = match path.strip_prefix(trace::ABS_PREFIX) {
+                Some(abs) => PathBuf::from(abs),
+                None => self.repo.root().join(path),
+            };
+            trace::digest_without_version(&on_disk)
+        });
+        if let Some(digest) = digest {
+            observations.insert(pubspec.clone(), digest.clone());
+        }
+    }
+
     /// Records passing traced units with their normalized, digested
     /// observations. What several units of a call observed is digested once. What
     /// cargo made is not digested, see [`CargoOutputs::judge`].
-    fn record_passes(&self, passes: &[(&TracedJob<'_>, trace::Observed)], recorder: &mut Recorder) {
+    fn record_passes(
+        &self,
+        passes: &[(&TracedJob<'_>, trace::Observed)],
+        shared_only_pubspec: &BTreeMap<&str, Observation>,
+        recorder: &mut Recorder,
+    ) {
         let plan = self.plan;
+        let mut pubspec_digests: BTreeMap<String, Option<String>> = BTreeMap::new();
         // A listing hides that another program searched the same folder with a
         // pattern. Without all its names that search counts on its own.
         let searched = passes
@@ -4169,6 +4201,9 @@ impl TracedRuns<'_> {
             }
             if let Some(folders) = folders {
                 self.leave_out_tests(job.unit, folders, &mut observations);
+            }
+            if let Some(pubspec) = shared_only_pubspec.get(job.unit.id.as_str()) {
+                self.leave_out_pubspec_version(pubspec, &mut observations, &mut pubspec_digests);
             }
             let input = TracedPassInput {
                 unit: job.unit,
@@ -4262,6 +4297,10 @@ struct FileTraces<'a> {
     /// Unit id -> what the process that ran the unit's test file, and those
     /// below it, observed. Empty when the trace could not be split.
     own: BTreeMap<&'a str, trace::Observed>,
+    /// Unit id -> `Read(<project_dir>/pubspec.yaml)` when it came only from the
+    /// shared part of a split Flutter call and not from the unit's own
+    /// processes (GitHub #79).
+    shared_only_pubspec: BTreeMap<&'a str, Observation>,
     /// Why the trace could not be split.
     not_split: Option<String>,
     /// Whether Dart sources that only other units import were left out.
@@ -4381,6 +4420,7 @@ fn trace_files<'a>(
         gone.map(|observation| observation.path().to_string())
             .collect()
     };
+    let mut pubspecs: BTreeMap<&'a str, Observation> = BTreeMap::new();
     let passes = passed
         .iter()
         .map(|&job| {
@@ -4399,6 +4439,18 @@ fn trace_files<'a>(
                         !gone.contains(observation.path())
                             || own.is_some_and(|own| own.observations.contains(observation))
                     });
+                    if !is_alone_unknown
+                        && job.unit.stack == Stack::Dart
+                        && let Some(shared) = shared.as_ref()
+                        && let Some(pubspec) = shared_only_pubspec(
+                            shared,
+                            own.map(|own| &own.observations),
+                            &job.unit.project_dir,
+                        )
+                        && observed.observations.contains(&pubspec)
+                    {
+                        pubspecs.insert(job.unit.id.as_str(), pubspec);
+                    }
                     observed
                 }
             };
@@ -4412,6 +4464,7 @@ fn trace_files<'a>(
         } else {
             own
         },
+        shared_only_pubspec: pubspecs,
         not_split,
         divided: divides,
     }

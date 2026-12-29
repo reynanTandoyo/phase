@@ -30,7 +30,9 @@
 //!   except pub's `.dart_tool/package_graph.json` (without `version` on root
 //!   packages) and `.flutter-plugins-dependencies` (without `date_created`),
 //!   which digest to `json:<sha256>` so a new build number or date selects no
-//!   test (GitHub #79) — a hash of the entry names for a listed folder, a hash
+//!   test (GitHub #79) — a `pubspec.yaml` read only by the shared Flutter tool
+//!   digests to `without-version:<sha256>` (without its top-level `version:`
+//!   line, GitHub #79) — a hash of the entry names for a listed folder, a hash
 //!   of the names that match for a folder searched with a pattern
 //!   ([`Observation::Searched`], T-394), and [`ABSENT`] for a path that does
 //!   not exist. Written paths are digested after the run, every other
@@ -395,6 +397,11 @@ const FLUTTER_PLUGINS_DEPS: &str = ".flutter-plugins-dependencies";
 /// Prefix of a content-only SHA-256 digest for a JSON file whose ignored fields
 /// can change its length (GitHub #79).
 const JSON_DIGEST_PREFIX: &str = "json:";
+
+/// Prefix of a content-only SHA-256 digest of a `pubspec.yaml` without its
+/// top-level `version:` line (a line that starts with `version:` in column 1)
+/// (GitHub #79).
+pub const WITHOUT_VERSION: &str = "without-version:";
 
 /// Environment variables that would point git at another repository.
 const GIT_REDIRECT_ENV: [&str; 5] = [
@@ -1516,6 +1523,9 @@ pub struct DigestContext<'a> {
     /// Cached SHA-256 content hashes for non-tracked files, keyed by OS path.
     /// Computed lazily and at most once per path per context.
     content_hashes: RefCell<HashMap<PathBuf, Result<String, io::ErrorKind>>>,
+    /// Cached SHA-256 content hashes without a top-level `version:` line, keyed
+    /// by OS path. Computed lazily and at most once per path per context.
+    without_version_hashes: RefCell<HashMap<PathBuf, Result<String, io::ErrorKind>>>,
     /// What each path is, keyed by OS path.
     states: RefCell<HashMap<PathBuf, PathState>>,
     /// The entry names of each listed or searched folder, keyed by OS path.
@@ -1534,6 +1544,7 @@ impl<'a> DigestContext<'a> {
             root,
             universe,
             content_hashes: RefCell::new(HashMap::new()),
+            without_version_hashes: RefCell::new(HashMap::new()),
             states: RefCell::new(HashMap::new()),
             listings: RefCell::new(HashMap::new()),
             short_names: RefCell::new(HashMap::new()),
@@ -1675,6 +1686,20 @@ impl<'a> DigestContext<'a> {
             sha256_file(path)
         };
         self.content_hashes
+            .borrow_mut()
+            .insert(path.to_path_buf(), result.clone());
+        result
+    }
+
+    /// The SHA-256 hex digest of the file at `path` without any top-level
+    /// `version:` line, computed lazily and cached for the lifetime of this
+    /// context.
+    fn file_sha256_without_version(&self, path: &Path) -> Result<String, io::ErrorKind> {
+        if let Some(cached) = self.without_version_hashes.borrow().get(path) {
+            return cached.clone();
+        }
+        let result = sha256_without_version(path);
+        self.without_version_hashes
             .borrow_mut()
             .insert(path.to_path_buf(), result.clone());
         result
@@ -1860,6 +1885,9 @@ fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
 /// Compares a recorded non-listing observation digest against the current
 /// state of `path` (repository-relative or behind [`ABS_PREFIX`]).
 ///
+/// - Digests starting with [`WITHOUT_VERSION`] compare against the SHA-256 of
+///   the file's text without any top-level `version:` line (for a file that
+///   git lists as well as any other file); a missing file does not match.
 /// - Tracked repository files compare by git blob id from `ctx.universe`.
 /// - Non-tracked files (git-ignored repository files and files outside the
 ///   repository) compare by length and modification time first: equal length
@@ -1878,6 +1906,9 @@ pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bo
     if recorded == OUTPUT {
         return true;
     }
+    if recorded.starts_with(WITHOUT_VERSION) {
+        return without_version_digest_matches(recorded, path, ctx);
+    }
     if let Some(abs) = path.strip_prefix(ABS_PREFIX) {
         return stat_digest_matches(recorded, Path::new(abs), ctx);
     }
@@ -1888,6 +1919,48 @@ pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bo
         return recorded == DIR;
     }
     stat_digest_matches(recorded, &ctx.root.join(path), ctx)
+}
+
+/// Digests the file at `path` as `without-version:<sha256>`: the SHA-256 of
+/// its text without any line starting with `version:` in column 1 (GitHub #79).
+/// Returns `None` when `path` is not a readable file within
+/// [`MAX_CONTENT_HASH_BYTES`].
+pub fn digest_without_version(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_CONTENT_HASH_BYTES {
+        return None;
+    }
+    sha256_without_version(path)
+        .ok()
+        .map(|hash| format!("{WITHOUT_VERSION}{hash}"))
+}
+
+/// Compares a [`WITHOUT_VERSION`] digest against the file on disk now (tracked
+/// or untracked, inside or outside the repository). A missing file does not
+/// match.
+fn without_version_digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bool {
+    let Some(expected_hash) = parse_without_version_digest(recorded) else {
+        return false;
+    };
+    let on_disk = match path.strip_prefix(ABS_PREFIX) {
+        Some(abs) => PathBuf::from(abs),
+        None if path.is_empty() => return false,
+        None => ctx.root.join(path),
+    };
+    match ctx.state(&on_disk) {
+        PathState::File { len, .. } if len <= MAX_CONTENT_HASH_BYTES => ctx
+            .file_sha256_without_version(&on_disk)
+            .is_ok_and(|actual| actual == expected_hash),
+        PathState::File { .. } | PathState::Folder | PathState::Missing | PathState::Unreadable => {
+            false
+        }
+    }
+}
+
+/// Parses `without-version:<64-hex-chars>` and returns the SHA-256 hex digest.
+fn parse_without_version_digest(digest: &str) -> Option<&str> {
+    let hash = digest.strip_prefix(WITHOUT_VERSION)?;
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
 }
 
 /// [`ABSENT`], [`DIR`], `json:<hex>`, `len:<bytes>:mtime:<ns>[:sha256:<hex>]`
@@ -1996,6 +2069,23 @@ fn sha256_file(path: &Path) -> Result<String, io::ErrorKind> {
         hasher.update(&buf[..count]);
     }
     Ok(hex(hasher.finalize().as_slice()))
+}
+
+/// SHA-256 (lower-case hex) of the text of `path` without any top-level
+/// `version:` line (a line that starts with `version:` in column 1).
+fn sha256_without_version(path: &Path) -> Result<String, io::ErrorKind> {
+    let bytes = fs::read(path).map_err(|error| error.kind())?;
+    Ok(sha256_bytes_without_version(&bytes))
+}
+
+fn sha256_bytes_without_version(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        if !line.starts_with(b"version:") {
+            hasher.update(line);
+        }
+    }
+    hex(hasher.finalize().as_slice())
 }
 
 /// The SHA-256 of a build hook's `output.json` without its `timestamp`, which
@@ -2917,5 +3007,73 @@ mod tests {
         let both = normalizer.normalize(&TraceLog::merged([one, other]));
         assert_eq!(first.joined(&second), both);
         assert_eq!(second.joined(&first).observations, both.observations);
+    }
+
+    #[test]
+    fn without_version_digest_matches_tracked_untracked_and_outside_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let tracked = tmp.path().join("pubspec.yaml");
+        let untracked = tmp.path().join("ignored.yaml");
+        let external = outside.path().join("pubspec.yaml");
+        let initial = "name: demo\nversion: 1.0.0+9\nmeta:\n  version: 1\nversion_code: 1\n";
+        for file in [&tracked, &untracked, &external] {
+            fs::write(file, initial).unwrap();
+        }
+        let abs_ext = format!("{ABS_PREFIX}{}", external.display());
+        let uni = FileUniverse::from_entries([("pubspec.yaml", "blob-1")]);
+
+        let rec_tracked = digest_without_version(&tracked).unwrap();
+        let rec_untracked = digest_without_version(&untracked).unwrap();
+        let rec_ext = digest_without_version(&external).unwrap();
+        assert!(rec_tracked.starts_with(WITHOUT_VERSION), "{rec_tracked}");
+        assert_eq!(rec_tracked.len(), WITHOUT_VERSION.len() + 64);
+        assert_eq!(rec_tracked, rec_untracked);
+        assert_eq!(rec_tracked, rec_ext);
+
+        // Changing the top-level version line (including its length) still matches
+        // even when the git blob id in the universe changed.
+        let bumped = "name: demo\nversion: 2.3.4+1000\nmeta:\n  version: 1\nversion_code: 1\n";
+        for file in [&tracked, &untracked, &external] {
+            fs::write(file, bumped).unwrap();
+        }
+        let uni_changed = FileUniverse::from_entries([("pubspec.yaml", "blob-2")]);
+        let ctx = DigestContext::new(tmp.path(), &uni_changed);
+        assert!(digest_matches(&rec_tracked, "pubspec.yaml", &ctx));
+        assert!(digest_matches(&rec_untracked, "ignored.yaml", &ctx));
+        assert!(digest_matches(&rec_ext, &abs_ext, &ctx));
+        assert!(!digest_matches(
+            "without-version:short",
+            "pubspec.yaml",
+            &ctx
+        ));
+
+        // Indented version line counts as content.
+        fs::write(
+            &tracked,
+            "name: demo\nversion: 2.3.4+1000\nmeta:\n  version: 2\nversion_code: 1\n",
+        )
+        .unwrap();
+        let ctx = DigestContext::new(tmp.path(), &uni_changed);
+        assert!(!digest_matches(&rec_tracked, "pubspec.yaml", &ctx));
+
+        // A key merely starting with `version` (not `version:`) counts as content.
+        fs::write(
+            &tracked,
+            "name: demo\nversion: 2.3.4+1000\nmeta:\n  version: 1\nversion_code: 2\n",
+        )
+        .unwrap();
+        let ctx = DigestContext::new(tmp.path(), &uni_changed);
+        assert!(!digest_matches(&rec_tracked, "pubspec.yaml", &ctx));
+
+        // A missing file never matches, whether listed by git or not.
+        for file in [&tracked, &untracked, &external] {
+            fs::remove_file(file).unwrap();
+        }
+        let ctx = DigestContext::new(tmp.path(), &uni);
+        assert!(!digest_matches(&rec_tracked, "pubspec.yaml", &ctx));
+        assert!(!digest_matches(&rec_untracked, "ignored.yaml", &ctx));
+        assert!(!digest_matches(&rec_ext, &abs_ext, &ctx));
+        assert_eq!(digest_without_version(&tracked), None);
     }
 }
