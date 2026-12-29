@@ -11148,8 +11148,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-492 · Queue tests and messages follow the repeat in place
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-488
 - why: Three queue tests expect that failed steps wait for an empty lane at once, and messages and comments still say 'once more, alone' (DEC-075).
@@ -11157,7 +11157,10 @@
 - files: tests/queue_run_plain_alone_exe_tests.rs, tests/support/queue_run_1.rs, tests/support/queue_run_2.rs, tests/support/queue_run_helpers.rs, tests/retry_alone_check_task_tests.rs, tests/retry_alone_run_failed_tests.rs, src/cmd/run.rs, src/cmd/init.rs, src/cmd/status.rs, src/config.rs, src/accepted.rs, src/history.rs, src/state.rs, src/assets/SKILL.md
 - accept: The three tests set up a neighbour and a first repeat that fails; no text names DEC-075 as the rule in force.
 - verify: cargo test --test queue_run_plain_alone_exe_tests --test retry_alone_check_task_tests
+- commit: ee956bb
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done
 
 ## Ideas
 
