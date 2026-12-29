@@ -10904,15 +10904,18 @@
 - note (2026-12-29, claude-opus-5.5): done — live/rust_workspace.py checks both cases of GitHub #85 with real cargo
 
 ### T-482 · Cargo's downloads for all projects are no input of a test, and --explain knows outside files
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #86: another project's cargo update selected 34 units, and --explain said that no unit has the file as an input
 - files: src/select/trace.rs, src/cmd/test_changed.rs, tests/select_trace_cargo_registry_tests.rs, tests/test_changed_explain_tests.rs, README.md, CHANGELOG.md
 - accept: The index, cache and src folders of a cargo registry are dropped and match in old records; --explain names the units that read a file outside the repository
 - verify: cargo test --test select_trace_cargo_registry_tests --test test_changed_explain_tests
+- commit: e86fd1d
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done — Registry folders dropped by their form; --explain compares outside paths
 
 ## Ideas
 
