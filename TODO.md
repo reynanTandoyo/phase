@@ -11030,10 +11030,12 @@
   9. README.md: correct what it says about how doc tests run.
 - accept: Two or more selected doc units of a workspace run in one cargo call and each gets its own result and number of doc tests; whenever the output is not certain, or a package does not compile, they run one by one as before.
 - verify: cargo test --test select_rust_doc_call_tests --test select_rust_run_doc_units_tests --test select_rust_run_doc_inputs_tests
+- verified: 2026-12-29
 - commit: f7b7dc8f1c1f0d7a2036c2d7c76e5aa90fdf7b42
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-481-claude): done — Two or more selected doc units run in one cargo test --workspace --doc; an uncertain result falls back to single calls. Tests not run yet (CODE).
+- note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit b1e8a0c7f92b161cf042c1d1451589d6e26c31d1
 
 ### T-486 · Version 2.4.2 and its changelog
 - status: done
@@ -11049,6 +11051,7 @@
   2. Add a section 2.4.2 above 2.4.1 in CHANGELOG.md in the same form, with one line for T-481: the selected doc tests of a workspace run in one cargo call, in a workspace of 39 packages about 95 s instead of 436 s after a change in a shared crate (FND-079).
 - accept: Cargo.toml and Cargo.lock say 2.4.2 and CHANGELOG.md has the section.
 - verify: cargo check --locked
+- verified: 2026-12-29
 - commit: df7238145ddcc16c1f3483e2f17953676e3896c1
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -11064,10 +11067,78 @@
 - files: src/select/rust_doc_call.rs, tests/select_rust_doc_call_tests.rs
 - accept: A block with tests of two packages, or fewer empty blocks than packages without tests, makes the units run one by one.
 - verify: cargo test --test select_rust_doc_call_tests
+- verified: 2026-12-29
 - commit: 6806512
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — Checked by the blocks that cargo prints for each library
+- note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit b1e8a0c7f92b161cf042c1d1451589d6e26c31d1
+
+### T-488 · [M63] GitHub #87: repeating one failed test takes seconds, not a new place in the queue
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: With retry_failed_alone = true a failed step is repeated at once in the place that phase run test already holds, and only the failed steps run. phase waits for a run without neighbours only when a step fails again while another project was beside it. Released as 2.4.3.
+- why: GitHub #87: a test of 1.1 s was repeated after 47 min 25 s of waiting, because phase gives its place back before the repeat, even when nobody is beside it, and a run that wants to be alone goes first. The repeat also ran 8 units again that had passed minutes before.
+- summary: One failed test no longer makes a project wait behind another one before it may run again.
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-489 · A failed step is repeated in the place that the run holds
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-488
+- why: retry_alone::run calls Turn::retake_alone first, which drops the seat and queues again. A step that passes beside another project would pass alone too, so waiting first gains nothing.
+- summary: The repeat of a failed test starts at once.
+- files: src/cmd/retry_alone.rs, src/cmd/run.rs, src/assets/orchestrator.md, README.md, tests/retry_alone_keeps_place_tests.rs
+- read: tests/retry_alone_run_failed_tests.rs, tests/support/retry_alone.rs, src/queue.rs
+- steps:
+  1. It changes DEC-075 (no neighbour, at most one repeat): the orchestrator records the new decision with the owner's yes before this task starts.
+  2. In retry_alone::run repeat the failed steps at once, without retake_alone. Keep all checks around it: what_changed before and after, other_failure, the steps that are skipped or missing.
+  3. Only when a step is still not ok, the turn is not alone and turn.shared_with() is not empty: say so in one line, call retake_alone and repeat the steps that are left once more. The steps that passed in either repeat count as passed. With no neighbour so far there is no further repeat.
+  4. run_again takes the list of steps to repeat. Add up duration and usage of both repeats in SecondRun, join their steps (the later result of a step counts), and keep waited_ms for the wait of retake_alone. The keys in the journal and in the JSON stay as they are.
+  5. Change the lines for people: 'N failed steps run once more: ...' for the repeat in place, and 'once more, without other projects beside them' for the one after the wait.
+  6. Correct the texts in README.md and in src/assets/orchestrator.md that say the repeat waits.
+  7. Tests: a step that passes in the first repeat gives no new wait and one repeat; one that fails twice without a neighbour gives one repeat; one that fails beside a neighbour and passes after retake_alone gives two and passes; one that fails each time fails the run; a file changed between the two repeats makes the result not count.
+- accept: A step that passes in the repeat needs no second place in the queue; only a step that fails again beside another project waits for a run without neighbours.
+- verify: cargo test --test retry_alone_keeps_place_tests --test retry_alone_run_failed_tests --test retry_alone_check_task_tests
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-490 · The repeat of failed steps leaves out units that passed in the same run
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-488
+- why: phase test-changed does not look at PHASE_RETRY_ALONE, so it picks every unit that always runs again (8 units in GitHub #87), although the files are the same and they passed minutes before.
+- summary: A repeat runs only what failed, not the tests that always run.
+- depends: T-489
+- files: src/cmd/test_changed.rs, src/cmd/retry_alone.rs, README.md, tests/test_changed_repeat_tests.rs
+- read: src/select/engine.rs, src/select/store.rs, tests/support/test_changed_1.rs, tests/support/test_changed_2.rs
+- steps:
+  1. In FirstRun::run_again set PHASE_RUN_STARTED_AT to the time at which this phase run test began (RFC 3339, UTC), next to PHASE_RERUN_STEPS and PHASE_RETRY_ALONE. Name it in the list of variables that phase takes out of the environment, as the others are.
+  2. In phase test-changed, only when PHASE_RETRY_ALONE is 1 and PHASE_RUN_STARTED_AT can be read: move a selected unit to the skipped ones when its reason is Untraceable (always runs), it is not in PHASE_RERUN_STEPS, and the pass store holds a pass of it that is not older than PHASE_RUN_STARTED_AT. Its reason says 'passed earlier in this run'. Every other unit stays selected; a unit without such a pass, for example because the first run ended early, still runs.
+  3. The selection that phase run test reads (DEC-079) must stay complete for such a skip: look at check_selection in src/select/rule.rs and at the mark that test-changed leaves.
+  4. Tests: in a repeat only the failed unit runs; a unit that always runs and has no pass from this run runs too; without PHASE_RETRY_ALONE nothing changes; an unreadable time changes nothing.
+  5. Say it in README.md where the repeat is described.
+- accept: In a repeat only the failed units run, and units that have not passed since the start of this phase run test.
+- verify: cargo test --test test_changed_repeat_tests --test retry_alone_run_failed_tests
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-491 · Version 2.4.3 and its changelog
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: chore
+- milestone: T-488
+- why: The quick repeat reaches the other projects through a release.
+- summary: The quick repeat gets a version number and an entry in the list of changes.
+- depends: T-489, T-490
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md
+- steps:
+  1. Set version to 2.4.3 in Cargo.toml and run cargo check so that Cargo.lock follows.
+  2. Add a section 2.4.3 above 2.4.2 in CHANGELOG.md in the same form, with one line for each of T-489 and T-490 that names #87.
+- accept: Cargo.toml and Cargo.lock say 2.4.3 and CHANGELOG.md has the section with two lines.
+- verify: cargo check --locked
+- note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas
 

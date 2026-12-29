@@ -2,7 +2,7 @@
 # DEC-075 · Opt-in: failed test steps run once more, alone, and count as passed when they pass then
 
 - kind: decision
-- status: approved
+- status: superseded
 - created: 2026-12-26T08:58:25+01:00
 - author: reyna
 - via: reyna - claude
@@ -13,8 +13,11 @@
 - topic: testing,config
 - revisit-if: steps that passed only when alone turn out to be real errors, or the list of such steps in phase history keeps growing
 - code: src/cmd/run.rs
+- valid-until: 2026-12-29T19:28:10+01:00
+- superseded-by: DEC-101
 - history: 2026-12-26T08:58:25+01:00 reyna via reyna - claude: created
 - history: 2026-12-26T08:58:25+01:00 reyna via reyna - claude: approved
+- history: 2026-12-29T19:28:10+01:00 reyna via reyna - claude: superseded — by DEC-101
 
 ## Decision
 
