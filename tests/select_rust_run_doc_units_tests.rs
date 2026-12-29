@@ -98,23 +98,17 @@ fn doc_inputs_hold_the_workspace_and_the_packages_beside_it() {
     let mut files: BTreeSet<String> = universe
         .iter()
         .map(|(path, _)| path.to_string())
-        .filter(|path| path != "README.md")
+        .filter(|path| path != "README.md" && path != "ws/other/Cargo.toml")
         .collect();
     files.insert("ignored/notes.md".to_string());
     files.insert("ws/Cargo.lock".to_string());
     assert_eq!(found.files, files);
-    let folders = [
-        "shared",
-        "shared/src",
-        "ws",
-        "ws/app",
-        "ws/app/src",
-        "ws/docs",
-        "ws/docs/deep",
-        "ws/other",
-        "ws/other/src",
-    ];
+    assert!(found.files.contains("ws/other/src/lib.rs"));
+    assert!(!found.files.contains("ws/other/Cargo.toml"));
+    let folders = ["shared", "shared/src", "ws/app", "ws/app/src"];
     assert_eq!(found.folders, folders.map(str::to_string).into());
+    let searched = ["ws", "ws/docs", "ws/docs/deep", "ws/other", "ws/other/src"];
+    assert_eq!(found.searched, searched.map(str::to_string).into());
     assert!(has_file(&found.config.absent, "ws/.cargo/config.toml"));
 
     // Everything phase cannot be sure of.

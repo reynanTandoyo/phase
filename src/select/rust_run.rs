@@ -1042,17 +1042,38 @@ pub fn count_tests_run(stdout: &str) -> Option<usize> {
         .reduce(usize::saturating_add)
 }
 
-/// The inputs of a doc unit that ran no doc test (T-357): a doc test can only
-/// appear when one of them changes. The paths are repository-relative with `/`.
+/// The patterns searched in non-package workspace folders of a doc unit
+/// ([`DocInputs::searched`], GitHub #80): only `.rs` and `.md` files can hold a
+/// doc comment or an included doc file.
+pub const DOC_SEARCH_PATTERNS: [&str; 2] = ["*.rs", "*.md"];
+
+/// The inputs of a doc unit that ran no doc test (T-357, GitHub #80): a doc
+/// test can only appear when one of them changes. The paths are
+/// repository-relative with `/`.
+///
+/// Each local package the unit uses counts in full, except when it is the
+/// workspace root itself, where only its `src` folder counts in full. From the
+/// rest of the workspace folder only `.rs` and `.md` files count, because no
+/// doc comment or included doc file can come from any other file (such as a
+/// Vitest file next to a workspace at the repository root); the workspace's
+/// `Cargo.toml` and `Cargo.lock`, the package manifests, the unit's static
+/// dependencies and cargo's settings always count.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocInputs {
-    /// Every file git lists in the workspace folder and in the folders of the
-    /// local packages the unit's package uses, the unit's static dependencies
-    /// (also those git ignores) and the workspace's `Cargo.lock`.
+    /// Every file git lists in the local packages that count in full, every
+    /// `.rs` and `.md` file (without regard to case) git lists in the workspace
+    /// folder, the workspace's `Cargo.toml` and `Cargo.lock`, the unit's static
+    /// dependencies (also those git ignores), and the manifests of used local
+    /// packages.
     pub files: BTreeSet<String>,
-    /// Every folder that holds one of the listed files: a new file in it may be
-    /// a module that a macro declares.
+    /// Every folder that counts in full (those of the local packages the unit
+    /// uses, or `src` when a package is the workspace root): any new file in it
+    /// is a change.
     pub folders: BTreeSet<String>,
+    /// Folders outside [`DocInputs::folders`] that hold a `.rs` or `.md` file,
+    /// and the workspace folder itself: only a new `.rs` or `.md` file in them
+    /// is a change (`Observation::Searched` with [`DOC_SEARCH_PATTERNS`]).
+    pub searched: BTreeSet<String>,
     /// The `Cargo.toml` of the unit's package, one of `files`.
     pub manifest: String,
     /// The files cargo reads its settings from, which can turn on code with doc
@@ -1066,6 +1087,15 @@ pub struct DocInputs {
 /// uses has a build script or lies outside the files git lists. The build script
 /// of a package from a registry does not count: it cannot change the docs of a
 /// local one.
+///
+/// A local package the unit uses counts in full (`folders`), except when it is
+/// the workspace root itself, where only its `src` folder counts in full. From
+/// the rest of the workspace folder only `.rs` and `.md` files count (without
+/// regard to case) and only the workspace folder itself and folders holding
+/// such a file are searched (`searched`), so files of other stacks next to a
+/// root workspace select no doc test (GitHub #80). The workspace's `Cargo.toml`
+/// and `Cargo.lock`, the manifests of used local packages, the unit's static
+/// dependencies and cargo's settings always count.
 pub fn doc_inputs(
     root: &Path,
     project: &Project,
@@ -1099,7 +1129,18 @@ pub fn doc_inputs(
         config,
         ..DocInputs::default()
     };
-    add_folder(&mut inputs, universe, &project.dir);
+    add_folder_into(
+        &mut inputs.files,
+        &mut inputs.searched,
+        universe,
+        &project.dir,
+        is_doc_source,
+    );
+    inputs.files.insert(if project.dir.is_empty() {
+        "Cargo.toml".to_string()
+    } else {
+        format!("{}/Cargo.toml", project.dir)
+    });
     for manifest in &manifests {
         let folder = manifest
             .parent()
@@ -1118,12 +1159,36 @@ pub fn doc_inputs(
         if !universe.contains(&path) {
             return Err(format!("it uses a package that git does not list: {path}"));
         }
-        add_folder(&mut inputs, universe, &folder);
+        if folder == project.dir {
+            let src = if folder.is_empty() {
+                "src".to_string()
+            } else {
+                format!("{folder}/src")
+            };
+            add_folder_into(
+                &mut inputs.files,
+                &mut inputs.folders,
+                universe,
+                &src,
+                |_| true,
+            );
+        } else {
+            add_folder_into(
+                &mut inputs.files,
+                &mut inputs.folders,
+                universe,
+                &folder,
+                |_| true,
+            );
+        }
         // The unit's own package comes first.
         if inputs.manifest.is_empty() {
             inputs.manifest = path;
         }
     }
+    inputs
+        .searched
+        .retain(|folder| !inputs.folders.contains(folder));
     inputs.files.extend(deps.iter().cloned());
     inputs.files.insert(if project.dir.is_empty() {
         "Cargo.lock".to_string()
@@ -1133,14 +1198,36 @@ pub fn doc_inputs(
     Ok(inputs)
 }
 
-/// Adds every file `universe` lists in `folder`, and the folders that hold them.
-fn add_folder(inputs: &mut DocInputs, universe: &FileUniverse, folder: &str) {
-    inputs.folders.insert(folder.to_string());
+/// True when `path` ends in `.rs` or `.md` (without regard to ASCII case): the
+/// endings a doc comment or included doc file can come from (GitHub #80).
+fn is_doc_source(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let has = |suffix: &str| {
+        name.len() >= suffix.len()
+            && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+    };
+    has(".rs") || has(".md")
+}
+
+/// Adds every file `universe` lists in `folder` that satisfies `keep` to
+/// `files`, and the folders that hold those files (plus `folder` itself) to
+/// `folders`.
+fn add_folder_into(
+    files: &mut BTreeSet<String>,
+    folders: &mut BTreeSet<String>,
+    universe: &FileUniverse,
+    folder: &str,
+    keep: impl Fn(&str) -> bool,
+) {
+    folders.insert(folder.to_string());
     for (path, _) in universe.under(folder) {
-        inputs.files.insert(path.to_string());
+        if !keep(path) {
+            continue;
+        }
+        files.insert(path.to_string());
         let mut path = path;
         while let Some((parent, _)) = path.rsplit_once('/') {
-            if parent == folder || !inputs.folders.insert(parent.to_string()) {
+            if parent == folder || !folders.insert(parent.to_string()) {
                 break;
             }
             path = parent;

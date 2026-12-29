@@ -194,8 +194,8 @@ use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
 use crate::select::python::{PytestListings, WITHOUT_TESTS, folders_to_test};
 use crate::select::rule;
 use crate::select::rust_run::{
-    CargoOutputs, JudgedOutputs, RunFindings, RustBuild, RustRunner, UnitInputs, doc_inputs,
-    format_step_line,
+    CargoOutputs, DOC_SEARCH_PATTERNS, JudgedOutputs, RunFindings, RustBuild, RustRunner,
+    UnitInputs, doc_inputs, format_step_line,
 };
 pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
@@ -2865,12 +2865,13 @@ fn run_traced(
 }
 
 /// What a Rust doc unit that passed with `doc_tests` doc tests depends on
-/// ([`doc_inputs`]), as if a trace had observed it: every input file as read and
-/// every folder as listed, with their digests. Also returns the `Cargo.toml` of
-/// its package, which stands for the test executable a doc unit does not have.
-/// The `clean_ignore` files (`TODO.md` and `DOSSIER/`, which change with every
-/// task) are no inputs, unless the docs include them. An error says why the unit
-/// always runs.
+/// ([`doc_inputs`]), as if a trace had observed it: every input file as read,
+/// every full folder as listed and every other doc-holding folder as searched
+/// with [`DOC_SEARCH_PATTERNS`], with their digests. Also returns the
+/// `Cargo.toml` of its package, which stands for the test executable a doc unit
+/// does not have. The `clean_ignore` files (`TODO.md` and `DOSSIER/`, which
+/// change with every task) are no inputs, unless the docs include them. An
+/// error says why the unit always runs.
 fn doc_observations(
     repo: &Repo,
     plan: &Plan,
@@ -2910,14 +2911,24 @@ fn doc_observations(
     inputs
         .files
         .retain(|path| included(path) || !is_ignored(path, &planning));
-    inputs
-        .folders
-        .retain(|folder| folder.is_empty() || !is_ignored(&format!("{folder}/file"), &ignore));
+    let keep_folder =
+        |folder: &String| folder.is_empty() || !is_ignored(&format!("{folder}/file"), &ignore);
+    inputs.folders.retain(keep_folder);
+    inputs.searched.retain(keep_folder);
+    let searched = inputs.searched.into_iter().flat_map(|folder| {
+        DOC_SEARCH_PATTERNS
+            .into_iter()
+            .map(move |pattern| Observation::Searched {
+                folder: folder.clone(),
+                pattern: pattern.to_string(),
+            })
+    });
     let observations: BTreeSet<Observation> = inputs
         .files
         .into_iter()
         .map(Observation::Read)
         .chain(inputs.folders.into_iter().map(Observation::Listed))
+        .chain(searched)
         .chain(normalizer.normalize(&config).observations)
         .collect();
     let digests = observation_digests(repo, plan, &observations)
