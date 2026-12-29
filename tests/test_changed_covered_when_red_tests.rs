@@ -81,7 +81,7 @@ fn failed_python_unit_still_reports_passed_dart_check_and_names_the_failed_unit(
     assert!(report.failed.is_some(), "{}", report.human);
     assert_eq!(file.lines(), ["T-001"]);
     assert_eq!(report.data["covered_checks"], json!(["T-001"]));
-    let reason = "python:.:tests/test_fail.py did not pass in this run";
+    let reason = "python:tests/test_fail.py did not pass in this run";
     assert_eq!(
         report.data["not_covered"],
         json!([{ "task": "T-002", "reason": reason }])

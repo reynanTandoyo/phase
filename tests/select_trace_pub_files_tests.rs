@@ -120,6 +120,26 @@ fn a_longer_version_of_the_root_package_matches() {
 }
 
 #[test]
+fn the_order_of_the_packages_and_roots_does_not_count() {
+    let tmp = repo();
+    let outside = tempfile::tempdir().unwrap();
+    let dart_tool = outside.path().join(".dart_tool");
+    fs::create_dir_all(&dart_tool).unwrap();
+    let graph = dart_tool.join("package_graph.json");
+    let text = package_graph(&["my_app", "tool"], "1.0.0+9", "1.9.0", &["path"]);
+    fs::write(&graph, &text).unwrap();
+    let path = abs(&graph);
+    let recorded = digest_of(tmp.path(), &read(&path));
+
+    let mut other: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for list in ["packages", "roots"] {
+        other[list].as_array_mut().unwrap().reverse();
+    }
+    rewrite(&graph, &other.to_string());
+    assert!(matches_now(tmp.path(), &recorded, &path));
+}
+
+#[test]
 fn another_package_version_a_new_dependency_and_a_new_root_do_not_match() {
     let tmp = repo();
     let outside = tempfile::tempdir().unwrap();

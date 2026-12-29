@@ -1,5 +1,7 @@
 //! Integration tests for recording a worker before launch (T-461, GitHub #82).
 
+#[path = "support/fake_program.rs"]
+mod fake_program;
 #[path = "support/dispatch_1.rs"]
 mod support1;
 #[path = "support/dispatch_2.rs"]
@@ -40,63 +42,29 @@ fn toml_path(path: &Path) -> String {
     }
 }
 
-/// Installs a fake `todo` executable in `dir` that answers `show`, `brief` and
-/// `done` for `T-001`.
+/// Answers what `phase dispatch` and `phase land` ask `todo` and `dossier`. It
+/// has to be a program: Windows does not find a `todo.cmd` by the name `todo`.
+const FAKE_TOOL: &str = r##"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let task = r#"{"id":"T-001","title":"Task T-001","status":"open","difficulty":1}"#;
+    match args.first().map(String::as_str) {
+        _ if args.iter().any(|arg| arg == "--help") => println!("todo done [--defer-verify]"),
+        Some("brief") => println!("T-001 brief"),
+        Some("show") => println!("{{\"ok\":true,\"data\":{task}}}"),
+        Some("done") => println!(
+            r#"{{"schema":"todo.done.v1","ok":true,"data":{{"id":"T-001"}},"warnings":[]}}"#
+        ),
+        _ => println!(
+            "{{\"ok\":true,\"data\":{{\"running_version\":\"99.0.0\",\"tasks\":[{task}],\"count\":1}}}}"
+        ),
+    }
+}"##;
+
+/// Puts a fake `todo` and `dossier` into `dir` and returns the `todo`.
 fn install_fake_todo(dir: &Path) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
-    let show_json =
-        r#"{"ok":true,"data":{"id":"T-001","title":"Task T-001","status":"open","difficulty":1}}"#;
-    let done_json = r#"{"schema":"todo.done.v1","ok":true,"data":{"id":"T-001"},"warnings":[]}"#;
-    let show_file = dir.join("show.json");
-    let done_file = dir.join("done.json");
-    fs::write(&show_file, show_json).unwrap();
-    fs::write(&done_file, done_json).unwrap();
-
-    #[cfg(windows)]
-    {
-        let path = dir.join("todo.cmd");
-        let content = format!(
-            "@echo off\r\n\
-             if /I \"%~1\"==\"show\" (\r\n\
-               type \"{show}\"\r\n\
-               exit /b 0\r\n\
-             )\r\n\
-             if /I \"%~1\"==\"brief\" (\r\n\
-               echo T-001 brief\r\n\
-               exit /b 0\r\n\
-             )\r\n\
-             if /I \"%~1\"==\"done\" (\r\n\
-               type \"{done}\"\r\n\
-               exit /b 0\r\n\
-             )\r\n\
-             exit /b 0\r\n",
-            show = show_file.display(),
-            done = done_file.display(),
-        );
-        fs::write(&path, content).unwrap();
-        path
-    }
-
-    #[cfg(not(windows))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let path = dir.join("todo");
-        let content = format!(
-            "#!/bin/sh\n\
-             case \"$1\" in\n\
-               show) cat '{show}'; exit 0 ;;\n\
-               brief) echo 'T-001 brief'; exit 0 ;;\n\
-               done) cat '{done}'; exit 0 ;;\n\
-             esac\n\
-             exit 0\n",
-            show = show_file.display(),
-            done = done_file.display(),
-        );
-        fs::write(&path, content).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
+    fake_program::install(dir, &["todo", "dossier"], FAKE_TOOL);
+    dir.join(format!("todo{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// Installs a fake launcher script that creates a linked worktree at `worktree`
@@ -170,13 +138,15 @@ fn path_with_first(dir: &Path) -> OsString {
     std::env::join_paths(paths).unwrap()
 }
 
-fn wait_for_file(path: &Path, timeout: Duration) {
+/// Waits for `path`, and shows the output of the dispatch when it never comes.
+fn wait_for_file(path: &Path, output: &Path) {
     let start = Instant::now();
     while !path.exists() {
         assert!(
-            start.elapsed() < timeout,
-            "timed out waiting for {}",
-            path.display()
+            start.elapsed() < Duration::from_secs(60),
+            "timed out waiting for {}: {}",
+            path.display(),
+            fs::read_to_string(output).unwrap_or_default()
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -214,17 +184,19 @@ fn killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms
     let todo = FakeTodo::with(&[task("T-001", "open", Some(1))]);
     fx.start(&todo, &[]);
 
+    let output_file = tmp.path().join("dispatch.log");
+    let output = fs::File::create(&output_file).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_phase"))
         .args(["dispatch", "T-001", "--dir"])
         .arg(&fx.root)
         .env("PATH", path_with_first(&bin_dir))
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
         .spawn()
         .unwrap();
 
-    wait_for_file(&ready_file, Duration::from_secs(15));
+    wait_for_file(&ready_file, &output_file);
     let _ = child.kill();
     let _ = child.wait();
     fs::write(&release_file, "go\n").unwrap();

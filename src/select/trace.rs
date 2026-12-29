@@ -2130,7 +2130,8 @@ fn pub_file_kind(path: &Path) -> Option<PubFile> {
 
 /// The content to hash for one of pub's generated JSON files (GitHub #79):
 /// - `.dart_tool/package_graph.json` without `version` on packages named in
-///   `roots`;
+///   `roots`, and with the packages and roots sorted by name, because every
+///   `pub get` writes them in another order;
 /// - `.flutter-plugins-dependencies` without `date_created` at the top level.
 ///
 /// Returns `None` for any other path. A file that is not a JSON object of the
@@ -2157,7 +2158,7 @@ fn strip_package_graph(bytes: &[u8]) -> Option<Vec<u8>> {
         .map(|item| item.as_str().map(str::to_string))
         .collect::<Option<_>>()?;
     let packages = object.get_mut("packages")?.as_array_mut()?;
-    for package in packages {
+    for package in &mut *packages {
         let entry = package.as_object_mut()?;
         if entry
             .get("name")
@@ -2167,6 +2168,11 @@ fn strip_package_graph(bytes: &[u8]) -> Option<Vec<u8>> {
             entry.remove("version");
         }
     }
+    packages.sort_by_cached_key(|package| {
+        let name = package.get("name").and_then(serde_json::Value::as_str);
+        name.map(str::to_string)
+    });
+    object.insert("roots".to_string(), roots.into_iter().collect());
     serde_json::to_vec(&object).ok()
 }
 

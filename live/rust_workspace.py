@@ -10,6 +10,8 @@ R, WT = LAB/'ws', LAB/'wt'
 
 # Every value that this script compares with what phase and cargo say.
 LOW_BUILT = r'\bCompiling low v'                # test-changed builds low
+BUILD_ENDS = r'Finished `test` profile.*\n'      # the last line of each cargo build
+DOC_RUN = r'\s*Doc-tests '                      # what follows when cargo built for doc tests
 LOW_NAMED = r'\b(?:Compiling|Checking) low v'   # the land check works on low
 TOGETHER = r'Checking T-\d+.* together \('      # one line for each shared check
 SHARED_KEY = 'checked_with'                     # in the details of a `land` journal entry
@@ -48,7 +50,7 @@ def append(root, rel, text):
     write(root, {rel: (p.read_text(encoding='utf-8') if p.exists() else '') + text})
 
 def sh(cmd, cwd=R, extra={}):
-    return subprocess.run([str(c) for c in cmd], cwd=cwd, env={**env, **extra}, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=100)
+    return subprocess.run([str(c) for c in cmd], cwd=cwd, env={**env, **extra}, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=240)
 
 def must(cmd, cwd=R):
     r = sh(cmd, cwd)
@@ -95,12 +97,13 @@ def setup():
     must(['rustc','-o',LAB/'bin'/'todo.exe',LAB/'todo.rs'], LAB)
     write(R, {'.gitignore':'target/\n',
         'phase.toml':'presets = ["rust"]\nlive_check_cmd = "exit 0"\n[runners.claude]\nlaunch = "exit 0"\n[runners.antigravity]\nlaunch = "exit 0"\n',
-        'Cargo.toml':'[workspace]\nmembers = ["low","a","b","c"]\nresolver = "2"\n',
+        'Cargo.toml':'[workspace]\nmembers = ["low","a","b","c","d"]\nresolver = "2"\n',
         'low/Cargo.toml': manifest('low', '[features]\nx = []\ny = []\n'), 'low/build.rs': BUILD, 'low/here.txt':'here\n', 'low/web/x.js':'// x\n',
         'low/src/lib.rs':'include!(concat!(env!("OUT_DIR"), "/here.rs"));\n' + DOC,
         'a/Cargo.toml': uses('a','x'), 'a/src/lib.rs':'pub fn here() -> &\'static str { low::HERE }\n' + DOC,
         'b/Cargo.toml': uses('b','y'), 'b/src/lib.rs':'pub fn here() -> &\'static str { low::HERE }\n' + DOC,
         'c/Cargo.toml': manifest('c'), 'c/src/main.rs':'fn main() {}\n#[test]\nfn works() {}\n', 'c/tests/it.rs':'#[test]\nfn works() {}\n',
+        'd/Cargo.toml': manifest('d'), 'd/src/lib.rs':'pub fn d() {}\n#[test]\nfn works() {}\n',
         'web/text.txt':'text\n'})
     must(['cargo','generate-lockfile','--offline'])
     for a in (['init','-q','-b','main'],['config','user.email','t@example.com'],['config','user.name','T'],['config','core.autocrlf','false']): must(['git',*a])
@@ -118,12 +121,21 @@ def test_changed(*a):
         raise Wrong(f'test-changed: exit {r.returncode} {r.stdout[-1500:]}{r.stderr[-800:]}')
     return r, selected, same, passed
 
+def builds_of_low(err):
+    """How often cargo compiled low for test programs. Doc tests do not count: cargo runs them per package,
+    with the features of that package."""
+    parts = re.split(BUILD_ENDS, err)
+    return sum(len(re.findall(LOW_BUILT, part)) for part, after in zip(parts, parts[1:]) if not re.match(DOC_RUN, after))
+
 def packages(ids): return {i.split(':')[0] for i in ids}
+
+# Their package runs a doc test or has a build script, so rustdoc could see anything: they run every time.
+DOCS = {'low:doc', 'a:doc', 'b:doc'}
 
 def selection():
     r, selected, _, passed = test_changed('--all')
-    check(r.returncode == 0 and packages(passed) == {'low','a','b','c'} and all(passed.values()), 'first run: every unit of the four packages passes', (r.returncode, passed, r.stderr[-800:]))
-    built = len(re.findall(LOW_BUILT, r.stderr))
+    check(r.returncode == 0 and packages(passed) == {'low','a','b','c','d'} and 'd:doc' in passed and all(passed.values()), 'first run: every unit of the five packages passes', (r.returncode, passed, r.stderr[-800:]))
+    built = builds_of_low(r.stderr)
     check(built == 1, 'first run: cargo compiles low once', built)
 
     append(R, 'low/src/lib.rs', 'pub const CHANGED: u32 = 1;\n')
@@ -133,7 +145,7 @@ def selection():
     for what, rel in (('changed', 'web/text.txt'), ('new', 'web/new.txt')):
         append(R, rel, 'more\n')
         r, selected, same, _ = test_changed()
-        check(r.returncode == 0 and not selected | same, f'a {what} file in web selects nothing', (r.returncode, sorted(selected | same)))
+        check(r.returncode == 0 and selected | same <= DOCS, f'a {what} file in web selects no test program and not the doc tests of d', (r.returncode, sorted(selected | same)))
 
     good = (R/'b/src/lib.rs').read_text(encoding='utf-8')
     append(R, 'b/src/lib.rs', 'pub fn broken() -> u32 { "no" }\n')

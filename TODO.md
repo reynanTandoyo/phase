@@ -10249,8 +10249,8 @@
 - note (2026-12-29, phase-T-452-antigravity): done — Digests shared-only project pubspec.yaml as without-version:<sha256> in trace/dart_run/test_changed and adds test_changed_pubspec_version_tests; static checks passed, tests deferred (CODE).
 
 ### T-453 · The pytest plugin notes which folders are listed by other code than pytest
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 1 · type: feature
 - milestone: T-448
 - why: GitHub #78: phase cannot tell whether pytest or the code of a test listed the tests folder. The word rule of DEC-085 finds glob or walk in nearly every imported module of a real project, so one new test file ran 103 tests.
@@ -10266,10 +10266,12 @@
 - accept: The cases hold.
 - verify: cargo test --test select_python_run_listings_tests --test select_python_run_files_pytest_was_tests
 - attempts: 1
+- verified: 2026-12-29
 - commit: 8972afba063b54b409133cec445b79b97270a2d4
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-453-claude): done — Plugin notes listings in PHASE_PYTEST_LISTINGS, read_listings added; checks pass (cargo check, clippy -D warnings); tests run in TEST
 - note (2026-12-29, phase): stuck — verify failed after done: a_run_of_one_file_loads_the_plugin_from_its_own_folder | test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.26s | error: test failed, to rerun pass `--test select_python_run_files_pytest_was_tests`
+- note (2026-12-29, phase): done — verify passed again after give-back
 
 ### T-454 · A new pytest file selects only itself and the tests that really list the folder
 - status: done
@@ -10741,8 +10743,8 @@
 - note (2026-12-29, phase-T-471-antigravity): done — src/land_batch.rs, LandCheckLine::acquire_unless, and tests/land_batch_tests.rs; fmt, land check, and clippy clean, tests run in TEST
 
 ### T-472 · phase land checks all waiting tasks in one go
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #84: with one check for all waiting tasks, seven finished tasks need one or two checks instead of seven or more, and tasks that depend on them can start earlier.
@@ -10762,12 +10764,14 @@
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_together_tests --test land_fixed_folder_tests --test land_joining_uses_exe_tests --test land_cargo_dir_exe_tests --test land_todo_done_tests --test queue_land_check_tests
 - attempts: 1
+- verified: 2026-12-29
 - commit: 7dafeeabdd2a8ce73065cffde8cb72448ed0bbe0
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): From the review of T-471: combine() may put the leader itself into left_out when the target moved in the same lines. Then write the results of the others as usual, give the line back and rebase the leader again; the rebase reports the conflict as today. The leader must not loop: after two rounds without a result for it, it runs a check of its own as before. Also delete the result file when phase land ends for any reason, so that no old result stays.
 - note (2026-12-29, claude-opus-5.5): The first worker (Antigravity) stopped at its usage limit. Its unfinished src/cmd/land.rs is commit 8cf68ddf7a8ba2dca6413637186e702606153e82 (branch reynanTandoyo/t-472, based on d6e6f252). Take it over with git cherry-pick --no-commit 8cf68ddf, read all of it critically and keep what is right; you may rewrite parts. Still missing: src/cmd/status.rs (Checking line) and tests/land_together_tests.rs (at most 500 lines). live/rust_workspace.py already expects the journal key checked_with and the line 'Checking T-004, T-005 and T-006 together (' on stderr.
 - note (2026-12-29, phase-T-472-claude): done — phase land checks all waiting tasks for the built-in Rust check together (land_batch), members land without a second check, checked_with in report and journal, Checking line in phase status; tests/land_together_tests.rs; fmt and clippy clean, tests run in TEST
 - note (2026-12-29, phase): stuck — verify failed after done: the_next_task_leads_when_the_leader_is_killed | test result: FAILED. 3 passed; 2 failed; 3 ignored; 0 measured; 0 filtered out; finished in 7.00s | error: test failed, to rerun pass `--test land_together_tests`
+- note (2026-12-29, phase): done — verify passed again after give-back
 
 ### T-473 · Python's search for plugins is no listing by a test
 - status: done
@@ -10893,6 +10897,7 @@
 - files: live/rust_workspace.py
 - accept: Two tasks with a different version of one package are checked in turn: broken code is refused and correct code lands
 - verify: python -m py_compile live/rust_workspace.py
+- verified: 2026-12-29
 - commit: 55ae396
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
