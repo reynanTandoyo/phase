@@ -54,7 +54,9 @@
 //! Doc tests (T-357, DEC-082): `cargo test --doc` cannot be traced as one
 //! unit. A run says how many doc tests it ran ([`RunFindings::doc_tests`]), and
 //! [`doc_inputs`] gives the inputs of a doc unit that ran none, or says why it
-//! has to run every time.
+//! has to run every time. The selected doc units of a workspace run in one cargo
+//! call ([`workspace_doc_args`], T-481), and [`doc_results`] reads the result of
+//! each from its output.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::btree_map::Entry;
@@ -79,6 +81,7 @@ use crate::git;
 use crate::runner::Echo;
 use crate::select::engine::ignoring_entry;
 use crate::select::rust::{cargo_options, metadata_args};
+use crate::select::rust_doc_call::{DocLibrary, DocResult, doc_results, has_same_crate_name};
 use crate::select::store::{Observations, ProgramPass};
 use crate::select::trace::{self, Normalizer, Observation, TraceLog};
 use crate::select::{
@@ -182,7 +185,16 @@ impl RustRunner {
         // lib module units in the same package only list tests once.
         let mut lib_test_cache: BTreeMap<String, LibTests> = BTreeMap::new();
 
-        // Step 2: Run each selected unit and report its result.
+        // Step 2: Run the doc units of a workspace in one call.
+        let docs: Vec<&TestUnit> = units
+            .iter()
+            .copied()
+            .filter(|unit| unit.run.kind == "doc")
+            .filter(|unit| !failed_packages.contains_key(&unit.run.package))
+            .collect();
+        let doc_results = run_doc_units(&cwd, &docs, &self.rust_args, echo)?;
+
+        // Step 3: Run each other selected unit and report every result.
         let mut results = Vec::with_capacity(units.len());
         for unit in units {
             if let Some(&build_seconds) = failed_packages.get(&unit.run.package) {
@@ -190,6 +202,17 @@ impl RustRunner {
                     id: unit.id.clone(),
                     passed: false,
                     seconds: build_seconds,
+                };
+                emit_step(&result, echo);
+                results.push(result);
+                continue;
+            }
+            if let Some((found, seconds)) = doc_results.get(&unit.id) {
+                findings.doc_tests.insert(unit.id.clone(), found.doc_tests);
+                let result = UnitResult {
+                    id: unit.id.clone(),
+                    passed: found.passed,
+                    seconds: *seconds,
                 };
                 emit_step(&result, echo);
                 results.push(result);
@@ -4370,6 +4393,106 @@ fn build_selected_targets(
     }
 
     Ok(failed_packages)
+}
+
+/// The arguments of the one `cargo` call that runs the doc tests of a whole
+/// workspace; like [`workspace_build_args`] it names no package, so that shared
+/// crates keep their features. `None` when `rust_args` choose packages, or when
+/// they make cargo leave out the lines that say which library it tests.
+pub fn workspace_doc_args(rust_args: &[String]) -> Option<Vec<String>> {
+    let is_in_the_way = |arg: &String| {
+        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        matches!(name, "--package" | "--exclude" | "--quiet" | "-q") || arg.starts_with("-p")
+    };
+    if rust_args.iter().any(is_in_the_way) {
+        return None;
+    }
+    let mut args = cargo_test(rust_args);
+    args.extend(["--workspace", "--doc"].map(str::to_string));
+    // Cargo refuses the option twice.
+    if !args.iter().any(|arg| arg == "--no-fail-fast") {
+        args.push("--no-fail-fast".to_string());
+    }
+    Some(args)
+}
+
+/// The libraries with doc tests in `metadata`, what `cargo metadata` prints.
+/// `None` when a package lies outside the workspace folder: the paths of its doc
+/// tests are not relative to that folder.
+fn doc_libraries(metadata: &Value) -> Option<Vec<DocLibrary>> {
+    let root = Path::new(text(metadata, "workspace_root")?);
+    let mut libraries = Vec::new();
+    for package in member_packages(metadata) {
+        let has_docs =
+            |target: &&Value| target.get("doctest").and_then(Value::as_bool) == Some(true);
+        let Some(library) = items(package, "targets").find(has_docs) else {
+            continue;
+        };
+        let folder = Path::new(text(package, "manifest_path")?).parent()?;
+        let names: Vec<_> = folder
+            .strip_prefix(root)
+            .ok()?
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect();
+        libraries.push(DocLibrary {
+            package: text(package, "name")?.to_string(),
+            crate_name: text(library, "name")?.to_string(),
+            folder: names.join("/"),
+        });
+    }
+    Some(libraries)
+}
+
+/// Runs the doc units `units` of one workspace in one cargo call. Returns the
+/// result of each by its id, with an equal share of the time; nothing when they
+/// have to run one by one: there are fewer than two, one call cannot tell them
+/// apart, or its output leaves a result open.
+fn run_doc_units(
+    cwd: &Path,
+    units: &[&TestUnit],
+    rust_args: &[String],
+    echo: Echo,
+) -> Result<BTreeMap<String, (DocResult, f64)>, PhaseError> {
+    let one_by_one = BTreeMap::new();
+    if units.len() < 2 || units.iter().any(|unit| !unit.run.args.is_empty()) {
+        return Ok(one_by_one);
+    }
+    let Some(args) = workspace_doc_args(rust_args) else {
+        return Ok(one_by_one);
+    };
+    let metadata = members_metadata(cwd, rust_args).ok();
+    let Some(libraries) = metadata.as_ref().and_then(doc_libraries) else {
+        return Ok(one_by_one);
+    };
+    let packages: Vec<&str> = units.iter().map(|unit| unit.run.package.as_str()).collect();
+    let is_known = |package: &&str| libraries.iter().any(|library| library.package == *package);
+    if has_same_crate_name(&libraries) || !packages.iter().all(is_known) {
+        return Ok(one_by_one);
+    }
+
+    let count = units.len();
+    let line = format!("Running the Rust doc tests of {count} packages in one call...\n");
+    echo_bytes(echo, &line, true);
+    let started = Instant::now();
+    let outcome = run_cargo(cwd, &args, echo)?;
+    let share = started.elapsed().as_secs_f64() / count as f64;
+    let found = doc_results(
+        &packages,
+        &libraries,
+        &outcome.stdout,
+        &outcome.stderr,
+        outcome.success,
+    );
+    let Some(found) = found else {
+        let line = "The one call does not say for certain which doc tests passed, so they run one package at a time.\n";
+        echo_bytes(echo, line, true);
+        return Ok(one_by_one);
+    };
+    let ids = units.iter().map(|unit| unit.id.clone());
+    Ok(ids
+        .zip(found.into_iter().map(|result| (result, share)))
+        .collect())
 }
 
 fn run_unit(

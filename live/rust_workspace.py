@@ -121,11 +121,10 @@ def test_changed(*a):
         raise Wrong(f'test-changed: exit {r.returncode} {r.stdout[-1500:]}{r.stderr[-800:]}')
     return r, selected, same, passed
 
-def builds_of_low(err):
-    """How often cargo compiled low for test programs. Doc tests do not count: cargo runs them per package,
-    with the features of that package."""
+def builds_of_low(err, for_docs=False):
+    """How often cargo compiled low for test programs, or for doc tests: those have a cargo call of their own."""
     parts = re.split(BUILD_ENDS, err)
-    return sum(len(re.findall(LOW_BUILT, part)) for part, after in zip(parts, parts[1:]) if not re.match(DOC_RUN, after))
+    return sum(len(re.findall(LOW_BUILT, part)) for part, after in zip(parts, parts[1:]) if bool(re.match(DOC_RUN, after)) == for_docs)
 
 def packages(ids): return {i.split(':')[0] for i in ids}
 
@@ -137,6 +136,9 @@ def selection():
     check(r.returncode == 0 and packages(passed) == {'low','a','b','c','d'} and 'd:doc' in passed and all(passed.values()), 'first run: every unit of the five packages passes', (r.returncode, passed, r.stderr[-800:]))
     built = builds_of_low(r.stderr)
     check(built == 1, 'first run: cargo compiles low once', built)
+    built = builds_of_low(r.stderr, for_docs=True)
+    runs = len(re.findall(BUILD_ENDS + DOC_RUN, r.stderr))
+    check(runs == 1 and built <= 1, 'first run: one cargo call runs the doc tests and compiles low at most once', (runs, built))
 
     append(R, 'low/src/lib.rs', 'pub const CHANGED: u32 = 1;\n')
     r, selected, same, _ = test_changed()
