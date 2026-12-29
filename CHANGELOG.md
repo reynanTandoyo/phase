@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.2 (2026-12-29)
+
+M61: The doc tests of a large Rust workspace run in one cargo call.
+
+- `phase test-changed` runs the selected doc tests of a Rust workspace in one `cargo test --workspace --doc` call, so shared crates are not compiled again for each package, while each unit keeps its own safe result; in a workspace of 39 packages this takes about 95 s instead of 436 s after a change in a shared crate (T-481, FND-079).
+
 ## 2.4.1 (2026-12-29)
 
 M62: The guard sees through output shorteners, and workers read less per command. **Note:** run `phase agents install` and `phase skill install` once in each project to get the new texts.
