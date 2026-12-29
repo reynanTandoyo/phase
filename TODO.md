@@ -10830,14 +10830,16 @@
 - note (2026-12-29, claude-opus-5.6): added
 
 ### T-476 · [M62] The guard sees through output shorteners, and workers read less per command
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: phase guard judges a command behind tkr or rtk like the command itself, the worker help tells workers to read only the lines they need, and phase run test retries every task of the cycle whose check failed. Released as 2.4.1.
 - why: In CODE the guard blocks cargo test but lets tkr cargo test and rtk cargo test through (tried on 2026-12-29). In 128 sessions of 7 days most tool output came from shell commands, and sed and cat calls often gave 10 to 15 KB each.
 - summary: Closes a gap through which tests and builds could start too early, and makes workers use less of the weekly limit.
 - depends: T-448
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.6): added
+- note (2026-12-29, claude-opus-5.5): done — Released as 2.4.1
 
 ### T-477 · phase guard judges the command behind tkr and rtk
 - status: done
