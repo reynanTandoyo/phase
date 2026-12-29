@@ -10856,10 +10856,12 @@
   5. In tests/guard_rules_commands_chained_tests.rs add tkr cargo test and rtk cargo test beside sudo -u ci cargo test, and check that tkr git status and rtk git status stay allowed.
 - accept: In CODE every command of step 4 is refused like cargo test; tkr git status, rtk git status and echo cargo test are allowed.
 - verify: cargo test --test guard_shell_split_command_tests --test guard_rules_commands_chained_tests
+- verified: 2026-12-29
 - commit: ce54bceab8b7b488cdabe7906429feff4834c26d
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.6): added
 - note (2026-12-29, phase-T-477-claude): done — guard skips the options and subcommand of tkr and rtk, so their wrapped commands are judged; tests added in the two guard test files, verify runs in TEST
+- note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit eb74970013a77ef13ddce33703e2f461ff8dd8a0
 
 ### T-478 · The worker help says to read only the lines that are needed
 - status: done
@@ -10876,6 +10878,7 @@
   4. - Never cut the output of a failed check so far that the error is missing. This rule saves reading, never checking.
 - accept: phase help worker prints the new section; no other text changed.
 - verify: cargo check --all-targets
+- verified: 2026-12-29
 - commit: 316a01f6a2811092b7da2b44e7d7e68c1e572c58
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.6): added
@@ -10948,10 +10951,12 @@
   3. Add tests/run_given_back_created_tests.rs, built like run_test_checks_a_task_created_in_scope_during_the_cycle in tests/run_given_back_tests.rs: a blocked task that was created in the cycle and is in scope is among the IDs of the retry; one outside the scope, one that existed before the cycle, a deferred one and an open one that is not blocked are not.
 - accept: phase run test retries a blocked in-scope task that was created in the cycle and never dispatched, and phase status counts it as a task of the cycle; other blocked tasks are left alone.
 - verify: cargo test --test run_given_back_created_tests --test run_given_back_tests
+- verified: 2026-12-29
 - commit: 61347235ebaca14af1619d100e7389f857a5f417
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-483-claude): done — phase run test retries every given-back task created in the cycle: blocked tasks in scope are added to the retry, the same conditions as pending ones; test added in tests/run_given_back_created_tests.rs
+- note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit eb74970013a77ef13ddce33703e2f461ff8dd8a0
 
 ### T-484 · Version 2.4.1 and its changelog
 - status: done
@@ -10967,6 +10972,7 @@
   2. Add a section 2.4.1 above 2.4.0 in CHANGELOG.md in the same form: one line for each of T-477, T-478 and T-483, and the note to run phase agents install and phase skill install once in each project.
 - accept: Cargo.toml and Cargo.lock say 2.4.1 and CHANGELOG.md has the section with three lines.
 - verify: cargo check --locked
+- verified: 2026-12-29
 - commit: 9db109978b103d991285ee42022efc5a1ee1fd5c
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
