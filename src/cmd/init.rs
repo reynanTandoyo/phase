@@ -63,9 +63,9 @@ live_check_cmd = ""
 # test_scope = "changed"
 # max_test_minutes: phase run test warns when a run takes longer than this many minutes (DEC-040).
 # max_test_minutes = 30
-# retry_failed_alone: true lets phase run test run the failed steps of test_cmd once more, without another test or
-# build beside them. Steps that pass only then count as passed and are listed. test_cmd must print PHASE-STEP lines
-# and, when PHASE_RETRY_ALONE is 1, run only the steps in PHASE_RERUN_STEPS. Accept the change with `phase config accept` (DEC-075).
+# retry_failed_alone: true lets phase run test run the failed steps of test_cmd once more, and again without
+# another project beside them when they fail there too. Steps that pass then count as passed and are listed. test_cmd must print PHASE-STEP lines
+# and, when PHASE_RETRY_ALONE is 1, run only the steps in PHASE_RERUN_STEPS. Accept the change with `phase config accept` (DEC-101).
 # retry_failed_alone = false
 # probe_minutes: time limit in minutes for each `phase run probe` in CODE or TEST; 0 switches probes off (DEC-076).
 # probe_minutes = 10

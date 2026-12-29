@@ -261,10 +261,10 @@ pub struct Run {
     pub failed_stage: Option<String>,
     /// The failed steps; `None` when the command reported no steps at all.
     pub failed_steps: Option<Vec<String>>,
-    /// Steps that failed in the first run and passed only when alone (DEC-075).
+    /// Steps that failed in the first run and passed when repeated (DEC-101).
     /// `None` for older entries and non-test runs.
     pub passed_only_alone: Option<Vec<String>>,
-    /// Seconds the second run of failed steps took, alone (DEC-075). `None`
+    /// Seconds the repeats of failed steps took (DEC-101). `None`
     /// when there was no second run.
     pub retry_alone_seconds: Option<f64>,
     pub warnings: Option<Vec<String>>,
@@ -478,13 +478,13 @@ pub struct Totals {
     /// for shared vs unshared runs.
     pub shared_runs: SharedRuns,
     /// Steps that passed only when alone across the selected cycles, most
-    /// frequent first (DEC-075).
+    /// frequent first (DEC-101).
     pub passed_only_alone: Vec<StepCount>,
     /// Dispatched tasks per runner and model, in the order they first appear.
     pub models: Vec<ModelStats>,
 }
 
-/// How often one test step passed only when alone (DEC-075).
+/// How often one test step passed only when repeated (DEC-101).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StepCount {
     pub step: String,
@@ -976,7 +976,7 @@ fn cycle_selection(runs: &[Run]) -> Option<CycleSelection> {
 }
 
 /// Wall-clock seconds of all parts of a run: `duration_ms`, plus the stages,
-/// second run alone (DEC-075) and task checks for a test run that was not
+/// repeats of failed steps (DEC-101) and task checks for a test run that was not
 /// stopped by a stage. With `include_retry_wait` true (for `started_at`),
 /// `retry_alone.waited_ms` is included; with it false (for `average_cores`),
 /// queue waiting between the two runs is left out while `retry_alone.duration_ms`

@@ -163,19 +163,21 @@ pub fn retry_behind_beta(
 ) -> (ExitStatus, String, String) {
     let queue = TempDir::new().unwrap();
     let beta = Project::named("beta", PhaseKind::Test);
+    // Both have a record of small runs, so they share the lane.
+    for project in [alpha, &beta] {
+        project.seed_run("run_test", "pass", 60_000, 1_000_000);
+    }
     alpha.retry_failed_alone();
     alpha.fail_on_release();
+    alpha.fail_in_place();
 
     let alpha_run = alpha.spawn_live(queue.path(), &["run", "test", "--json"]);
     alpha.wait_for_start();
     let beta_run = beta.spawn(queue.path(), &["run", "test"]);
-    wait_for_queue(queue.path(), "beta in line", |s| {
-        s.compute.waiting.len() == 1
-    });
-
-    // Alpha gives its seat back, or beta could not start.
-    alpha.release();
     beta.wait_for_start();
+
+    // Alpha fails twice beside beta, gives its seat back and waits.
+    alpha.release();
     wait_for_queue(queue.path(), "the second run in line", |s| {
         let holder = s.compute.holder.as_ref();
         holder.is_some_and(|entry| entry.project == "beta")

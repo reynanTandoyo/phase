@@ -508,8 +508,8 @@ pub struct PhaseConfig {
     /// Minutes after which `phase run test` warns that a run was slow (DEC-040).
     /// Unset by default; a value of 0 or less is a configuration error.
     pub max_test_minutes: Option<f64>,
-    /// Whether `phase run test` runs the failed steps of `test_cmd` once more,
-    /// alone, and counts the ones that pass then as passed (DEC-075). Off by default.
+    /// Whether `phase run test` runs the failed steps of `test_cmd` once more
+    /// and counts the ones that pass then as passed (DEC-101). Off by default.
     pub retry_failed_alone: bool,
     /// Wall-clock time limit in minutes for each `phase run probe` (DEC-076).
     /// Defaults to 10; `0` switches probes off.
@@ -1188,7 +1188,7 @@ impl CompiledConfig {
         self.raw.max_test_minutes
     }
 
-    /// Whether the failed steps of `test_cmd` run once more, alone (DEC-075).
+    /// Whether the failed steps of `test_cmd` run once more (DEC-101).
     pub fn retry_failed_alone(&self) -> bool {
         self.raw.retry_failed_alone
     }

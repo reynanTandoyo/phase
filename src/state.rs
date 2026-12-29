@@ -268,7 +268,7 @@ pub struct RunRecord {
     pub selection: Option<TestSelection>,
 }
 
-/// The second run of the failed steps of one test run, alone (DEC-075).
+/// The repeats of the failed steps of one test run (DEC-101).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryRecord {
     /// The steps that failed in the first run and passed in this one.

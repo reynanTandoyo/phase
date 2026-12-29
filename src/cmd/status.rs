@@ -2038,7 +2038,7 @@ fn failing_steps_text(steps: &[String]) -> String {
 }
 
 /// One run: its outcome, duration, short SHA and, when it reported any, its steps.
-/// When a test run had steps that passed only when alone (DEC-075), names how many
+/// When a test run had steps that passed only when repeated (DEC-101), names how many
 /// and how long the second run took.
 fn run_text(run: &RunRecord, retry: Option<&RetryRecord>) -> String {
     let outcome = match run.outcome {

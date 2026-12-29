@@ -1,4 +1,4 @@
-//! Tests of the second run of failed test steps, alone (DEC-075). `test_cmd`
+//! Tests of the repeat of failed test steps (DEC-101). `test_cmd`
 
 #[path = "support/retry_alone.rs"]
 mod support;
@@ -48,7 +48,7 @@ fn a_failed_task_check_still_fails_a_run_whose_steps_passed_alone() {
     assert_eq!(*checks.ran.borrow(), ["T-001"], "the check runs once");
     assert!(message.contains("T-001"), "{message}");
     assert!(
-        message.contains("passed only after a second run, alone, of unit, e2e"),
+        message.contains("passed only after a second run of unit, e2e"),
         "{message}"
     );
     let state = env.state();

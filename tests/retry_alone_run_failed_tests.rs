@@ -1,4 +1,4 @@
-//! Tests of the second run of failed test steps, alone (DEC-075). `test_cmd`
+//! Tests of the repeat of failed test steps (DEC-101). `test_cmd`
 
 #[path = "support/retry_alone.rs"]
 mod support;

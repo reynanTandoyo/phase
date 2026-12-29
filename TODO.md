@@ -11110,8 +11110,9 @@
 - note (2026-12-29, phase-T-489-claude): done — Failed steps repeat in the held seat; wait without neighbours only when one fails again beside a neighbour. Tests written, not yet run.
 
 ### T-490 · The repeat of failed steps leaves out units that passed in the same run
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-490-antigravity
+- claimed: 2026-12-29T19:53+01:00
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-488
 - why: phase test-changed does not look at PHASE_RETRY_ALONE, so it picks every unit that always runs again (8 units in GitHub #87), although the files are the same and they passed minutes before.
@@ -11143,6 +11144,18 @@
   2. Add a section 2.4.3 above 2.4.2 in CHANGELOG.md in the same form, with one line for each of T-489 and T-490 that names #87.
 - accept: Cargo.toml and Cargo.lock say 2.4.3 and CHANGELOG.md has the section with two lines.
 - verify: cargo check --locked
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-492 · Queue tests and messages follow the repeat in place
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-488
+- why: Three queue tests expect that failed steps wait for an empty lane at once, and messages and comments still say 'once more, alone' (DEC-075).
+- summary: The older tests and texts say what the repeat does now.
+- files: tests/queue_run_plain_alone_exe_tests.rs, tests/support/queue_run_1.rs, tests/support/queue_run_2.rs, tests/support/queue_run_helpers.rs, tests/retry_alone_check_task_tests.rs, tests/retry_alone_run_failed_tests.rs, src/cmd/run.rs, src/cmd/init.rs, src/cmd/status.rs, src/config.rs, src/accepted.rs, src/history.rs, src/state.rs, src/assets/SKILL.md
+- accept: The three tests set up a neighbour and a first repeat that fails; no text names DEC-075 as the rule in force.
+- verify: cargo test --test queue_run_plain_alone_exe_tests --test retry_alone_check_task_tests
 - note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas

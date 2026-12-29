@@ -289,7 +289,7 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         });
     }
 
-    // retry_failed_alone (DEC-075): a step that failed can count as passed after a
+    // retry_failed_alone (DEC-101): a step that failed can count as passed after a
     // second run, so turning it on is Loosening and turning it off is Stricter.
     if old.retry_failed_alone != new.retry_failed_alone {
         let (kind, summary) = if new.retry_failed_alone {

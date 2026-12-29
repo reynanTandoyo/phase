@@ -71,7 +71,8 @@ fn burn_one_cpu_second() {
 }
 
 /// Not a test by itself: the body of `test_cmd`, `build_cmd` and `live_check_cmd`.
-/// The second run of failed steps (DEC-075) has marks of its own and passes.
+/// The repeat of failed steps (DEC-101) has marks of its own and passes, except
+/// the first one after `Project::fail_in_place`.
 #[test]
 #[ignore = "a helper that other tests start"]
 fn helper_process() {
@@ -81,6 +82,11 @@ fn helper_process() {
         return;
     };
     if std::env::var_os("PHASE_RETRY_ALONE").is_some() {
+        if fs::remove_file(marks.join("fail_in_place")).is_ok() {
+            println!("\nPHASE-STEP helper failed 0.1");
+            let _ = std::io::stdout().flush();
+            std::process::exit(1);
+        }
         fs::write(marks.join("retry_start"), "").unwrap();
         wait_until("the release", || marks.join("retry_release").exists());
         println!("\nPHASE-STEP helper ok 0.1");

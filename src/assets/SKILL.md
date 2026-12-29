@@ -33,7 +33,7 @@ run, and every refusal lists the fixes in `error.fixes`.
 After fixes outside a cycle (DONE or OFF), use `phase run test`, `phase run build`
 and `phase run live-check` instead of the commands themselves: they are recorded, give
 no stamp and open no gate. When a test run in a cycle reports steps that passed only
-when alone (DEC-075), file a task for each with the `todo add` commands in `next`.
+when alone (DEC-101), file a task for each with the `todo add` commands in `next`.
 `phase run probe --reason "<why>" -- <command>` runs one short measurement in CODE or
 TEST with a time limit and no stamp (DEC-076). Use it only for a number that decides
 the design. It refuses test runners and the configured commands; a `cargo build` that

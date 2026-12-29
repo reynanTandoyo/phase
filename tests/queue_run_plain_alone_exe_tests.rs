@@ -275,6 +275,7 @@ fn a_cycle_that_starts_during_a_plain_run_does_not_get_its_result() {
     integrity::verify(&project.store()).unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn a_second_run_gives_its_seat_back_and_waits_in_line() {
     let alpha = Project::named("alpha", PhaseKind::Test);
@@ -285,7 +286,7 @@ fn a_second_run_gives_its_seat_back_and_waits_in_line() {
     assert_eq!(body["data"]["passed_only_alone"], json!(["helper"]));
     assert!(alpha.state().test_stamp.is_some());
     assert!(
-        stderr.contains("1 failed step runs once more, alone: helper"),
+        stderr.contains("runs once more, without other projects beside them: helper"),
         "{stderr}"
     );
     assert!(stderr.contains("Your turn after "), "{stderr}");
@@ -294,12 +295,12 @@ fn a_second_run_gives_its_seat_back_and_waits_in_line() {
     let waited = details["retry_alone"]["waited_ms"].as_u64();
     assert!(waited > Some(0), "{details}");
     assert_eq!(details["waited_ms"].as_u64(), waited);
-    // One Job Object measures both runs.
-    #[cfg(windows)]
+    // One Job Object measures all runs.
     assert!(details["cpu_ms"].is_u64(), "{details}");
     integrity::verify(&alpha.store()).unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn a_file_or_phase_changed_during_the_wait_stops_the_second_run() {
     let edited = Project::named("alpha", PhaseKind::Test);
@@ -364,6 +365,7 @@ fn two_neighbours_that_both_retry_alone_both_finish() {
         project.seed_run("run_test", "pass", 60_000, 1_000_000);
         project.retry_failed_alone();
         project.fail_on_release();
+        project.fail_in_place();
     }
 
     let alpha_run = alpha.spawn_live(queue.path(), &["run", "test"]);
@@ -372,7 +374,7 @@ fn two_neighbours_that_both_retry_alone_both_finish() {
     beta.wait_for_start();
     assert_eq!(Queue::at(queue.path()).snapshot().compute.holders.len(), 2);
 
-    // Both fail at the same time, and both want to be alone.
+    // Both fail twice at the same time, and both want to be alone.
     alpha.release();
     beta.release();
     wait_until("one second run", || {

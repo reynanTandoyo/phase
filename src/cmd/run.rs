@@ -4,7 +4,7 @@
 //! Executes the configured command from the frozen accepted `phase.toml`,
 //! streams output to the terminal while capturing it, runs the configured test
 //! stages first and stops at the first failing one (DEC-064), then runs `test_cmd`
-//! and, when the project wants it, its failed steps once more, alone (DEC-075, see
+//! and, when the project wants it, its failed steps once more (DEC-101, see
 //! [`crate::cmd::retry_alone`]), marks the task checks it reports as covered,
 //! retries the tasks a failed check gave back and runs the other deferred task
 //! checks via `todo verify --wave` (DEC-071; none of this while `test_cmd` is
@@ -2657,7 +2657,7 @@ where
 
         if !deferred_failures.is_empty() {
             let passed_alone_note = format!(
-                "test command passed only after a second run, alone, of {}, but no stamp is written while task checks fail",
+                "test command passed only after a second run of {}, but no stamp is written while task checks fail",
                 passed_only_alone.join(", ")
             );
             let test_note = match test_result {
@@ -2738,7 +2738,7 @@ where
 
     let mut human = if baseline_failures.is_empty() && passed_alone {
         format!(
-            "{deferred_human}\nTests passed after the failed steps ran once more, alone.\nStamped HEAD {} (exit {}) in {} ms.",
+            "{deferred_human}\nTests passed after the failed steps ran once more.\nStamped HEAD {} (exit {}) in {} ms.",
             short_sha(&stamp.sha),
             outcome.exit_code,
             outcome.duration_ms,

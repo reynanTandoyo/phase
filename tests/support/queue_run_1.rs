@@ -309,7 +309,12 @@ impl Project {
         fs::write(self.mark("fail"), "").unwrap();
     }
 
-    /// Lets the failed steps run once more, alone, and drops the stamp of the setup.
+    /// Lets the first repeat of the failed steps fail too.
+    pub fn fail_in_place(&self) {
+        fs::write(self.mark("fail_in_place"), "").unwrap();
+    }
+
+    /// Lets the failed steps run once more and drops the stamp of the setup.
     pub fn retry_failed_alone(&self) {
         let toml = fs::read_to_string(self.repo.root().join("phase.toml")).unwrap();
         let toml = format!("retry_failed_alone = true\n{toml}");
