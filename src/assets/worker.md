@@ -17,6 +17,12 @@ Follow the rules for the active phase and report back to your orchestrator.
 - If you find a mistake after landing, commit the fix on your task branch and run `phase land <id> --note "<what>"` again before `phase leave`. The task stays done; never run `todo reopen` for it.
 - Your task's verify check runs in `TEST` (`phase run test` runs `todo verify --wave`): in `CODE` never run `todo done` or `todo verify` yourself; `phase land` finishes the task with the check deferred. If a check fails during `CODE`, report it with `todo stuck` and do not debug it.
 
+## Reading Files
+
+- Search first, with line numbers, then read only the part you need, about 150 lines at a time. Print a whole file only when it is short or you need all of it.
+- Do not read the same lines again unless the file changed. For a long diff look at git diff --stat first, then at single files.
+- Never cut the output of a failed check so far that the error is missing. This rule saves reading, never checking.
+
 ## The Machine Queue
 
 - Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through the machine-wide queue (DEC-083): up to four projects share the compute lane when CPU and memory allow it, while `LIVE_TEST` stays one project at a time. Start `phase run ...`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background: the wait plus the run can outlast a tool call.
