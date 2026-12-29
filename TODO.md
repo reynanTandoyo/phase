@@ -10954,8 +10954,8 @@
 - note (2026-12-29, phase-T-483-claude): done — phase run test retries every given-back task created in the cycle: blocked tasks in scope are added to the retry, the same conditions as pending ones; test added in tests/run_given_back_created_tests.rs
 
 ### T-484 · Version 2.4.1 and its changelog
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-484-claude
 - priority: P1 · difficulty: 1 · type: chore
 - milestone: T-476
 - why: M62 changes what phase does, so the other projects get it through a release.
@@ -10967,7 +10967,10 @@
   2. Add a section 2.4.1 above 2.4.0 in CHANGELOG.md in the same form: one line for each of T-477, T-478 and T-483, and the note to run phase agents install and phase skill install once in each project.
 - accept: Cargo.toml and Cargo.lock say 2.4.1 and CHANGELOG.md has the section with three lines.
 - verify: cargo check --locked
+- commit: 9db109978b103d991285ee42022efc5a1ee1fd5c
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-484-claude): done — Version set to 2.4.1 in Cargo.toml and Cargo.lock; CHANGELOG.md has the 2.4.1 section with T-477, T-478, T-483 and the agents/skill install note; cargo check --locked passes
 
 ## Ideas
 
