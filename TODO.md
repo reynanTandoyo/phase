@@ -10810,8 +10810,10 @@
 - note (2026-12-29, claude-opus-5.6): added
 
 ### T-475 · Measure what is left of the Rust build and what doc tests cost in a large workspace
-- status: open
-- owner: —
+- status: claimed
+- owner: claude-opus-5.5
+- claimed: 2026-12-29T19:08+01:00
+- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P2 · difficulty: 2 · type: chore
 - milestone: T-474
 - why: Only the time left after T-457 can be saved by starting tests during the build. A dry run in the same workspace on 2026-12-29 chose the doc tests of all 38 packages: 7 run every time, 31 because of changed files, although a package uses only about 5 local packages. Their time is not known.
