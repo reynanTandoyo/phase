@@ -448,7 +448,14 @@ struct EscapingSource {
     /// the modules that a named Rust file outside the packages can declare.
     targets: Vec<String>,
     /// Every path part of every string literal; filled only for code that runs
-    /// while cargo compiles.
+    /// while cargo compiles. A literal is left out when it names a path inside
+    /// its own package (GitHub #84): it has a `/` between two names or starts
+    /// with `./`, it holds no `..`, it resolves to an existing file or folder
+    /// against the folder of the file or against a manifest folder (the
+    /// repository root does not count there), and it resolves to nothing that
+    /// exists against the repository root. So `PathBuf::from("./scripts/x.js")`
+    /// in `vendor/tauri/build.rs` does not select the `scripts` folder at the
+    /// root.
     parts: BTreeSet<String>,
     /// The folder of a build script, whose Rust files can be its modules.
     module_dir: Option<String>,
@@ -655,7 +662,7 @@ impl SourceSearch<'_> {
         };
         for literal in string_literals(text) {
             let literal = literal.replace('\\', "/");
-            if context.runs_in_build {
+            if context.runs_in_build && !self.names_own_package_path(file, &literal, context) {
                 source.parts.extend(
                     literal
                         .split('/')
@@ -679,6 +686,35 @@ impl SourceSearch<'_> {
         if !source.targets.is_empty() || !source.parts.is_empty() {
             self.sources.push(source);
         }
+    }
+
+    /// True when `literal` names a path inside the package of `file` that the
+    /// repository root does not have (GitHub #84). Its parts then name nothing
+    /// outside the package, so a changed file of the root that shares a folder
+    /// name with it is no reference. The folder of the file and the manifest
+    /// folders are tried; the repository root is never one of them, because
+    /// there it would be the same place as the root check.
+    fn names_own_package_path(&self, file: &str, literal: &str, context: &SourceContext) -> bool {
+        let is_name = |part: &str| !part.is_empty() && part != ".";
+        let parts: Vec<&str> = literal.split('/').collect();
+        let named = literal.starts_with("./")
+            || parts
+                .windows(2)
+                .any(|pair| is_name(pair[0]) && is_name(pair[1]));
+        if !named || literal.contains("..") {
+            return false;
+        }
+        let relative = literal.trim_start_matches('/');
+        let in_package = std::iter::once(parent_dir(file))
+            .chain(context.manifest_dirs.iter().map(String::as_str))
+            .filter(|base| !base.is_empty())
+            .filter_map(|base| resolve_rel(base, relative))
+            .filter(|target| !target.is_empty())
+            .any(|target| join_path(self.root, &target).exists());
+        let at_root = resolve_rel("", relative)
+            .filter(|target| !target.is_empty())
+            .is_some_and(|target| !join_path(self.root, &target).exists());
+        in_package && at_root
     }
 
     /// Adds `target` to `source`. A Rust file outside the packages stands for
