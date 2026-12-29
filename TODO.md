@@ -10167,6 +10167,7 @@
   5. Add tests/select_trace_flutter_sdk_tests.rs in the style of tests/select_trace_flutter_hooks_tests.rs with a made-up SDK folder in a TempDir: the three names are dropped when read, absent or written, also with other casing; flutter.version.json and engine.stamp stay; the same names in a bin/cache folder without flutter.bat stay; a listing of bin/cache does not change when a stamp appears; an old record of the stamp matches after its content changed.
 - accept: The cases hold.
 - verify: cargo test --test select_trace_flutter_sdk_tests --test select_trace_flutter_hooks_tests
+- verified: 2026-12-29
 - commit: b76336d899e86fea713e859dd91728af01e0e59a
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10190,6 +10191,7 @@
   5. Name the rule in the module comment. Add tests/select_trace_pub_files_tests.rs: a longer version of the root package matches; a changed version of another package, a new dependency and a new root do not; another date matches and another plugin path does not; broken JSON counts by its bytes; a file package_graph.json outside .dart_tool counts by its bytes.
 - accept: The cases hold.
 - verify: cargo test --test select_trace_pub_files_tests --test select_trace_digest_tests
+- verified: 2026-12-29
 - commit: c7c6b7b3a6dd69467642733eb7e35637a8e3c2a9
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10213,6 +10215,7 @@
   5. Add tests/select_dart_run_tool_inputs_tests.rs: the two kinds go, also with other casing; other files and a listing of a folder below home stay; local.properties of another folder stays. Add one case to it, or to a new test beside tests/test_changed_shared_flutter_calls_tests.rs, where one test file reads local.properties itself and keeps it while the other loses it.
 - accept: The cases hold.
 - verify: cargo test --test select_dart_run_tool_inputs_tests --test test_changed_shared_flutter_calls_tests
+- verified: 2026-12-29
 - commit: b899a9f9bbf80f634d024643aff86def130ff6fe
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10237,6 +10240,7 @@
   5. tests/test_changed_pubspec_version_tests.rs, with the fakes of the shared-call tests: after a new version line only the unit that reads the file itself is selected; a new dependency, a new asset and a changed sdk constraint select all; a version line that is indented (inside another key) counts as content; the file deleted selects all; --explain names the file correctly.
 - accept: The cases hold and all tests of the shared Flutter call still pass.
 - verify: cargo test --test test_changed_pubspec_version_tests --test test_changed_shared_flutter_calls_tests --test select_trace_digest_tests
+- verified: 2026-12-29
 - commit: 193c31826ed3b8f11f3983566cc7abb741d51154
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10245,8 +10249,8 @@
 - note (2026-12-29, phase-T-452-antigravity): done — Digests shared-only project pubspec.yaml as without-version:<sha256> in trace/dart_run/test_changed and adds test_changed_pubspec_version_tests; static checks passed, tests deferred (CODE).
 
 ### T-453 · The pytest plugin notes which folders are listed by other code than pytest
-- status: done
-- owner: phase-T-453-claude
+- status: blocked
+- owner: —
 - priority: P0 · difficulty: 1 · type: feature
 - milestone: T-448
 - why: GitHub #78: phase cannot tell whether pytest or the code of a test listed the tests folder. The word rule of DEC-085 finds glob or walk in nearly every imported module of a real project, so one new test file ran 103 tests.
@@ -10261,10 +10265,11 @@
   5. Say in the doc comment of the plugin what it notes and why. tests/select_python_run_listings_tests.rs runs a real pytest when one is found (as tests/select_python_run_files_pytest_was_tests.rs does): a plain test gives an empty list; tests with glob, os.walk, iterdir and pkgutil give the folder; a test sees no variable PHASE_PYTEST_LISTINGS. Plain cases for read_listings: missing file, no ok, a "*" line, a path with a space and one with ü.
 - accept: The cases hold.
 - verify: cargo test --test select_python_run_listings_tests --test select_python_run_files_pytest_was_tests
+- attempts: 1
 - commit: 8972afba063b54b409133cec445b79b97270a2d4
-- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-453-claude): done — Plugin notes listings in PHASE_PYTEST_LISTINGS, read_listings added; checks pass (cargo check, clippy -D warnings); tests run in TEST
+- note (2026-12-29, phase): stuck — verify failed after done: a_run_of_one_file_loads_the_plugin_from_its_own_folder | test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.26s | error: test failed, to rerun pass `--test select_python_run_files_pytest_was_tests`
 
 ### T-454 · A new pytest file selects only itself and the tests that really list the folder
 - status: done
@@ -10286,6 +10291,7 @@
   6. tests/test_changed_new_pytest_file_tests.rs, in the style of tests/select_python_new_file_tests.rs: a module with glob in unused code does not select the test; a test that globs the folder is selected; a child process that lists it selects; without the listings file the words decide; a repository .pyd makes the words decide; a new conftest.py selects all.
 - accept: The cases hold.
 - verify: cargo test --test test_changed_new_pytest_file_tests --test select_python_new_file_tests
+- verified: 2026-12-29
 - commit: a72371504e5ed4961edfa519fe2f4fe9b0e567d5
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10310,6 +10316,7 @@
   5. tests/select_rust_run_doc_inputs_tests.rs: with a workspace at the root and a folder web, a new and a changed .ts file are no input; a changed .rs or .md file outside the packages is one; a new .rs file beside another one changes the digest and a new .ts file does not; any file in a package folder is one; a file that the static dependencies name is one, whatever its ending; a root package counts its src folder in full.
 - accept: The cases hold.
 - verify: cargo test --test select_rust_run_doc_inputs_tests --test select_rust_run_doc_units_tests
+- verified: 2026-12-29
 - commit: 8f04b13fbd79dd8384f146d3b76c725bc1d30fc3
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10336,6 +10343,7 @@
   6. tests/select_rust_run_closure_tests.rs builds the lists from JSON text, without cargo: three packages in one output, a uses low, b uses low and mid, low has a dev dependency on b: a gets the sources of a and low only; the build script of mid counts for b and not for a; the program of a bin of b is not in the programs of a; an unknown id keeps everything.
 - accept: The cases hold, and all existing select_rust_run tests pass.
 - verify: cargo test --test select_rust_run_closure_tests --test select_rust_run_build_depends_tests --test select_rust_run_traced_tests --test select_rust_run_same_program_tests
+- verified: 2026-12-29
 - commit: 7f2506b204809e0d2ca2bb0b3fd1ed48c86158b6
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10362,6 +10370,7 @@
   7. tests/select_rust_run_one_build_tests.rs with small real workspaces: the shared crate is compiled once for two packages with other features (count its compiler-artifact messages with fresh false); each unit has its own program and only the inputs of its closure; a broken package fails its own units and those above it, the others have a program; a second build with a smaller selection compiles nothing.
 - accept: The cases hold, and all existing select_rust_run and test_changed Rust tests pass.
 - verify: cargo test --test select_rust_run_one_build_tests --test select_rust_run_workspace_features_tests --test select_rust_run_traced_tests --test select_rust_run_list_leaves_tests --test test_changed_rust_build_depends_tests
+- verified: 2026-12-29
 - commit: 489ed47885ecef18ad0a2b4fae2b68aa496a5b96
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10388,6 +10397,7 @@
   5. tests/land_tree_tests.rs: going from one commit to the next changes, adds and deletes files; an unchanged file keeps its time and a changed one gets a newer one, also on the way back to the first commit; a damaged file is repaired; a broken index is replaced; git worktree list and git status of the main checkout show nothing new; tree_of with uncommitted files has a new, a changed and a deleted file and leaves git status of the worktree as it was.
 - accept: The cases hold.
 - verify: cargo test --test land_tree_tests
+- verified: 2026-12-29
 - commit: b913885a4d58887eabaa036f22b0654bf5ff34ef
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10414,6 +10424,7 @@
   7. tests/land_fixed_folder_tests.rs with a real small cargo package: two tasks land one after the other and the check of the second sees the constant that the first added, although its worktree is older; a build script that writes its folder into its output does not name the worktree of the first task; phase land --check sees an uncommitted error; two checks at the same time wait for each other; the old cache is deleted once. Adapt tests/land_cargo_dir_exe_tests.rs where it expects the check to run in the worktree.
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_fixed_folder_tests --test land_cargo_dir_exe_tests --test land_builtin_outside_tests --test land_flag_check_tests --test queue_land_check_tests
+- verified: 2026-12-29
 - commit: d6e6f25252f2b8b98142d279b5c662b781508309
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10441,14 +10452,15 @@
   7. tests/land_follow_up_tests.rs with the fake todo of the land tests: a second commit lands and todo done is not called again; the note is written; a file outside is refused and nothing moves; no new commit is refused with the text; after phase leave it is refused; two follow-ups in a row work; phase leave after a follow-up removes the branch.
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_follow_up_tests --test land_todo_done_tests --test land_leave_already_tests --test land_joining_uses_exe_tests
+- verified: 2026-12-29
 - commit: 9fe1934a6e6456cad76929787750a8c318eb94ae
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-460-claude): done — phase land <id> lands a follow-up of a done, landed task: phase checks the files, todo done is left out, todo gets a note
 
 ### T-461 · phase dispatch records the worker before it starts it
-- status: done
-- owner: phase-T-461-antigravity
+- status: blocked
+- owner: —
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #82: a phase dispatch that was killed after the start left a worker that nobody knew. Its 10 minutes of finished work could not land.
@@ -10465,12 +10477,13 @@
   6. tests/dispatch_interrupted_tests.rs with a fake launcher: a launcher that ends the phase process after it made the worktree leaves the record, phase land accepts the task, and the record has the branch afterwards; a failed launch leaves no record; a good launch has one complete record; a state file without the field reads as before and keeps its hash.
 - accept: The cases hold and all dispatch tests pass.
 - verify: cargo test --test dispatch_interrupted_tests --test dispatch_refused_task_tests --test dispatch_adds_linked_worktree_tests --test dispatch_launch_accepted_tests
+- attempts: 1
 - commit: e5939fecbd35c47df1dfd9bc775e45eb2a4c7e4b
-- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-461-antigravity): claimed beside T-459 (shared files)
 - note (2026-12-29, phase-T-461-antigravity): files added: tests/guard_protect_prompt_name_tests.rs, tests/land_cherry_picked_tests.rs, tests/next_help_tests.rs, tests/owner_tests.rs, tests/probe_core_behavior_tests.rs, tests/run_given_back_tests.rs, tests/state_returns_key_tests.rs, tests/support/adopt.rs, tests/support/finish.rs, tests/support/gates.rs, tests/support/land_1.rs, tests/support/lifecycle.rs — the new field unconfirmed in DispatchRecord
 - note (2026-12-29, phase-T-461-antigravity): done — Recorded unconfirmed dispatch before launch, confirmed on launch or land, removed on failure, surfaced in status, and added interrupted-dispatch tests.
+- note (2026-12-29, phase): stuck — verify failed after done: killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms_it | test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s | error: test failed, to rerun pass `--test dispatch_interrupted_tests`
 
 ### T-462 · phase run test starts no task check while the tests are red
 - status: done
@@ -10490,6 +10503,7 @@
   5. tests/run_red_tests_no_checks_tests.rs: a red test_cmd starts neither todo verify --wave nor --retry-given-back; the pending checks are named in not_run; the next green run runs them; a step that passed only alone and an accepted baseline still run them. Change the older tests that expect checks after a red test_cmd; delete none that tests something else.
 - accept: The cases hold and all run tests pass.
 - verify: cargo test --test run_red_tests_no_checks_tests --test run_given_back_tests --test run_covered_task_checks_tests --test run_deferred_already_tests --test run_baseline_failures_tests --test retry_alone_run_failed_tests
+- verified: 2026-12-29
 - commit: 1b401bb3fe523e034121224ba35093128c1650e3
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10514,6 +10528,7 @@
   5. tests/select_covered_reasons_tests.rs: one case for each text. Also the form of the report: cd app; flutter test test/a_test.dart test/b_test.dart with the ; of PowerShell is covered when both passed, and names b when b failed.
 - accept: The cases hold and all existing select_covered tests pass unchanged.
 - verify: cargo test --test select_covered_reasons_tests --test select_covered_tests --test select_covered_projects_tests --test select_covered_workspace_features_tests
+- verified: 2026-12-29
 - commit: 2d2e7064ead6a9fe4ab9c18ee5dd7d71f4f9794a
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10521,8 +10536,8 @@
 - note (2026-12-29, phase-T-463-claude): done — Proof::check and CheckFiles::report give the reason why a check is not covered; test_changed.rs and tests/support/covered.rs adapted with coordinator's approval; clippy clean, tests run in TEST
 
 ### T-464 · Covered task checks count and are named in every run
-- status: done
-- owner: phase-T-464-antigravity
+- status: blocked
+- owner: —
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #83: one failed test switched the coverage off for all checks, and nothing said so. 57 checks ran a second time for 7 minutes.
@@ -10539,12 +10554,13 @@
   5. tests/test_changed_covered_when_red_tests.rs: with one failed Python unit the check of two passed Dart files is reported; a check with the failed unit is not, and its reason names it; more than 5 reasons are cut; a run in which a step passed only alone marks the covered checks.
 - accept: The cases hold.
 - verify: cargo test --test test_changed_covered_when_red_tests --test test_changed_covered_tests --test run_covered_task_checks_tests --test retry_alone_run_failed_tests
+- attempts: 1
 - commit: 9d971eb673291f3ac982d75a9f9072d94f29f290
-- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-464-antigravity): claimed beside T-454, T-455 (shared files)
 - note (2026-12-29, phase-T-464-antigravity): files added: tests/test_changed_covered_tests.rs, tests/run_covered_task_checks_tests.rs, tests/retry_alone_check_task_tests.rs — they expect the old coverage rules
 - note (2026-12-29, phase-T-464-antigravity): done — report_covered_checks now reports passed checks even on red runs with up to 5 uncovered reasons in human output and full not_covered in JSON; apply_coverage counts PassedAlone like Passed and always prints task checks: N covered by this run, M to run when checks are pending; added tests/test_changed_covered_when_red_tests.rs and updated the 3 existing coverage tests with coordinator approval
+- note (2026-12-29, phase): stuck — verify failed after done: failed_python_unit_still_reports_passed_dart_check_and_names_the_failed_unit | test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.72s | error: test failed, to rerun pass `--test test_changed_covered_when_red_tests`
 
 ### T-465 · Help texts for 2.4.0
 - status: done
@@ -10563,6 +10579,7 @@
   5. Keep each text as short as its neighbours. Plain words, no new headings.
 - accept: The texts say what the code does, and the tests that compare the help texts pass.
 - verify: cargo test --test run_covered_task_checks_tests
+- verified: 2026-12-29
 - commit: e9f90b7f4832c4943364f285f24fd6d9da5fe4e7
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10588,6 +10605,7 @@
   6. Every step prints ok <what> or the wrong value. The script stays under 120 seconds on this PC.
 - accept: The script passes with the new program, and with 2.3.2 it fails at the compile count, at the file in web and at the second landing.
 - verify: python -m py_compile live/rust_workspace.py live/run.py
+- verified: 2026-12-29
 - commit: fdf57a836a3df07123e99a45cc58b8208d76ecc6
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10614,6 +10632,7 @@
 - accept: The script passes with the new program, and with 2.3.2 it fails at the new pytest file, at local.properties and at the version line.
 - verify: python -m py_compile live/new_files.py live/run.py
 - attempts: 1
+- verified: 2026-12-29
 - commit: 6ba9c5c446a4aeb94746b373d93cfad3128c552e
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10639,6 +10658,7 @@
   3. A note at the top of the section: after the update most Rust and Flutter tests run once more, because the programs are built in another way and some records have a new form; run phase agents install and phase skill install once in each project to get the new texts.
 - accept: cargo check passes and phase version would print 2.4.0.
 - verify: cargo check
+- verified: 2026-12-29
 - commit: 4b0503c5f9ffa11669be29aa81819416a28b6d74
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10663,6 +10683,7 @@
   7. Keep each text as short as its neighbours.
 - accept: The README says what the code does.
 - verify: cargo check
+- verified: 2026-12-29
 - commit: a10a538589af4ddffc4619d4df8f51b23703b75f
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10686,6 +10707,7 @@
   5. tests/presets_own_package_paths_tests.rs, with the helpers of tests/presets_references_file_tests.rs: vendor/tauri/build.rs with PathBuf::from("./scripts/bundle.global.js") and a .parent() elsewhere, the file exists in vendor/tauri/scripts: a changed scripts/y.mjs is independent. The same with the file missing there, with a file of the same path at the root, with join("scripts"), and with ../../scripts/x.js: referenced. A changed vendor/tauri/scripts/bundle.global.js is affected as today.
 - accept: The cases hold and tests/presets_references_file_tests.rs passes unchanged.
 - verify: cargo test --test presets_own_package_paths_tests --test presets_references_file_tests
+- verified: 2026-12-29
 - commit: 14cacff5ef030b64201527c0b5e8752c3722b605
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10712,14 +10734,15 @@
   7. tests/land_batch_tests.rs with a real git repository and a fake check: three members pass with one check; the second of four is bad: it fails, the first passes, two are undecided, with at most three checks; two members that only break together: the later one fails; a conflict is left out; a dead process and another check command are no members; a result for an old commit is ignored; the branches and git status are the same afterwards.
 - accept: The cases hold.
 - verify: cargo test --test land_batch_tests --test queue_land_check_tests
+- verified: 2026-12-29
 - commit: 92d0163b47d7f8a336a1b020f9f88fe3c9500a7f
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-471-antigravity): done — src/land_batch.rs, LandCheckLine::acquire_unless, and tests/land_batch_tests.rs; fmt, land check, and clippy clean, tests run in TEST
 
 ### T-472 · phase land checks all waiting tasks in one go
-- status: done
-- owner: phase-T-472-claude
+- status: blocked
+- owner: —
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #84: with one check for all waiting tasks, seven finished tasks need one or two checks instead of seven or more, and tasks that depend on them can start earlier.
@@ -10738,12 +10761,13 @@
   7. tests/land_together_tests.rs with the exe and a slow fake cargo on PATH that counts its calls: three tasks that finish while a first check runs land after one more check; two tasks that only break together: the later one gets the error and the other lands; the leader is killed during the check: the next one leads and nobody hangs; a task with a new commit after its result is checked again; a task that lands without a check (no Rust file) in between does not void the pass.
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_together_tests --test land_fixed_folder_tests --test land_joining_uses_exe_tests --test land_cargo_dir_exe_tests --test land_todo_done_tests --test queue_land_check_tests
+- attempts: 1
 - commit: 7dafeeabdd2a8ce73065cffde8cb72448ed0bbe0
-- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): From the review of T-471: combine() may put the leader itself into left_out when the target moved in the same lines. Then write the results of the others as usual, give the line back and rebase the leader again; the rebase reports the conflict as today. The leader must not loop: after two rounds without a result for it, it runs a check of its own as before. Also delete the result file when phase land ends for any reason, so that no old result stays.
 - note (2026-12-29, claude-opus-5.5): The first worker (Antigravity) stopped at its usage limit. Its unfinished src/cmd/land.rs is commit 8cf68ddf7a8ba2dca6413637186e702606153e82 (branch reynanTandoyo/t-472, based on d6e6f252). Take it over with git cherry-pick --no-commit 8cf68ddf, read all of it critically and keep what is right; you may rewrite parts. Still missing: src/cmd/status.rs (Checking line) and tests/land_together_tests.rs (at most 500 lines). live/rust_workspace.py already expects the journal key checked_with and the line 'Checking T-004, T-005 and T-006 together (' on stderr.
 - note (2026-12-29, phase-T-472-claude): done — phase land checks all waiting tasks for the built-in Rust check together (land_batch), members land without a second check, checked_with in report and journal, Checking line in phase status; tests/land_together_tests.rs; fmt and clippy clean, tests run in TEST
+- note (2026-12-29, phase): stuck — verify failed after done: the_next_task_leads_when_the_leader_is_killed | test result: FAILED. 3 passed; 2 failed; 3 ignored; 0 measured; 0 filtered out; finished in 7.00s | error: test failed, to rerun pass `--test land_together_tests`
 
 ### T-473 · Python's search for plugins is no listing by a test
 - status: done
@@ -10759,6 +10783,7 @@
   2. Add a case: a test that calls importlib.metadata.distributions() still notes its tests folder.
 - accept: A plain test notes no folder.
 - verify: cargo test --test select_python_run_listings_tests
+- verified: 2026-12-29
 - commit: 119bf0ea5390109a34bfd3a2640350837da3acba
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
@@ -10841,8 +10866,8 @@
 - note (2026-12-29, claude-opus-5.6): added
 
 ### T-479 · The tests of interrupted dispatches fit into 500 lines
-- status: done
-- owner: claude-opus-5.5
+- status: blocked
+- owner: —
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-448
 - why: tests/dispatch_interrupted_tests.rs has 533 lines and the limit is 500.
@@ -10853,10 +10878,22 @@
   1. Move the tests without a killed process into a file of their own.
 - accept: No test file has more than 500 lines.
 - verify: cargo test --test test_size_tests --test dispatch_interrupted_tests --test dispatch_unconfirmed_tests
+- attempts: 1
 - commit: db15bdd21c3a38a331abb2864d1efd6f1c7cdb68
-- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — Split into two files; clippy clean
+- note (2026-12-29, phase): stuck — verify failed after done: killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms_it | test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s | error: test failed, to rerun pass `--test dispatch_interrupted_tests`
+
+### T-480 · Live check: a land check never uses the code of another task
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: chore
+- milestone: T-448
+- why: GitHub #85: with one target folder for many worktrees cargo passed broken code and refused correct code; T-458 and T-459 fix it, the live check has to prove it with real cargo
+- files: live/rust_workspace.py
+- accept: Two tasks with a different version of one package are checked in turn: broken code is refused and correct code lands
+- verify: python -m py_compile live/rust_workspace.py
+- note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas
 

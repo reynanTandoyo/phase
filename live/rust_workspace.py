@@ -1,4 +1,4 @@
-"""One Rust build, doc tests and landings with real cargo (GitHub #74, #84). rust_workspace.py <phase.exe> <new folder>"""
+"""One Rust build, doc tests and landings with real cargo (GitHub #74, #84, #85). rust_workspace.py <phase.exe> <new folder>"""
 import json, os, pathlib, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 EXE, LAB = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
@@ -15,8 +15,8 @@ TOGETHER = r'Checking T-\d+.* together \('      # one line for each shared check
 SHARED_KEY = 'checked_with'                     # in the details of a `land` journal entry
 SKIPPED = 'skipped'                             # land_check.status of a land without a check
 
-TASKS = [f'T-00{n}' for n in range(1, 8)]
-FIRST, SECOND, SLOW, THREE, WEB = TASKS[0], TASKS[1], TASKS[2], TASKS[3:6], TASKS[6]
+TASKS = [f'T-00{n}' for n in range(1, 10)]
+FIRST, SECOND, SLOW, THREE, WEB, RENAMES, KEEPS = TASKS[0], TASKS[1], TASKS[2], TASKS[3:6], *TASKS[6:]
 # The shared todo of the live check has no tasks; dispatch and land need some.
 TODO = r'''fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -24,8 +24,8 @@ TODO = r'''fn main() {
     match a.first().map(String::as_str) {
         Some("brief") => println!("work"),
         Some("show") => println!("{{\"ok\":true,\"data\":{}}}", task(&a[1])),
-        Some("list") => { let all: Vec<String> = (1..8).map(|n| task(&format!("T-00{n}"))).collect();
-            println!("{{\"ok\":true,\"data\":{{\"running_version\":\"99.0.0\",\"tasks\":[{}],\"count\":7}}}}", all.join(",")); }
+        Some("list") => { let all: Vec<String> = (1..10).map(|n| task(&format!("T-00{n}"))).collect();
+            println!("{{\"ok\":true,\"data\":{{\"running_version\":\"99.0.0\",\"tasks\":[{}],\"count\":9}}}}", all.join(",")); }
         _ if a.iter().any(|x| x == "--help") => println!("usage: todo done [--defer-verify]"),
         _ => println!("{{\"ok\":true,\"data\":{{\"running_version\":\"99.0.0\"}}}}"),
     }
@@ -209,10 +209,30 @@ def web():
     err, status = land(WEB, path)
     check(status == SKIPPED, 'a change of web/build.mjs lands without a check', (status, err[-800:]))
 
+def refused(task, path, reason):
+    r = sh([EXE,'land',task], path)
+    check(r.returncode == 1 and reason in r.stdout + r.stderr, f'{task} is refused: {reason}', (r.returncode, r.stdout[-800:], r.stderr[-800:]))
+
+def own_code():
+    """A check never sees the low of another task, although the files of the second task are older than the
+    check of the first (GitHub #85)."""
+    renames, keeps = worktree(RENAMES), worktree(KEEPS)
+    low, b = 'low/src/lib.rs', 'b/src/lib.rs'
+    write(renames, {low: (renames/low).read_text(encoding='utf-8').replace('fn documented', 'fn renamed')})
+    # The wrong type keeps the task from landing; cargo has compiled its low by then.
+    append(renames, b, 'pub fn wrong() -> u32 { low::renamed(); "no" }\n'); commit(renames, RENAMES)
+    good = (keeps/b).read_text(encoding='utf-8')
+    write(keeps, {b: good + 'pub fn calls() { low::renamed() }\n'}); commit(keeps, KEEPS)
+    refused(RENAMES, renames, 'mismatched types')
+    refused(KEEPS, keeps, 'cannot find function `renamed`')
+    refused(RENAMES, renames, 'mismatched types')
+    write(keeps, {b: good + 'pub fn calls() { low::documented() }\n'}); commit(keeps, KEEPS)
+    land(KEEPS, keeps)
+
 try:
     LAB.mkdir(parents=True)
     setup()
-    for step in (selection, landings, shared, web): step()
+    for step in (selection, landings, shared, web, own_code): step()
 except Exception as e:
     check(False, 'the script ran to the end', repr(e))
 print('BAD' if bad else 'ALL OK', bad); sys.exit(bad > 0)

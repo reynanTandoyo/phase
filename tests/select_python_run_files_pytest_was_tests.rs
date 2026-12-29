@@ -135,10 +135,11 @@ fn a_run_of_one_file_loads_the_plugin_from_its_own_folder() {
         "{}",
         command.command
     );
-    let [(name, value)] = command.env.as_slice() else {
-        panic!("expected one variable: {:?}", command.env);
+    let [(name, value), (listings, _)] = command.env.as_slice() else {
+        panic!("expected two variables: {:?}", command.env);
     };
     assert_eq!(name, "PYTHONPATH");
+    assert_eq!(listings, "PHASE_PYTEST_LISTINGS");
     let folder = std::env::split_paths(value).next().unwrap();
     assert_eq!(folder, project.report_root().join("pytest-plugin"));
     assert!(folder.join("phase_pytest.py").is_file());

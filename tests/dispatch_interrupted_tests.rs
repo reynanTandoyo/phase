@@ -203,7 +203,7 @@ fn killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms
         &release_file,
     );
     let config = format!(
-        "{}\nland_check_cmd = \"exit 0\"\n[runners.claude]\nlaunch = \"\\\"{}\\\"\"\n",
+        "land_check_cmd = \"exit 0\"\n{}\n[runners.claude]\nlaunch = \"\\\"{}\\\"\"\n",
         default_phase_toml(),
         toml_path(&launcher),
     );

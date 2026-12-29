@@ -410,8 +410,11 @@ fn e2e_full_delivery_lifecycle_and_linked_worktree() -> TestResult {
         actions,
         vec![
             "start",
+            "dispatch_started", // the record before the launch (T-461)
             "dispatch",
+            "dispatch_started",
             "dispatch",
+            "dispatch_started",
             "dispatch",
             "advance",        // CODE -> TEST
             "run_test",       // failed test run, journaled too (DEC-040)

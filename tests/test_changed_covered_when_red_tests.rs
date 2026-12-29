@@ -72,7 +72,9 @@ fn failed_python_unit_still_reports_passed_dart_check_and_names_the_failed_unit(
     );
 
     let failing = ["tests/test_fail.py"];
-    let tracer = FakeTracer::new(project.state(&failing));
+    let mut state = project.state(&["a", "b"]);
+    state.failing.extend(failing.map(str::to_owned));
+    let tracer = FakeTracer::new(state);
     let untraced = FakeUntraced::new(&failing);
     let report = project.run(&args(), &tracer, &untraced);
 

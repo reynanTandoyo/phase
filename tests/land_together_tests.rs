@@ -118,11 +118,12 @@ impl Lab {
     /// Starts `phase land <task>`. Its output goes to a file: a process that a
     /// killed land leaves behind would keep a pipe open.
     fn start(&self, task: &str) -> Land {
-        let log = self.env.tmp.path().join(format!("{task}.stderr"));
+        let log = self.env.tmp.path().join(format!("{task}.log"));
+        let output = fs::File::create(&log).unwrap();
         let child = self
             .command(&self.worktree(task), &["land", task])
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(&log).unwrap())
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
             .spawn()
             .unwrap();
         Land { child, log }
@@ -219,14 +220,14 @@ struct Land {
 }
 
 impl Land {
-    /// Waits for the end and returns whether it landed, and its stderr.
+    /// Waits for the end and returns whether it landed, and its output.
     fn finish(mut self) -> (bool, String) {
         let mut status = None;
         wait_until("end of the land", || {
             status = self.child.try_wait().unwrap();
             status.is_some()
         });
-        (status.unwrap().success(), self.stderr())
+        (status.unwrap().success(), self.output())
     }
 
     fn landed(self) -> String {
@@ -235,7 +236,7 @@ impl Land {
         stderr
     }
 
-    fn stderr(&self) -> String {
+    fn output(&self) -> String {
         String::from_utf8_lossy(&fs::read(&self.log).unwrap()).into_owned()
     }
 }
