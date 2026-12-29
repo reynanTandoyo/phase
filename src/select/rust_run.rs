@@ -26,6 +26,11 @@
 //! change that alters the test programs would select no test, because the
 //! programs on disk are still the old ones when the tests are chosen.
 //!
+//! What a cargo call reported is filtered before it counts for a package (T-456):
+//! [`BuildReport::of_package`] keeps the package's own test programs and what the
+//! crates it uses made ([`PackageGraph`]), so that one call can build several
+//! packages without giving each of them the inputs of all.
+//!
 //! What cargo builds is judged by its sources, never by its content (T-376,
 //! DEC-086): after `cargo clean` and in a new worktree it is missing, although a
 //! build of the same sources would make the same files. [`CargoOutputs`] knows
@@ -428,8 +433,12 @@ impl RustBuild {
             Echo::Silent => Sink::None,
             Echo::Split | Echo::Stderr => Sink::Stderr,
         };
-        let mut packages = BTreeMap::new();
+        let mut build = Self::default();
         let mut libs = Vec::new();
+        // Read after the first build that succeeded: cargo has then written
+        // `Cargo.lock` and has the packages at hand.
+        let mut metadata = None;
+        let mut graph = PackageGraph::default();
         for (pkg, targets) in group_targets(units) {
             let mut args = cargo_test(rust_args);
             args.push("--no-run".to_string());
@@ -437,31 +446,34 @@ impl RustBuild {
             args.extend(targets.args(project, &pkg));
             let started = Instant::now();
             let outcome = run_test_program(Path::new("cargo"), &cwd, &args, Sink::None, err_sink)?;
-            let mut build = PackageBuild::default();
             if !outcome.success {
-                build.failed = Some(started.elapsed().as_secs_f64());
-                packages.insert(pkg, build);
+                let failed = PackageBuild {
+                    failed: Some(started.elapsed().as_secs_f64()),
+                    ..PackageBuild::default()
+                };
+                build.packages.insert(pkg, failed);
                 continue;
             }
-            let artifacts = read_artifacts(&outcome.stdout);
-            build.collect(&cwd, &artifacts);
-            let scripts = read_script_runs(&outcome.stdout);
-            build.scripts = script_inputs(root, universe, &artifacts, &scripts);
-            build.library_dirs = library_dirs(&artifacts, &linked_paths(&outcome.stdout));
-            build.script_env = script_env(&scripts);
-            build.out_dirs = scripts.iter().map(|run| run.out_dir.clone()).collect();
-            if targets.lib {
-                libs.push(pkg.clone());
+            if metadata.is_none() {
+                let read = cargo_metadata(&cwd, rust_args);
+                if let Ok(found) = &read {
+                    graph = PackageGraph::read(found);
+                }
+                metadata = Some(read);
             }
-            packages.insert(pkg, build);
+            let report = BuildReport::read(&outcome.stdout);
+            build.add_package(root, project, universe, &pkg, &report, &graph);
+            if targets.lib {
+                libs.push(pkg);
+            }
         }
-        let mut build = Self {
-            packages,
-            config: cargo_config(&cwd, rust_args),
-            ..Self::default()
-        };
+        build.config = cargo_config(&cwd, rust_args);
         if build.packages.values().any(|pkg| !pkg.binaries.is_empty()) {
-            build.read_run_settings(&cwd, rust_args)?;
+            let metadata = match metadata {
+                Some(Ok(metadata)) => metadata,
+                _ => members_metadata(&cwd, rust_args)?,
+            };
+            build.read_run_settings(&cwd, rust_args, &metadata);
             if let Err(reason) = &build.runner {
                 let warning = format!(
                     "warning: {reason}; the Rust tests in {} run through `cargo test` without the tracer\n",
@@ -480,14 +492,42 @@ impl RustBuild {
         Ok(build)
     }
 
+    /// Adds the package `package` of `project` from `report`, what cargo reported
+    /// in a build of it, also together with other packages: only what belongs to
+    /// it by `graph` counts, see [`BuildReport::of_package`].
+    pub fn add_package(
+        &mut self,
+        root: &Path,
+        project: &Project,
+        universe: &FileUniverse,
+        package: &str,
+        report: &BuildReport,
+        graph: &PackageGraph,
+    ) {
+        let BuildReport { artifacts, scripts } = report.of_package(graph, package);
+        let native = scripts.iter().flat_map(|script| script.linked.clone());
+        let native: BTreeSet<PathBuf> = native.collect();
+        let runs: Vec<ScriptRun> = scripts.into_iter().map(|script| script.run).collect();
+        let mut build = PackageBuild {
+            scripts: script_inputs(root, universe, &artifacts, &runs),
+            library_dirs: library_dirs(&artifacts, &native),
+            script_env: script_env(&runs),
+            out_dirs: runs.into_iter().map(|run| run.out_dir).collect(),
+            ..PackageBuild::default()
+        };
+        build.collect(&project_cwd(root, project), &artifacts);
+        self.packages.insert(package.to_string(), build);
+    }
+
     /// Reads how `cargo test` starts a test program in `cwd`: its variables, its
-    /// runner and the libraries of the toolchain.
-    fn read_run_settings(&mut self, cwd: &Path, rust_args: &[String]) -> Result<(), PhaseError> {
+    /// runner and the libraries of the toolchain. `metadata` is what `cargo
+    /// metadata` prints about the workspace.
+    fn read_run_settings(&mut self, cwd: &Path, rust_args: &[String], metadata: &Value) {
         let sysroot = rustc_output(cwd, &["--print", "sysroot"])
             .map(|output| PathBuf::from(output.trim()))
             .filter(|path| path.is_dir());
         let cargo = cargo_path(sysroot.as_deref());
-        (self.env, self.target_dirs) = package_env(cwd, rust_args, &cargo)?;
+        (self.env, self.target_dirs) = package_env(metadata, &cargo);
         self.toolchain = toolchain_inputs(cwd, sysroot.as_deref());
 
         let settings = CargoSettings::read(cwd, rust_args);
@@ -540,7 +580,6 @@ impl RustBuild {
                 triples.join(", ")
             )),
         };
-        Ok(())
     }
 
     /// Why cargo's runner for the test programs is not known; then every unit
@@ -1238,6 +1277,147 @@ fn local_packages(
     Ok(local)
 }
 
+/// Which packages each package uses, from `cargo metadata` with dependencies.
+/// The default knows no package.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackageGraph {
+    /// The id of each package of the workspace, by its name.
+    members: BTreeMap<String, String>,
+    /// What each package uses, by its id.
+    uses: BTreeMap<String, PackageUses>,
+}
+
+/// The ids of the packages that one package uses itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PackageUses {
+    /// The normal and the build dependencies.
+    always: BTreeSet<String>,
+    /// What only its tests, examples and benches use.
+    dev: BTreeSet<String>,
+}
+
+impl PackageGraph {
+    /// The graph in `metadata`, what `cargo metadata` prints.
+    pub fn read(metadata: &Value) -> Self {
+        let members = member_packages(metadata)
+            .filter_map(|package| Some((text(package, "name")?, text(package, "id")?)))
+            .map(|(name, id)| (name.to_string(), id.to_string()))
+            .collect();
+        let mut uses: BTreeMap<String, PackageUses> = BTreeMap::new();
+        let nodes = metadata.get("resolve").into_iter();
+        for node in nodes.flat_map(|resolve| items(resolve, "nodes")) {
+            let Some(id) = text(node, "id") else {
+                continue;
+            };
+            let used = uses.entry(id.to_string()).or_default();
+            for dep in items(node, "deps") {
+                let Some(package) = text(dep, "pkg") else {
+                    continue;
+                };
+                let mut kinds = items(dep, "dep_kinds").peekable();
+                // Without a kind it counts everywhere.
+                let is_dev =
+                    kinds.peek().is_some() && kinds.all(|kind| text(kind, "kind") == Some("dev"));
+                let list = if is_dev {
+                    &mut used.dev
+                } else {
+                    &mut used.always
+                };
+                list.insert(package.to_string());
+            }
+        }
+        Self { members, uses }
+    }
+
+    /// The id of the workspace package `name`.
+    pub fn member(&self, name: &str) -> Option<&str> {
+        self.members.get(name).map(String::as_str)
+    }
+
+    /// The package `id` and all it uses, directly or not. Dev dependencies count
+    /// only for the package itself: those of a package below it are not in its
+    /// build. `None` when one of the packages is not in the graph.
+    pub fn closure(&self, id: &str) -> Option<BTreeSet<&str>> {
+        let (own, uses) = self.uses.get_key_value(id)?;
+        let mut closure = BTreeSet::from([own.as_str()]);
+        let mut open: Vec<&str> = uses.always.iter().chain(&uses.dev).map(|s| &**s).collect();
+        while let Some(id) = open.pop() {
+            if closure.insert(id) {
+                open.extend(self.uses.get(id)?.always.iter().map(String::as_str));
+            }
+        }
+        Some(closure)
+    }
+}
+
+/// What one cargo call reported about its build, in the order of its messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildReport {
+    pub artifacts: Vec<Artifact>,
+    pub scripts: Vec<ReportedScript>,
+}
+
+/// One build script run, with the folders its libraries are in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedScript {
+    pub run: ScriptRun,
+    /// See [`linked_paths`].
+    pub linked: BTreeSet<PathBuf>,
+}
+
+impl BuildReport {
+    /// Reads the JSON lines `stdout` of a cargo call.
+    pub fn read(stdout: &str) -> Self {
+        let scripts = stdout.lines().flat_map(|line| {
+            let runs = read_script_runs(line).into_iter();
+            runs.map(move |run| ReportedScript {
+                run,
+                linked: linked_paths(line),
+            })
+        });
+        Self {
+            artifacts: read_artifacts(stdout),
+            scripts: scripts.collect(),
+        }
+    }
+
+    /// The part that belongs to the workspace package `package`: its own test
+    /// programs, and the other crates and the build scripts of the packages in its
+    /// [`PackageGraph::closure`].
+    ///
+    /// Too many inputs are safe, too few are not. So when `graph` does not know a
+    /// package of the closure or of the report, every crate and script stays; and
+    /// when it does not know `package` itself, the test programs of all packages
+    /// stay too.
+    pub fn of_package(&self, graph: &PackageGraph, package: &str) -> Self {
+        let Some(own) = graph.member(package) else {
+            return self.clone();
+        };
+        let artifact_ids = self.artifacts.iter().map(|artifact| &artifact.package_id);
+        let script_ids = self.scripts.iter().map(|script| &script.run.package_id);
+        let is_known = artifact_ids
+            .chain(script_ids)
+            .all(|id| graph.uses.contains_key(id));
+        let closure = graph.closure(own).filter(|_| is_known);
+        let is_used = |id: &str| closure.as_ref().is_none_or(|ids| ids.contains(id));
+        let is_kept = |artifact: &&Artifact| {
+            if artifact.test {
+                artifact.package_id == own
+            } else {
+                is_used(&artifact.package_id)
+            }
+        };
+        let scripts = self.scripts.iter();
+        Self {
+            artifacts: self.artifacts.iter().filter(is_kept).cloned().collect(),
+            scripts: scripts
+                .filter(|script| is_used(&script.run.package_id))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 /// The test names in the output of `--list --format terse`. A benchmark counts
 /// as a test, because `cargo test` runs it once.
 pub fn parse_test_list(stdout: &str) -> Vec<String> {
@@ -1264,14 +1444,9 @@ fn direct_command(runner: &[String], binary: &TestBinary, args: &[String]) -> St
 /// The run-time variables of each package, by its `Cargo.toml`.
 type PackageVars = BTreeMap<PathBuf, Vec<(OsString, OsString)>>;
 
-/// The variables `cargo test` sets for the test programs of every workspace
-/// package of `cwd`, by its `Cargo.toml`: `CARGO` (the program `cargo`),
-/// `CARGO_MANIFEST_PATH` and `CARGO_PKG_*`. Then the folders cargo builds in.
-fn package_env(
-    cwd: &Path,
-    rust_args: &[String],
-    cargo: &OsString,
-) -> Result<(PackageVars, BTreeSet<PathBuf>), PhaseError> {
+/// What `cargo metadata --no-deps` prints about the workspace of `cwd`. It works
+/// also where the packages of a registry are not at hand.
+fn members_metadata(cwd: &Path, rust_args: &[String]) -> Result<Value, PhaseError> {
     let mut args = ["metadata", "--format-version", "1", "--no-deps"]
         .map(str::to_string)
         .to_vec();
@@ -1283,10 +1458,26 @@ fn package_env(
             outcome.stderr.trim()
         )));
     }
-    let metadata: Value = serde_json::from_str(&outcome.stdout).map_err(|error| {
+    serde_json::from_str(&outcome.stdout).map_err(|error| {
         PhaseError::command_failed(format!("`cargo metadata` printed no JSON: {error}"))
-    })?;
-    let vars = items(&metadata, "packages")
+    })
+}
+
+/// The packages of the workspace that `metadata` describes, without those they
+/// use from elsewhere.
+fn member_packages(metadata: &Value) -> impl Iterator<Item = &Value> {
+    let members: BTreeSet<&str> = items(metadata, "workspace_members")
+        .filter_map(Value::as_str)
+        .collect();
+    items(metadata, "packages")
+        .filter(move |package| text(package, "id").is_some_and(|id| members.contains(id)))
+}
+
+/// The variables `cargo test` sets for the test programs of every workspace
+/// package in `metadata`, by its `Cargo.toml`: `CARGO` (the program `cargo`),
+/// `CARGO_MANIFEST_PATH` and `CARGO_PKG_*`. Then the folders cargo builds in.
+fn package_env(metadata: &Value, cargo: &OsString) -> (PackageVars, BTreeSet<PathBuf>) {
+    let vars = member_packages(metadata)
         .filter_map(|package| {
             let manifest = PathBuf::from(text(package, "manifest_path")?);
             let mut env = pkg_vars(package);
@@ -1299,8 +1490,8 @@ fn package_env(
         })
         .collect();
     let folders = ["target_directory", "build_directory"];
-    let folders = folders.iter().filter_map(|key| text(&metadata, key));
-    Ok((vars, folders.map(PathBuf::from).collect()))
+    let folders = folders.iter().filter_map(|key| text(metadata, key));
+    (vars, folders.map(PathBuf::from).collect())
 }
 
 /// The entries of the array `key` of `value`; none when there is no such array.
