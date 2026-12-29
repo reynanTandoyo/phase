@@ -10173,9 +10173,8 @@
 - note (2026-12-29, phase-T-449-claude): done — Flutter's bin/cache notes (version check stamp, lockfile, flutter.bat.lock) are dropped from traces, listings and digest matches when an SDK's flutter.bat or flutter exists; new tests in tests/select_trace_flutter_sdk_tests.rs. Clippy -D warnings and the land check pass; the tests run in TEST through todo verify --wave.
 
 ### T-450 · A new build number in the files that pub writes selects no test
-- status: claimed
+- status: done
 - owner: phase-T-450-antigravity
-- claimed: 2026-12-29T11:17+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #79: pub get writes the version of the app into .dart_tool/package_graph.json and the date into .flutter-plugins-dependencies. Each new build number ran all 205 Flutter tests.
@@ -10191,7 +10190,10 @@
   5. Name the rule in the module comment. Add tests/select_trace_pub_files_tests.rs: a longer version of the root package matches; a changed version of another package, a new dependency and a new root do not; another date matches and another plugin path does not; broken JSON counts by its bytes; a file package_graph.json outside .dart_tool counts by its bytes.
 - accept: The cases hold.
 - verify: cargo test --test select_trace_pub_files_tests --test select_trace_digest_tests
+- commit: c7c6b7b3a6dd69467642733eb7e35637a8e3c2a9
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-450-antigravity): done — Digests .dart_tool/package_graph.json (without root versions) and .flutter-plugins-dependencies (without date_created) as json:<sha256> and adds select_trace_pub_files_tests.
 
 ### T-451 · What only the flutter tool itself looks at outside the tests is no input
 - status: done
@@ -10217,8 +10219,9 @@
 - note (2026-12-29, phase-T-451-claude): done — Shared Flutter calls drop local.properties and home-folder listings (in finish_call/trace_files, not finish_split_call, which is Vitest only); tests written, not run (CODE)
 
 ### T-452 · The app's version line in pubspec.yaml selects only tests that read the file
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-452-antigravity
+- claimed: 2026-12-29T11:40+01:00
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-448
 - why: GitHub #79: pubspec.yaml holds the build number, and the flutter tool reads it for every test. Without this rule a new build number still runs every Flutter test.
@@ -10237,6 +10240,7 @@
 - verify: cargo test --test test_changed_pubspec_version_tests --test test_changed_shared_flutter_calls_tests --test select_trace_digest_tests
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): Correction from T-451: finish_split_call serves only Vitest. The shared Flutter calls go through finish_call and trace_files in src/cmd/test_changed.rs; see without_tool_inputs in src/select/dart_run.rs and where T-451 (commit b899a9f9) calls it. Do the change of step 2 there.
+- note (2026-12-29, phase-T-452-antigravity): claimed beside T-464 (shared files)
 
 ### T-453 · The pytest plugin notes which folders are listed by other code than pytest
 - status: done
@@ -10261,9 +10265,8 @@
 - note (2026-12-29, phase-T-453-claude): done — Plugin notes listings in PHASE_PYTEST_LISTINGS, read_listings added; checks pass (cargo check, clippy -D warnings); tests run in TEST
 
 ### T-454 · A new pytest file selects only itself and the tests that really list the folder
-- status: claimed
+- status: done
 - owner: phase-T-454-antigravity
-- claimed: 2026-12-29T11:06+01:00
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-448
 - why: GitHub #78: with the notes of the plugin the guess by words is needed only when the plugin could not run.
@@ -10281,13 +10284,15 @@
   6. tests/test_changed_new_pytest_file_tests.rs, in the style of tests/select_python_new_file_tests.rs: a module with glob in unused code does not select the test; a test that globs the folder is selected; a child process that lists it selects; without the listings file the words decide; a repository .pyd makes the words decide; a new conftest.py selects all.
 - accept: The cases hold.
 - verify: cargo test --test test_changed_new_pytest_file_tests --test select_python_new_file_tests
+- commit: a72371504e5ed4961edfa519fe2f4fe9b0e567d5
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-454-antigravity): claimed beside T-451, T-463 (shared files)
+- note (2026-12-29, phase-T-454-antigravity): done — note_pytest_folders uses pytest plugin listings (read_listings) with case-insensitive normalized repo path comparison and fallback to the word rule on None or repo .pyd/.dll outside site-packages; cargo fmt, cargo clippy -D warnings, and phase land --check pass; tests run in TEST
 
 ### T-455 · A file that no doc comment can come from selects no Rust doc test
-- status: claimed
+- status: done
 - owner: phase-T-455-antigravity
-- claimed: 2026-12-29T11:12+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #80: with the workspace at the root of the repository every changed file, also a Vitest file, selected 30 doc units that hold no doc test (108 seconds).
@@ -10303,9 +10308,12 @@
   5. tests/select_rust_run_doc_inputs_tests.rs: with a workspace at the root and a folder web, a new and a changed .ts file are no input; a changed .rs or .md file outside the packages is one; a new .rs file beside another one changes the digest and a new .ts file does not; any file in a package folder is one; a file that the static dependencies name is one, whatever its ending; a root package counts its src folder in full.
 - accept: The cases hold.
 - verify: cargo test --test select_rust_run_doc_inputs_tests --test select_rust_run_doc_units_tests
+- commit: 8f04b13fbd79dd8384f146d3b76c725bc1d30fc3
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-455-antigravity): claimed beside T-451, T-454, T-463 (shared files)
 - note (2026-12-29, phase-T-455-antigravity): files added: tests/select_rust_run_doc_units_tests.rs — it checks the old inputs
+- note (2026-12-29, phase-T-455-antigravity): done — Filtered workspace doc inputs to .rs/.md, split DocInputs::searched for Observation::Searched, and added doc input tests; cargo fmt, check and clippy passed.
 
 ### T-456 · The inputs of one Rust package can be read from a build of many
 - status: done
@@ -10332,10 +10340,8 @@
 - note (2026-12-29, phase-T-456-claude): done — PackageGraph and BuildReport::of_package filter what a cargo call reported; RustBuild::add_package takes one package from it. Clippy clean, tests not run (CODE). When the graph does not know the package itself, test programs of all packages stay, so T-457 must build such a package in its own call.
 
 ### T-457 · All selected Rust test programs of a workspace are built in one cargo call
-- status: claimed
+- status: done
 - owner: phase-T-457-claude
-- claimed: 2026-12-29T11:16+01:00
-- session: 4067aa73-84ce-4991-be06-8f9f8aac5da1
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #74: 83 calls one after the other took 26 of 47 minutes, and the lowest crate was compiled 23 times, because each call chose other features for the shared crates.
@@ -10354,10 +10360,13 @@
   7. tests/select_rust_run_one_build_tests.rs with small real workspaces: the shared crate is compiled once for two packages with other features (count its compiler-artifact messages with fresh false); each unit has its own program and only the inputs of its closure; a broken package fails its own units and those above it, the others have a program; a second build with a smaller selection compiles nothing.
 - accept: The cases hold, and all existing select_rust_run and test_changed Rust tests pass.
 - verify: cargo test --test select_rust_run_one_build_tests --test select_rust_run_workspace_features_tests --test select_rust_run_traced_tests --test select_rust_run_list_leaves_tests --test test_changed_rust_build_depends_tests
+- commit: 489ed47885ecef18ad0a2b4fae2b68aa496a5b96
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): From T-456: when the PackageGraph does not know a package (for example because cargo metadata failed), its filter keeps the test programs of all packages. Two packages with a test program of the same name, or two with lib tests, would then collide. So without a graph for every selected package do not make the one call: build each package in a call of its own, as today. Add a test for it.
 - note (2026-12-29, claude-opus-5.5): Leave src/select/covered.rs alone: the orchestrator checks its comment on workspace features after T-463 has landed.
 - note (2026-12-29, phase-T-457-claude): claimed beside T-455 (shared files)
+- note (2026-12-29, phase-T-457-claude): done — RustBuild::build makes one cargo test --workspace call when cargo metadata describes every selected package; a package without a program and without a compiler error, or without a graph, is built alone. workspace_build_args is public. Clippy clean, tests not run (CODE).
 
 ### T-458 · A fixed folder that git keeps at the commit to check
 - status: done
@@ -10383,9 +10392,8 @@
 - note (2026-12-29, phase-T-458-claude): done — src/land_tree.rs: prepare and tree_of, with tests/land_tree_tests.rs; clippy clean, tests run in TEST
 
 ### T-459 · The built-in Rust land check runs in the fixed folder
-- status: claimed
+- status: done
 - owner: phase-T-459-antigravity
-- claimed: 2026-12-29T11:10+01:00
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-448
 - why: GitHub #81: four false failures in about 50 landings, and a check may pass with a crate of another task.
@@ -10404,9 +10412,12 @@
   7. tests/land_fixed_folder_tests.rs with a real small cargo package: two tasks land one after the other and the check of the second sees the constant that the first added, although its worktree is older; a build script that writes its folder into its output does not name the worktree of the first task; phase land --check sees an uncommitted error; two checks at the same time wait for each other; the old cache is deleted once. Adapt tests/land_cargo_dir_exe_tests.rs where it expects the check to run in the worktree.
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_fixed_folder_tests --test land_cargo_dir_exe_tests --test land_builtin_outside_tests --test land_flag_check_tests --test queue_land_check_tests
+- commit: d6e6f25252f2b8b98142d279b5c662b781508309
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): files added: tests/land_joining_uses_exe_tests.rs — its test expects that the check under the land lock does not wait for the check line
 - note (2026-12-29, claude-opus-5.5): forced set (owner was phase-T-459-antigravity)
+- note (2026-12-29, phase-T-459-antigravity): done — Built-in Rust land check now runs in target/phase-land-check/tree via land_tree::prepare/tree_of under LandCheckLine (including under the land lock), clears legacy caches without tree.index once, adds fixed-folder hint on failure, and verified finish cleanup/measurement; fmt and clippy clean, tests run in TEST
 
 ### T-460 · phase land takes a follow-up fix of a task that has landed
 - status: done
@@ -10434,9 +10445,8 @@
 - note (2026-12-29, phase-T-460-claude): done — phase land <id> lands a follow-up of a done, landed task: phase checks the files, todo done is left out, todo gets a note
 
 ### T-461 · phase dispatch records the worker before it starts it
-- status: claimed
+- status: done
 - owner: phase-T-461-antigravity
-- claimed: 2026-12-29T11:10+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #82: a phase dispatch that was killed after the start left a worker that nobody knew. Its 10 minutes of finished work could not land.
@@ -10453,9 +10463,12 @@
   6. tests/dispatch_interrupted_tests.rs with a fake launcher: a launcher that ends the phase process after it made the worktree leaves the record, phase land accepts the task, and the record has the branch afterwards; a failed launch leaves no record; a good launch has one complete record; a state file without the field reads as before and keeps its hash.
 - accept: The cases hold and all dispatch tests pass.
 - verify: cargo test --test dispatch_interrupted_tests --test dispatch_refused_task_tests --test dispatch_adds_linked_worktree_tests --test dispatch_launch_accepted_tests
+- commit: e5939fecbd35c47df1dfd9bc775e45eb2a4c7e4b
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-461-antigravity): claimed beside T-459 (shared files)
 - note (2026-12-29, phase-T-461-antigravity): files added: tests/guard_protect_prompt_name_tests.rs, tests/land_cherry_picked_tests.rs, tests/next_help_tests.rs, tests/owner_tests.rs, tests/probe_core_behavior_tests.rs, tests/run_given_back_tests.rs, tests/state_returns_key_tests.rs, tests/support/adopt.rs, tests/support/finish.rs, tests/support/gates.rs, tests/support/land_1.rs, tests/support/lifecycle.rs — the new field unconfirmed in DispatchRecord
+- note (2026-12-29, phase-T-461-antigravity): done — Recorded unconfirmed dispatch before launch, confirmed on launch or land, removed on failure, surfaced in status, and added interrupted-dispatch tests.
 
 ### T-462 · phase run test starts no task check while the tests are red
 - status: done
@@ -10506,9 +10519,8 @@
 - note (2026-12-29, phase-T-463-claude): done — Proof::check and CheckFiles::report give the reason why a check is not covered; test_changed.rs and tests/support/covered.rs adapted with coordinator's approval; clippy clean, tests run in TEST
 
 ### T-464 · Covered task checks count and are named in every run
-- status: claimed
+- status: done
 - owner: phase-T-464-antigravity
-- claimed: 2026-12-29T11:23+01:00
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #83: one failed test switched the coverage off for all checks, and nothing said so. 57 checks ran a second time for 7 minutes.
@@ -10525,9 +10537,12 @@
   5. tests/test_changed_covered_when_red_tests.rs: with one failed Python unit the check of two passed Dart files is reported; a check with the failed unit is not, and its reason names it; more than 5 reasons are cut; a run in which a step passed only alone marks the covered checks.
 - accept: The cases hold.
 - verify: cargo test --test test_changed_covered_when_red_tests --test test_changed_covered_tests --test run_covered_task_checks_tests --test retry_alone_run_failed_tests
+- commit: 9d971eb673291f3ac982d75a9f9072d94f29f290
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-464-antigravity): claimed beside T-454, T-455 (shared files)
 - note (2026-12-29, phase-T-464-antigravity): files added: tests/test_changed_covered_tests.rs, tests/run_covered_task_checks_tests.rs, tests/retry_alone_check_task_tests.rs — they expect the old coverage rules
+- note (2026-12-29, phase-T-464-antigravity): done — report_covered_checks now reports passed checks even on red runs with up to 5 uncovered reasons in human output and full not_covered in JSON; apply_coverage counts PassedAlone like Passed and always prints task checks: N covered by this run, M to run when checks are pending; added tests/test_changed_covered_when_red_tests.rs and updated the 3 existing coverage tests with coordinator approval
 
 ### T-465 · Help texts for 2.4.0
 - status: open
@@ -10536,7 +10551,6 @@
 - milestone: T-448
 - why: Agents in other projects read these texts; the old ones would be wrong.
 - summary: The built-in help says how the new version works.
-- depends: T-460,T-461,T-464,T-457,T-454,T-452,T-472
 - files: src/assets/worker.md, src/assets/orchestrator.md, src/assets/tests.md
 - read: src/cmd/land.rs, src/cmd/run.rs, tests/run_covered_task_checks_tests.rs
 - steps:
@@ -10548,6 +10562,7 @@
 - accept: The texts say what the code does, and the tests that compare the help texts pass.
 - verify: cargo test --test run_covered_task_checks_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): T-472 and T-452 may still be in work; their steps say what they do.
 
 ### T-466 · Live check: one Rust build, doc tests and landings with real cargo
 - status: open
@@ -10557,7 +10572,6 @@
 - why: The three Rust fixes depend on how the real cargo behaves.
 - summary: Real Rust projects prove that the new build and the new landing check work.
 - final: Needs a real sample with several parts
-- depends: T-457,T-455,T-460,T-472,T-470
 - files: live/rust_workspace.py, live/run.py
 - read: live/rust_inputs.py, live/clashes.py, src/cmd/land.rs
 - steps:
@@ -10570,6 +10584,7 @@
 - accept: The script passes with the new program, and with 2.3.2 it fails at the compile count, at the file in web and at the second landing.
 - verify: python -m py_compile live/rust_workspace.py live/run.py
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): T-472 (shared check) may still be in work when you start. Its journal key is checked_with, see the steps of T-472. The script cannot run in CODE, so read the code of the parts that have landed and keep every value it compares in one place.
 
 ### T-467 · Live check: a new pytest file and Flutter's own files
 - status: open
@@ -10579,7 +10594,6 @@
 - why: These fixes depend on how the real pytest and the real flutter tool behave.
 - summary: Real Python and Flutter projects prove that fewer tests run and none is lost.
 - final: Needs real tools and a changed home folder
-- depends: T-454,T-449,T-452
 - files: live/new_files.py, live/run.py
 - read: live/flutter_hooks.py, live/missed_tests.py
 - steps:
@@ -10592,6 +10606,7 @@
 - accept: The script passes with the new program, and with 2.3.2 it fails at the new pytest file, at local.properties and at the version line.
 - verify: python -m py_compile live/new_files.py live/run.py
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): T-452 may still be in work when you start; its steps say what a new version line selects.
 
 ### T-468 · Version 2.4.0 and its changelog
 - status: open
@@ -10618,7 +10633,6 @@
 - milestone: T-448
 - why: The README describes the order of a red run and the landing as they were before.
 - summary: The README describes the new version.
-- depends: T-460,T-464,T-472
 - files: README.md
 - read: src/cmd/run.rs, src/cmd/land.rs
 - steps:
@@ -10632,6 +10646,7 @@
 - accept: The README says what the code does.
 - verify: cargo check
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): T-472 may still be in work; its steps say how waiting tasks are checked together.
 
 ### T-470 · A path inside its own package makes no land check needed
 - status: done
@@ -10682,8 +10697,9 @@
 - note (2026-12-29, phase-T-471-antigravity): done — src/land_batch.rs, LandCheckLine::acquire_unless, and tests/land_batch_tests.rs; fmt, land check, and clippy clean, tests run in TEST
 
 ### T-472 · phase land checks all waiting tasks in one go
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-472-antigravity
+- claimed: 2026-12-29T11:43+01:00
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #84: with one check for all waiting tasks, seven finished tasks need one or two checks instead of seven or more, and tasks that depend on them can start earlier.
