@@ -10837,6 +10837,24 @@
 - verify: cargo check --all-targets
 - note (2026-12-29, claude-opus-5.6): added
 
+### T-479 · The tests of interrupted dispatches fit into 500 lines
+- status: done
+- owner: claude-opus-5.5
+- priority: P0 · difficulty: 1 · type: chore
+- milestone: T-448
+- why: tests/dispatch_interrupted_tests.rs has 533 lines and the limit is 500.
+- summary: One long test file becomes two.
+- files: tests/dispatch_interrupted_tests.rs, tests/dispatch_unconfirmed_tests.rs, CHANGELOG.md
+- read: tests/test_size_tests.rs
+- steps:
+  1. Move the tests without a killed process into a file of their own.
+- accept: No test file has more than 500 lines.
+- verify: cargo test --test test_size_tests --test dispatch_interrupted_tests --test dispatch_unconfirmed_tests
+- commit: db15bdd21c3a38a331abb2864d1efd6f1c7cdb68
+- by: Reynan Henry Tandoyo
+- note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done — Split into two files; clippy clean
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
