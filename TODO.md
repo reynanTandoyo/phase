@@ -10571,7 +10571,7 @@
 - summary: The README describes the new version.
 - depends: T-459,T-460,T-464
 - files: README.md
-- read: src/cmd/run.rs, src/cmd/land.rs, src/land_tree.rs
+- read: src/cmd/run.rs, src/cmd/land.rs
 - steps:
   1. Section about the order of phase run test: replace the sentence A failing test_cmd does not stop the task checks: while test_cmd is red no task check runs and none is given back; they stay pending for the next run (GitHub #75).
   2. Command table, row of phase land: a second phase land of a task that has landed takes a follow-up fix; the task stays done (GitHub #76).
