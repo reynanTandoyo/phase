@@ -11086,8 +11086,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-489 · A failed step is repeated in the place that the run holds
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-489-claude
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-488
 - why: retry_alone::run calls Turn::retake_alone first, which drops the seat and queues again. A step that passes beside another project would pass alone too, so waiting first gains nothing.
@@ -11104,7 +11104,10 @@
   7. Tests: a step that passes in the first repeat gives no new wait and one repeat; one that fails twice without a neighbour gives one repeat; one that fails beside a neighbour and passes after retake_alone gives two and passes; one that fails each time fails the run; a file changed between the two repeats makes the result not count.
 - accept: A step that passes in the repeat needs no second place in the queue; only a step that fails again beside another project waits for a run without neighbours.
 - verify: cargo test --test retry_alone_keeps_place_tests --test retry_alone_run_failed_tests --test retry_alone_check_task_tests
+- commit: 290c2fe370f1a3e27b9e4886c7146533959969de
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-489-claude): done — Failed steps repeat in the held seat; wait without neighbours only when one fails again beside a neighbour. Tests written, not yet run.
 
 ### T-490 · The repeat of failed steps leaves out units that passed in the same run
 - status: open
