@@ -17,6 +17,7 @@ pub mod guard;
 pub mod history;
 pub mod hookcheck;
 pub mod integrity;
+pub mod land_batch;
 pub mod land_tree;
 pub mod levels;
 pub mod load;

@@ -1562,6 +1562,22 @@ impl TaskLine {
         task: &str,
         mut on_wait: impl FnMut(&LandWait),
     ) -> Result<LandGuard, PhaseError> {
+        loop {
+            if let Some(guard) = self.acquire_unless(task, &mut on_wait, || false)? {
+                return Ok(guard);
+            }
+        }
+    }
+
+    fn acquire_unless(
+        &self,
+        task: &str,
+        mut on_wait: impl FnMut(&LandWait),
+        mut is_done: impl FnMut() -> bool,
+    ) -> Result<Option<LandGuard>, PhaseError> {
+        if is_done() {
+            return Ok(None);
+        }
         let line = self.line();
         let mut entry = LandEntry {
             pid: std::process::id(),
@@ -1573,7 +1589,11 @@ impl TaskLine {
             match line.create_ticket(&entry) {
                 Ok(ticket) => break ticket,
                 // Only the short-lived gate was busy.
-                Err(PhaseError::LockBusy { .. }) => {}
+                Err(PhaseError::LockBusy { .. }) => {
+                    if is_done() {
+                        return Ok(None);
+                    }
+                }
                 Err(err) => return Err(err),
             }
         };
@@ -1583,19 +1603,27 @@ impl TaskLine {
             if earlier.is_empty() && line.prepare_lock_file()? {
                 match FileLock::try_acquire(line.lock_path()) {
                     Ok(lock) => {
+                        if is_done() {
+                            drop(ticket);
+                            drop(lock);
+                            return Ok(None);
+                        }
                         entry.since = Utc::now().to_rfc3339();
                         let record_path = line.record_path();
                         // Only reports read it, so a failure stops no waiter.
                         let _ = write_record(&record_path, &entry);
-                        return Ok(LandGuard {
+                        return Ok(Some(LandGuard {
                             record_path,
                             entry,
                             _lock: lock,
-                        });
+                        }));
                     }
                     Err(PhaseError::LockBusy { .. }) => {}
                     Err(err) => return Err(err),
                 }
+            }
+            if is_done() {
+                return Ok(None);
             }
 
             let (busy, holder) = self.holder();
@@ -1739,6 +1767,19 @@ impl LandCheckLine {
         on_wait: impl FnMut(&LandWait),
     ) -> Result<LandGuard, PhaseError> {
         self.0.acquire(task, on_wait)
+    }
+
+    /// Like [`Self::acquire`], but asks `is_done` on each round of the wait and
+    /// once more right after taking the lock. When `is_done` returns true, the
+    /// process gives up its place (and the lock, if taken) and returns
+    /// `Ok(None)` (DEC-099).
+    pub fn acquire_unless(
+        &self,
+        task: &str,
+        on_wait: impl FnMut(&LandWait),
+        is_done: impl FnMut() -> bool,
+    ) -> Result<Option<LandGuard>, PhaseError> {
+        self.0.acquire_unless(task, on_wait, is_done)
     }
 
     /// Reads who checks and who waits. It creates, removes and locks nothing.
