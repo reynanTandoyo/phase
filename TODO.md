@@ -10538,8 +10538,8 @@
 - note (2026-12-29, phase-T-463-claude): done — Proof::check and CheckFiles::report give the reason why a check is not covered; test_changed.rs and tests/support/covered.rs adapted with coordinator's approval; clippy clean, tests run in TEST
 
 ### T-464 · Covered task checks count and are named in every run
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #83: one failed test switched the coverage off for all checks, and nothing said so. 57 checks ran a second time for 7 minutes.
@@ -10557,12 +10557,14 @@
 - accept: The cases hold.
 - verify: cargo test --test test_changed_covered_when_red_tests --test test_changed_covered_tests --test run_covered_task_checks_tests --test retry_alone_run_failed_tests
 - attempts: 1
+- verified: 2026-12-29
 - commit: 9d971eb673291f3ac982d75a9f9072d94f29f290
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-464-antigravity): claimed beside T-454, T-455 (shared files)
 - note (2026-12-29, phase-T-464-antigravity): files added: tests/test_changed_covered_tests.rs, tests/run_covered_task_checks_tests.rs, tests/retry_alone_check_task_tests.rs — they expect the old coverage rules
 - note (2026-12-29, phase-T-464-antigravity): done — report_covered_checks now reports passed checks even on red runs with up to 5 uncovered reasons in human output and full not_covered in JSON; apply_coverage counts PassedAlone like Passed and always prints task checks: N covered by this run, M to run when checks are pending; added tests/test_changed_covered_when_red_tests.rs and updated the 3 existing coverage tests with coordinator approval
 - note (2026-12-29, phase): stuck — verify failed after done: failed_python_unit_still_reports_passed_dart_check_and_names_the_failed_unit | test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.72s | error: test failed, to rerun pass `--test test_changed_covered_when_red_tests`
+- note (2026-12-29, phase): done — verify passed again after give-back
 
 ### T-465 · Help texts for 2.4.0
 - status: done
@@ -10912,6 +10914,7 @@
 - files: src/select/trace.rs, src/cmd/test_changed.rs, tests/select_trace_cargo_registry_tests.rs, tests/test_changed_explain_tests.rs, README.md, CHANGELOG.md
 - accept: The index, cache and src folders of a cargo registry are dropped and match in old records; --explain names the units that read a file outside the repository
 - verify: cargo test --test select_trace_cargo_registry_tests --test test_changed_explain_tests
+- verified: 2026-12-29
 - commit: e86fd1d
 - by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added

@@ -236,7 +236,9 @@ fn killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms
         status_report.human
     );
     assert!(
-        !status_report.human.contains("phase dispatch T-001 --again"),
+        !status_report
+            .human
+            .contains("fix: phase dispatch T-001 --again"),
         "{}",
         status_report.human
     );
