@@ -10461,8 +10461,8 @@
 - note (2026-12-29, phase-T-460-claude): done — phase land <id> lands a follow-up of a done, landed task: phase checks the files, todo done is left out, todo gets a note
 
 ### T-461 · phase dispatch records the worker before it starts it
-- status: blocked
-- owner: —
+- status: done
+- owner: phase
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #82: a phase dispatch that was killed after the start left a worker that nobody knew. Its 10 minutes of finished work could not land.
@@ -10480,12 +10480,14 @@
 - accept: The cases hold and all dispatch tests pass.
 - verify: cargo test --test dispatch_interrupted_tests --test dispatch_refused_task_tests --test dispatch_adds_linked_worktree_tests --test dispatch_launch_accepted_tests
 - attempts: 1
+- verified: 2026-12-29
 - commit: e5939fecbd35c47df1dfd9bc775e45eb2a4c7e4b
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, phase-T-461-antigravity): claimed beside T-459 (shared files)
 - note (2026-12-29, phase-T-461-antigravity): files added: tests/guard_protect_prompt_name_tests.rs, tests/land_cherry_picked_tests.rs, tests/next_help_tests.rs, tests/owner_tests.rs, tests/probe_core_behavior_tests.rs, tests/run_given_back_tests.rs, tests/state_returns_key_tests.rs, tests/support/adopt.rs, tests/support/finish.rs, tests/support/gates.rs, tests/support/land_1.rs, tests/support/lifecycle.rs — the new field unconfirmed in DispatchRecord
 - note (2026-12-29, phase-T-461-antigravity): done — Recorded unconfirmed dispatch before launch, confirmed on launch or land, removed on failure, surfaced in status, and added interrupted-dispatch tests.
 - note (2026-12-29, phase): stuck — verify failed after done: killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms_it | test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s | error: test failed, to rerun pass `--test dispatch_interrupted_tests`
+- note (2026-12-29, phase): done — verify passed again after give-back
 
 ### T-462 · phase run test starts no task check while the tests are red
 - status: done
