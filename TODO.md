@@ -10219,9 +10219,8 @@
 - note (2026-12-29, phase-T-451-claude): done — Shared Flutter calls drop local.properties and home-folder listings (in finish_call/trace_files, not finish_split_call, which is Vitest only); tests written, not run (CODE)
 
 ### T-452 · The app's version line in pubspec.yaml selects only tests that read the file
-- status: claimed
+- status: done
 - owner: phase-T-452-antigravity
-- claimed: 2026-12-29T11:40+01:00
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-448
 - why: GitHub #79: pubspec.yaml holds the build number, and the flutter tool reads it for every test. Without this rule a new build number still runs every Flutter test.
@@ -10238,9 +10237,12 @@
   5. tests/test_changed_pubspec_version_tests.rs, with the fakes of the shared-call tests: after a new version line only the unit that reads the file itself is selected; a new dependency, a new asset and a changed sdk constraint select all; a version line that is indented (inside another key) counts as content; the file deleted selects all; --explain names the file correctly.
 - accept: The cases hold and all tests of the shared Flutter call still pass.
 - verify: cargo test --test test_changed_pubspec_version_tests --test test_changed_shared_flutter_calls_tests --test select_trace_digest_tests
+- commit: 193c31826ed3b8f11f3983566cc7abb741d51154
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): Correction from T-451: finish_split_call serves only Vitest. The shared Flutter calls go through finish_call and trace_files in src/cmd/test_changed.rs; see without_tool_inputs in src/select/dart_run.rs and where T-451 (commit b899a9f9) calls it. Do the change of step 2 there.
 - note (2026-12-29, phase-T-452-antigravity): claimed beside T-464 (shared files)
+- note (2026-12-29, phase-T-452-antigravity): done — Digests shared-only project pubspec.yaml as without-version:<sha256> in trace/dart_run/test_changed and adds test_changed_pubspec_version_tests; static checks passed, tests deferred (CODE).
 
 ### T-453 · The pytest plugin notes which folders are listed by other code than pytest
 - status: done
@@ -10545,8 +10547,8 @@
 - note (2026-12-29, phase-T-464-antigravity): done — report_covered_checks now reports passed checks even on red runs with up to 5 uncovered reasons in human output and full not_covered in JSON; apply_coverage counts PassedAlone like Passed and always prints task checks: N covered by this run, M to run when checks are pending; added tests/test_changed_covered_when_red_tests.rs and updated the 3 existing coverage tests with coordinator approval
 
 ### T-465 · Help texts for 2.4.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-465-antigravity
 - priority: P0 · difficulty: 1 · type: docs
 - milestone: T-448
 - why: Agents in other projects read these texts; the old ones would be wrong.
@@ -10561,12 +10563,15 @@
   5. Keep each text as short as its neighbours. Plain words, no new headings.
 - accept: The texts say what the code does, and the tests that compare the help texts pass.
 - verify: cargo test --test run_covered_task_checks_tests
+- commit: e9f90b7f4832c4943364f285f24fd6d9da5fe4e7
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): T-472 and T-452 may still be in work; their steps say what they do.
+- note (2026-12-29, phase-T-465-antigravity): done — Updated worker.md, orchestrator.md, and tests.md for 2.4.0
 
 ### T-466 · Live check: one Rust build, doc tests and landings with real cargo
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-466-claude
 - priority: P0 · difficulty: 2 · type: test
 - milestone: T-448
 - why: The three Rust fixes depend on how the real cargo behaves.
@@ -10583,12 +10588,15 @@
   6. Every step prints ok <what> or the wrong value. The script stays under 120 seconds on this PC.
 - accept: The script passes with the new program, and with 2.3.2 it fails at the compile count, at the file in web and at the second landing.
 - verify: python -m py_compile live/rust_workspace.py live/run.py
+- commit: fdf57a836a3df07123e99a45cc58b8208d76ecc6
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): T-472 (shared check) may still be in work when you start. Its journal key is checked_with, see the steps of T-472. The script cannot run in CODE, so read the code of the parts that have landed and keep every value it compares in one place.
+- note (2026-12-29, phase-T-466-claude): done — added live/rust_workspace.py; compiles, not run yet (CODE); shared-check step expects checked_with from T-472
 
 ### T-467 · Live check: a new pytest file and Flutter's own files
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-467-antigravity
 - priority: P0 · difficulty: 2 · type: test
 - milestone: T-448
 - why: These fixes depend on how the real pytest and the real flutter tool behave.
@@ -10605,12 +10613,19 @@
   6. Every step prints ok <what> or the wrong value. The script stays under 120 seconds on this PC.
 - accept: The script passes with the new program, and with 2.3.2 it fails at the new pytest file, at local.properties and at the version line.
 - verify: python -m py_compile live/new_files.py live/run.py
+- attempts: 1
+- commit: 6ba9c5c446a4aeb94746b373d93cfad3128c552e
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): T-452 may still be in work when you start; its steps say what a new version line selects.
+- note (2026-12-29, phase-T-467-antigravity): claimed beside T-466 (shared files)
+- note (2026-12-29, phase-T-467-antigravity): stuck — land conflict: live/run.py
+- note (2026-12-29, claude-opus-5.5): unblocked — its worker resolves the conflict in live/run.py
+- note (2026-12-29, phase-T-467-antigravity): done — Added live/new_files.py and registered it in live/run.py
 
 ### T-468 · Version 2.4.0 and its changelog
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-468-antigravity
 - priority: P0 · difficulty: 1 · type: chore
 - milestone: T-448
 - why: The release needs a number and a list of what changed.
@@ -10624,11 +10639,14 @@
   3. A note at the top of the section: after the update most Rust and Flutter tests run once more, because the programs are built in another way and some records have a new form; run phase agents install and phase skill install once in each project to get the new texts.
 - accept: cargo check passes and phase version would print 2.4.0.
 - verify: cargo check
+- commit: 4b0503c5f9ffa11669be29aa81819416a28b6d74
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-468-antigravity): done — Version 2.4.0 in Cargo.toml and Cargo.lock, and 2.4.0 changelog section for M60 (GitHub #74 to #84); cargo check passed.
 
 ### T-469 · README for 2.4.0
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-469-claude
 - priority: P0 · difficulty: 1 · type: docs
 - milestone: T-448
 - why: The README describes the order of a red run and the landing as they were before.
@@ -10645,8 +10663,11 @@
   7. Keep each text as short as its neighbours.
 - accept: The README says what the code does.
 - verify: cargo check
+- commit: a10a538589af4ddffc4619d4df8f51b23703b75f
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): T-472 may still be in work; its steps say how waiting tasks are checked together.
+- note (2026-12-29, phase-T-469-claude): done — README: test order, follow-up land, land check copy and waiting tasks, covered checks (GitHub #75, #76, #81, #83, #84)
 
 ### T-470 · A path inside its own package makes no land check needed
 - status: done
