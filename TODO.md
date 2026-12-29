@@ -10833,7 +10833,7 @@
 - status: open
 - owner: —
 - priority: P1 · type: milestone
-- goal: phase guard judges a command behind tkr or rtk like the command itself, and the worker help tells workers to read only the lines they need.
+- goal: phase guard judges a command behind tkr or rtk like the command itself, the worker help tells workers to read only the lines they need, and phase run test retries every task of the cycle whose check failed. Released as 2.4.1.
 - why: In CODE the guard blocks cargo test but lets tkr cargo test and rtk cargo test through (tried on 2026-12-29). In 128 sessions of 7 days most tool output came from shell commands, and sed and cat calls often gave 10 to 15 KB each.
 - summary: Closes a gap through which tests and builds could start too early, and makes workers use less of the weekly limit.
 - depends: T-448
@@ -10926,14 +10926,38 @@
 - note (2026-12-29, claude-opus-5.5): added
 - note (2026-12-29, claude-opus-5.5): done — Registry folders dropped by their form; --explain compares outside paths
 
-### T-483 · phase run test also retries the failed check of an adopted task
+### T-483 · phase run test retries every given-back task that was created in the cycle
 - status: open
 - owner: —
-- priority: P2 · difficulty: 2 · type: bug
-- why: T-479 was created and adopted in the cycle; after its check failed once, it was left out of --retry-given-back, stayed blocked, and the gates still let the cycle reach DONE
-- files: src/cmd/run.rs, src/state.rs
-- fix: The cycle's task IDs (cycle_check_ids, cycle_task_ids) also take the adopted tasks; the gate before BUILD names an in-scope task that a failed check left blocked
-- accept: An adopted task whose check failed is retried by the next phase run test; a blocked in-scope task stops the way to BUILD
+- priority: P2 · difficulty: 1 · type: bug
+- milestone: T-476
+- why: cycle_check_ids takes a task that was created in the cycle and never dispatched only while its check is pending. After a failed check the task is blocked and no longer pending, so it falls out of --retry-given-back. Seen with T-479 on 2026-12-29: its test passed again, but it stayed blocked and the cycle reached DONE.
+- summary: A task finished by hand no longer stays blocked after its check failed once.
+- files: src/cmd/lifecycle.rs, tests/run_given_back_created_tests.rs
+- read: tests/run_given_back_tests.rs, src/cmd/run.rs, src/cmd/status.rs, src/gates.rs
+- fix: cycle_check_ids_among also takes the blocked tasks of todo.open_tasks(). A retry that fails already fails the run, so no gate changes.
+- steps:
+  1. In cycle_check_ids_among in src/cmd/lifecycle.rs go through the pending IDs and then the IDs of todo.open_tasks() with the status blocked (compare without case; when open_tasks fails, take none). Keep the conditions of the loop for both: not known yet, created in the cycle, in scope. Leave out milestones and tasks that gates::is_deferred names.
+  2. Update the doc comments of cycle_check_ids and cycle_check_ids_among.
+  3. Add tests/run_given_back_created_tests.rs, built like run_test_checks_a_task_created_in_scope_during_the_cycle in tests/run_given_back_tests.rs: a blocked task that was created in the cycle and is in scope is among the IDs of the retry; one outside the scope, one that existed before the cycle, a deferred one and an open one that is not blocked are not.
+- accept: phase run test retries a blocked in-scope task that was created in the cycle and never dispatched, and phase status counts it as a task of the cycle; other blocked tasks are left alone.
+- verify: cargo test --test run_given_back_created_tests --test run_given_back_tests
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-484 · Version 2.4.1 and its changelog
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: chore
+- milestone: T-476
+- why: M62 changes what phase does, so the other projects get it through a release.
+- summary: The fixes of M62 get a version number and a list of changes.
+- depends: T-477, T-478, T-483
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md
+- steps:
+  1. Set version to 2.4.1 in Cargo.toml and run cargo check so that Cargo.lock follows.
+  2. Add a section 2.4.1 above 2.4.0 in CHANGELOG.md in the same form: one line for each of T-477, T-478 and T-483, and the note to run phase agents install and phase skill install once in each project.
+- accept: Cargo.toml and Cargo.lock say 2.4.1 and CHANGELOG.md has the section with three lines.
+- verify: cargo check --locked
 - note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas
