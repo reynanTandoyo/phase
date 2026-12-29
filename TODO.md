@@ -10885,8 +10885,10 @@
 - note (2026-12-29, phase): stuck — verify failed after done: killed_dispatch_after_worktree_creation_leaves_record_and_phase_land_confirms_it | test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s | error: test failed, to rerun pass `--test dispatch_interrupted_tests`
 
 ### T-480 · Live check: a land check never uses the code of another task
-- status: open
-- owner: —
+- status: claimed
+- owner: claude-opus-5.5
+- claimed: 2026-12-29T12:38+01:00
+- session: 339ba5f6-f126-43c8-91ec-9ee5fb6e8f6c
 - priority: P1 · difficulty: 1 · type: chore
 - milestone: T-448
 - why: GitHub #85: with one target folder for many worktrees cargo passed broken code and refused correct code; T-458 and T-459 fix it, the live check has to prove it with real cargo
