@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.0 (2026-12-29)
+
+M60: GitHub #74 to #84: fewer needless tests, one Rust build, safe and fast landings. **Note:** after the update most Rust and Flutter tests run once more, because the programs are built in another way and some records have a new form; run `phase agents install` and `phase skill install` once in each project to get the new texts.
+
+- `phase test-changed` builds all selected Rust test programs of a workspace in one `cargo test --workspace --no-run` call, keeping each package's inputs to its own dependency closure so shared crates are compiled once and a broken package fails only its own tests and those that use it (T-456, T-457, #74).
+- `phase run test` starts no deferred task check and retries no given-back task while `test_cmd` is red; pending checks stay pending for the next run (T-462, #75).
+- `phase land <id>` takes a follow-up fix on the task branch of a task that has already landed (before `phase leave`), checking the changed files and adding a todo note while the task stays done (T-460, #76).
+- Flutter's SDK version check and lock files in `bin/cache` (`flutter_version_check.stamp`, `lockfile`, `flutter.bat.lock`) are no input of a test (T-449, #77).
+- The pytest plugin records which folders are listed by code other than pytest itself (and ignores Python's plugin search before the first `conftest.py`), so adding a new pytest file selects only itself and the tests that really list the folder (T-453, T-454, T-473, #78).
+- A new app build number or Flutter's own startup files no longer run every Flutter test: root versions in `.dart_tool/package_graph.json` and `date_created` in `.flutter-plugins-dependencies` are ignored, `android/local.properties` and home-folder listings from the flutter tool are dropped in shared calls, and the top-level `version:` line in `pubspec.yaml` selects only tests that read the file themselves (T-450, T-451, T-452, #79).
+- Rust doc tests in a workspace only take `.rs` and `.md` files outside local packages as inputs, so changes in other stacks such as web files select no Rust doc unit (T-455, #80).
+- The built-in Rust land check runs on a copy of the commit in `target/phase-land-check/tree`, one check at a time, so landings no longer fail or pass because of another task's worktree files (T-458, T-459, #81).
+- `phase dispatch` records a worker as unconfirmed before starting it and confirms it on launch or land, so a worker whose start was interrupted can still land its work (T-461, #82).
+- Covered task checks count even when other tests in the run failed or a step passed alone, and `phase run test` and `phase test-changed` report how many checks were covered and why the rest run again (T-463, T-464, #83).
+- Paths inside a package's own folder no longer trigger a Rust land check for unrelated root files, and tasks waiting for the built-in Rust land check are checked together in one go, isolating only the task that breaks if the group fails (T-470, T-471, T-472, #84).
+- Updated the built-in help texts and the README for 2.4.0 (T-465, T-469).
+
 ## 2.3.2 (2026-12-27)
 
 M59: GitHub #73.
