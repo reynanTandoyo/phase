@@ -431,8 +431,13 @@ impl Turn {
             .collect()
     }
 
+    /// True when no other compute run may be beside this one.
+    pub(super) fn is_alone(&self) -> bool {
+        self.alone
+    }
+
     /// Gives the compute seat back and waits in line for one without a
-    /// neighbour (DEC-075). It must not wait while it holds the seat: two runs
+    /// neighbour (DEC-101). It must not wait while it holds the seat: two runs
     /// that both want to be alone would block each other. The whole-run Job
     /// Object stays, because this process cannot leave it.
     ///
@@ -1595,7 +1600,7 @@ enum TestResult {
     /// It failed, but an accepted baseline excuses every failed step.
     Excused,
     /// It failed, but every failed step that no baseline excuses passed in the
-    /// second run, alone (DEC-075).
+    /// repeat of failed steps (DEC-101).
     PassedAlone,
     /// It failed.
     Failed,
@@ -2314,8 +2319,8 @@ where
         .cloned()
         .partition(|name| excused.contains(name));
 
-    // DEC-075: the failed steps of test_cmd that no accepted baseline excuses
-    // run once more, alone, when the project wants it.
+    // DEC-101: the failed steps of test_cmd that no accepted baseline excuses
+    // run once more when the project wants it.
     let retry_steps: Vec<String> = cmd_failed_steps
         .into_iter()
         .filter(|name| !excused.contains(name))

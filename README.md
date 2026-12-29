@@ -199,7 +199,7 @@ enforce = true
 | `live_check_cmd` | none, **required** | The command `phase run live-check` runs; it must run the project for real. `phase start` refuses while it is empty. Processes started by `live_check_cmd` keep running after the command ends; stop them yourself (or in the next `live_check_cmd`). The command's stdout and stderr go to a log file in the temp folder (`phase-run`), which phase reads until the command ends and no longer reads afterwards: a started process keeps writing there, never blocks the caller's output and never gets a broken pipe when phase exits. phase deletes the log once no started process holds it. |
 | `deferred_checks` | `"cycle"` | Which unverified done tasks `phase run test` checks (DEC-038). `"cycle"` checks only the cycle's tasks, the tasks open at `phase start` and those added or dispatched during the cycle (DEC-039), with `todo verify --only`. `"all"` checks the whole wave, every unverified done task. Changing it from `"all"` to `"cycle"` loosens the rules, so it is accepted with `phase config accept --reason ..`. |
 | `test_scope` | `"changed"` | `"changed"` makes the guard refuse whole-suite test commands in TEST (see [Whole-suite test commands](#whole-suite-test-commands)). `"all"` allows them. Changing it to `"all"` loosens the rules, so it is accepted with `phase config accept --reason ..` (DEC-041). |
-| `retry_failed_alone` | `false` | Whether `phase run test` runs the failed steps of `test_cmd` once more, alone, and counts the ones that pass then as passed (see [Failed steps run once more, alone](#failed-steps-run-once-more-alone), DEC-075). Turning it on loosens the rules, so it is accepted with `phase config accept --reason ..`. |
+| `retry_failed_alone` | `false` | Whether `phase run test` runs the failed steps of `test_cmd` once more and counts the ones that pass then as passed (see [Failed steps run once more](#failed-steps-run-once-more), DEC-101). Turning it on loosens the rules, so it is accepted with `phase config accept --reason ..`. |
 | `probe_minutes` | `10` | Time limit in minutes of each [`phase run probe`](#probes) (DEC-076). `0` switches probes off. Raising it needs `phase config accept --reason ..`. |
 | `probes_per_cycle` | `5` | How many probes one cycle allows (DEC-076). `0` allows none. Raising it needs `phase config accept --reason ..`. |
 | `max_test_minutes` | unset | `phase run test` warns when a run takes longer than this many minutes. It must be a positive number. The warning never changes the outcome, and changing this key needs no `phase config accept` (DEC-040). |
@@ -313,11 +313,11 @@ Between cycles, `phase start` accepts a changed `phase.toml` by itself when ever
 
 While `test_cmd` is red no task check runs and none is given back; they stay pending for the next run (GitHub #75).
 
-### Failed steps run once more, alone
+### Failed steps run once more
 
-Some tests fail only when the PC is busy. With `retry_failed_alone = true` (DEC-075, GitHub #35), when `test_cmd` fails and reports failed steps that no accepted [baseline](#baseline) excuses, `phase run test` runs `test_cmd` a second time without a neighbour in the [machine queue](#machine-queue). This happens only inside a cycle, not for plain runs in DONE and OFF. Failing [test stages](#test-stages) are not run again.
+Some tests fail only when the PC is busy. With `retry_failed_alone = true` (DEC-101, GitHub #35 and #87), when `test_cmd` fails and reports failed steps that no accepted [baseline](#baseline) excuses, `phase run test` runs `test_cmd` again at once, in the place in the [machine queue](#machine-queue) that it already holds. Only when a step fails again and another project was beside the run does it give the place back, wait for a run without neighbours and run the steps that are left once more. This happens only inside a cycle, not for plain runs in DONE and OFF. Failing [test stages](#test-stages) are not run again.
 
-The second run gets the variables of the first one, `PHASE_RERUN_STEPS` with the failed steps and `PHASE_RETRY_ALONE=1`. **The test script has to act on them**: when `PHASE_RETRY_ALONE` is `1`, run only the steps named in `PHASE_RERUN_STEPS`, print a `PHASE-STEP` line for each of them, and exit 0 when they pass. For example, in a PowerShell test script:
+Each repeat gets the variables of the first run, `PHASE_RERUN_STEPS` with the steps to repeat and `PHASE_RETRY_ALONE=1`. **The test script has to act on them**: when `PHASE_RETRY_ALONE` is `1`, run only the steps named in `PHASE_RERUN_STEPS`, print a `PHASE-STEP` line for each of them, and exit 0 when they pass. For example, in a PowerShell test script:
 
 ```powershell
 $only = if ($env:PHASE_RETRY_ALONE -eq '1') { $env:PHASE_RERUN_STEPS -split ',' }
@@ -331,7 +331,7 @@ foreach ($name in 'api', 'parser') {
 exit $failed
 ```
 
-- A step reported `ok` in the second run passed only when alone. When every failed step does, the run counts as passed and can stamp `HEAD`. The report says `Passed only when alone: <steps> (second run: <time>)`, warns that they are sensitive to load, and puts one `todo add` command per step in `next`.
+- A step reported `ok` in either repeat is listed as passed only when alone. When every failed step does, the run counts as passed and can stamp `HEAD`. The report says `Passed only when alone: <steps> (second run: <time>)`, warns that they are sensitive to load, and puts one `todo add` command per step in `next`.
 - A step that fails again, is skipped or is not reported counts as failed twice. The run also fails when another step fails only in the second run, when the second run exits non-zero without a failed step, or when `HEAD`, tracked files, the cycle or its accepted `phase.toml` changed since the first run started.
 - `phase status` and `phase history` show the steps that passed only when alone.
 
@@ -437,7 +437,7 @@ PHASE-STEP lint skipped 0
 | `PHASE_CHANGED_SINCE_LAST_RUN_TRUNCATED` | `1` when the list was too long for `PHASE_CHANGED_SINCE_LAST_RUN`. Not set otherwise. |
 | `PHASE_CHANGED_SINCE` | The SHA of the last `phase run test`. Set only when there is an earlier run. |
 | `PHASE_RERUN_STEPS` | The names of the failed steps of the last `phase run test`, separated by commas. Empty when there are none; always set. |
-| `PHASE_RETRY_ALONE` | `1` in the [second run of failed steps](#failed-steps-run-once-more-alone) only. Not set otherwise. |
+| `PHASE_RETRY_ALONE` | `1` in the [repeat of failed steps](#failed-steps-run-once-more) only. Not set otherwise. |
 | `PHASE_TASK_CHECKS_PATH` | A file that lists the pending task checks of this run, one JSON object (`task`, `verify`) per line (see [Task checks covered by test_cmd](#task-checks-covered-by-test_cmd)). |
 | `PHASE_COVERED_CHECKS_PATH` | An empty file where `test_cmd` appends the IDs of the tasks whose check it covered, one per line. |
 | `PHASE_TEST_SELECTION_PATH` | Path of a new, empty file created by `phase run test`; every `phase test-changed` call that runs tests appends one JSON line (mark) to it so `phase run test` knows what really ran. `phase test-changed` does not pass this variable on to the tests it starts (T-334, T-342). |

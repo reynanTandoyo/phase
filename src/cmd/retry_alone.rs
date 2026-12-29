@@ -1,9 +1,11 @@
-//! The second run of failed test steps in the same `phase run test` (DEC-075).
+//! The repeat of failed test steps in the same `phase run test` (DEC-101).
 //!
 //! With `retry_failed_alone = true`, the failed steps of `test_cmd` that no
-//! accepted baseline excuses run once more, without a neighbour in the compute
-//! lane. A step reported as ok in that run passed only when alone. This is the
-//! one exception to the rule of DEC-074 that a shared failure stays a failure.
+//! accepted baseline excuses run once more, at once, in the seat of the compute
+//! lane that the run already holds. Only when a step fails again and another
+//! project was beside the run, they run a second time without a neighbour. A
+//! step reported as ok in a repeat passed only in a repeat. This is the one
+//! exception to the rule of DEC-074 that a shared failure stays a failure.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::cmd::Ctx;
 use crate::cmd::run::{
     ChangedFiles, CheckReport, RunUsage, Turn, changed_by_command, changed_files_options,
-    echo_line, format_duration, load_config_and_state, output_tail,
+    echo_line, format_duration, load_config_and_state, merge_steps, output_tail,
 };
 use crate::config::CompiledConfig;
 use crate::error::PhaseError;
@@ -98,7 +100,7 @@ pub(super) struct FirstRun<'a> {
 }
 
 impl FirstRun<'_> {
-    /// Why the second run cannot be compared with the first one, if so. The
+    /// Why a repeat cannot be compared with the first run, if so. The
     /// wait for the seat can be long, so files and cycle may have changed. A
     /// change during the first run counts too: a failed step may have been
     /// fixed before that run ended.
@@ -129,10 +131,10 @@ impl FirstRun<'_> {
     }
 
     /// Runs `test_cmd` with the variables of the first run, `PHASE_RERUN_STEPS`
-    /// with the failed steps and [`RETRY_ALONE_VAR`]. The files behind the
+    /// with `rerun` and [`RETRY_ALONE_VAR`]. The files behind the
     /// variables are written again, because another run of this repository may
     /// have replaced them during the wait.
-    fn run_again(&self) -> Result<RunOutcome, PhaseError> {
+    fn run_again(&self, rerun: &[String]) -> Result<RunOutcome, PhaseError> {
         let mut options = self.options.clone();
         if let Some(files) = self.changed_files {
             options = changed_files_options(options, self.store, files)?;
@@ -142,7 +144,7 @@ impl FirstRun<'_> {
         // covered by a test_cmd that failed at first (DEC-071).
         let (_, options) = CheckReport::create(&run_dir, self.checks, options)?;
         let options = options
-            .env("PHASE_RERUN_STEPS", self.failed.join(","))
+            .env("PHASE_RERUN_STEPS", rerun.join(","))
             .env(RETRY_ALONE_VAR, "1");
         runner::run_shell(self.cmd, &options)
     }
@@ -169,18 +171,30 @@ impl FirstRun<'_> {
     }
 }
 
-/// The command of the second run.
+/// The commands of the repeats, put together.
 pub(super) struct SecondRun {
     exit_code: i32,
     duration_ms: u64,
     pub(super) usage: RunUsage,
     steps: Vec<StepResult>,
-    /// The files that the command changed or created.
+    /// The files that the commands changed or created.
     pub(super) changed: Vec<String>,
     output_tail: Option<String>,
 }
 
-/// The result of the second run, or why there was none.
+impl SecondRun {
+    /// Adds a later repeat: its result of a step, exit code and output count.
+    fn add(&mut self, later: Self) {
+        self.exit_code = later.exit_code;
+        self.duration_ms = self.duration_ms.saturating_add(later.duration_ms);
+        self.usage = self.usage.and(later.usage);
+        merge_steps(&mut self.steps, later.steps);
+        self.changed.extend(later.changed);
+        self.output_tail = later.output_tail;
+    }
+}
+
+/// The result of the repeats, or why there was none.
 #[derive(Default)]
 pub(super) struct Retry {
     pub(super) passed_only_alone: Vec<String>,
@@ -189,47 +203,70 @@ pub(super) struct Retry {
     /// Why the run fails even when no step failed twice.
     problem: Option<String>,
     pub(super) second: Option<SecondRun>,
-    /// Time spent in line for the second run.
+    /// Time spent in line for the repeat without neighbours.
     waited_ms: u64,
 }
 
-/// Runs the failed steps once more, alone. It never returns an error, so that
-/// the first run is always recorded.
+/// Runs the failed steps once more in the seat that the run holds, and those
+/// that fail again beside a neighbour once more without one. It never returns
+/// an error, so that the first run is always recorded.
 pub(super) fn run(first: &FirstRun<'_>, turn: &mut Turn) -> Retry {
-    let (noun, verb) = if first.failed.len() == 1 {
-        ("step", "runs")
-    } else {
-        ("steps", "run")
-    };
+    echo_line(first.ctx, &repeat_line(first.failed, ""));
+    let mut retry = Retry::default();
+    if let Some(why) = first.what_changed() {
+        retry.problem = Some(format!("the failed steps did not run again: {why}"));
+        return retry;
+    }
+    repeat(first, &mut retry, first.failed);
+
+    let left = retry.failed_twice.clone();
+    if retry.problem.is_some()
+        || left.is_empty()
+        || turn.is_alone()
+        || turn.shared_with().is_empty()
+    {
+        return retry;
+    }
     echo_line(
         first.ctx,
-        &format!(
-            "{} failed {noun} {verb} once more, alone: {}",
-            first.failed.len(),
-            some_names(first.failed)
-        ),
+        &repeat_line(&left, ", without other projects beside them"),
     );
     let waited_before = turn.waited_ms;
     let seat = turn.retake_alone(first.ctx, first.repo);
-    let mut retry = Retry {
-        waited_ms: turn.waited_ms.saturating_sub(waited_before),
-        ..Retry::default()
-    };
+    retry.waited_ms = turn.waited_ms.saturating_sub(waited_before);
     let obstacle = match seat {
         Ok(()) => first.what_changed(),
         Err(err) => Some(err.to_string()),
     };
-    if let Some(why) = obstacle {
-        retry.problem = Some(format!("the failed steps did not run again: {why}"));
-        return retry;
+    match obstacle {
+        Some(why) => retry.problem = Some(format!("the failed steps did not run again: {why}")),
+        None => repeat(first, &mut retry, &left),
     }
+    retry
+}
 
+fn repeat_line(steps: &[String], how: &str) -> String {
+    let (noun, verb) = if steps.len() == 1 {
+        ("step", "runs")
+    } else {
+        ("steps", "run")
+    };
+    format!(
+        "{} failed {noun} {verb} once more{how}: {}",
+        steps.len(),
+        some_names(steps)
+    )
+}
+
+/// Runs `rerun` once and adds what it says to `retry`. A repeat that does not
+/// count leaves the lists as they are.
+fn repeat(first: &FirstRun<'_>, retry: &mut Retry, rerun: &[String]) {
     let before = first.repo.dirty_paths().unwrap_or_default();
-    let outcome = match first.run_again() {
+    let outcome = match first.run_again(rerun) {
         Ok(outcome) => outcome,
         Err(err) => {
             retry.problem = Some(format!("the failed steps could not run again: {err}"));
-            return retry;
+            return;
         }
     };
     let after = first.repo.dirty_paths().unwrap_or_default();
@@ -238,14 +275,22 @@ pub(super) fn run(first: &FirstRun<'_>, turn: &mut Turn) -> Retry {
     if let Some(why) = first.what_changed() {
         retry.problem = Some(format!("the second run does not count: {why}"));
     } else {
-        (retry.passed_only_alone, retry.failed_twice) = first
-            .failed
+        let (passed, failed): (Vec<String>, Vec<String>) = rerun
             .iter()
             .cloned()
             .partition(|name| status_of(&steps, name) == Some(StepStatus::Ok));
+        retry.passed_only_alone.extend(passed);
+        // In the order of the first run.
+        retry.passed_only_alone = first
+            .failed
+            .iter()
+            .filter(|name| retry.passed_only_alone.contains(name))
+            .cloned()
+            .collect();
+        retry.failed_twice = failed;
         retry.problem = first.other_failure(outcome.exit_code, &steps);
     }
-    retry.second = Some(SecondRun {
+    let run = SecondRun {
         exit_code: outcome.exit_code,
         duration_ms: outcome.duration_ms,
         usage: RunUsage::of(&outcome),
@@ -254,8 +299,11 @@ pub(super) fn run(first: &FirstRun<'_>, turn: &mut Turn) -> Retry {
         output_tail: (!outcome.success())
             .then(|| output_tail(&outcome.stdout, &outcome.stderr))
             .flatten(),
-    });
-    retry
+    };
+    match &mut retry.second {
+        Some(second) => second.add(run),
+        None => retry.second = Some(run),
+    }
 }
 
 impl Retry {
@@ -340,7 +388,7 @@ impl Retry {
                 .map(|name| self.describe(name))
                 .collect();
             parts.push(format!(
-                "after a second run, alone: failed twice: {}; passed only when alone: {}",
+                "after a second run: failed twice: {}; passed only when alone: {}",
                 names_or_none(&failed),
                 names_or_none(&self.passed_only_alone)
             ));
