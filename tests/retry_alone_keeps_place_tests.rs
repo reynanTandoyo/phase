@@ -9,6 +9,7 @@ use phase::cli::{RunArgs, RunTarget, RunTestArgs};
 use phase::cmd::Ctx;
 use phase::cmd::run::run_with_verifier;
 use phase::queue::{QUEUE_DIR_ENV, QUEUE_TOKEN_ENV, Queue, QueueGuard, Request, Target};
+use phase::state::JournalEntry;
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -18,6 +19,11 @@ use support::*;
 use tempfile::TempDir;
 
 const ROOT_VAR: &str = "PHASE_TEST_KEEPS_PLACE_ROOT";
+
+/// What both runs are known to need. Without it phase would not let them share
+/// the lane.
+const SMALL_RUN_MS: u64 = 60_000;
+const SMALL_RUN_BYTES: u64 = 1_000_000;
 
 const ONE_STILL_FAILS: &str = "PHASE-STEP unit ok 0.2\nPHASE-STEP e2e failed 0.3\nexit 1";
 
@@ -50,6 +56,9 @@ impl Pc {
     fn new() -> Self {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("free_pc"), "").unwrap();
+        // phase asks git whether the neighbour is of the same repository.
+        std::fs::create_dir(dir.path().join("other")).unwrap();
+        git(&dir.path().join("other"), &["init", "-q"]);
         let queue = Queue::at(dir.path().join("queue"));
         Self { dir, queue }
     }
@@ -59,14 +68,26 @@ impl Pc {
         let request = Request {
             target: Target::Test,
             repo_root: self.dir.path().join("other"),
-            expected_ms: None,
+            expected_ms: Some(SMALL_RUN_MS),
             alone: false,
-            expected_peak_bytes: None,
+            expected_peak_bytes: Some(SMALL_RUN_BYTES),
         };
         self.queue.acquire(&request, false, |_| {}).unwrap()
     }
 
     fn spawn(&self, env: &Env) -> Child {
+        let earlier = JournalEntry::new(
+            "test",
+            "run_test",
+            json!({
+                "outcome": "pass",
+                "duration_ms": SMALL_RUN_MS,
+                "peak_memory_bytes": SMALL_RUN_BYTES,
+            }),
+        );
+        env.store
+            .mutate_locked_with_journal(earlier, |_| Ok(()))
+            .unwrap();
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "run_in_child", "--ignored", "--nocapture"])
             .env(ROOT_VAR, env.repo.root())
@@ -80,10 +101,15 @@ impl Pc {
             .unwrap()
     }
 
-    /// Returns when the run waits in line.
+    /// Returns when the run waits in line for a place without neighbours. At its
+    /// start it is in line too, for a moment.
     fn wait_for_waiter(&self, child: &mut Child) {
         let start = Instant::now();
-        while self.queue.snapshot().compute.waiting.is_empty() {
+        let is_in_line = || {
+            let waiting = self.queue.snapshot().compute.waiting;
+            waiting.iter().any(|entry| entry.alone)
+        };
+        while !is_in_line() {
             assert!(child.try_wait().unwrap().is_none(), "the run did not wait");
             assert!(start.elapsed() < Duration::from_secs(60), "no waiter");
             thread::sleep(Duration::from_millis(20));
@@ -91,7 +117,17 @@ impl Pc {
     }
 }
 
-fn finish(child: Child) -> String {
+/// Ends a run that waits for a place it cannot get, instead of hanging.
+fn finish(mut child: Child) -> String {
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(60) {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("the run did not end: {output:?}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
     let output: Output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     String::from_utf8_lossy(&output.stderr).into_owned()
