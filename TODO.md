@@ -10800,14 +10800,16 @@
 - note (2026-12-29, claude-opus-5.5): done — The search for plugins before the first conftest.py is ignored; tried with pytest 9 and Python 3.12
 
 ### T-474 · [M61] The doc tests of a large Rust workspace run in one cargo call
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · type: milestone
 - goal: phase test-changed runs the selected doc tests of a Rust workspace in one cargo call, so shared crates are not compiled again for each package, and each unit still gets its own safe result. Released as 2.4.2. The measurement of T-475 ruled out starting tests during the build and choosing doc tests by used package.
 - why: phase starts the first Rust test only after the whole build. The one build of T-457 removes most of the build time of GitHub #74 (26 of 47 minutes); what is left decides whether more work pays. Idea from the --stream pass of github.com/Capataina/Galvanize.
 - summary: Large Rust projects lose minutes per test run on doc tests; one call makes that short.
 - depends: T-448
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.6): added
+- note (2026-12-29, claude-opus-5.5): done — Released as 2.4.2
 
 ### T-475 · Measure what is left of the Rust build and what doc tests cost in a large workspace
 - status: done
