@@ -31,14 +31,14 @@ Two goals: a change runs only the tests it can affect, and these tests run side 
 - Tests in one program run as threads of one process: no `std::env::set_var`, no `set_current_dir`. Use `tempfile::TempDir`. Start the own program through `env!("CARGO_BIN_EXE_<name>")`.
 - Start programs such as `git` only where the test is about them. Many starts are what makes a Rust test slow.
 - `build.rs` names its inputs with `cargo::rerun-if-changed`. Without it every file of the package counts.
-- In a workspace phase builds each package with the features that `cargo test --workspace` gives it. A test for the build without a feature needs a package, or a `rust_args` setting, that leaves it off.
+- In a workspace phase builds the tests of all packages in one call with the features of the workspace; a package that breaks fails only its own tests and those that use it. A test for the build without a feature needs a package, or a `rust_args` setting, that leaves it off.
 - A dev profile without full debug info (`debug = 0` or `"line-tables-only"`) links much faster.
 
 ## Python (pytest)
 
 - Every selected file is a pytest process of its own. Its imports and its session fixtures are paid once per file: merge tiny files of one topic, and do not import heavy packages or load big data at the top of a file that does not need them.
 - `conftest.py` is an input of every test file below it. Keep the one at the top small, and put fixtures into the `conftest.py` of the folder that uses them.
-- Do not look into the tests folder or the project folder (`glob`, `listdir`, `iterdir`, `walk`, `copytree`). Name the files. A test that looks into its folder runs again for every new file there.
+- Do not look into the tests folder or the project folder (`glob`, `listdir`, `iterdir`, `walk`, `copytree`). Name the files. A new test file runs only itself and the tests that list the folder; what pytest lists itself does not count.
 - No imports with a computed name (`import_module(name)`), no dynamic `pytest_plugins`.
 - Use `tmp_path` and `monkeypatch`.
 
@@ -60,6 +60,7 @@ Two goals: a change runs only the tests it can affect, and these tests run side 
 - Prefer `test()` to `testWidgets()` where no widget is needed. `pump` with a duration instead of real waiting.
 - Golden files with a literal name in `matchesGoldenFile`. Tests on a device stay in `integration_test/`.
 - A plain Dart package runs one call per file.
+- A new version in `pubspec.yaml` runs only tests that read the file.
 
 ## How to refactor an existing project
 
