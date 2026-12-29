@@ -10151,8 +10151,10 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-449 · Flutter's version check and lock files are no input of a test
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-449-claude
+- claimed: 2026-12-29T10:54+01:00
+- session: 0d8be168-6b32-4496-ac43-1fee2df5e370
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-448
 - why: GitHub #77: Flutter writes flutter_version_check.stamp about once a day, and each time every Flutter test runs again.
@@ -10190,8 +10192,10 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-451 · What only the flutter tool itself looks at outside the tests is no input
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-451-claude
+- claimed: 2026-12-29T10:56+01:00
+- session: 4eab20d0-960c-4222-903f-dab9c60ad2ae
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #79: the flutter tool lists the home folder and reads android/local.properties at its start. A new folder at home or an Android build ran all 205 Flutter tests.
@@ -10231,8 +10235,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-453 · The pytest plugin notes which folders are listed by other code than pytest
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-453-claude
 - priority: P0 · difficulty: 1 · type: feature
 - milestone: T-448
 - why: GitHub #78: phase cannot tell whether pytest or the code of a test listed the tests folder. The word rule of DEC-085 finds glob or walk in nearly every imported module of a real project, so one new test file ran 103 tests.
@@ -10247,11 +10251,15 @@
   5. Say in the doc comment of the plugin what it notes and why. tests/select_python_run_listings_tests.rs runs a real pytest when one is found (as tests/select_python_run_files_pytest_was_tests.rs does): a plain test gives an empty list; tests with glob, os.walk, iterdir and pkgutil give the folder; a test sees no variable PHASE_PYTEST_LISTINGS. Plain cases for read_listings: missing file, no ok, a "*" line, a path with a space and one with ü.
 - accept: The cases hold.
 - verify: cargo test --test select_python_run_listings_tests --test select_python_run_files_pytest_was_tests
+- commit: 8972afba063b54b409133cec445b79b97270a2d4
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-453-claude): done — Plugin notes listings in PHASE_PYTEST_LISTINGS, read_listings added; checks pass (cargo check, clippy -D warnings); tests run in TEST
 
 ### T-454 · A new pytest file selects only itself and the tests that really list the folder
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-454-antigravity
+- claimed: 2026-12-29T11:06+01:00
 - priority: P0 · difficulty: 3 · type: bug
 - milestone: T-448
 - why: GitHub #78: with the notes of the plugin the guess by words is needed only when the plugin could not run.
@@ -10270,6 +10278,7 @@
 - accept: The cases hold.
 - verify: cargo test --test test_changed_new_pytest_file_tests --test select_python_new_file_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-454-antigravity): claimed beside T-451, T-463 (shared files)
 
 ### T-455 · A file that no doc comment can come from selects no Rust doc test
 - status: open
@@ -10292,8 +10301,10 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-456 · The inputs of one Rust package can be read from a build of many
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-456-claude
+- claimed: 2026-12-29T10:52+01:00
+- session: 5dd99707-d361-4aab-a265-27f50002302f
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #74: PackageBuild::collect gives a package everything that its cargo call reported. In one call for all packages every test would then depend on every crate.
@@ -10336,8 +10347,8 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-458 · A fixed folder that git keeps at the commit to check
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-458-claude
 - priority: P0 · difficulty: 2 · type: feature
 - milestone: T-448
 - why: GitHub #81: the land checks of all tasks share one build cache but run in different folders. Cargo then takes over build results of another task, so a check can fail for no reason or pass with the wrong code.
@@ -10353,7 +10364,10 @@
   5. tests/land_tree_tests.rs: going from one commit to the next changes, adds and deletes files; an unchanged file keeps its time and a changed one gets a newer one, also on the way back to the first commit; a damaged file is repaired; a broken index is replaced; git worktree list and git status of the main checkout show nothing new; tree_of with uncommitted files has a new, a changed and a deleted file and leaves git status of the worktree as it was.
 - accept: The cases hold.
 - verify: cargo test --test land_tree_tests
+- commit: b913885a4d58887eabaa036f22b0654bf5ff34ef
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-458-claude): done — src/land_tree.rs: prepare and tree_of, with tests/land_tree_tests.rs; clippy clean, tests run in TEST
 
 ### T-459 · The built-in Rust land check runs in the fixed folder
 - status: open
@@ -10379,8 +10393,10 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-460 · phase land takes a follow-up fix of a task that has landed
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-460-claude
+- claimed: 2026-12-29T10:53+01:00
+- session: 9ba41e0a-2482-49f4-9cc2-d19731e139ba
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #76: a worker that finds a mistake after its landing had no way to land the fix. It reopened its task, lost it to another task, and the orchestrator merged by hand. This happened twice in one hour.
@@ -10422,14 +10438,14 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-462 · phase run test starts no task check while the tests are red
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-462-claude
 - priority: P0 · difficulty: 2 · type: bug
 - milestone: T-448
 - why: GitHub #75: after three failed tests phase started 27 task checks, which built the same crate again, reached their time limit and failed as expected: 11 of 58 minutes. The next run has to repeat them anyway.
 - summary: After failed tests the run ends at once instead of running the checks of finished tasks too.
 - final: Older tests that expect the opposite have to be judged one by one
-- files: src/cmd/run.rs, tests/run_red_tests_no_checks_tests.rs, tests/run_given_back_tests.rs, tests/run_covered_task_checks_tests.rs, tests/run_deferred_already_tests.rs
+- files: src/cmd/run.rs, tests/run_red_tests_no_checks_tests.rs, tests/run_given_back_tests.rs, tests/run_covered_task_checks_tests.rs, tests/run_deferred_already_tests.rs, tests/run_stages_tests.rs
 - read: src/cmd/retry_alone.rs, tests/support/run_1.rs, tests/support/run_2.rs
 - steps:
   1. In run_test of src/cmd/run.rs: when test_result is TestResult::Failed, call neither run_deferred_checks nor todo at all, so also no retry of given-back tasks. Passed, PassedAlone and Excused stay as they are.
@@ -10439,17 +10455,23 @@
   5. tests/run_red_tests_no_checks_tests.rs: a red test_cmd starts neither todo verify --wave nor --retry-given-back; the pending checks are named in not_run; the next green run runs them; a step that passed only alone and an accepted baseline still run them. Change the older tests that expect checks after a red test_cmd; delete none that tests something else.
 - accept: The cases hold and all run tests pass.
 - verify: cargo test --test run_red_tests_no_checks_tests --test run_given_back_tests --test run_covered_task_checks_tests --test run_deferred_already_tests --test run_baseline_failures_tests --test retry_alone_run_failed_tests
+- commit: 1b401bb3fe523e034121224ba35093128c1650e3
+- by: Reynan Henry Tandoyo
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-462-claude): files added: tests/run_stages_tests.rs — its test a_failing_test_cmd_after_passing_stages_fails_as_before expects the wave after a red test_cmd
+- note (2026-12-29, phase-T-462-claude): done — A red test_cmd now runs no task check and no given-back retry; the pending checks are listed in deferred_checks.not_run. Also changed tests/run_stages_tests.rs. Changes DEC-071 and GitHub #19 in one point: one report no longer lists failing tests and failing checks together.
 
 ### T-463 · phase knows why a task check is not covered
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-463-claude
+- claimed: 2026-12-29T10:55+01:00
+- session: 54978cc7-b63c-443b-a7b6-4d5d0bcdb595
 - priority: P0 · difficulty: 2 · type: feature
 - milestone: T-448
 - why: GitHub #83: the project could not find out why its checks ran a second time.
 - summary: phase can say why it has to run the check of a task a second time.
 - final: The change goes through every function of the file and must not change what is covered
-- files: src/select/covered.rs, tests/select_covered_reasons_tests.rs
+- files: src/select/covered.rs, tests/select_covered_reasons_tests.rs, src/cmd/test_changed.rs, tests/support/covered.rs
 - read: tests/select_covered_tests.rs, tests/select_covered_projects_tests.rs, tests/support/covered.rs
 - steps:
   1. In src/select/covered.rs change Proof::units_of and the functions it calls from Option to Result<_, String>, with the reason as text. Proof::covers becomes Proof::check(&self, command) -> Result<(), String>; keep covers as check(..).is_ok().
@@ -10460,6 +10482,7 @@
 - accept: The cases hold and all existing select_covered tests pass unchanged.
 - verify: cargo test --test select_covered_reasons_tests --test select_covered_tests --test select_covered_projects_tests --test select_covered_workspace_features_tests
 - note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, phase-T-463-claude): files added: src/cmd/test_changed.rs, tests/support/covered.rs — report() and units_of have new return types
 
 ### T-464 · Covered task checks count and are named in every run
 - status: open
@@ -10587,8 +10610,10 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-470 · A path inside its own package makes no land check needed
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-470-claude
+- claimed: 2026-12-29T10:58+01:00
+- session: aa2b58d3-d1e2-4516-bcab-5a4739854932
 - priority: P0 · difficulty: 1 · type: bug
 - milestone: T-448
 - why: GitHub #84: vendor/tauri/build.rs names ./scripts/bundle.global.js of its own package. phase took the word scripts for the folder scripts at the root of the repository, so a changed .mjs file there compiled the whole workspace.
@@ -10606,8 +10631,9 @@
 - note (2026-12-29, claude-opus-5.5): added
 
 ### T-471 · Finished tasks that wait for the land check can be put together
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-471-antigravity
+- claimed: 2026-12-29T11:00+01:00
 - priority: P0 · difficulty: 3 · type: feature
 - milestone: T-448
 - why: GitHub #84: seven finished tasks waited for a check of their own, 8 to 11 minutes each. Tasks that ran side by side change different files, so one check can judge them together.
@@ -10650,6 +10676,55 @@
 - accept: The cases hold and all land tests pass.
 - verify: cargo test --test land_together_tests --test land_fixed_folder_tests --test land_joining_uses_exe_tests --test land_cargo_dir_exe_tests --test land_todo_done_tests --test queue_land_check_tests
 - note (2026-12-29, claude-opus-5.5): added
+
+### T-473 · Python's search for plugins is no listing by a test
+- status: done
+- owner: claude-opus-5.5
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-448
+- why: importlib.metadata lists every folder of sys.path, also the project folder, while pytest loads its plugins; each Python test would count that folder (found by the worker of T-453, confirmed with pytest 9).
+- summary: phase does not mistake Python's own search for plugins for a test that looks into a folder.
+- files: src/assets/phase_pytest.py, tests/select_python_run_listings_tests.rs
+- read: src/select/python_run.rs
+- steps:
+  1. Ignore listings by importlib.metadata until pytest_load_initial_conftests runs.
+  2. Add a case: a test that calls importlib.metadata.distributions() still notes its tests folder.
+- accept: A plain test notes no folder.
+- verify: cargo test --test select_python_run_listings_tests
+- commit: 119bf0ea5390109a34bfd3a2640350837da3acba
+- by: Reynan Henry Tandoyo
+- note (2026-12-29, claude-opus-5.5): added
+- note (2026-12-29, claude-opus-5.5): done — The search for plugins before the first conftest.py is ignored; tried with pytest 9 and Python 3.12
+
+### T-474 · [M61] Rust tests start while cargo still builds, if a measurement shows that it pays
+- status: open
+- owner: —
+- priority: P2 · type: milestone
+- goal: It is known from a measurement in a large Rust workspace how much time phase test-changed would save by starting each test program as soon as it is built. When that is worth it, the change is planned as tasks here; else the idea is dropped with the numbers in the dossier.
+- why: phase starts the first Rust test only after the whole build. The one build of T-457 removes most of the build time of GitHub #74 (26 of 47 minutes); what is left decides whether more work pays. Idea from the --stream pass of github.com/Capataina/Galvanize.
+- summary: Find out whether large Rust projects get faster test runs when tests start during the build.
+- depends: T-448
+- note (2026-12-29, claude-opus-5.6): added
+
+### T-475 · Measure what is left of the Rust build in a large workspace after the one build
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: chore
+- milestone: T-474
+- why: Only the time left after T-457 can be saved by starting tests during the build.
+- summary: Measure how long tests wait for the build in a large project, and decide whether starting them earlier is worth the work.
+- depends: T-448
+- files: DOSSIER/
+- read: src/select/rust_run.rs, src/cmd/test_changed.rs
+- steps:
+  1. Wait until 2.4.0 is installed. Use the Rust workspace of GitHub #74 (30+ crates), with no cycle running there and nothing else heavy in phase queue. Change no file that is kept: use a worktree of its own for the edits.
+  2. Two cases: a change in the lowest crate, and a change in a crate that nothing depends on. Warm the build first, then make the edit.
+  3. For each case note the time of the one cargo call, when each test program is reported in its JSON messages (a small script that puts a time on every compiler-artifact line with an executable), and the time that the selected tests run after it.
+  4. Work out the saving: play the test times through the jobs of phase, once with all programs ready at the end of the build and once with each ready at its own time. A test that starts a program of the project waits for that program. This is the best case, because tests and compiler share the cores; say so.
+  5. Record the numbers with dossier found and show them to the owner with a recommendation. Proposed limit: go on when the first case saves 3 minutes or more, else drop the milestone.
+- accept: The dossier holds the build time, the test time and the possible saving of both cases, and the owner has the recommendation.
+- verify: dossier check
+- note (2026-12-29, claude-opus-5.6): added
 
 ## Ideas
 
