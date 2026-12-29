@@ -26,13 +26,17 @@
 //!   read of its source (PEP 3147) and every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
 //!   git blob id for a repository file, length, modification time and (up to
-//!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file, a
-//!   hash of the entry names for a listed folder, a hash of the names that match
-//!   for a folder searched with a pattern ([`Observation::Searched`], T-394),
-//!   and [`ABSENT`] for a path that does not exist. Written paths are digested after the run, every
-//!   other observation before it ([`Observation::after_run`]); the caller
-//!   decides when to call. [`digest_matches`] compares a recorded non-listing
-//!   digest against what is on disk now, hashing lazily at most once per path.
+//!   [`MAX_CONTENT_HASH_BYTES`]) SHA-256 content hash for any other file —
+//!   except pub's `.dart_tool/package_graph.json` (without `version` on root
+//!   packages) and `.flutter-plugins-dependencies` (without `date_created`),
+//!   which digest to `json:<sha256>` so a new build number or date selects no
+//!   test (GitHub #79) — a hash of the entry names for a listed folder, a hash
+//!   of the names that match for a folder searched with a pattern
+//!   ([`Observation::Searched`], T-394), and [`ABSENT`] for a path that does
+//!   not exist. Written paths are digested after the run, every other
+//!   observation before it ([`Observation::after_run`]); the caller decides
+//!   when to call. [`digest_matches`] compares a recorded non-listing digest
+//!   against what is on disk now, hashing lazily at most once per path.
 //! - [`env_digest`] and [`env_snapshot`] hash the environment a unit ran with,
 //!   leaving out `PHASE_*` run variables and the session/terminal/agent
 //!   variables of [`SESSION_ENV_RULES`]. Every unit run and test build starts
@@ -380,6 +384,17 @@ const HOOK_OUTPUT: &str = "output.json";
 
 /// The key of [`HOOK_OUTPUT`] that says when the hook ran.
 const HOOK_OUTPUT_TIME: &str = "timestamp";
+
+/// The file pub writes with the dependency graph of the package, directly in
+/// [`DART_TOOL_DIR`] (GitHub #79).
+const PUB_PACKAGE_GRAPH: &str = "package_graph.json";
+
+/// The file Flutter writes with its plugin paths and `date_created` (GitHub #79).
+const FLUTTER_PLUGINS_DEPS: &str = ".flutter-plugins-dependencies";
+
+/// Prefix of a content-only SHA-256 digest for a JSON file whose ignored fields
+/// can change its length (GitHub #79).
+const JSON_DIGEST_PREFIX: &str = "json:";
 
 /// Environment variables that would point git at another repository.
 const GIT_REDIRECT_ENV: [&str; 5] = [
@@ -1650,7 +1665,11 @@ impl<'a> DigestContext<'a> {
         if let Some(cached) = self.content_hashes.borrow().get(path) {
             return cached.clone();
         }
-        let result = if is_flutter_hook_output(path) {
+        let result = if let Some(content) = pub_file_content(path) {
+            content
+                .map(|bytes| hex(Sha256::digest(&bytes).as_slice()))
+                .map_err(|error| error.kind())
+        } else if is_flutter_hook_output(path) {
             sha256_hook_output(path)
         } else {
             sha256_file(path)
@@ -1871,13 +1890,17 @@ pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bo
     stat_digest_matches(recorded, &ctx.root.join(path), ctx)
 }
 
-/// [`ABSENT`], [`DIR`], `len:<bytes>:mtime:<ns>[:sha256:<hex>]` or [`UNREADABLE`].
+/// [`ABSENT`], [`DIR`], `json:<hex>`, `len:<bytes>:mtime:<ns>[:sha256:<hex>]`
+/// or [`UNREADABLE`].
 fn stat_digest(path: &Path, ctx: &DigestContext<'_>) -> String {
     match ctx.state(path) {
         PathState::Folder => DIR.to_string(),
         PathState::File { len, mtime } => {
             if len <= MAX_CONTENT_HASH_BYTES {
                 match ctx.file_sha256(path) {
+                    Ok(hash) if pub_file_kind(path).is_some() => {
+                        format!("{JSON_DIGEST_PREFIX}{hash}")
+                    }
                     Ok(hash) => format!("len:{len}:mtime:{mtime}:sha256:{hash}"),
                     Err(kind) if is_missing_kind(kind) => ABSENT.to_string(),
                     Err(_) => UNREADABLE.to_string(),
@@ -1896,6 +1919,14 @@ fn stat_digest_matches(recorded: &str, path: &Path, ctx: &DigestContext<'_>) -> 
     match ctx.state(path) {
         PathState::Folder => recorded == DIR,
         PathState::File { len, mtime } => {
+            if let Some(expected_hash) = parse_json_digest(recorded) {
+                if len > MAX_CONTENT_HASH_BYTES {
+                    return false;
+                }
+                return ctx
+                    .file_sha256(path)
+                    .is_ok_and(|actual| actual == expected_hash);
+            }
             let Some(rec) = parse_stat_digest(recorded) else {
                 return false;
             };
@@ -1917,6 +1948,12 @@ fn stat_digest_matches(recorded: &str, path: &Path, ctx: &DigestContext<'_>) -> 
         PathState::Missing => recorded == ABSENT,
         PathState::Unreadable => recorded == UNREADABLE,
     }
+}
+
+/// Parses `json:<64-hex-chars>` and returns the SHA-256 hex digest.
+fn parse_json_digest(digest: &str) -> Option<&str> {
+    let hash = digest.strip_prefix(JSON_DIGEST_PREFIX)?;
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
 }
 
 /// Parsed fields of `len:<bytes>:mtime:<ns>[:sha256:<hex>]`.
@@ -1976,6 +2013,79 @@ fn sha256_hook_output(path: &Path) -> Result<String, io::ErrorKind> {
     };
     let content = without_time.as_deref().unwrap_or(&bytes);
     Ok(hex(Sha256::digest(content).as_slice()))
+}
+
+/// Which of pub's generated JSON files `path` is, if any (GitHub #79).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PubFile {
+    /// `.dart_tool/package_graph.json`.
+    PackageGraph,
+    /// `.flutter-plugins-dependencies`.
+    FlutterPluginsDeps,
+}
+
+/// Identifies `.dart_tool/package_graph.json` (directly in `.dart_tool`) and
+/// `.flutter-plugins-dependencies`, comparing names with [`fold`].
+fn pub_file_kind(path: &Path) -> Option<PubFile> {
+    let name = fold(&path.file_name()?.to_string_lossy());
+    if name == PUB_PACKAGE_GRAPH {
+        let dir = path.parent()?;
+        (folded_name_at(dir, 0).as_deref() == Some(DART_TOOL_DIR)).then_some(PubFile::PackageGraph)
+    } else if name == FLUTTER_PLUGINS_DEPS {
+        Some(PubFile::FlutterPluginsDeps)
+    } else {
+        None
+    }
+}
+
+/// The content to hash for one of pub's generated JSON files (GitHub #79):
+/// - `.dart_tool/package_graph.json` without `version` on packages named in
+///   `roots`;
+/// - `.flutter-plugins-dependencies` without `date_created` at the top level.
+///
+/// Returns `None` for any other path. A file that is not a JSON object of the
+/// expected shape counts by its raw bytes.
+fn pub_file_content(path: &Path) -> Option<io::Result<Vec<u8>>> {
+    let kind = pub_file_kind(path)?;
+    Some(fs::read(path).map(|bytes| {
+        let stripped = match kind {
+            PubFile::PackageGraph => strip_package_graph(&bytes),
+            PubFile::FlutterPluginsDeps => strip_flutter_plugins_deps(&bytes),
+        };
+        stripped.unwrap_or(bytes)
+    }))
+}
+
+fn strip_package_graph(bytes: &[u8]) -> Option<Vec<u8>> {
+    let serde_json::Value::Object(mut object) = serde_json::from_slice(bytes).ok()? else {
+        return None;
+    };
+    let roots: BTreeSet<String> = object
+        .get("roots")?
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_string))
+        .collect::<Option<_>>()?;
+    let packages = object.get_mut("packages")?.as_array_mut()?;
+    for package in packages {
+        let entry = package.as_object_mut()?;
+        if entry
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| roots.contains(name))
+        {
+            entry.remove("version");
+        }
+    }
+    serde_json::to_vec(&object).ok()
+}
+
+fn strip_flutter_plugins_deps(bytes: &[u8]) -> Option<Vec<u8>> {
+    let serde_json::Value::Object(mut object) = serde_json::from_slice(bytes).ok()? else {
+        return None;
+    };
+    object.remove("date_created");
+    serde_json::to_vec(&object).ok()
 }
 
 fn is_missing(error: &io::Error) -> bool {
