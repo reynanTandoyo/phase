@@ -10141,11 +10141,11 @@
 - note (2026-12-27, claude-opus-5.5): files added: Cargo.lock — The version is also in the lock file
 - note (2026-12-27, claude-opus-5.5): done — The release build took 57 seconds in the measurement, and phase is as fast as before
 
-### T-448 · [M60] GitHub #74 to #83: fewer needless tests, one Rust build, safe landings
+### T-448 · [M60] GitHub #74 to #84: fewer needless tests, one Rust build, safe and fast landings
 - status: open
 - owner: —
 - priority: P0 · type: milestone
-- goal: phase test-changed builds a Rust workspace in one call, and build numbers, Flutter's own files, a new pytest file and files of other stacks select no test that does not need them. phase run test starts no task check while the tests are red and says which checks the run covered. phase land checks exactly the code that lands, takes a follow-up fix, and knows every worker that phase dispatch started. Released as 2.4.0.
+- goal: phase test-changed builds a Rust workspace in one call, and build numbers, Flutter's own files, a new pytest file and files of other stacks select no test that does not need them. phase run test starts no task check while the tests are red and says which checks the run covered. phase land checks exactly the code that lands, compiles only what changed, checks all waiting tasks together, takes a follow-up fix, and knows every worker that phase dispatch started. Released as 2.4.0.
 - why: In two projects needless tests, repeated compiling and repeated checks cost 7 to 26 minutes per run, about one landing per cycle failed for a reason outside its task, and a landing could pass with code that is not the code being landed.
 - summary: Test runs get shorter in the other projects, and workers land their work without false errors.
 - note (2026-12-29, claude-opus-5.5): added
@@ -10489,14 +10489,15 @@
 - milestone: T-448
 - why: Agents in other projects read these texts; the old ones would be wrong.
 - summary: The built-in help says how the new version works.
-- depends: T-460,T-461,T-464,T-459,T-457,T-454,T-452
+- depends: T-460,T-461,T-464,T-457,T-454,T-452,T-472
 - files: src/assets/worker.md, src/assets/orchestrator.md, src/assets/tests.md
 - read: src/cmd/land.rs, src/cmd/run.rs, tests/run_covered_task_checks_tests.rs
 - steps:
   1. src/assets/worker.md, after the line about a successful land: A mistake that you find after landing: commit the fix on your task branch and run phase land <id> --note "<what>" again before phase leave. The task stays done. Never run todo reopen for it.
   2. src/assets/orchestrator.md, at the lines about phase run test and covered checks: while test_cmd is red no task check runs, they stay pending for the next run; phase says how many checks the run covered and why the others run. At the lines about dispatch: a worker whose start was interrupted shows as start not confirmed and can land; phase dispatch <id> --again only when it does not work.
   3. src/assets/tests.md, Rust: phase builds the tests of all packages in one call with the features of the workspace; a package that breaks fails only its own tests and those that use it. Python: a new test file runs only itself and the tests that list the folder; what pytest lists itself does not count. Dart: a new version in pubspec.yaml runs only tests that read the file.
-  4. Keep each text as short as its neighbours. Plain words, no new headings.
+  4. src/assets/worker.md and src/assets/orchestrator.md, at the lines about phase land: tasks that wait for the built-in Rust check are checked together and land one after the other; when the group fails, phase finds the task that breaks it and only that one gets the error (GitHub #84).
+  5. Keep each text as short as its neighbours. Plain words, no new headings.
 - accept: The texts say what the code does, and the tests that compare the help texts pass.
 - verify: cargo test --test run_covered_task_checks_tests
 - note (2026-12-29, claude-opus-5.5): added
@@ -10509,7 +10510,7 @@
 - why: The three Rust fixes depend on how the real cargo behaves.
 - summary: Real Rust projects prove that the new build and the new landing check work.
 - final: Needs a real sample with several parts
-- depends: T-457,T-455,T-459,T-460
+- depends: T-457,T-455,T-460,T-472,T-470
 - files: live/rust_workspace.py, live/run.py
 - read: live/rust_inputs.py, live/clashes.py, src/cmd/land.rs
 - steps:
@@ -10517,7 +10518,8 @@
   2. A workspace at the root with the packages low (features x and y), a (uses low with x), b (uses low with y), c (no lib, one bin and one test) and a folder web with a text file. First run: everything passes, and the output of cargo says Compiling low once.
   3. Then: a change in low selects a and b and not c; a changed file in web and a new one select nothing, also no doc unit; a broken b fails the units of b and leaves a and c passed.
   4. Land check: two worktrees made with git worktree add and a custom launch command that starts nothing, so that phase dispatch records them. The first adds a constant to low, the second uses it after a rebase; both land, although the first worktree is deleted in between. A build script in low that writes the path of its folder into its output must not break the second landing.
-  5. Every step prints ok <what> or the wrong value. The script stays under 90 seconds on this PC.
+  5. Shared check: three more worktrees change a, b and c and call phase land at the same time while a first check runs. All three land, the journal shows one check for the three (checked_with), and the output of cargo names low only when low changed. A change of web/build.mjs lands without a check, although the build script of low names ./web/x.js of its own package.
+  6. Every step prints ok <what> or the wrong value. The script stays under 120 seconds on this PC.
 - accept: The script passes with the new program, and with 2.3.2 it fails at the compile count, at the file in web and at the second landing.
 - verify: python -m py_compile live/rust_workspace.py live/run.py
 - note (2026-12-29, claude-opus-5.5): added
@@ -10556,7 +10558,7 @@
 - read: src/assets/worker.md
 - steps:
   1. Cargo.toml: version = "2.4.0". Run cargo check once so that Cargo.lock follows.
-  2. CHANGELOG.md: a section ## 2.4.0 (<date of the day>) above 2.3.2 in the style of the one below it: M60: GitHub #74 to #83, then one line for each fix with its task and issue number.
+  2. CHANGELOG.md: a section ## 2.4.0 (<date of the day>) above 2.3.2 in the style of the one below it: M60: GitHub #74 to #84, then one line for each fix with its task and issue number.
   3. A note at the top of the section: after the update most Rust and Flutter tests run once more, because the programs are built in another way and some records have a new form; run phase agents install and phase skill install once in each project to get the new texts.
 - accept: cargo check passes and phase version would print 2.4.0.
 - verify: cargo check
@@ -10569,7 +10571,7 @@
 - milestone: T-448
 - why: The README describes the order of a red run and the landing as they were before.
 - summary: The README describes the new version.
-- depends: T-459,T-460,T-464
+- depends: T-460,T-464,T-472
 - files: README.md
 - read: src/cmd/run.rs, src/cmd/land.rs
 - steps:
@@ -10578,9 +10580,75 @@
   3. Text about the built-in land check: it runs on a copy of the commit in target/phase-land-check/tree, one check at a time (GitHub #81).
   4. Section Covered task checks: a check counts also when other tests of the run failed, and phase names the reason for each check that runs again (GitHub #83).
   5. Row TEST of the phase table and the first list of phases: the task checks run after test_cmd and only when it passed.
-  6. Keep each text as short as its neighbours.
+  6. Text about the built-in land check: only packages that changed and those that use them are compiled, and all waiting tasks share one check (GitHub #84).
+  7. Keep each text as short as its neighbours.
 - accept: The README says what the code does.
 - verify: cargo check
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-470 · A path inside its own package makes no land check needed
+- status: open
+- owner: —
+- priority: P0 · difficulty: 1 · type: bug
+- milestone: T-448
+- why: GitHub #84: vendor/tauri/build.rs names ./scripts/bundle.global.js of its own package. phase took the word scripts for the folder scripts at the root of the repository, so a changed .mjs file there compiled the whole workspace.
+- summary: A change in a script folder no longer compiles all Rust code before it lands.
+- files: src/presets.rs, tests/presets_own_package_paths_tests.rs
+- read: tests/presets_references_file_tests.rs, tests/support/presets.rs
+- steps:
+  1. add_source in src/presets.rs puts every part of every string literal of a build script or macro crate into source.parts, and EscapingSource::names compares them with the first folder and the file name of a changed path. Leave the parts of a literal out when all of this is true: the literal has a / with a name on both sides or starts with ./; it holds no ..; resolved against the folder of the file or against one of context.manifest_dirs it is an existing file or folder (join_path(self.root, ..).exists()); and the same literal resolved against the root of the repository does not exist.
+  2. Skip that test when the folder it was resolved against is the root of the repository itself (an empty path), because there both are the same place.
+  3. Everything else stays: a literal with .., a single word such as "scripts", and a path that exists nowhere or in both places count as today, because a build script can climb with .parent() and join the parts.
+  4. Extend the doc comment of the field parts with this rule and name GitHub #84.
+  5. tests/presets_own_package_paths_tests.rs, with the helpers of tests/presets_references_file_tests.rs: vendor/tauri/build.rs with PathBuf::from("./scripts/bundle.global.js") and a .parent() elsewhere, the file exists in vendor/tauri/scripts: a changed scripts/y.mjs is independent. The same with the file missing there, with a file of the same path at the root, with join("scripts"), and with ../../scripts/x.js: referenced. A changed vendor/tauri/scripts/bundle.global.js is affected as today.
+- accept: The cases hold and tests/presets_references_file_tests.rs passes unchanged.
+- verify: cargo test --test presets_own_package_paths_tests --test presets_references_file_tests
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-471 · Finished tasks that wait for the land check can be put together
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: feature
+- milestone: T-448
+- why: GitHub #84: seven finished tasks waited for a check of their own, 8 to 11 minutes each. Tasks that ran side by side change different files, so one check can judge them together.
+- summary: Preparation for one shared check for all tasks that are waiting to land.
+- final: Several processes share files and a line; a mistake lets an unchecked task land
+- depends: T-458
+- files: src/land_batch.rs, src/lib.rs, src/queue.rs, tests/land_batch_tests.rs
+- read: src/cmd/land.rs, src/land_tree.rs, tests/queue_land_check_tests.rs, tests/support/queue_helpers.rs
+- steps:
+  1. New module src/land_batch.rs. A task that joins the line of the land check first writes <phase folder>/run/land-ready/<task>.json with the task, the commit (its branch, rebased and clean), its merge base with the target, the check command and the process id. A guard removes the file when the process leaves the line.
+  2. pub fn members(phase_dir, own_task) -> Vec<Ready>: the entry of the caller first, then those of the other tasks that wait in LandCheckLine (LandCheckLine::snapshot), in order of arrival, with the same check command and a living process.
+  3. pub fn combine(main_root, target, &[Ready]) -> Combined { trees, left_out }: start with the tree of the target and add one member after the other with git merge-tree --write-tree --merge-base=<its base> <tree so far> <its commit>. trees[i] is the tree with the first i+1 members. Exit code 1 is a conflict: the member is left out and stays in the line for the next check. Tried on 2026-12-29 with git 2.47: trees are accepted on both sides, and no branch, index or folder changes. When git does not know the options (before 2.40), the result has only the first member.
+  4. pub fn judge(trees, check: impl FnMut(&str) -> Result<bool, PhaseError>) -> Verdict: check the last tree. When it passes, all pass. When it fails and there is one member, that one failed. Else find by halving the shortest prefix that fails: its last member failed, those before it passed, those behind it are undecided. A check of a tree that was judged already is not repeated.
+  5. Results: <phase folder>/run/land-result/<task>.json with the commit it is for, passed or failed, the target commit, the commits of all members that passed together, and for a failure the end of the output. pub fn take_result(phase_dir, task, commit) -> Option<LandResult> reads and removes it; one for another commit is removed and gives None.
+  6. src/queue.rs: LandCheckLine::acquire_unless(task, on_wait, is_done: impl FnMut() -> bool) -> Result<Option<LandGuard>, PhaseError>: as acquire, but is_done is asked on each round of the wait and once more right after the lock was taken; true gives the place back and returns None.
+  7. tests/land_batch_tests.rs with a real git repository and a fake check: three members pass with one check; the second of four is bad: it fails, the first passes, two are undecided, with at most three checks; two members that only break together: the later one fails; a conflict is left out; a dead process and another check command are no members; a result for an old commit is ignored; the branches and git status are the same afterwards.
+- accept: The cases hold.
+- verify: cargo test --test land_batch_tests --test queue_land_check_tests
+- note (2026-12-29, claude-opus-5.5): added
+
+### T-472 · phase land checks all waiting tasks in one go
+- status: open
+- owner: —
+- priority: P0 · difficulty: 3 · type: feature
+- milestone: T-448
+- why: GitHub #84: with one check for all waiting tasks, seven finished tasks need one or two checks instead of seven or more, and tasks that depend on them can start earlier.
+- summary: Workers that finish at the same time land together after one shared check.
+- final: Changes the core of the landing for several workers at once
+- depends: T-459,T-471
+- files: src/cmd/land.rs, src/cmd/status.rs, tests/land_together_tests.rs
+- read: src/land_batch.rs, src/land_tree.rs, src/queue.rs, tests/land_joining_uses_exe_tests.rs, tests/support/land_helpers.rs
+- steps:
+  1. Only the built-in Rust check in the fixed folder (T-459) works for a group. A configured land_check_cmd, a worktree with its own target folder and phase land --check stay as they are.
+  2. In pre_lock_land_check, when the check is needed: run todo done --dry-run first, so a task that todo would refuse never joins a group. Then write the entry (land_batch), wait with acquire_unless, whose is_done looks for a result for the own commit. With a result: passed goes on to the landing, failed returns the error of a failed land check with its output and the line: checked together with <tasks>, and this task is the one that breaks.
+  3. With the lock: read the newest target commit, take the members, combine, and judge with land_tree::prepare and the check command for each tree. Write the results of all members before the lock is given back. Undecided and left out members keep waiting; the next one in the line leads. Print: Checking T-1, T-2 and T-3 together (`<command>`)...
+  4. Under the land lock the pass of a group holds for a member when everything that reached the target since the target commit of the group is a member of it (LandRecord with a commit of a task whose result passed with it) or changed only files the check does not depend on. Then nothing is repeated, although the members land one after the other. Anything else is judged as today, and a repeated check under the lock is for this task alone.
+  5. Between the first and the last landing of a group the target can hold only a part of it for a moment. Say in the module comment why that is accepted: the group as a whole passed, its members land within seconds, and the next check always starts from the newest target.
+  6. The land report and the journal get checked_with: [tasks]. phase status shows Checking: T-1, T-2, T-3 together for <time>; waiting: ... from the entries.
+  7. tests/land_together_tests.rs with the exe and a slow fake cargo on PATH that counts its calls: three tasks that finish while a first check runs land after one more check; two tasks that only break together: the later one gets the error and the other lands; the leader is killed during the check: the next one leads and nobody hangs; a task with a new commit after its result is checked again; a task that lands without a check (no Rust file) in between does not void the pass.
+- accept: The cases hold and all land tests pass.
+- verify: cargo test --test land_together_tests --test land_fixed_folder_tests --test land_joining_uses_exe_tests --test land_cargo_dir_exe_tests --test land_todo_done_tests --test queue_land_check_tests
 - note (2026-12-29, claude-opus-5.5): added
 
 ## Ideas
