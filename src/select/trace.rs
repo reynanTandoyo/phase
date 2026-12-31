@@ -22,7 +22,11 @@
 //!   `.dart_tool/hooks_runner` are dropped and left out of listings the same way
 //!   ([`is_flutter_hook_note`], GitHub #72); Flutter's notes in the `bin/cache`
 //!   folder of its SDK are dropped and left out the same way
-//!   ([`is_flutter_sdk_note`], GitHub #77), and so are the packages that cargo
+//!   ([`is_flutter_sdk_note`], GitHub #77), pub's cached package version and
+//!   advisory lists under `hosted/<server>/.cache/` are dropped and left out of
+//!   listings the same way ([`is_pub_version_list`]; which packages a test uses
+//!   is fixed by `pubspec.lock` and `.dart_tool/package_config.json`, which
+//!   stay inputs), and so are the packages that cargo
 //!   downloads for every project ([`is_cargo_registry`], GitHub #86); a `__pycache__` `.pyc` read becomes a
 //!   read of its source (PEP 3147) and every other `__pycache__` path is dropped.
 //! - [`digest`] and [`digest_all`] compute the digest of each observation: a
@@ -1255,6 +1259,7 @@ impl Normalizer {
             || self.is_vitest_cache_file(&abs)
             || self.is_flutter_hook_file(&abs)
             || self.is_flutter_sdk_file(&abs)
+            || self.is_pub_version_list_file(&abs)
             || self.is_cargo_registry_file(&abs)
         {
             return Ok(Place::Dropped);
@@ -1332,6 +1337,12 @@ impl Normalizer {
     /// see [`is_flutter_sdk_note`].
     fn is_flutter_sdk_file(&self, abs: &AbsPath) -> bool {
         is_flutter_sdk_note(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
+    }
+
+    /// True when `abs` is one of pub's cached package version or advisory lists,
+    /// see [`is_pub_version_list`].
+    fn is_pub_version_list_file(&self, abs: &AbsPath) -> bool {
+        is_pub_version_list(Path::new(&self.render_abs(&abs.prefix, &abs.parts)))
     }
 
     /// True when `abs` is something cargo downloads for every project, see
@@ -1920,7 +1931,11 @@ fn path_digest(path: &str, ctx: &DigestContext<'_>) -> String {
 pub fn digest_matches(recorded: &str, path: &str, ctx: &DigestContext<'_>) -> bool {
     // A record of an older phase may still have one of these files.
     let file = Path::new(path.strip_prefix(ABS_PREFIX).unwrap_or(path));
-    if is_flutter_hook_note(file) || is_flutter_sdk_note(file) || is_cargo_registry(file) {
+    if is_flutter_hook_note(file)
+        || is_flutter_sdk_note(file)
+        || is_pub_version_list(file)
+        || is_cargo_registry(file)
+    {
         return true;
     }
     if recorded == OUTPUT {
@@ -2322,6 +2337,27 @@ fn is_flutter_sdk_note(path: &Path) -> bool {
             .is_some_and(|bin| bin.join("flutter.bat").is_file() || bin.join("flutter").is_file())
 }
 
+/// True when `path` is one of pub's cached package version or advisory lists
+/// (`<pub cache>/hosted/<server>/.cache/<package>-versions.json` or
+/// `<package>-advisories.json`, T-501). Every online `flutter pub get` in any
+/// project on the PC rewrites these files with a new `_fetchedAt`; which
+/// packages a test uses is fixed by `pubspec.lock` and
+/// `.dart_tool/package_config.json`, which stay inputs.
+fn is_pub_version_list(path: &Path) -> bool {
+    let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    let is_list = name.ends_with("-versions.json") || name.ends_with("-advisories.json");
+    let named_at = |up: usize, expected: &str| {
+        dir.ancestors()
+            .nth(up)
+            .and_then(Path::file_name)
+            .is_some_and(|found| found.eq_ignore_ascii_case(expected))
+    };
+    is_list && named_at(0, ".cache") && named_at(2, "hosted")
+}
+
 /// True when `path` is the `index`, `cache` or `src` folder of a cargo registry
 /// or lies below one (see [`CARGO_REGISTRY`], GitHub #86). All projects of the
 /// PC share these files, so another project's `cargo update` rewrites them.
@@ -2366,7 +2402,10 @@ fn read_names(dir: &Path) -> io::Result<Vec<(String, bool)>> {
             continue;
         }
         let path = dir.join(&name);
-        if is_vitest_cache_path(&path) || is_flutter_hook_note(&path) || is_flutter_sdk_note(&path)
+        if is_vitest_cache_path(&path)
+            || is_flutter_hook_note(&path)
+            || is_flutter_sdk_note(&path)
+            || is_pub_version_list(&path)
         {
             continue;
         }
