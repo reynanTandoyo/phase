@@ -421,6 +421,10 @@ struct MainFile {
     /// traced record in `units` are kept (T-340).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     envs: BTreeMap<String, EnvVars>,
+    /// Environment digest -> the text of its `PATH` (T-496), for the digests in
+    /// `envs`. Older stores have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    env_paths: BTreeMap<String, String>,
     /// [`list_key`] -> the last answer of the project's runner (DEC-081).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     lists: BTreeMap<String, TestList>,
@@ -462,6 +466,8 @@ enum Change {
     Env {
         digest: String,
         vars: EnvVars,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
     List {
         key: String,
@@ -917,6 +923,8 @@ struct Contents {
     serial_causes: BTreeMap<String, SerialCause>,
     /// Environment digest -> variables, kept once per digest in use (T-340).
     envs: BTreeMap<String, EnvVars>,
+    /// Environment digest -> the text of its `PATH`, kept as long as `envs`.
+    env_paths: BTreeMap<String, String>,
     /// The last answer of every project's runner, by [`list_key`] (DEC-081).
     lists: BTreeMap<String, TestList>,
 }
@@ -962,6 +970,7 @@ impl Contents {
             self.set_serial(unit, *on, cause.clone());
         }
         self.envs.extend(pending.envs.clone());
+        self.env_paths.extend(pending.env_paths.clone());
         self.lists.extend(pending.lists.clone());
         self.prune_envs();
     }
@@ -979,6 +988,8 @@ impl Contents {
             .filter(|digest| !digest.is_empty())
             .collect();
         self.envs.retain(|digest, _| used.contains(digest.as_str()));
+        let envs = &self.envs;
+        self.env_paths.retain(|digest, _| envs.contains_key(digest));
     }
 }
 
@@ -993,6 +1004,7 @@ struct Pending {
     serial: BTreeMap<String, (bool, Option<SerialCause>)>,
     /// Environments; only those a record refers to are written.
     envs: BTreeMap<String, EnvVars>,
+    env_paths: BTreeMap<String, String>,
     lists: BTreeMap<String, TestList>,
 }
 
@@ -1008,6 +1020,7 @@ struct Files {
     tables: Tables,
     /// The environments in the files, also those no record refers to now.
     envs: BTreeMap<String, EnvVars>,
+    env_paths: BTreeMap<String, String>,
 }
 
 impl Files {
@@ -1032,6 +1045,7 @@ impl Files {
             self.added += length;
         }
         contents.envs.extend(self.envs.clone());
+        contents.env_paths.extend(self.env_paths.clone());
         contents.prune_envs();
     }
 
@@ -1057,7 +1071,10 @@ impl Files {
             }
             Change::Fail { unit } => contents.set_unit(&unit, None),
             Change::Serial { unit, on, cause } => contents.set_serial(&unit, on, cause),
-            Change::Env { digest, vars } => {
+            Change::Env { digest, vars, path } => {
+                if let Some(path) = path {
+                    self.env_paths.insert(digest.clone(), path);
+                }
                 self.envs.insert(digest, vars);
             }
             Change::List { key, list } => {
@@ -1154,6 +1171,7 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
                 serial: old.serial,
                 serial_causes: BTreeMap::new(),
                 envs: old.envs,
+                env_paths: BTreeMap::new(),
                 lists: old.lists,
             };
             return (old.version == OLD_VERSION).then(|| (contents, Files::default()));
@@ -1162,6 +1180,7 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
     let mut files = Files {
         main: Some((main.id, length(bytes))),
         envs: main.envs,
+        env_paths: main.env_paths,
         ..Files::default()
     };
     let sets = main.tables.sets.len();
@@ -1183,6 +1202,7 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
         serial: main.serial,
         serial_causes: main.serial_causes,
         envs: files.envs.clone(),
+        env_paths: files.env_paths.clone(),
         lists: main.lists,
     };
     Some((contents, files))
@@ -1340,14 +1360,20 @@ impl PassStore {
         self.contents.envs.get(digest)
     }
 
+    /// The text of `PATH` in the environment with digest `digest`. `None` when it
+    /// had none or an older phase recorded it (T-496).
+    pub fn env_path(&self, digest: &str) -> Option<&str> {
+        self.contents.env_paths.get(digest).map(String::as_str)
+    }
+
     /// Every stored environment map, keyed by environment digest.
     pub fn envs(&self) -> &BTreeMap<String, BTreeMap<String, String>> {
         &self.contents.envs
     }
 
-    /// Stores the variable value-hash map for `snapshot.digest` (never raw
-    /// values) so a future environment change can name which variables differed
-    /// (T-340). Digests that no record references are pruned when records
+    /// Stores the variable value-hash map for `snapshot.digest` so a future
+    /// environment change can name which variables differed (T-340). The only raw
+    /// value is that of `PATH` (T-496). Digests that no record references are pruned when records
     /// change and when saving.
     pub fn record_env(&mut self, snapshot: &EnvSnapshot) {
         if snapshot.digest.is_empty() {
@@ -1356,6 +1382,11 @@ impl PassStore {
         for envs in [&mut self.contents.envs, &mut self.pending.envs] {
             if envs.get(&snapshot.digest) != Some(&snapshot.vars) {
                 envs.insert(snapshot.digest.clone(), snapshot.vars.clone());
+            }
+        }
+        if let Some(path) = &snapshot.path {
+            for paths in [&mut self.contents.env_paths, &mut self.pending.env_paths] {
+                paths.insert(snapshot.digest.clone(), path.clone());
             }
         }
     }
@@ -1550,10 +1581,16 @@ impl PassStore {
             Ok(())
         };
         for (digest, vars) in &self.pending.envs {
-            if self.contents.envs.contains_key(digest) && files.envs.get(digest) != Some(vars) {
+            let path = self.pending.env_paths.get(digest);
+            let is_known = files.envs.get(digest) == Some(vars)
+                && (path.is_none() || files.env_paths.get(digest) == path);
+            if self.contents.envs.contains_key(digest) && !is_known {
                 files.envs.insert(digest.clone(), vars.clone());
-                let (digest, vars) = (digest.clone(), vars.clone());
-                push(Rows::default(), Change::Env { digest, vars })?;
+                if let Some(path) = path {
+                    files.env_paths.insert(digest.clone(), path.clone());
+                }
+                let (digest, vars, path) = (digest.clone(), vars.clone(), path.cloned());
+                push(Rows::default(), Change::Env { digest, vars, path })?;
             }
         }
         for (unit, record) in &self.pending.units {
@@ -1606,6 +1643,7 @@ impl PassStore {
             serial: contents.serial.clone(),
             serial_causes: contents.serial_causes.clone(),
             envs: contents.envs.clone(),
+            env_paths: contents.env_paths.clone(),
             lists: contents.lists.clone(),
         })?;
         write_atomic_str(&self.path, &text)?;
@@ -1617,6 +1655,7 @@ impl PassStore {
             added: 0,
             tables,
             envs: contents.envs.clone(),
+            env_paths: contents.env_paths.clone(),
         })
     }
 }

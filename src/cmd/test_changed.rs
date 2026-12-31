@@ -195,7 +195,8 @@ use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
 use crate::select::covered::{CheckFiles, Proof, passed_units};
 use crate::select::dart_run::{shared_only_pubspec, without_tool_inputs};
 use crate::select::engine::{
-    NoHistoryBase, TraceContext, changed_paths, select_since, select_traced_since, traced_inputs,
+    NoHistoryBase, PathFolders, TraceContext, changed_paths, select_since, select_traced_since,
+    traced_inputs,
 };
 use crate::select::js::NODE_KIND;
 use crate::select::js_run::{JsRunner, JsRunnerKind};
@@ -791,6 +792,9 @@ struct Plan {
     tracing: Tracing,
     /// The environment snapshot of this run, recorded with every traced pass.
     env: EnvSnapshot,
+    /// The folders of `PATH` that were read to compare it, for every selection
+    /// of this run.
+    path_folders: PathFolders,
     /// The base that judged the units without pass history, if any (DEC-054).
     no_history: Option<NoHistoryBase>,
     /// `--all` or `--audit`: every unit is tried under the tracer.
@@ -842,6 +846,7 @@ impl Plan {
         keep_files_without_unit(&mut listed, &projects);
 
         let env = trace::current_env_snapshot();
+        let path_folders = PathFolders::default();
         let mut selection = match &tracing {
             Tracing::On => {
                 let judged = if all {
@@ -856,7 +861,7 @@ impl Plan {
                     config.test_select_separate(),
                     &judged,
                     all,
-                    TraceContext::with_env(root, &env),
+                    TraceContext::with_env(root, &env).with_path_folders(&path_folders),
                     config.test_select_ignore(),
                     config.test_select_global(),
                     no_history.as_ref(),
@@ -910,6 +915,7 @@ impl Plan {
             selection,
             tracing,
             env,
+            path_folders,
             no_history,
             whole: asking == Asking::Always,
         })
@@ -1523,6 +1529,7 @@ fn unit_changed_deps(plan: &Plan, unit: &TestUnit, choice: &Choice) -> Option<BT
         | Reason::Untraceable(_)
         | Reason::ToolchainChanged
         | Reason::EnvChanged { .. }
+        | Reason::PathFindsAnother { .. }
         | Reason::IgnoreRemoved { .. }
         | Reason::Unchanged { .. }
         | Reason::PassedEarlierInRun => None,
@@ -3372,7 +3379,7 @@ impl TracedRuns<'_> {
             &[],
             &passes,
             false,
-            TraceContext::with_env(&plan.root, &plan.env),
+            TraceContext::with_env(&plan.root, &plan.env).with_path_folders(&plan.path_folders),
             &plan.user_ignore,
             &plan.user_global,
             None,

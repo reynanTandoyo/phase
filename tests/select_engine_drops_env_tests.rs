@@ -292,7 +292,7 @@ fn traced_changed_env_names_changed_vars_up_to_five_and_counts_others() {
 }
 
 #[test]
-fn pass_store_keeps_env_hashes_once_per_digest_drops_unused_and_never_stores_values() {
+fn pass_store_keeps_env_hashes_once_per_digest_drops_unused_and_only_path_as_text() {
     let (repo_dir, _outside_dir, outside_file) = init_traced_repo();
     let root = repo_dir.path();
     let unit_a = py_unit(
@@ -310,8 +310,15 @@ fn pass_store_keeps_env_hashes_once_per_digest_drops_unused_and_never_stores_val
     let project = py_project("", vec![unit_a.clone(), unit_b.clone()], &[]);
 
     let secret_val = "top-secret-api-token-never-save-me";
-    let snap1 = env_snapshot([("PATH", "/custom/bin"), ("SECRET_KEY", secret_val)]);
-    let snap2 = env_snapshot([("PATH", "/other/bin"), ("SECRET_KEY", secret_val)]);
+    let snap_with = |path| {
+        env_snapshot([
+            ("PATH", path),
+            ("SECRET_KEY", secret_val),
+            ("TOOLS_PATH", "/hashed/folder"),
+        ])
+    };
+    let snap1 = snap_with("/custom/bin");
+    let snap2 = snap_with("/other/bin");
 
     let store_dir = tempfile::tempdir().unwrap();
     let mut store = PassStore::load(store_dir.path()).unwrap();
@@ -334,7 +341,7 @@ fn pass_store_keeps_env_hashes_once_per_digest_drops_unused_and_never_stores_val
     );
     store.save().unwrap();
 
-    // Stored once for the shared digest, and raw values never appear on disk.
+    // Stored once for the shared digest, and only PATH is on disk as text (DEC-102).
     let raw = fs::read_to_string(store.path()).unwrap();
     assert!(raw.contains("SECRET_KEY"), "{raw}");
     assert!(
@@ -342,13 +349,15 @@ fn pass_store_keeps_env_hashes_once_per_digest_drops_unused_and_never_stores_val
         "raw env value leaked into store: {raw}"
     );
     assert!(
-        !raw.contains("/custom/bin"),
-        "raw PATH leaked into store: {raw}"
+        !raw.contains("/hashed/folder"),
+        "raw env value leaked into store: {raw}"
     );
+    assert_eq!(raw.matches("/custom/bin").count(), 1, "{raw}");
 
     let loaded = PassStore::load(store_dir.path()).unwrap();
     assert_eq!(loaded.envs().len(), 1);
     assert_eq!(loaded.env(&snap1.digest), Some(&snap1.vars));
+    assert_eq!(loaded.env_path(&snap1.digest), Some("/custom/bin"));
 
     // One unit moves to snap2: both digests stay because unit_a still uses snap1.
     let mut store = loaded;
@@ -372,5 +381,7 @@ fn pass_store_keeps_env_hashes_once_per_digest_drops_unused_and_never_stores_val
     let loaded = PassStore::load(store_dir.path()).unwrap();
     assert_eq!(loaded.envs().len(), 1);
     assert!(loaded.env(&snap1.digest).is_none());
+    assert!(loaded.env_path(&snap1.digest).is_none());
+    assert_eq!(loaded.env_path(&snap2.digest), Some("/other/bin"));
     assert_eq!(loaded.env(&snap2.digest), Some(&snap2.vars));
 }

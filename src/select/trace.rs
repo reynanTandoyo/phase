@@ -2533,8 +2533,8 @@ fn names_digest<I: IntoIterator<Item = String>>(names: I) -> String {
 }
 
 /// The digest of an environment together with a short hash of each counted
-/// variable's value (never the raw value), so a changed environment can name
-/// which variables differed (T-340).
+/// variable's value, so a changed environment can name which variables differed
+/// (T-340), and the text of `PATH`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvSnapshot {
     /// SHA-256 (lower-case hex) over the counted `NAME=VALUE` pairs.
@@ -2543,6 +2543,9 @@ pub struct EnvSnapshot {
     /// of its value (never the raw value). On Windows names are canonicalized
     /// to upper case so `Path` and `PATH` compare equal.
     pub vars: BTreeMap<String, String>,
+    /// The text of `PATH`, the one value that is kept as it is: a changed `PATH`
+    /// is compared by the programs found in it (DEC-102). `None` without one.
+    pub path: Option<String>,
 }
 
 /// Short lower-case hex hash of one environment variable's value (never the
@@ -2595,11 +2598,12 @@ where
         hasher.update(b"\0");
     }
     let digest = hex(hasher.finalize().as_slice());
+    let path = entries.get("PATH").cloned();
     let vars = entries
         .into_iter()
         .map(|(name, value)| (name, env_value_hash(&value)))
         .collect();
-    EnvSnapshot { digest, vars }
+    EnvSnapshot { digest, vars, path }
 }
 
 /// [`env_snapshot_for`] using this platform's variable-name case rules.

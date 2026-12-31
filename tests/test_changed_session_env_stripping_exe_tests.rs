@@ -212,8 +212,25 @@ fn assert_clean_env(where_from: &str) {
             "lib:tests should be skipped across session change: {env_json}"
         );
 
-        // Changing PATH selects the traced units and names PATH in the reason.
+        // Another PATH that finds the same programs selects none either (DEC-102).
         let extra_bin = TempDir::new().expect("extra PATH dir");
+        let same = run_phase(&["--dry-run"], true, Some(extra_bin.path()));
+        let same_stdout = String::from_utf8_lossy(&same.stdout);
+        let same_stderr = String::from_utf8_lossy(&same.stderr);
+        assert!(same.status.success(), "{same_stdout}\n{same_stderr}");
+        let same_json: serde_json::Value =
+            serde_json::from_str(&same_stdout).expect("parse same-programs json");
+        assert!(
+            same_json["data"]["skipped"]
+                .as_array()
+                .expect("skipped")
+                .iter()
+                .any(|item| item["id"] == "rust:envcheck:test:env_test"),
+            "env_test should be skipped with an empty folder in PATH: {same_json}"
+        );
+
+        // With another linker in front, the reason names PATH and the program.
+        write(extra_bin.path(), "link.exe", "another linker");
         let third = run_phase(&["--dry-run"], true, Some(extra_bin.path()));
         let third_stdout = String::from_utf8_lossy(&third.stdout);
         let third_stderr = String::from_utf8_lossy(&third.stderr);
@@ -227,7 +244,10 @@ fn assert_clean_env(where_from: &str) {
             .find(|item| item["id"] == "rust:envcheck:test:env_test")
             .and_then(|item| item["reason"].as_str())
             .expect("env_test selected on PATH change");
-        assert_eq!(env_test_reason, "environment changed: PATH");
+        assert_eq!(
+            env_test_reason,
+            "environment changed: PATH finds another link"
+        );
     }
 }
 

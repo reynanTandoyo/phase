@@ -25,7 +25,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::{env, fs, io};
 
 use sha2::{Digest, Sha256};
 
@@ -58,6 +60,10 @@ pub struct TraceContext<'a> {
     /// Counted variable names -> short value hashes of the environment now,
     /// when available, so [`Reason::EnvChanged`] can name what changed (T-340).
     pub env_vars: Option<&'a BTreeMap<String, String>>,
+    /// The text of `PATH` now, when available (DEC-102).
+    pub env_path: Option<&'a str>,
+    /// The `PATH` folders read so far; `None` reads them for this selection only.
+    pub path_folders: Option<&'a PathFolders>,
 }
 
 impl<'a> TraceContext<'a> {
@@ -67,6 +73,8 @@ impl<'a> TraceContext<'a> {
             root,
             env_digest,
             env_vars: None,
+            env_path: None,
+            path_folders: None,
         }
     }
 
@@ -77,6 +85,17 @@ impl<'a> TraceContext<'a> {
             root,
             env_digest: &env.digest,
             env_vars: Some(&env.vars),
+            env_path: env.path.as_deref(),
+            path_folders: None,
+        }
+    }
+
+    /// The same context with `folders`, so several selections of one run read
+    /// each `PATH` folder once.
+    pub fn with_path_folders(self, folders: &'a PathFolders) -> Self {
+        Self {
+            path_folders: Some(folders),
+            ..self
         }
     }
 }
@@ -105,6 +124,10 @@ pub enum Reason {
     /// names (added, modified or removed), sorted; `more` counts the rest.
     /// Empty when the pass store has no variable map for the recorded digest.
     EnvChanged { vars: Vec<String>, more: usize },
+    /// Only `PATH` differs from the last pass, and `name`, which the unit looked
+    /// for in its folders, is now another file, or found or missing for the
+    /// first time (DEC-102).
+    PathFindsAnother { name: String },
     /// The digest or one or more traced observations differ from the last
     /// pass. `paths` holds the first [`CHANGED_PATHS_SHOWN`] changed paths
     /// (added, modified or removed), sorted; `more` counts the rest.
@@ -155,6 +178,9 @@ impl fmt::Display for Reason {
                     write!(f, ", and {more} more")?;
                 }
                 Ok(())
+            }
+            Reason::PathFindsAnother { name } => {
+                write!(f, "environment changed: PATH finds another {name}")
             }
             Reason::Changed { paths, more } => {
                 if paths.is_empty() {
@@ -570,7 +596,7 @@ pub fn select_since(
         store,
         all,
         None,
-        None,
+        &EnvReasons::new(),
         &listed_digests,
         &[],
         &[],
@@ -668,10 +694,15 @@ pub fn select_traced_in(
     no_history: Option<&NoHistoryBase>,
     digest_ctx: &DigestContext<'_>,
 ) -> Result<Selection, PhaseError> {
+    let env_reasons = if all {
+        EnvReasons::new()
+    } else {
+        env_reasons(projects, store, trace_ctx)
+    };
     let listed_digests = if all {
         BTreeMap::new()
     } else {
-        let needed = needed_observations(projects, store, trace_ctx.env_digest, user_ignore);
+        let needed = needed_observations(projects, store, &env_reasons, user_ignore);
         digest_ctx.look_up(needed.iter().copied());
         let listed = needed.into_iter().filter(|obs| obs.pattern().is_some());
         trace::digest_all(listed, digest_ctx)?
@@ -683,8 +714,8 @@ pub fn select_traced_in(
         separate,
         store,
         all,
-        Some(trace_ctx),
         Some(digest_ctx),
+        &env_reasons,
         &listed_digests,
         user_ignore,
         user_global,
@@ -699,7 +730,7 @@ pub fn select_traced_in(
 fn needed_observations<'s>(
     projects: &[Project],
     store: &'s PassStore,
-    env_digest: &str,
+    env_reasons: &EnvReasons,
     user_ignore: &[String],
 ) -> Vec<&'s Observation> {
     let mut seen: HashSet<(Option<&str>, &str)> = HashSet::new();
@@ -715,7 +746,7 @@ fn needed_observations<'s>(
             };
             if traced.untraceable.is_some()
                 || record.toolchain.trim() != toolchain
-                || traced.env != env_digest
+                || env_reasons.contains_key(&unit.id)
                 || removed_entry(traced, user_ignore).is_some()
             {
                 continue;
@@ -746,8 +777,8 @@ fn select_with_digests(
     separate: &[String],
     store: &PassStore,
     all: bool,
-    trace_ctx: Option<TraceContext<'_>>,
     digest_ctx: Option<&DigestContext<'_>>,
+    env_reasons: &EnvReasons,
     listed_digests: &BTreeMap<Observation, String>,
     user_ignore: &[String],
     user_global: &[String],
@@ -786,8 +817,8 @@ fn select_with_digests(
                     &toolchain,
                     &unit_digest,
                     all,
-                    trace_ctx,
                     digest_ctx,
+                    env_reasons,
                     listed_digests,
                     user_ignore,
                     &mut compared,
@@ -857,8 +888,8 @@ fn decide<'s>(
     toolchain: &str,
     digest: &str,
     all: bool,
-    trace_ctx: Option<TraceContext<'_>>,
     digest_ctx: Option<&DigestContext<'_>>,
+    env_reasons: &EnvReasons,
     listed_digests: &BTreeMap<Observation, String>,
     user_ignore: &[String],
     compared: &mut Compared<'s>,
@@ -880,11 +911,11 @@ fn decide<'s>(
         if record.toolchain.trim() != toolchain {
             return Reason::ToolchainChanged;
         }
-        let (Some(trace_ctx), Some(digest_ctx)) = (trace_ctx, digest_ctx) else {
+        let Some(digest_ctx) = digest_ctx else {
             return Reason::Untraceable("no trace context available".to_string());
         };
-        if traced.env != trace_ctx.env_digest {
-            return env_changed_reason(store.env(&traced.env), trace_ctx.env_vars);
+        if let Some(reason) = env_reasons.get(id) {
+            return reason.clone();
         }
         if let Some(entry) = removed_entry(traced, user_ignore) {
             return Reason::IgnoreRemoved {
@@ -936,6 +967,388 @@ fn decide<'s>(
         paths: changed.into_iter().take(CHANGED_PATHS_SHOWN).collect(),
         more,
     }
+}
+
+/// Unit id -> why its environment counts as changed, for the traced units where
+/// it does.
+type EnvReasons = HashMap<String, Reason>;
+
+/// Compares the environment of every traced pass with the one now. When only
+/// `PATH` differs, the environment counts as unchanged for a unit when every
+/// program it looked for in the `PATH` folders is still the same (DEC-102).
+fn env_reasons(projects: &[Project], store: &PassStore, trace_ctx: TraceContext<'_>) -> EnvReasons {
+    let own_folders = PathFolders::default();
+    let folders = trace_ctx.path_folders.unwrap_or(&own_folders);
+    let mut changes: HashMap<&str, (Reason, Option<PathChange>)> = HashMap::new();
+    let mut reasons = EnvReasons::new();
+    for unit in projects.iter().flat_map(|project| &project.units) {
+        let Some(traced) = store.get(&unit.id).and_then(|it| it.trace.as_ref()) else {
+            continue;
+        };
+        if traced.untraceable.is_some() || traced.env == trace_ctx.env_digest {
+            continue;
+        }
+        let (reason, change) = changes.entry(&traced.env).or_insert_with(|| {
+            let reason = env_changed_reason(store.env(&traced.env), trace_ctx.env_vars);
+            let is_path_only = matches!(&reason, Reason::EnvChanged { vars, more: 0 }
+                if matches!(vars.as_slice(), [name] if name == "PATH"));
+            let paths = store.env_path(&traced.env).zip(trace_ctx.env_path);
+            let change = paths
+                .filter(|_| is_path_only)
+                .map(|(old, new)| PathChange::new(old, new, folders));
+            (reason, change)
+        });
+        let verdict = match change {
+            Some(change) => change.judge(unit, traced, trace_ctx.root),
+            None => Verdict::Unknown,
+        };
+        let reason = match verdict {
+            Verdict::Same => continue,
+            Verdict::Another(name) => Reason::PathFindsAnother { name },
+            Verdict::Unknown => reason.clone(),
+        };
+        reasons.insert(unit.id.clone(), reason);
+    }
+    reasons
+}
+
+/// The entries of the `PATH` folders, each folder read at most once.
+#[derive(Debug, Default)]
+pub struct PathFolders(Mutex<HashMap<String, FolderEntries>>);
+
+/// What is in a `PATH` folder now.
+#[derive(Debug, Clone)]
+enum FolderEntries {
+    /// The names, folded as by [`fold_name`], each with whether it is a folder.
+    Names(Arc<HashMap<String, bool>>),
+    /// There is no such folder.
+    Missing,
+    /// It cannot be read, or its place depends on the current folder.
+    Unknown,
+}
+
+impl PathFolders {
+    fn entries(&self, folder: &PathFolder) -> FolderEntries {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known
+            .entry(folder.key.clone())
+            .or_insert_with(|| {
+                if folder.path.is_absolute() {
+                    read_entries(&folder.path)
+                } else {
+                    FolderEntries::Unknown
+                }
+            })
+            .clone()
+    }
+}
+
+fn read_entries(dir: &Path) -> FolderEntries {
+    let names = fs::read_dir(dir).and_then(|entries| {
+        entries
+            .map(|entry| {
+                let entry = entry?;
+                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                Ok((fold_name(&entry.file_name().to_string_lossy()), is_folder))
+            })
+            .collect::<io::Result<HashMap<_, _>>>()
+    });
+    match names {
+        Ok(names) => FolderEntries::Names(Arc::new(names)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            FolderEntries::Missing
+        }
+        Err(_) => FolderEntries::Unknown,
+    }
+}
+
+/// One entry of `PATH`.
+struct PathFolder {
+    /// [`folder_key`] of the path.
+    key: String,
+    path: PathBuf,
+}
+
+/// The folders of the `PATH` text `path` in their order, without empty and
+/// repeated entries.
+fn path_folders(path: &str) -> Vec<PathFolder> {
+    let mut seen = HashSet::new();
+    env::split_paths(path)
+        .filter(|entry| !entry.as_os_str().is_empty())
+        .map(|entry| {
+            let path = if entry.is_absolute() {
+                std::path::absolute(&entry).unwrap_or(entry)
+            } else {
+                entry
+            };
+            let key = folder_key(&path.to_string_lossy());
+            PathFolder { key, path }
+        })
+        .filter(|folder| seen.insert(folder.key.clone()))
+        .collect()
+}
+
+/// A folder path for comparing: `/` between the names, none at the end, and
+/// lower case on Windows.
+fn folder_key(path: &str) -> String {
+    if cfg!(windows) {
+        fold_name(path.replace('\\', "/").trim_end_matches('/'))
+    } else {
+        path.trim_end_matches('/').to_string()
+    }
+}
+
+fn fold_name(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_string()
+    }
+}
+
+/// The endings with which Windows starts a program by its bare name.
+const PROGRAM_ENDINGS: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
+/// The ending of a script that only PowerShell finds by its bare name.
+const POWERSHELL_ENDING: &str = ".ps1";
+
+/// What a unit looked for in the `PATH` folders. Names are folded as by
+/// [`fold_name`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum LookedFor {
+    /// A program by its bare name, with any of [`PROGRAM_ENDINGS`] on Windows.
+    Program(&'static str),
+    /// One file name.
+    Name(String),
+    /// The names that match a pattern ([`trace::matches_pattern`]).
+    Pattern(String),
+}
+
+impl LookedFor {
+    /// Whether `names` has a match, and whether the search surely ends there. A
+    /// search goes on behind a match that may not be what was looked for.
+    fn find(&self, names: &HashMap<String, bool>) -> (bool, bool) {
+        let is_file = |name: &str| names.get(name) == Some(&false);
+        match self {
+            LookedFor::Program(name) => {
+                let found = if cfg!(windows) {
+                    PROGRAM_ENDINGS
+                        .iter()
+                        .any(|ending| is_file(&format!("{name}{ending}")))
+                } else {
+                    is_file(name)
+                };
+                (found, found)
+            }
+            LookedFor::Name(name) => {
+                if is_file(name) {
+                    return (true, true);
+                }
+                (names.contains_key(name) || has_sibling(name, names), false)
+            }
+            LookedFor::Pattern(pattern) => {
+                let is_name = !pattern.contains(['*', '?', '<', '>', '"']);
+                let mut found = false;
+                for (name, is_folder) in names {
+                    if trace::matches_pattern(pattern, name) {
+                        found = true;
+                        let is_program =
+                            is_name || PROGRAM_ENDINGS.iter().any(|end| name.ends_with(end));
+                        if is_program && !is_folder {
+                            return (true, true);
+                        }
+                    }
+                }
+                (found, false)
+            }
+        }
+    }
+}
+
+/// True when `names` has the program `name` with another ending. A search that
+/// ended at `tool.exe` never asked for `tool.cmd`, but would find it in a folder
+/// further in front.
+fn has_sibling(name: &str, names: &HashMap<String, bool>) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let endings = || PROGRAM_ENDINGS.iter().chain([&POWERSHELL_ENDING]);
+    let stem = endings()
+        .find_map(|ending| name.strip_suffix(ending))
+        .unwrap_or(name);
+    names.contains_key(stem) || endings().any(|end| names.contains_key(&format!("{stem}{end}")))
+}
+
+/// What a changed `PATH` means for a unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    /// Everything it looked for is the same file, or still missing.
+    Same,
+    /// This name is another file now.
+    Another(String),
+    /// It cannot be told.
+    Unknown,
+}
+
+/// The folders of one recorded `PATH` and of the one now.
+struct PathChange {
+    /// The folders with what is in them, in order. A folder that is missing now
+    /// is left out, but [`FolderEntries::Unknown`] when only the recorded `PATH`
+    /// has it: nothing tells what the unit found there.
+    old: Vec<(String, FolderEntries)>,
+    new: Vec<(String, FolderEntries)>,
+    /// The keys of all folders -> whether both lists have the folder.
+    in_both: HashMap<String, bool>,
+    /// Whether each thing looked for so far is the same.
+    known: HashMap<LookedFor, Verdict>,
+}
+
+impl PathChange {
+    fn new(old: &str, new: &str, folders: &PathFolders) -> Self {
+        let (old, new) = (path_folders(old), path_folders(new));
+        let mut in_both: HashMap<String, bool> =
+            old.iter().map(|it| (it.key.clone(), false)).collect();
+        for folder in &new {
+            in_both
+                .entry(folder.key.clone())
+                .and_modify(|both| *both = true)
+                .or_insert(false);
+        }
+        let read = |list: Vec<PathFolder>, is_old: bool| {
+            list.into_iter()
+                .filter_map(|folder| {
+                    let entries = match folders.entries(&folder) {
+                        FolderEntries::Missing if is_old && !in_both[&folder.key] => {
+                            FolderEntries::Unknown
+                        }
+                        FolderEntries::Missing => return None,
+                        entries => entries,
+                    };
+                    Some((folder.key, entries))
+                })
+                .collect::<Vec<_>>()
+        };
+        let (old, new) = (read(old, true), read(new, false));
+        Self {
+            old,
+            new,
+            in_both,
+            known: HashMap::new(),
+        }
+    }
+
+    fn judge(&mut self, unit: &TestUnit, traced: &TracedPass, root: &Path) -> Verdict {
+        let programs: &[&'static str] = match unit.stack {
+            Stack::Rust => &["cargo", "rustc", "link"],
+            Stack::Python => &["python", "uv"],
+            Stack::Js => &["node"],
+            Stack::Dart => &["dart", "flutter"],
+        };
+        // With the name that a report shows.
+        let mut looked: BTreeMap<LookedFor, String> = programs
+            .iter()
+            .map(|name| (LookedFor::Program(name), (*name).to_string()))
+            .collect();
+        // The folder of an observation as it is written -> whether `PATH` has it,
+        // and in both lists. Most observations share few folders.
+        let mut seen: HashMap<&str, Option<bool>> = HashMap::new();
+        for (obs, _) in &traced.observations {
+            let path = obs.path();
+            let (folder, name) = match obs {
+                Observation::Listed(_) | Observation::Searched { .. } => (path, ""),
+                _ => split_name(path),
+            };
+            let in_path = *seen.entry(folder).or_insert_with(|| {
+                let key = match folder.strip_prefix(ABS_PREFIX) {
+                    Some(abs) => folder_key(abs),
+                    None => folder_key(&root.join(folder).to_string_lossy()),
+                };
+                self.in_both.get(&key).copied()
+            });
+            let Some(in_both) = in_path else {
+                continue;
+            };
+            match obs {
+                Observation::Listed(_) if !in_both => return Verdict::Unknown,
+                Observation::Listed(_) => {}
+                Observation::Searched { pattern, .. } => {
+                    looked
+                        .entry(LookedFor::Pattern(fold_name(pattern)))
+                        .or_insert_with(|| trace::shown_pattern(pattern));
+                }
+                _ => {
+                    looked
+                        .entry(LookedFor::Name(fold_name(name)))
+                        .or_insert_with(|| name.to_string());
+                }
+            }
+        }
+        for (looked_for, shown) in looked {
+            match self.verdict(looked_for, shown) {
+                Verdict::Same => {}
+                other => return other,
+            }
+        }
+        Verdict::Same
+    }
+
+    /// Whether `looked_for`, called `shown` in a report, is the same in both lists.
+    fn verdict(&mut self, looked_for: LookedFor, shown: String) -> Verdict {
+        if let Some(known) = self.known.get(&looked_for) {
+            return known.clone();
+        }
+        let (old, old_known) = find_in(&looked_for, &self.old);
+        let (new, new_known) = find_in(&looked_for, &self.new);
+        // Equal steps lead to the same file, also through a folder that cannot
+        // be read.
+        let verdict = if old == new {
+            Verdict::Same
+        } else if old_known && new_known {
+            Verdict::Another(shown)
+        } else {
+            Verdict::Unknown
+        };
+        self.known.insert(looked_for, verdict.clone());
+        verdict
+    }
+}
+
+/// The folders where a search for `looked_for` finds something or cannot tell, up
+/// to the one where it surely ends, and whether all of them could be read.
+fn find_in<'f>(
+    looked_for: &LookedFor,
+    folders: &'f [(String, FolderEntries)],
+) -> (Vec<&'f str>, bool) {
+    let mut steps = Vec::new();
+    let mut is_known = true;
+    for (key, entries) in folders {
+        let (found, ends) = match entries {
+            FolderEntries::Names(names) => looked_for.find(names),
+            FolderEntries::Missing => (false, false),
+            FolderEntries::Unknown => {
+                is_known = false;
+                (true, false)
+            }
+        };
+        if found {
+            steps.push(key.as_str());
+        }
+        if ends {
+            break;
+        }
+    }
+    (steps, is_known)
+}
+
+/// The folder and the name of an observed path. The folder keeps its
+/// [`ABS_PREFIX`].
+fn split_name(path: &str) -> (&str, &str) {
+    let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    path.rsplit_once(separators).unwrap_or(("", path))
 }
 
 /// Builds [`Reason::EnvChanged`] naming up to [`CHANGED_ENV_VARS_SHOWN`]
