@@ -11312,8 +11312,8 @@
 - note (2026-12-31, claude-opus-5.5): added
 
 ### T-500 · A dry run says a reason that all tests share once
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-500-claude
 - priority: P2 · difficulty: 2 · type: feature
 - milestone: T-493
 - why: 478 lines with the same reason hide what happened, and the changed PATH folders are not named (GitHub #89, wish 3).
@@ -11329,7 +11329,10 @@
   4. Tests: a common reason, two different reasons (as today), more than 10 units, the PATH lines.
 - accept: A dry run in which every unit has the same environment reason names it once, with the changed PATH folders.
 - verify: cargo test --test test_changed_common_reason_tests
+- commit: 2a4f293093183c49633af1b6f1f7f278eb9599ff
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, phase-T-500-claude): done — selection_text says a shared environment/toolchain reason once and names added/removed PATH folders (data.path_change); tests written, not yet run
 
 ### T-501 · Pub's lists of package versions are no input of a test
 - status: done

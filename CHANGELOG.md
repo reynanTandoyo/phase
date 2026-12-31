@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.0 (2026-12-31)
+
+M64: A new terminal, another `PATH` or a phase update runs only the tests that it can change. **Note:** each test runs once more with this version before a changed `PATH` can be compared.
+
+- `phase test-changed` compares `PATH` by the programs and files a test looked for there, not by its text; a test runs again when it would find another file or when that is not certain (DEC-102, T-496, #89).
+- Variables that coding agents set (`AGY_*`, `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`, `BUN_ENABLE_CRASH_REPORTING`, `NoDefaultCurrentDirectoryInExePath`) are no input and are taken out of the tests (T-495, #89).
+- New `[test_select] ignore_env = ["NAME", "PREFIX_*"]` leaves out more variables, which the tests then do not see; adding an entry needs `phase config accept --reason` (T-497, #89).
+- When all selected tests share a changed environment or toolchain, the reason is said once, with the `PATH` folders that are new or gone (T-500, #89).
+- `where.exe`, which Flutter calls, depends only on the names it looks for, so a new file in a `PATH` folder, such as `phase.old.exe` during an update, selects no Flutter test (T-494, #88).
+- Pub's lists of package versions (`hosted/<server>/.cache/*-versions.json`) are no input, so `flutter pub get` in one project selects no test of another (T-501).
+
 ## 2.4.3 (2026-12-29)
 
 M63: Repeating one failed test takes seconds, not a new place in the queue. **Note:** run `phase agents install` and `phase skill install` once in each project to get the new texts.
