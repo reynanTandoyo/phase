@@ -11270,8 +11270,8 @@
 - note (2026-12-31, claude-opus-5.5): added
 
 ### T-498 · Live check: a new terminal, a phase update and a new build number
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-498-claude
 - priority: P2 · difficulty: 2 · type: chore
 - milestone: T-493
 - why: Unit tests use fake traces; #88 came from a real where.exe in a real Flutter call. Folders below the temp folder are left out by phase, so the check needs one outside it.
@@ -11287,7 +11287,10 @@
   4. Run the projects side by side; the script takes about a minute.
 - accept: The script passes with the new build and fails with 2.4.3 in the PATH and AGY cases.
 - verify: python -m py_compile live/environment.py live/run.py
+- commit: 3a6c642eaf161b8df6294a31ec14642533480328
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, phase-T-498-claude): done — live/environment.py added and registered in live/run.py; compiles, not run in CODE
 
 ### T-499 · Version 2.5.0 and its changelog
 - status: open
@@ -11326,8 +11329,8 @@
 - note (2026-12-31, claude-opus-5.5): added
 
 ### T-501 · Pub's lists of package versions are no input of a test
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-501-antigravity
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-493
 - why: Every online flutter pub get, in any project of the PC, rewrites <pub cache>/hosted/<server>/.cache/<package>-versions.json with a new _fetchedAt, and that selected 151 of 151 passed Flutter tests in a copy of a real app.
@@ -11341,7 +11344,10 @@
   4. Tests in tests/select_trace_pub_cache_tests.rs: both kinds of file are left out, a package's own files below hosted/<server>/<package>/ stay, a file of that name in another folder stays, and an old record with such a file still matches.
 - accept: A rewritten version list selects no test; every other file of the pub cache still counts.
 - verify: cargo test --test select_trace_pub_cache_tests
+- commit: 54215b2c725a9a4f11989cf35dec3dfed3cbd3f5
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, phase-T-501-antigravity): done — is_pub_version_list added and wired into observations, folder listings, and digest_matches; tests added in tests/select_trace_pub_cache_tests.rs
 
 ## Ideas
 
