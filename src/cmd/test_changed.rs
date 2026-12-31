@@ -332,6 +332,7 @@ pub fn run_with_runners(
     let (state, config) = load()?;
     let all = requests_all(args, std::env::var_os(TEST_ALL_VAR).as_deref());
     if !runs_tests {
+        let _ignore_env = trace::with_ignore_env(config.test_select_ignore_env());
         let plan = build(&state, &config, all, Asking::Never)?;
         return Ok(if explaining {
             explain_report(&plan, &args.explain)
@@ -344,19 +345,23 @@ pub fn run_with_runners(
     // Only a run that starts something queues (DEC-083, T-368). After the turn
     // everything is read again, because it may have changed during the wait.
     // `turn` holds the seat until the report is done.
-    let (plan, jobs, turn) = if all || args.audit {
+    let (plan, jobs, turn, _ignore_env) = if all || args.audit {
         let turn = take_turn()?;
         let (state, config) = load()?;
+        let ignore_env = trace::with_ignore_env(config.test_select_ignore_env());
         let plan = build(&state, &config, all, Asking::Always)?;
-        (plan, config.test_jobs(), Some(turn))
+        (plan, config.test_jobs(), Some(turn), ignore_env)
     } else {
         let head = repo.head_sha().ok();
+        let ignore_env = trace::with_ignore_env(config.test_select_ignore_env());
         let first = build(&state, &config, all, Asking::Never)?;
         if first.has_nothing_to_run() {
-            (first, config.test_jobs(), None)
+            (first, config.test_jobs(), None, ignore_env)
         } else {
+            drop(ignore_env);
             let turn = take_turn()?;
             let (new_state, new_config) = load()?;
+            let ignore_env = trace::with_ignore_env(new_config.test_select_ignore_env());
             // A unit can also depend on files that git does not list. Nothing
             // here compares those, so a run that waited always selects again.
             let is_same = turn.waited_ms == 0
@@ -370,7 +375,7 @@ pub fn run_with_runners(
             } else {
                 build(&new_state, &new_config, all, Asking::WhenChanged)?
             };
-            (plan, new_config.test_jobs(), Some(turn))
+            (plan, new_config.test_jobs(), Some(turn), ignore_env)
         }
     };
 

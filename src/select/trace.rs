@@ -74,6 +74,7 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{PoisonError, RwLock};
 use std::thread;
 use std::time::UNIX_EPOCH;
 
@@ -254,13 +255,111 @@ impl EnvRule {
     /// True when `name` matches this rule (ASCII case-insensitive).
     pub fn matches(self, name: &str) -> bool {
         match self {
-            EnvRule::Exact(exact) => name.eq_ignore_ascii_case(exact),
-            EnvRule::Prefix(prefix) => name
-                .as_bytes()
-                .get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes())),
+            EnvRule::Exact(exact) => matches_exact(exact, name),
+            EnvRule::Prefix(prefix) => matches_prefix(prefix, name),
         }
     }
+}
+
+/// A parsed `[test_select] ignore_env` rule (DEC-102), matched ASCII
+/// case-insensitively like [`EnvRule`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnedEnvRule {
+    /// Exact variable name (`FOO`).
+    Exact(String),
+    /// Variable name prefix (`FOO_*`, stored without the trailing `*`).
+    Prefix(String),
+}
+
+impl OwnedEnvRule {
+    /// True when `name` matches this rule (ASCII case-insensitive).
+    pub fn matches(&self, name: &str) -> bool {
+        match self {
+            OwnedEnvRule::Exact(exact) => matches_exact(exact, name),
+            OwnedEnvRule::Prefix(prefix) => matches_prefix(prefix, name),
+        }
+    }
+}
+
+fn matches_exact(exact: &str, name: &str) -> bool {
+    name.eq_ignore_ascii_case(exact)
+}
+
+fn matches_prefix(prefix: &str, name: &str) -> bool {
+    name.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+/// Parses one `[test_select] ignore_env` entry (DEC-102).
+///
+/// An entry is an ASCII variable name (`[A-Za-z_][A-Za-z0-9_]*`), with at most
+/// one `*` allowed at its end for a prefix match. An empty name, `*` alone,
+/// anything else and `PATH` (or any prefix that matches `PATH`) are rejected.
+pub fn parse_ignore_env(entry: &str) -> Result<OwnedEnvRule, String> {
+    if entry.is_empty() {
+        return Err("is empty".to_string());
+    }
+    let (stem, is_prefix) = match entry.strip_suffix('*') {
+        Some(stem) => (stem, true),
+        None => (entry, false),
+    };
+    if stem.is_empty() {
+        return Err("`*` alone would ignore every environment variable".to_string());
+    }
+    let mut chars = stem.chars();
+    let valid_start = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let valid_rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_start || !valid_rest {
+        return Err(format!(
+            "`{entry}` must be a variable name (ASCII letters, digits and `_`, not starting with a digit) with at most one `*` at its end"
+        ));
+    }
+    let rule = if is_prefix {
+        OwnedEnvRule::Prefix(stem.to_string())
+    } else {
+        OwnedEnvRule::Exact(stem.to_string())
+    };
+    if rule.matches("PATH") {
+        return Err(format!("`{entry}` matches PATH, which cannot be ignored"));
+    }
+    Ok(rule)
+}
+
+/// Extra `[test_select] ignore_env` rules active for the current
+/// `phase test-changed` run (DEC-102).
+static EXTRA_IGNORE_ENV: RwLock<Vec<OwnedEnvRule>> = RwLock::new(Vec::new());
+
+/// Guard returned by [`with_ignore_env`]: restores the previous extra
+/// `ignore_env` rules when dropped.
+pub struct IgnoreEnvGuard {
+    previous: Vec<OwnedEnvRule>,
+}
+
+impl Drop for IgnoreEnvGuard {
+    fn drop(&mut self) {
+        let mut guard = EXTRA_IGNORE_ENV
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = std::mem::take(&mut self.previous);
+    }
+}
+
+/// Activates `entries` (already validated from `[test_select] ignore_env`) for
+/// [`is_session_variable`], [`env_snapshot`], [`strip_session_env`] and
+/// [`strip_session_env_options`] until the returned guard is dropped (DEC-102).
+pub fn with_ignore_env(entries: &[String]) -> IgnoreEnvGuard {
+    let parsed: Vec<OwnedEnvRule> = entries
+        .iter()
+        .filter_map(|entry| parse_ignore_env(entry).ok())
+        .collect();
+    let mut guard = EXTRA_IGNORE_ENV
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let previous = std::mem::replace(&mut *guard, parsed);
+    IgnoreEnvGuard { previous }
 }
 
 /// Built-in list of environment variables that only identify a session, a
@@ -2747,9 +2846,15 @@ pub fn is_run_variable(name: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(RUN_ENV_PREFIX.as_bytes()))
 }
 
-/// True when `name` matches one of [`SESSION_ENV_RULES`] (ASCII case-insensitive).
+/// True when `name` matches one of [`SESSION_ENV_RULES`] or an active
+/// `[test_select] ignore_env` rule (ASCII case-insensitive).
 pub fn is_session_variable(name: &str) -> bool {
     SESSION_ENV_RULES.iter().any(|rule| rule.matches(name))
+        || EXTRA_IGNORE_ENV
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|rule| rule.matches(name))
 }
 
 /// True when `HOME` names the same folder as `USERPROFILE`, as Git Bash sets it

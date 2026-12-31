@@ -553,6 +553,17 @@ pub fn classify(old: &PhaseConfig, new: &PhaseConfig) -> Vec<Change> {
         "added shared file pattern",
         "removed shared file pattern",
     );
+    // An ignored variable no longer triggers tests and is stripped from test runs (DEC-102).
+    classify_set_diff(
+        &mut changes,
+        "test_select.ignore_env",
+        &old.test_select.ignore_env,
+        &new.test_select.ignore_env,
+        ChangeKind::Loosening,
+        ChangeKind::Neutral,
+        "added ignored variable",
+        "removed ignored variable",
+    );
     classify_set_diff(
         &mut changes,
         "test_select.global",

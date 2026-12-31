@@ -77,6 +77,7 @@ live_check_cmd = ""
 # enforce = true  # a cycle gets no test stamp unless phase test-changed ran for every stack with tests; false needs `phase config accept` (DEC-079)
 # ignore = ["docs/**"]  # extra paths that never trigger tests, added to the built-in list
 # shared_files = ["debug.log"]  # files that tests may write at the same time; also absolute, such as "%LOCALAPPDATA%/cache/**"
+# ignore_env = ["MY_TOOL_*"]  # extra environment variables (or PREFIX_*) left out of the digest and stripped from every test and test build (DEC-102)
 # global = ["schema/**"]  # paths whose change triggers every test of the project
 # python_runner = "pytest -q"  # Python test command (default: uv run pytest with uv.lock, else python -m pytest)
 # rust_args = ["--all-features"]  # options for every cargo call, one argument per entry; none may pick packages or targets

@@ -297,6 +297,10 @@ pub struct TestSelectConfig {
     /// matches a repository path as `ignore` does; one that starts with a drive
     /// letter or `%VAR%` matches an absolute path without regard to case.
     pub shared_files: Vec<String>,
+    /// Extra environment variable names or prefixes (`NAME` or `PREFIX_*`) to
+    /// leave out of the environment digest and strip from every test and test
+    /// build (DEC-102).
+    pub ignore_env: Vec<String>,
     /// Glob-like path patterns whose change triggers every test of the project.
     pub global: Vec<String>,
     /// The command that runs the Python tests. Unset picks [`UV_PYTHON_RUNNER`]
@@ -339,6 +343,7 @@ impl Default for TestSelectConfig {
             enforce: true,
             ignore: Vec::new(),
             shared_files: Vec::new(),
+            ignore_env: Vec::new(),
             global: Vec::new(),
             python_runner: None,
             rust_args: Vec::new(),
@@ -765,6 +770,24 @@ impl PhaseConfig {
                     src.key_line(key),
                     format!("test_select.{key} contains an empty entry"),
                 ));
+            }
+        }
+        for entry in &select.ignore_env {
+            if entry.trim().is_empty() {
+                return Err(src.error(
+                    src.key_line("ignore_env"),
+                    "test_select.ignore_env contains an empty entry".to_string(),
+                ));
+            }
+            if let Err(problem) = crate::select::trace::parse_ignore_env(entry) {
+                return Err(src
+                    .error(
+                        src.line_after_key("ignore_env", entry),
+                        format!("test_select.ignore_env: {problem}"),
+                    )
+                    .with_hint(
+                        "list variable names such as \"MY_TOOL_ID\" or prefixes ending in `*` such as \"MY_TOOL_*\" (never PATH)",
+                    ));
             }
         }
         for entry in &select.separate {
@@ -1298,6 +1321,13 @@ impl CompiledConfig {
     /// the same time.
     pub fn test_select_shared_files(&self) -> &[String] {
         &self.raw.test_select.shared_files
+    }
+
+    /// The `[test_select] ignore_env` entries: extra environment variable names
+    /// or prefixes (`NAME` or `PREFIX_*`) left out of the environment digest
+    /// and stripped from every test and test build (DEC-102).
+    pub fn test_select_ignore_env(&self) -> &[String] {
+        &self.raw.test_select.ignore_env
     }
 
     /// The `[test_select] global` patterns: a change to a matching path triggers every test.
