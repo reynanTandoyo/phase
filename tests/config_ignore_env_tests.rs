@@ -3,6 +3,8 @@
 
 #[path = "support/config.rs"]
 mod config_support;
+#[path = "support/fake_program.rs"]
+mod fake_program;
 #[path = "support/new_repo.rs"]
 mod new_repo;
 
@@ -195,6 +197,18 @@ fn ignore_env_leaves_matching_vars_out_of_digest_and_session_names() {
 #[test]
 fn subprocess_rust_builds_and_tests_do_not_see_ignore_env_and_skip_when_only_they_change() {
     let queue_dir = TempDir::new().expect("queue tempdir");
+    // phase asks todo and dossier whether the repository is set up.
+    let tools = TempDir::new().expect("tools tempdir");
+    fake_program::install(
+        tools.path(),
+        &["todo", "dossier"],
+        r#"fn main() { println!("{{\"ok\": true, \"data\": {{\"running_version\": \"99.0.0\"}}}}"); }"#,
+    );
+    let mut folders = vec![tools.path().to_path_buf()];
+    folders.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(folders).expect("join PATH");
     let dir = TempDir::new().expect("project tempdir");
     let root = dir.path();
     new_repo(
@@ -270,6 +284,7 @@ fn subprocess_rust_builds_and_tests_do_not_see_ignore_env_and_skip_when_only_the
             .args(extra_args)
             .env("PHASE_QUEUE_DIR", queue_dir.path())
             .env_remove("PHASE_QUEUE_TOKEN")
+            .env("PATH", &path)
             .env("ENVCHECK_KEEP", keep_val)
             .env("CUSTOM_EXACT", if use_second { "second" } else { "first" })
             .env("CUSTOM_PFX_ONE", if use_second { "b" } else { "a" })
