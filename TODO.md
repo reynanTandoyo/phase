@@ -11296,20 +11296,23 @@
 - note (2026-12-31, phase-T-498-claude): done — live/environment.py added and registered in live/run.py; compiles, not run in CODE
 
 ### T-499 · Version 2.5.0 and its changelog
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P2 · difficulty: 1 · type: chore
 - milestone: T-493
 - why: The fixes reach the projects only with a release.
 - summary: The new version with its notes.
 - depends: T-494,T-495,T-496,T-497,T-498,T-500,T-501
-- files: Cargo.toml, Cargo.lock, CHANGELOG.md
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md, README.md
 - steps:
   1. Set version = "2.5.0" in Cargo.toml and for the package phase in Cargo.lock.
   2. Add the section '## 2.5.0 (<date>)' at the top of CHANGELOG.md in the form of 2.4.3, with one line for each of T-494 to T-497 and T-500, naming #88 or #89.
 - accept: Both files say 2.5.0 and the changelog has five lines.
 - verify: cargo check --locked
+- commit: e7a6d5f
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, claude-opus-5.5): done
 
 ### T-500 · A dry run says a reason that all tests share once
 - status: done
