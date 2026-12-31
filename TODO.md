@@ -11176,6 +11176,145 @@
 - note (2026-12-29, claude-opus-5.5): done
 - note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 90abf2d21674d7a49c72daf88e719700ca015ba7
 
+### T-493 · [M64] GitHub #88 and #89: a terminal, PATH or phase update selects no test that it cannot change
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: A new terminal version, another PATH with the same programs, a new file in a PATH folder or a phase update selects no test. A variable that phase does not know yet can be left out in phase.toml. --dry-run says a common reason once. Released as 2.5.0.
+- why: #89: after a terminal update phase picked 478 of 478 tests because AGY_UNIFIED_LOGIN and the text of PATH had changed; an agent's terminal has 48 PATH folders here and Windows itself 37, so each change between them costs a full run. #88: a phase update picked 68 Flutter tests, because where.exe lists every PATH folder completely and Flutter calls it.
+- summary: Updating a terminal or phase itself no longer makes all tests run again.
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-494 · where.exe counts only the names it looks for, not whole PATH folders
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-493
+- why: where.exe asks Windows for every name of every PATH folder and compares them itself. So the tracer logs whole folders, and any new file there, such as phase.old.exe during an update, selects every Flutter test (GitHub #88).
+- summary: A new program in a PATH folder no longer selects all Flutter tests.
+- final: One change in the tracer; the rule for the command line and its tests belong together
+- files: tracer/windows/hook.cpp, tests/select_trace_windows_where_exe_tests.rs
+- read: src/select/trace_windows.rs, tests/select_trace_windows_folder_searched_pattern_tests.rs, tracer/windows/launch.cpp
+- steps:
+  1. In hook.cpp learn once per process whether its image is <SystemRoot>\System32\where.exe or SysWOW64\where.exe (compare without case) and, if so, read its arguments with CommandLineToArgvW from GetCommandLineW.
+  2. Only when every argument is a plain name (after the switches /Q, /F and /T): no other switch, no '$', ':', '\', '/', '*' or '?'. Then handle_directory_query logs, instead of 'L <folder>', one 'S <folder>|<name>' and one 'S <folder>|<name>.*' for each name. Any other command line keeps 'L <folder>' as today.
+  3. Tests with a real where.exe and a folder outside the temp folder's dropped paths (see how the pattern tests do it): a new unrelated file does not change the observations' digests; a new <name>.cmd does; 'where /R <folder> <name>' and 'where <folder>:<name>' still log the whole folder.
+  4. Describe the rule in the comment above handle_directory_query in hook.cpp.
+- accept: After 'where git' an unrelated new file in a PATH folder changes no digest, a new git.cmd does, and every other form of where keeps the whole folder.
+- verify: cargo test --test select_trace_windows_where_exe_tests --test select_trace_windows_folder_searched_pattern_tests
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-495 · More variables of agent tools and terminals are left out
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-493
+- why: AGY_UNIFIED_LOGIN is set by the terminal app, is no setting of Windows and selected 478 of 478 tests (GitHub #89). The others here are also set only by agent tools.
+- summary: Variables that agent tools set no longer make all tests run.
+- files: src/select/trace.rs, tests/select_trace_environment_tests.rs
+- read: tests/test_changed_session_env_stripping_exe_tests.rs
+- steps:
+  1. In SESSION_ENV_RULES of src/select/trace.rs add, under the AI coding agents, EnvRule::Prefix("AGY_"), and a group with the comment 'What coding agents set for the programs they start.' with EnvRule::Exact for GIT_EDITOR, COREPACK_ENABLE_AUTO_PIN, BUN_ENABLE_CRASH_REPORTING and NoDefaultCurrentDirectoryInExePath.
+  2. In tests/select_trace_environment_tests.rs add a test: the digest is the same with and without each of these names (also in lower case), is_session_variable is true for them, and it is false for AGYX and GIT_EDITOR_X.
+- accept: The five names change no environment digest and are taken out of the environment of every test.
+- verify: cargo test --test select_trace_environment_tests
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-496 · PATH is compared by the programs a test looked for, not by its text
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-493
+- why: Each terminal has its own PATH. The programs stay the same, but the text differs, so every test runs (GitHub #89). The trace already says which names a test looked for in the PATH folders.
+- summary: A changed PATH selects only the tests that would now find another program.
+- final: Store, engine and names must fit together; a mistake here would skip a test wrongly
+- files: src/select/trace.rs, src/select/store.rs, src/select/engine.rs, src/cmd/test_changed.rs, tests/select_engine_path_tests.rs
+- read: tests/select_engine_drops_env_tests.rs, tests/select_trace_environment_tests.rs
+- steps:
+  1. EnvSnapshot gets the PATH value; the pass store keeps it by environment digest beside the variable hashes (a new optional field, so older stores still load, and prune it with the environment).
+  2. In the engine, when the digests differ and PATH is the only changed variable and both PATH texts are known: collect the names the unit looked for in folders of the old or the new PATH: the file names of its reads, missing paths and written paths, and the patterns of its searches. For Rust units add cargo, rustc and link, for the others the program of their runner.
+  3. Resolve each name in the old and in the new list of folders, in their order and as the disk is now: first folder with an entry that matches (without case on Windows; empty and repeated entries count once). The environment counts as unchanged when every name gives the same file or nothing in both lists. Read each PATH folder at most once per run of phase.
+  4. When the unit listed a whole folder that is in only one of the two lists, or a folder cannot be read, or an older record has no PATH text, the unit runs as today with the reason 'environment changed: PATH'. When a name now gives another file the reason is 'environment changed: PATH finds another <name>'.
+  5. Tests: folder added in front without a used name, used name in the new front folder, folder removed that had no used name, removed folder that had it, changed order, another variable changed too, an older record.
+- accept: A new or missing PATH folder selects only units for which a name they looked for now gives another file; when that is not certain the unit runs.
+- verify: cargo test --test select_engine_path_tests --test select_engine_drops_env_tests
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-497 · [test_select] ignore_env leaves out variables that phase does not know
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature
+- milestone: T-493
+- why: New tools bring new variables. Without a setting a project waits for the next phase version and runs every test at each change (GitHub #89, wish 1).
+- summary: A project can name variables that its tests do not need.
+- final: Small, but the worker has to find the places and write the tests itself
+- depends: T-495,T-496
+- files: src/config.rs, src/accepted.rs, src/cmd/init.rs, src/select/trace.rs, src/cmd/test_changed.rs, README.md, tests/config_ignore_env_tests.rs
+- read: tests/config_max_minutes_tests.rs, tests/test_changed_session_env_stripping_exe_tests.rs
+- steps:
+  1. Add ignore_env: Vec<String> to TestSelectConfig, handled in config, accepted.rs (adding an entry is Loosening, removing one is Neutral) and init.rs as shared_files is. An entry is a variable name, with one * allowed at its end; anything else, an empty name, '*' alone and PATH are a configuration error.
+  2. A matching variable is left out of the environment digest and also taken out of the environment of every test and test build, by the same code as SESSION_ENV_RULES. A test that needs the variable then fails instead of being skipped wrongly; say so in README.md.
+  3. Tests: the parser, the classification, a matching variable changes no digest and does not reach the test.
+- accept: With ignore_env = ["AGY_*"] a changed AGY_X selects nothing and no test sees AGY_X.
+- verify: cargo test --test config_ignore_env_tests
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-498 · Live check: a new terminal, a phase update and a new build number
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: chore
+- milestone: T-493
+- why: Unit tests use fake traces; #88 came from a real where.exe in a real Flutter call. Folders below the temp folder are left out by phase, so the check needs one outside it.
+- summary: The check before each release rebuilds both reports with real programs.
+- final: Small, but the worker has to find the places and write the tests itself
+- depends: T-494,T-496
+- files: live/environment.py, live/run.py
+- read: live/projects.py, live/repeat.py
+- steps:
+  1. New script live/environment.py <phase.exe> <new folder> in the style of live/projects.py, registered in SCRIPTS of live/run.py. It makes one new PATH folder with tempfile.mkdtemp in the user's home folder and removes it at the end, also after a failure.
+  2. A Flutter project with three tests, of which one reads pubspec.yaml, and a pytest project with three tests, of which one starts a program 'labtool' from PATH. Run all tests once.
+  3. Nothing may be selected after each of: a new file in the PATH folder; AGY_X=1; an empty folder in front of PATH; the same folder twice in PATH. Only the test that reads pubspec.yaml after a new build number. Only the labtool test after a folder with another labtool.cmd in front of PATH.
+  4. Run the projects side by side; the script takes about a minute.
+- accept: The script passes with the new build and fails with 2.4.3 in the PATH and AGY cases.
+- verify: python -m py_compile live/environment.py live/run.py
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-499 · Version 2.5.0 and its changelog
+- status: open
+- owner: —
+- priority: P2 · difficulty: 1 · type: chore
+- milestone: T-493
+- why: The fixes reach the projects only with a release.
+- summary: The new version with its notes.
+- depends: T-494,T-495,T-496,T-497,T-498,T-500
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md
+- steps:
+  1. Set version = "2.5.0" in Cargo.toml and for the package phase in Cargo.lock.
+  2. Add the section '## 2.5.0 (<date>)' at the top of CHANGELOG.md in the form of 2.4.3, with one line for each of T-494 to T-497 and T-500, naming #88 or #89.
+- accept: Both files say 2.5.0 and the changelog has five lines.
+- verify: cargo check --locked
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-500 · A dry run says a reason that all tests share once
+- status: open
+- owner: —
+- priority: P2 · difficulty: 2 · type: feature
+- milestone: T-493
+- why: 478 lines with the same reason hide what happened, and the changed PATH folders are not named (GitHub #89, wish 3).
+- summary: One line at the top says why all tests run.
+- final: Small, but the worker has to find the places and write the tests itself
+- depends: T-497
+- files: src/cmd/test_changed.rs, tests/test_changed_common_reason_tests.rs, README.md
+- read: src/select/engine.rs, tests/support/test_changed_1.rs
+- steps:
+  1. In selection_text: when more than 3 units are selected and all have the same reason of the kind environment changed or toolchain changed, print 'All <n> units: <reason>' once and then the units without the reason, at most 10 and then 'and <n> more'. JSON keeps every reason.
+  2. When PATH changed and both texts are known, add one line with the folders that are new and one with those that are gone, at most 5 each, and in JSON the key path_change with added and removed.
+  3. The same text for the start of a real run.
+  4. Tests: a common reason, two different reasons (as today), more than 10 units, the PATH lines.
+- accept: A dry run in which every unit has the same environment reason names it once, with the changed PATH folders.
+- verify: cargo test --test test_changed_common_reason_tests
+- note (2026-12-31, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
