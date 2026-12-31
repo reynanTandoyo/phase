@@ -11186,10 +11186,8 @@
 - note (2026-12-31, claude-opus-5.5): added
 
 ### T-494 · where.exe counts only the names it looks for, not whole PATH folders
-- status: claimed
+- status: done
 - owner: phase-T-494-claude
-- claimed: 2026-12-31T14:19+01:00
-- session: f622b1d2-f484-4336-a121-6cd2976597c8
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-493
 - why: where.exe asks Windows for every name of every PATH folder and compares them itself. So the tracer logs whole folders, and any new file there, such as phase.old.exe during an update, selects every Flutter test (GitHub #88).
@@ -11204,7 +11202,10 @@
   4. Describe the rule in the comment above handle_directory_query in hook.cpp.
 - accept: After 'where git' an unrelated new file in a PATH folder changes no digest, a new git.cmd does, and every other form of where keeps the whole folder.
 - verify: cargo test --test select_trace_windows_where_exe_tests --test select_trace_windows_folder_searched_pattern_tests
+- commit: 0698c6c61650edb5152b5e7c5de494a073e86562
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, phase-T-494-claude): done — where.exe with plain names logs S <folder>|<name> and <name>.* instead of L <folder>; tests written, not run in CODE
 
 ### T-495 · More variables of agent tools and terminals are left out
 - status: done
@@ -11226,14 +11227,16 @@
 - note (2026-12-31, phase-T-495-antigravity): done — Added AGY_ prefix and GIT_EDITOR, COREPACK_ENABLE_AUTO_PIN, BUN_ENABLE_CRASH_REPORTING, NoDefaultCurrentDirectoryInExePath to SESSION_ENV_RULES with tests
 
 ### T-496 · PATH is compared by the programs a test looked for, not by its text
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-496-claude
+- claimed: 2026-12-31T14:23+01:00
+- session: 16779c8c-3523-4085-8b8a-67feda394b82
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-493
 - why: Each terminal has its own PATH. The programs stay the same, but the text differs, so every test runs (GitHub #89). The trace already says which names a test looked for in the PATH folders.
 - summary: A changed PATH selects only the tests that would now find another program.
 - final: Store, engine and names must fit together; a mistake here would skip a test wrongly
-- files: src/select/trace.rs, src/select/store.rs, src/select/engine.rs, src/cmd/test_changed.rs, tests/select_engine_path_tests.rs
+- files: src/select/trace.rs, src/select/store.rs, src/select/engine.rs, src/cmd/test_changed.rs, tests/select_engine_path_tests.rs, tests/select_engine_drops_env_tests.rs, tests/test_changed_session_env_stripping_exe_tests.rs
 - read: tests/select_engine_drops_env_tests.rs, tests/select_trace_environment_tests.rs
 - steps:
   1. EnvSnapshot gets the PATH value; the pass store keeps it by environment digest beside the variable hashes (a new optional field, so older stores still load, and prune it with the environment).
@@ -11244,6 +11247,7 @@
 - accept: A new or missing PATH folder selects only units for which a name they looked for now gives another file; when that is not certain the unit runs.
 - verify: cargo test --test select_engine_path_tests --test select_engine_drops_env_tests
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, claude-opus-5.5): forced set (owner was phase-T-496-claude)
 
 ### T-497 · [test_select] ignore_env leaves out variables that phase does not know
 - status: open
