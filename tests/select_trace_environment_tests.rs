@@ -279,3 +279,36 @@ fn env_snapshot_hashes_values_and_changed_env_vars_diffs_sorted() {
         vec!["LANG", "Lang", "PATH", "Path"]
     );
 }
+
+#[test]
+fn agent_tool_and_terminal_variables_are_left_out() {
+    let base = env_digest([("PATH", r"C:\bin"), ("LANG", "en")]);
+    let names = [
+        "AGY_UNIFIED_LOGIN",
+        "agy_unified_login",
+        "GIT_EDITOR",
+        "git_editor",
+        "COREPACK_ENABLE_AUTO_PIN",
+        "corepack_enable_auto_pin",
+        "BUN_ENABLE_CRASH_REPORTING",
+        "bun_enable_crash_reporting",
+        "NoDefaultCurrentDirectoryInExePath",
+        "nodefaultcurrentdirectoryinexepath",
+    ];
+
+    for name in names {
+        assert!(is_session_variable(name), "{name} should be a session var");
+        assert_eq!(
+            env_digest([("PATH", r"C:\bin"), ("LANG", "en"), (name, "1")]),
+            base,
+            "{name} should not affect env_digest"
+        );
+    }
+
+    for name in ["AGYX", "GIT_EDITOR_X"] {
+        assert!(
+            !is_session_variable(name),
+            "{name} must not be treated as a session var"
+        );
+    }
+}

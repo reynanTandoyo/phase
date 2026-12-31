@@ -271,8 +271,14 @@ pub const SESSION_ENV_RULES: &[EnvRule] = &[
     EnvRule::Exact("AI_AGENT"),
     EnvRule::Prefix("ORCA_"),
     EnvRule::Prefix("ANTIGRAVITY_"),
+    EnvRule::Prefix("AGY_"),
     EnvRule::Prefix("GEMINI_CLI"),
     EnvRule::Prefix("CODEX_"),
+    // What coding agents set for the programs they start.
+    EnvRule::Exact("GIT_EDITOR"),
+    EnvRule::Exact("COREPACK_ENABLE_AUTO_PIN"),
+    EnvRule::Exact("BUN_ENABLE_CRASH_REPORTING"),
+    EnvRule::Exact("NoDefaultCurrentDirectoryInExePath"),
     // Workflow tools (todo / dossier) agent and session identifiers.
     EnvRule::Exact("TODO_AGENT"),
     EnvRule::Exact("TODO_SESSION"),
