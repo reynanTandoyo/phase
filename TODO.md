@@ -11382,3 +11382,9 @@
 - type: idea
 - note (2026-12-26, claude-opus-5.5): added
 - note (2026-12-27, claude-opus-5.5): dropped — Planned as a task of the new milestone about faster runs.
+
+### T-502 · Group the lines of a dry run by reason, also when the reasons differ: in a real app 480 of 491 lines had the same long reason, and a few new tests kept the single line from being used
+- status: open
+- owner: —
+- type: idea
+- note (2026-12-31, claude-opus-5.5): added
