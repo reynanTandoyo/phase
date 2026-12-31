@@ -11251,8 +11251,8 @@
 - note (2026-12-31, phase-T-496-claude): done — PATH counts by the programs a unit looked for (DEC-102); only PATH is stored as text; tests written, not run in CODE
 
 ### T-497 · [test_select] ignore_env leaves out variables that phase does not know
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-497-antigravity
 - priority: P2 · difficulty: 2 · type: feature
 - milestone: T-493
 - why: New tools bring new variables. Without a setting a project waits for the next phase version and runs every test at each change (GitHub #89, wish 1).
@@ -11267,7 +11267,10 @@
   3. Tests: the parser, the classification, a matching variable changes no digest and does not reach the test.
 - accept: With ignore_env = ["AGY_*"] a changed AGY_X selects nothing and no test sees AGY_X.
 - verify: cargo test --test config_ignore_env_tests
+- commit: 3b265270875498c3ca47d4eb713bfab231363c5b
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, phase-T-497-antigravity): done — Added [test_select] ignore_env config, validation, Loosening/Neutral classification, trace/test-changed env digest and stripping, README docs, and tests in config_ignore_env_tests.rs
 
 ### T-498 · Live check: a new terminal, a phase update and a new build number
 - status: done
