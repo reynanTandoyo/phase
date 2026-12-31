@@ -1405,6 +1405,7 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
     }
+    add_path_change(plan, &mut data);
     plan.report_listed(false, &mut data, &mut human);
     plan.report_left_out_targets(true, &mut data, &mut human);
     plan.report_workspace_features(true, &mut data, &mut human);
@@ -1665,8 +1666,22 @@ fn selection_text(plan: &Plan, selection: &Selection) -> String {
         selection.selected.len(),
         selection.skipped.len()
     ));
-    for choice in &selection.selected {
-        text.push_str(&format!("\n  run {}  ({})", choice.id, choice.reason));
+    let common = common_reason(selection);
+    if let Some(reason) = common {
+        text.push_str(&format!(
+            "\nAll {} units: {reason}",
+            selection.selected.len()
+        ));
+    }
+    let shown = match common {
+        Some(_) => COMMON_UNITS_SHOWN,
+        None => selection.selected.len(),
+    };
+    for choice in selection.selected.iter().take(shown) {
+        text.push_str(&format!("\n  run {}", choice.id));
+        if common.is_none() {
+            text.push_str(&format!("  ({})", choice.reason));
+        }
         match plan.shown_cause(&plan.store, choice) {
             Some(OneAtATime::Clash { path, .. }) => {
                 text.push_str(&format!("  [one at a time: {}]", shown_path(path)));
@@ -1677,7 +1692,133 @@ fn selection_text(plan: &Plan, selection: &Selection) -> String {
             None => {}
         }
     }
+    let more = selection.selected.len().saturating_sub(shown);
+    if more > 0 {
+        text.push_str(&format!("\n  and {more} more"));
+    }
+    if let Some(change) = path_change(plan, selection) {
+        for (label, folders) in [
+            ("PATH folders added", &change.added),
+            ("PATH folders removed", &change.removed),
+        ] {
+            if folders.is_empty() {
+                continue;
+            }
+            let listed: Vec<&str> = folders
+                .iter()
+                .take(PATH_FOLDERS_SHOWN)
+                .map(String::as_str)
+                .collect();
+            text.push_str(&format!("\n{label}: {}", listed.join(", ")));
+            let more = folders.len() - listed.len();
+            if more > 0 {
+                text.push_str(&format!(", and {more} more"));
+            }
+        }
+    }
     text
+}
+
+/// A reason shared by more than this many selected units is said once.
+const COMMON_REASON_ABOVE: usize = 3;
+
+/// How many units are listed under a shared reason.
+const COMMON_UNITS_SHOWN: usize = 10;
+
+/// How many added or removed `PATH` folders one line names.
+const PATH_FOLDERS_SHOWN: usize = 5;
+
+/// True when the reason says that the environment or the toolchain changed.
+fn is_environment_reason(reason: &Reason) -> bool {
+    matches!(
+        reason,
+        Reason::EnvChanged { .. } | Reason::PathFindsAnother { .. } | Reason::ToolchainChanged
+    )
+}
+
+/// The reason of all selected units, when there are enough of them and it is
+/// about the environment or the toolchain.
+fn common_reason(selection: &Selection) -> Option<&Reason> {
+    if selection.selected.len() <= COMMON_REASON_ABOVE {
+        return None;
+    }
+    let first = &selection.selected.first()?.reason;
+    (is_environment_reason(first)
+        && selection
+            .selected
+            .iter()
+            .all(|choice| choice.reason == *first))
+    .then_some(first)
+}
+
+/// The folders that `PATH` gained and lost since the last passes of the units
+/// that are selected for a changed environment.
+struct PathFolderChange {
+    added: Vec<String>,
+    removed: Vec<String>,
+}
+
+/// `None` when `PATH` did not change, a text of it is unknown, or only the order
+/// of its folders changed.
+fn path_change(plan: &Plan, selection: &Selection) -> Option<PathFolderChange> {
+    let now = plan.env.path.as_deref()?;
+    let recorded: BTreeSet<&str> = selection
+        .selected
+        .iter()
+        .filter(|choice| is_environment_reason(&choice.reason))
+        .filter_map(|choice| {
+            let traced = plan.store.get(&choice.id)?.trace.as_ref()?;
+            plan.store.env_path(&traced.env)
+        })
+        .filter(|old| *old != now)
+        .collect();
+    let now = folders_of(now);
+    let mut change = PathFolderChange {
+        added: Vec::new(),
+        removed: Vec::new(),
+    };
+    let mut seen_added = BTreeSet::new();
+    let mut seen_removed = BTreeSet::new();
+    for old in recorded {
+        let old = folders_of(old);
+        for (key, folder) in &now {
+            if !old.iter().any(|(other, _)| other == key) && seen_added.insert(key.clone()) {
+                change.added.push(folder.clone());
+            }
+        }
+        for (key, folder) in &old {
+            if !now.iter().any(|(other, _)| other == key) && seen_removed.insert(key.clone()) {
+                change.removed.push(folder.clone());
+            }
+        }
+    }
+    (!change.added.is_empty() || !change.removed.is_empty()).then_some(change)
+}
+
+/// The folders of a `PATH` text as (key to compare, text to show).
+fn folders_of(path: &str) -> Vec<(String, String)> {
+    std::env::split_paths(path)
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map(|folder| {
+            let shown = folder.to_string_lossy().into_owned();
+            let key = if cfg!(windows) {
+                shown
+                    .replace('\\', "/")
+                    .trim_end_matches('/')
+                    .to_lowercase()
+            } else {
+                shown.trim_end_matches('/').to_string()
+            };
+            (key, shown)
+        })
+        .collect()
+}
+
+/// Adds `path_change` to `data` when `PATH` gained or lost folders.
+fn add_path_change(plan: &Plan, data: &mut Value) {
+    if let Some(change) = path_change(plan, &plan.selection) {
+        data["path_change"] = json!({ "added": change.added, "removed": change.removed });
+    }
 }
 
 /// `choices` as JSON. `one_at_a_time` is null for a unit that may run beside
@@ -5362,6 +5503,7 @@ fn run_report(plan: &Plan, all: bool, outcome: &Executed) -> Report {
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
     }
+    add_path_change(plan, &mut data);
     report_lib_findings(&outcome.findings, all, &mut data, &mut human);
     plan.report_listed(all, &mut data, &mut human);
     plan.report_left_out_targets(all, &mut data, &mut human);
