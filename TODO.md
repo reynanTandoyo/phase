@@ -11186,8 +11186,10 @@
 - note (2026-12-31, claude-opus-5.5): added
 
 ### T-494 · where.exe counts only the names it looks for, not whole PATH folders
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-494-claude
+- claimed: 2026-12-31T14:19+01:00
+- session: f622b1d2-f484-4336-a121-6cd2976597c8
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-493
 - why: where.exe asks Windows for every name of every PATH folder and compares them itself. So the tracer logs whole folders, and any new file there, such as phase.old.exe during an update, selects every Flutter test (GitHub #88).
@@ -11205,8 +11207,8 @@
 - note (2026-12-31, claude-opus-5.5): added
 
 ### T-495 · More variables of agent tools and terminals are left out
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-495-antigravity
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-493
 - why: AGY_UNIFIED_LOGIN is set by the terminal app, is no setting of Windows and selected 478 of 478 tests (GitHub #89). The others here are also set only by agent tools.
@@ -11218,7 +11220,10 @@
   2. In tests/select_trace_environment_tests.rs add a test: the digest is the same with and without each of these names (also in lower case), is_session_variable is true for them, and it is false for AGYX and GIT_EDITOR_X.
 - accept: The five names change no environment digest and are taken out of the environment of every test.
 - verify: cargo test --test select_trace_environment_tests
+- commit: 1ae4b413d80ee935c24b58d29390439e5dce4bc3
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, phase-T-495-antigravity): done — Added AGY_ prefix and GIT_EDITOR, COREPACK_ENABLE_AUTO_PIN, BUN_ENABLE_CRASH_REPORTING, NoDefaultCurrentDirectoryInExePath to SESSION_ENV_RULES with tests
 
 ### T-496 · PATH is compared by the programs a test looked for, not by its text
 - status: open
