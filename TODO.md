@@ -11257,7 +11257,7 @@
 - why: New tools bring new variables. Without a setting a project waits for the next phase version and runs every test at each change (GitHub #89, wish 1).
 - summary: A project can name variables that its tests do not need.
 - final: Small, but the worker has to find the places and write the tests itself
-- depends: T-495,T-496
+- depends: T-495,T-496,T-501
 - files: src/config.rs, src/accepted.rs, src/cmd/init.rs, src/select/trace.rs, src/cmd/test_changed.rs, README.md, tests/config_ignore_env_tests.rs
 - read: tests/config_max_minutes_tests.rs, tests/test_changed_session_env_stripping_exe_tests.rs
 - steps:
@@ -11295,7 +11295,7 @@
 - milestone: T-493
 - why: The fixes reach the projects only with a release.
 - summary: The new version with its notes.
-- depends: T-494,T-495,T-496,T-497,T-498,T-500
+- depends: T-494,T-495,T-496,T-497,T-498,T-500,T-501
 - files: Cargo.toml, Cargo.lock, CHANGELOG.md
 - steps:
   1. Set version = "2.5.0" in Cargo.toml and for the package phase in Cargo.lock.
@@ -11322,6 +11322,24 @@
   4. Tests: a common reason, two different reasons (as today), more than 10 units, the PATH lines.
 - accept: A dry run in which every unit has the same environment reason names it once, with the changed PATH folders.
 - verify: cargo test --test test_changed_common_reason_tests
+- note (2026-12-31, claude-opus-5.5): added
+
+### T-501 · Pub's lists of package versions are no input of a test
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-493
+- why: Every online flutter pub get, in any project of the PC, rewrites <pub cache>/hosted/<server>/.cache/<package>-versions.json with a new _fetchedAt, and that selected 151 of 151 passed Flutter tests in a copy of a real app.
+- summary: Fetching packages for one Flutter project no longer makes the tests of all Flutter projects run.
+- depends: T-496
+- files: src/select/trace.rs, tests/select_trace_pub_cache_tests.rs, CHANGELOG.md
+- steps:
+  1. In src/select/trace.rs add is_pub_version_list(path) beside is_flutter_sdk_note: the name ends with -versions.json or -advisories.json, the folder is named .cache, and the folder two levels above it is named hosted (without case).
+  2. Use it at every place that uses is_flutter_sdk_note: observations, names in a listed folder, and digest_matches for older records.
+  3. Name it in the module text with the reason: which packages a test uses is fixed by pubspec.lock and .dart_tool/package_config.json, which stay inputs.
+  4. Tests in tests/select_trace_pub_cache_tests.rs: both kinds of file are left out, a package's own files below hosted/<server>/<package>/ stay, a file of that name in another folder stays, and an old record with such a file still matches.
+- accept: A rewritten version list selects no test; every other file of the pub cache still counts.
+- verify: cargo test --test select_trace_pub_cache_tests
 - note (2026-12-31, claude-opus-5.5): added
 
 ## Ideas
