@@ -11227,10 +11227,8 @@
 - note (2026-12-31, phase-T-495-antigravity): done — Added AGY_ prefix and GIT_EDITOR, COREPACK_ENABLE_AUTO_PIN, BUN_ENABLE_CRASH_REPORTING, NoDefaultCurrentDirectoryInExePath to SESSION_ENV_RULES with tests
 
 ### T-496 · PATH is compared by the programs a test looked for, not by its text
-- status: claimed
+- status: done
 - owner: phase-T-496-claude
-- claimed: 2026-12-31T14:23+01:00
-- session: 16779c8c-3523-4085-8b8a-67feda394b82
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-493
 - why: Each terminal has its own PATH. The programs stay the same, but the text differs, so every test runs (GitHub #89). The trace already says which names a test looked for in the PATH folders.
@@ -11246,8 +11244,11 @@
   5. Tests: folder added in front without a used name, used name in the new front folder, folder removed that had no used name, removed folder that had it, changed order, another variable changed too, an older record.
 - accept: A new or missing PATH folder selects only units for which a name they looked for now gives another file; when that is not certain the unit runs.
 - verify: cargo test --test select_engine_path_tests --test select_engine_drops_env_tests
+- commit: decf98d852851929b4b66f135bb103dd46b12b2a
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
 - note (2026-12-31, claude-opus-5.5): forced set (owner was phase-T-496-claude)
+- note (2026-12-31, phase-T-496-claude): done — PATH counts by the programs a unit looked for (DEC-102); only PATH is stored as text; tests written, not run in CODE
 
 ### T-497 · [test_select] ignore_env leaves out variables that phase does not know
 - status: open
