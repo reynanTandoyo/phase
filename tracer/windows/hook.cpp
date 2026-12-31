@@ -292,6 +292,9 @@ struct TracerState {
     // Open folder handle -> the name or pattern its entries were last asked for
     // with; empty for all of them (see handle_directory_query).
     std::unordered_map<ULONG_PTR, std::wstring> queried_folders;
+    // The names this process looks for when it is where.exe; empty otherwise
+    // (see read_where_names). Does not change once the hooks are attached.
+    std::vector<std::wstring> where_names;
 
     std::vector<std::pair<std::wstring, std::wstring>> drive_map;
     bool drive_map_loaded = false;
@@ -1247,6 +1250,13 @@ bool has_wildcards(const std::wstring& name) {
 // - a pattern: `S <folder>|<pattern>`. No file name can hold a `|`. The pattern
 //   is written as NT got it: Win32 has changed `pnpm.*` to `pnpm"*` by then;
 // - no name or `*`, so all entries: `L <folder>`.
+//
+// where.exe is the exception to the last one (GitHub #88): it asks for all
+// entries of every PATH folder and compares them itself. When its command line
+// has only plain names (see plain_where_names), just the entries `<name>` and
+// `<name>.<extension>` can change what it finds. So it logs `S <folder>|<name>`
+// and `S <folder>|<name>.*` for each name instead of `L <folder>`. With any
+// other command line it logs the whole folder.
 void handle_directory_query(
     HANDLE file_handle,
     PUNICODE_STRING file_name,
@@ -1293,7 +1303,14 @@ void handle_directory_query(
     bool is_loggable = std::none_of(
         name.begin(), name.end(), [](wchar_t ch) { return ch < 0x20; });
     if (name.empty() || name == L"*" || !is_loggable) {
-        record_path_event('L', folder);
+        const std::vector<std::wstring>& where_names = g_state->where_names;
+        if (where_names.empty()) {
+            record_path_event('L', folder);
+        }
+        for (const std::wstring& wanted : where_names) {
+            record_path_event('S', folder + L'|' + wanted);
+            record_path_event('S', folder + L'|' + wanted + L".*");
+        }
     } else {
         record_path_event('S', folder + L'|' + name);
     }
@@ -2170,10 +2187,10 @@ bool is_flutter_tester(const std::wstring& exe) {
     return _wcsicmp(exe.c_str() + name, L"flutter_tester.exe") == 0;
 }
 
-// The last argument of a command line, split by the rules of the C runtime.
-// CommandLineToArgvW does the same, but it is in shell32.dll, which must not be
-// loaded from DllMain. Returns false when only the program name is there.
-bool last_argument(const wchar_t* p, std::wstring& out) {
+// The arguments of a command line without the program name, split by the rules
+// of the C runtime. CommandLineToArgvW does the same, but it is in shell32.dll,
+// which must not be loaded from DllMain.
+std::vector<std::wstring> split_arguments(const wchar_t* p) {
     auto is_blank = [](wchar_t ch) { return ch == L' ' || ch == L'\t'; };
 
     // In the program name a backslash is always an ordinary character.
@@ -2185,16 +2202,16 @@ bool last_argument(const wchar_t* p, std::wstring& out) {
         ++p;
     }
 
-    bool found = false;
+    std::vector<std::wstring> arguments;
     for (;;) {
         while (is_blank(*p)) {
             ++p;
         }
         if (*p == L'\0') {
-            return found;
+            return arguments;
         }
-        found = true;
-        out.clear();
+        arguments.emplace_back();
+        std::wstring& out = arguments.back();
         in_quotes = false;
         while (*p != L'\0' && (in_quotes || !is_blank(*p))) {
             size_t backslashes = 0;
@@ -2223,6 +2240,58 @@ bool last_argument(const wchar_t* p, std::wstring& out) {
             }
             ++p;
         }
+    }
+}
+
+bool is_system_where(const std::wstring& exe) {
+    wchar_t root[MAX_PATH];
+    // SystemRoot as Windows has it; the environment variable can be changed.
+    UINT len = GetSystemWindowsDirectoryW(root, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return false;
+    }
+    std::wstring folder(root, len);
+    if (folder.back() != L'\\') {
+        folder.push_back(L'\\');
+    }
+    return _wcsicmp(exe.c_str(), (folder + L"System32\\where.exe").c_str()) == 0 ||
+        _wcsicmp(exe.c_str(), (folder + L"SysWOW64\\where.exe").c_str()) == 0;
+}
+
+// The names in the arguments of where.exe when they are all plain: no wildcard,
+// no folder, no `$variable:` and no switch but /Q, /F and /T, which change only
+// what it prints. Empty for all others, for which the whole folder counts.
+std::vector<std::wstring> plain_where_names(const std::vector<std::wstring>& arguments) {
+    std::vector<std::wstring> names;
+    for (const std::wstring& argument : arguments) {
+        if (_wcsicmp(argument.c_str(), L"/Q") == 0 || _wcsicmp(argument.c_str(), L"/F") == 0 ||
+            _wcsicmp(argument.c_str(), L"/T") == 0) {
+            continue;
+        }
+        // `-` can start a switch too, and Win32 drops a dot or blank at the end.
+        // The other signs cannot be in a file name or mean more in a pattern.
+        bool is_plain = !argument.empty() && argument.front() != L'-' &&
+            argument.back() != L'.' && argument.back() != L' ' &&
+            argument.find_first_of(L"$:\\/*?<>\"|") == std::wstring::npos &&
+            std::none_of(
+                argument.begin(), argument.end(), [](wchar_t ch) { return ch < 0x20; });
+        if (!is_plain) {
+            return {};
+        }
+        names.push_back(argument);
+    }
+    return names;
+}
+
+// Remembers what this process looks for when it is the where.exe of Windows (see
+// handle_directory_query). Call this before attach_hooks.
+void read_where_names(TracerState* state) {
+    try {
+        if (is_system_where(get_module_path(nullptr))) {
+            state->where_names = plain_where_names(split_arguments(GetCommandLineW()));
+        }
+    } catch (...) {
+        // Out of memory: whole folders are logged, which is always right.
     }
 }
 
@@ -2312,10 +2381,11 @@ void write_test_file_line() {
         if (!is_flutter_tester(get_module_path(nullptr))) {
             return;
         }
-        std::wstring path;
-        if (!last_argument(GetCommandLineW(), path)) {
+        std::vector<std::wstring> arguments = split_arguments(GetCommandLineW());
+        if (arguments.empty()) {
             return;
         }
+        std::wstring path = arguments.back();
         constexpr wchar_t kDill[] = L".dill";
         constexpr size_t kDillLen = sizeof(kDill) / sizeof(kDill[0]) - 1;
         if (path.size() <= kDillLen ||
@@ -2616,6 +2686,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
                     if (has_log) {
                         write_process_header();
                         write_test_file_line();
+                        read_where_names(state);
                         attach_hooks();
                     }
                 }
