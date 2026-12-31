@@ -11177,13 +11177,15 @@
 - note (2026-12-29, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 90abf2d21674d7a49c72daf88e719700ca015ba7
 
 ### T-493 · [M64] GitHub #88 and #89: a terminal, PATH or phase update selects no test that it cannot change
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: A new terminal version, another PATH with the same programs, a new file in a PATH folder or a phase update selects no test. A variable that phase does not know yet can be left out in phase.toml. --dry-run says a common reason once. Released as 2.5.0.
 - why: #89: after a terminal update phase picked 478 of 478 tests because AGY_UNIFIED_LOGIN and the text of PATH had changed; an agent's terminal has 48 PATH folders here and Windows itself 37, so each change between them costs a full run. #88: a phase update picked 68 Flutter tests, because where.exe lists every PATH folder completely and Flutter calls it.
 - summary: Updating a terminal or phase itself no longer makes all tests run again.
+- by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
+- note (2026-12-31, claude-opus-5.5): done
 
 ### T-494 · where.exe counts only the names it looks for, not whole PATH folders
 - status: done
@@ -11202,10 +11204,12 @@
   4. Describe the rule in the comment above handle_directory_query in hook.cpp.
 - accept: After 'where git' an unrelated new file in a PATH folder changes no digest, a new git.cmd does, and every other form of where keeps the whole folder.
 - verify: cargo test --test select_trace_windows_where_exe_tests --test select_trace_windows_folder_searched_pattern_tests
+- verified: 2026-12-31
 - commit: 0698c6c61650edb5152b5e7c5de494a073e86562
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
 - note (2026-12-31, phase-T-494-claude): done — where.exe with plain names logs S <folder>|<name> and <name>.* instead of L <folder>; tests written, not run in CODE
+- note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
 ### T-495 · More variables of agent tools and terminals are left out
 - status: done
@@ -11221,10 +11225,12 @@
   2. In tests/select_trace_environment_tests.rs add a test: the digest is the same with and without each of these names (also in lower case), is_session_variable is true for them, and it is false for AGYX and GIT_EDITOR_X.
 - accept: The five names change no environment digest and are taken out of the environment of every test.
 - verify: cargo test --test select_trace_environment_tests
+- verified: 2026-12-31
 - commit: 1ae4b413d80ee935c24b58d29390439e5dce4bc3
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
 - note (2026-12-31, phase-T-495-antigravity): done — Added AGY_ prefix and GIT_EDITOR, COREPACK_ENABLE_AUTO_PIN, BUN_ENABLE_CRASH_REPORTING, NoDefaultCurrentDirectoryInExePath to SESSION_ENV_RULES with tests
+- note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
 ### T-496 · PATH is compared by the programs a test looked for, not by its text
 - status: done
@@ -11244,11 +11250,13 @@
   5. Tests: folder added in front without a used name, used name in the new front folder, folder removed that had no used name, removed folder that had it, changed order, another variable changed too, an older record.
 - accept: A new or missing PATH folder selects only units for which a name they looked for now gives another file; when that is not certain the unit runs.
 - verify: cargo test --test select_engine_path_tests --test select_engine_drops_env_tests
+- verified: 2026-12-31
 - commit: decf98d852851929b4b66f135bb103dd46b12b2a
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
 - note (2026-12-31, claude-opus-5.5): forced set (owner was phase-T-496-claude)
 - note (2026-12-31, phase-T-496-claude): done — PATH counts by the programs a unit looked for (DEC-102); only PATH is stored as text; tests written, not run in CODE
+- note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
 ### T-497 · [test_select] ignore_env leaves out variables that phase does not know
 - status: done
@@ -11267,10 +11275,12 @@
   3. Tests: the parser, the classification, a matching variable changes no digest and does not reach the test.
 - accept: With ignore_env = ["AGY_*"] a changed AGY_X selects nothing and no test sees AGY_X.
 - verify: cargo test --test config_ignore_env_tests
+- verified: 2026-12-31
 - commit: 3b265270875498c3ca47d4eb713bfab231363c5b
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
 - note (2026-12-31, phase-T-497-antigravity): done — Added [test_select] ignore_env config, validation, Loosening/Neutral classification, trace/test-changed env digest and stripping, README docs, and tests in config_ignore_env_tests.rs
+- note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
 ### T-498 · Live check: a new terminal, a phase update and a new build number
 - status: done
@@ -11290,6 +11300,7 @@
   4. Run the projects side by side; the script takes about a minute.
 - accept: The script passes with the new build and fails with 2.4.3 in the PATH and AGY cases.
 - verify: python -m py_compile live/environment.py live/run.py
+- verified: 2026-12-31
 - commit: 3a6c642eaf161b8df6294a31ec14642533480328
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
@@ -11309,6 +11320,7 @@
   2. Add the section '## 2.5.0 (<date>)' at the top of CHANGELOG.md in the form of 2.4.3, with one line for each of T-494 to T-497 and T-500, naming #88 or #89.
 - accept: Both files say 2.5.0 and the changelog has five lines.
 - verify: cargo check --locked
+- verified: 2026-12-31
 - commit: e7a6d5f
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
@@ -11332,10 +11344,12 @@
   4. Tests: a common reason, two different reasons (as today), more than 10 units, the PATH lines.
 - accept: A dry run in which every unit has the same environment reason names it once, with the changed PATH folders.
 - verify: cargo test --test test_changed_common_reason_tests
+- verified: 2026-12-31
 - commit: 2a4f293093183c49633af1b6f1f7f278eb9599ff
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
 - note (2026-12-31, phase-T-500-claude): done — selection_text says a shared environment/toolchain reason once and names added/removed PATH folders (data.path_change); tests written, not yet run
+- note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
 ### T-501 · Pub's lists of package versions are no input of a test
 - status: done
@@ -11353,10 +11367,12 @@
   4. Tests in tests/select_trace_pub_cache_tests.rs: both kinds of file are left out, a package's own files below hosted/<server>/<package>/ stay, a file of that name in another folder stays, and an old record with such a file still matches.
 - accept: A rewritten version list selects no test; every other file of the pub cache still counts.
 - verify: cargo test --test select_trace_pub_cache_tests
+- verified: 2026-12-31
 - commit: 54215b2c725a9a4f11989cf35dec3dfed3cbd3f5
 - by: Reynan Henry Tandoyo
 - note (2026-12-31, claude-opus-5.5): added
 - note (2026-12-31, phase-T-501-antigravity): done — is_pub_version_list added and wired into observations, folder listings, and digest_matches; tests added in tests/select_trace_pub_cache_tests.rs
+- note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
 ## Ideas
 
