@@ -11403,10 +11403,12 @@
   7. Tests with tests/support/queue.rs and own folders, each with a time limit of 60 seconds: level 0 passes a waiting level 5; same level by arrival; a waiter of an older phase in line (a ticket whose data has no priority) gives the order of arrival and nobody waits for ever; a level 0 that arrives during a start does not start at the same moment; the order in the Live lane; the screen owner goes first against level 0.
 - accept: A waiting run with a lower level starts first, equal levels start by arrival, no running command is stopped, and with an older phase in line all runs still start, in order of arrival.
 - verify: cargo test --test queue_priority_tests --test queue_compute_lane_tests --test queue_four_seats_compute_tests --test queue_claim_live_tests --test queue_seat_run_tests
+- verified: 2027-01-02
 - commit: 3b377ce4180d3b0ba04685588e27b34e05be80bd
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-504-claude): done — Queue::with_priority and Entry.priority; both lanes go by level, then arrival; by arrival only while an older or unreadable ticket waits; new <lane>.start lock around a start, taken only when a seat and room seem free; tests written, not run yet (CODE)
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-505 · --priority on run, test-changed, baseline and advance
 - status: done
@@ -11428,11 +11430,13 @@
   6. New tests: 0 and 5 are accepted, 6 and -1 are refused with exit 2, no option means 5, `phase run --priority 0 test` and `phase run test --priority 0` mean the same, the journal has the level only when it is not 5.
 - accept: phase run, test-changed, baseline and advance accept --priority 0 to 5, everything else is refused with exit 2, and the level reaches the ticket and the journal.
 - verify: cargo test --test priority_option_tests --test cli_parse_command_args_tests --test baseline_tests
+- verified: 2027-01-02
 - commit: 944417d081a3a6a19afd74865fef04b228bb6551
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-505-antigravity): claimed beside T-506 (shared files)
 - note (2027-01-02, phase-T-505-antigravity): done — Added --priority (0-5, default 5) to run, test-changed, baseline and advance, wired through queue acquisition and retry-alone, logged non-default priority in journal entries, and added CLI/journal/queue tests; clippy clean (CODE)
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-506 · phase remembers how long each test took
 - status: done
@@ -11454,10 +11458,12 @@
   7. Tests: round trip, median of 5, an older store, two stores that add at the same time keep both, pruning, a failed unit leaves no time.
 - accept: After a run the store knows the usual time of each test that passed, an older store still loads, and no test is selected because of it.
 - verify: cargo test --test select_store_seconds_tests --test select_store_main_file_tests
+- verified: 2027-01-02
 - commit: a62556324a8b559ea92db9ad2be4dfba95f19802
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-506-antigravity): done — Added seconds and run_times history to PassStore, recorded passing unit durations in Recorder::push_result, and added select_store_seconds_tests.
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-507 · A running command can tell the queue its expected end and its slow tests
 - status: done
@@ -11479,12 +11485,14 @@
   6. Tests: written by a child with the token, wrong token ignored, left-over file of an earlier run ignored, removed at the end, a neighbour that starts at the same time loses nothing in shared_with.
 - accept: phase queue can read the expected end and slow tests of each running command, and data of an earlier run never shows.
 - verify: cargo test --test queue_progress_tests --test queue_seat_run_tests
+- verified: 2027-01-02
 - commit: 3c294097ed6df1d04a4a546cd418600c80928191
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): files added: tests/queue_cmd_holder_neighbour_tests.rs, tests/support/queue_cmd.rs — the new field of LaneSnapshot breaks the struct literals in them
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-507-antigravity)
 - note (2027-01-02, phase-T-507-antigravity): done — Added Progress and SlowTest types, <seat>.progress.json with token validation, Queue::report_progress and QueueGuard::report_progress, LaneSnapshot.progress, removal on guard drop, and integration tests (CODE; tests not run yet)
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-508 · The end of a test run is estimated from the times of its selected tests
 - status: done
@@ -11505,11 +11513,13 @@
   5. Tests of the pure function: one worker, more workers than tests, one long test, unknown times, less than half known, correction and its limits. One test with fake runners: the second run prints an estimate.
 - accept: From the second run on a test run says about how long it takes, says nothing when it does not know enough, and reports at the end how good the estimate was.
 - verify: cargo test --test select_estimate_tests --test test_changed_estimate_tests
+- verified: 2027-01-02
 - commit: 1396e706127ab45471a17c850b77e9ebc3cd4073
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-508-claude): claimed beside T-505 (shared files)
 - note (2027-01-02, phase-T-508-claude): done — test-changed estimates its time from the recorded unit times, prints it, reports the expected end to the queue and records how good the estimate was (CODE; tests not run yet)
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-509 · A test that runs far longer than usual is named in a warning
 - status: done
@@ -11531,10 +11541,12 @@
   6. Tests with short limits given as parameters: no warning for a normal test, one warning for a slow one, a second one after doubling, none after its end, the thread ends at once. Never wait for the real 120 s in a test.
 - accept: A test that runs at least 2 minutes and more than 3 times its usual time is named once in the output and in phase queue, and it keeps running.
 - verify: cargo test --test select_watch_tests --test test_changed_slow_test_tests
+- verified: 2027-01-02
 - commit: 297f70c15cb32f85ab456fcff45d4db8dd26cab3
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-509-claude): done — test-changed names a test command that runs over 3x its usual time (min 2 min; 5 min without a known time), again after each doubling, and reports it to the queue. Not watched: untraced Rust calls that also build (no tracer). Watch::start also takes limits and a warn callback (CODE; tests not run yet)
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-510 · phase queue and phase status show level, start, end and what hangs
 - status: done
@@ -11556,6 +11568,7 @@
   7. Update the tests that compare the old lines.
 - accept: phase queue, phase status and the waiting command say about when a run starts and ends where that is known, say nothing where it is not, and name what seems to hang.
 - verify: cargo test --test queue_forecast_tests --test queue_cmd_creates_both_exe_tests --test queue_cmd_holder_neighbour_tests --test queue_cmd_status_tests --test queue_four_seats_compute_tests
+- verified: 2027-01-02
 - commit: a24a7aaddd74d7ea263db3398a5233e7f164a9e5
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
@@ -11563,6 +11576,7 @@
 - note (2027-01-02, claude-opus-5.5): files added: tests/run_shared_needs_tests.rs — the new field of WaitStatus breaks the struct literal in it
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-510-antigravity)
 - note (2027-01-02, phase-T-510-antigravity): done — Added forecast, running/waiting estimates, priority display, hanging command and slow test warnings, JSON fields, WaitStatus::starts_in_ms, phase status Queue formatting, and tests; clippy clean (CODE)
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-511 · A waiting test run estimates its own length
 - status: done
@@ -11584,6 +11598,7 @@
   6. Tests: the ticket gets the estimate while it waits, a slow estimate does not delay the start, an error changes nothing.
 - accept: While a test run waits, phase queue shows a time for it that fits its selected tests, and the start is never later because of it.
 - verify: cargo test --test queue_waiting_estimate_tests --test queue_compute_lane_tests
+- verified: 2027-01-02
 - commit: 2495f47be0ad08d3724110fea09163b474ad2552
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
@@ -11594,6 +11609,7 @@
 - note (2027-01-02, claude-opus-5.5): files added: tests/queue_cmd_holder_neighbour_tests.rs — its expectation relied on the start in 0 s
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-511-claude)
 - note (2027-01-02, phase-T-511-claude): done — A waiting test run writes its own estimate into its ticket (test-changed --dry-run as a child process, killed when the turn comes); --dry-run has expected_seconds; forecast is unknown for an overdue command or an idle lane (CODE; tests not run yet)
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-512 · The playbooks explain priority, estimates and the warning
 - status: done
@@ -11611,6 +11627,7 @@
   3. worker.md: a dispatched worker never uses --priority.
 - accept: The three texts describe the priority, when it is allowed, and the new lines of phase queue.
 - verify: cargo check --all-targets
+- verified: 2027-01-02
 - commit: 55c5afeca819aa7c463718b20882929ee8297a16
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
@@ -11637,6 +11654,7 @@
   6. Files may use CRLF: normalise line endings before changing multi-line text.
 - accept: The script passes with the new build, and its order, times and hang parts fail with 2.5.0.
 - verify: python -m py_compile live/queue_order.py live/run.py
+- verified: 2027-01-02
 - commit: 60d2877279094883069c83df1334bd5abf44db97
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
@@ -11657,6 +11675,7 @@
   2. Add `## 2.6.0 (<date of the release>)` on top of CHANGELOG.md in the form of 2.5.0: one line for M65, a note that every project on the PC needs 2.6.0 for the priority to work and that phase agents install and phase skill install bring the new texts, then one bullet per change with its task ID.
 - accept: phase version says 2.6.0 and the changelog has an entry for it.
 - verify: cargo check --all-targets
+- verified: 2027-01-02
 - commit: f50425be9c325000b1ab5633c505291f237cce15
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
@@ -11681,12 +11700,14 @@
   5. Test: orchestrator.md, worker.md and SKILL.md in src/assets contain `--priority`, and orchestrator.md and SKILL.md contain `Leave it out unless it is necessary`.
 - accept: The README describes the new behaviour, and no sentence still says that nobody overtakes.
 - verify: cargo test --test help_priority_texts_tests
+- verified: 2027-01-02
 - commit: b7a7ab94c2678c362cbebe5ad6af9465de7188aa
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): From T-509: with the tracer off (tracer setting in phase.toml), a Rust test call is not watched, because it also builds. Say so in half a sentence where the warning is explained. A shared call is named "<first test> and N more".
 - note (2027-01-02, claude-opus-5.5): From T-511: the expected time counts only the tests that phase test-changed selects. Test stages and deferred task checks of phase run test come on top. Say so in one sentence. Where a start is not known, phase queue says nothing.
 - note (2027-01-02, phase-T-515-claude): done — README explains --priority, queue start and end times, the slow-test warning and the 2.6.0 limit; new test tests/help_priority_texts_tests.rs checks the playbooks and skill
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-516 · phase finish keeps the land check cache while the build cache is within its limit
 - status: done
@@ -11708,10 +11729,12 @@
   8. New tests: below the limit it stays, also tree/ and tree.index; above it by the folder itself; above it by the rest and the clean command is enough; above it and the clean is not enough; limit 0; dry run of each.
 - accept: After phase finish below the limit target/phase-land-check still exists; above it the cache ends below the limit when that is possible, and the report says what was done and why.
 - verify: cargo test --test finish_keeps_land_cache_tests --test finish_clean_runs_tests --test finish_follow_links_tests --test finish_worktree_recorded_tests --test land_fixed_folder_tests
+- verified: 2027-01-02
 - commit: 8baa408b45311a9b85d62d842a68c6557f79f716
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-516-claude): done — finish keeps the land check cache while the build cache is within its limit; tests written, run in TEST
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-517 · A worktree with its own target folder uses the shared land check too
 - status: done
@@ -11728,10 +11751,12 @@
   4. Add the same for `phase land <id> --check` in a worktree with a target folder.
 - accept: phase land and phase land --check use target/phase-land-check and its line also when the worktree has a target folder; CARGO_TARGET_DIR set by the user still counts.
 - verify: cargo test --test land_cargo_dir_exe_tests --test land_fixed_folder_tests
+- verified: 2027-01-02
 - commit: 66810f1d19348fccb62491acb4420a7f1d357899
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-517-antigravity): done — Removed worktree target/ exclusion from shared_rust_target_dir, updated comments, and updated land and land --check tests
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-518 · The next group check contains tasks that passed but have not landed yet
 - status: done
@@ -11754,10 +11779,12 @@
   7. Tests with the Lab of tests/land_together_tests.rs: the first task waits for a clean main checkout while two others are checked; then it lands first and both keep their pass (status reused, one check for both). Also: its process dies, its commit landed in between, it conflicts.
 - accept: A group check that starts while a passed task is still being merged stays valid when that task lands.
 - verify: cargo test --test land_merging_members_tests --test land_together_tests --test land_batch_tests
+- verified: 2027-01-02
 - commit: e38b86d28f4c4c19bd17cf0bd8a37a6792d7ac0a
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-518-claude): done — Waiting tasks keep their marker and are members of the next group check; 5 new exe tests in land_merging_members_tests, clippy clean, tests run in TEST; tests/support/land_exe.rs did not exist, so the Lab is copied
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-519 · Tasks whose group check became void are checked again together, not one by one
 - status: done
@@ -11780,11 +11807,13 @@
   7. Tests with the Lab of tests/land_together_tests.rs: three tasks pass together, a commit made by hand in another crate lands before them, all three land after exactly one more check; the same with a hand-made commit before each round ends under the lock after 2 rounds; a task that fails in the second check gets the error and the others land; an own land_check_cmd repeats under the lock as before.
 - accept: When a foreign Rust commit lands during a group check, the whole group lands after one more shared check.
 - verify: cargo test --test land_rejoin_tests --test land_together_tests --test land_joining_uses_exe_tests
+- verified: 2027-01-02
 - commit: 372720003307e2686a50a083443f14ecb9064066
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): tests/support/land_exe.rs does not exist. Move the Lab (and Land, wait_until and what they need) of tests/land_merging_members_tests.rs unchanged into the new tests/support/land_lab.rs, use it there and in tests/land_rejoin_tests.rs, and add what you need. Leave tests/land_together_tests.rs as it is. No test file over 500 lines.
 - note (2027-01-02, phase-T-519-claude): done — Void group checks are repeated together: the task gives the land lock back and joins the next group check, at most 2 rounds, then under the lock. Different from step 2: a task that passed alone keeps the lock when no other task waits, because land_joining_uses_exe_tests requires it. Markers stay as is_rejoining until the task is in the check line, so the next leader waits for all members. 4 new tests in land_rejoin_tests, Lab moved to support/land_lab.rs; clippy clean, tests not run yet (CODE).
+- note (2027-01-02, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 8d63cca47b369b5cf1c76cdc6ed77abbf3831596
 
 ### T-520 · README and playbook describe the kept cache and the shared check
 - status: done
@@ -11802,6 +11831,7 @@
   4. Row `finish` of the command table and the line about phase finish in src/assets/orchestrator.md: the same in one sentence.
 - accept: No text says any more that finish always deletes target/phase-land-check or that a target folder in the worktree changes the check.
 - verify: cargo check --all-targets
+- verified: 2027-01-02
 - commit: 434ec04cb957b09072df97413cbf7d4430ec4d55
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
@@ -11828,6 +11858,7 @@
   6. Every wait has a limit of 60 s and prints what it waited for. The script must stay below the 140 s that the live check takes now.
 - accept: The script passes with the new build, and its parts about the kept cache, the own folder and the shared check fail with 2.5.0.
 - verify: python -m py_compile live/land_cache.py live/run.py
+- verified: 2027-01-02
 - commit: c2e7f445017126668f390391d7bac7cb1c834a02
 - by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
