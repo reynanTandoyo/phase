@@ -11575,7 +11575,7 @@
 - summary: A test run that waits says how long it will take, based on its own tests.
 - final: Choosing tests while waiting must never cost the run its place
 - depends: T-508,T-510
-- files: src/queue.rs, src/cmd/run.rs, src/cmd/test_changed.rs, tests/queue_waiting_estimate_tests.rs, tests/queue_forecast_tests.rs
+- files: src/queue.rs, src/cmd/run.rs, src/cmd/test_changed.rs, tests/queue_waiting_estimate_tests.rs, tests/queue_forecast_tests.rs, src/cmd/plain_run.rs
 - read: src/select/estimate.rs
 - steps:
   1. Add `Queue::acquire_with_estimate(request, wait, on_event, estimate: Option<Box<dyn FnOnce() -> Option<u64> + Send>>)`; `acquire` calls it with None. The estimate runs once on its own thread, after Started was reported, so the run keeps looking for its turn meanwhile. When it is there and the run still waits, write expected_ms into the ticket's data. When the turn comes first, the result is dropped and nobody waits for it.
@@ -11588,6 +11588,8 @@
 - verify: cargo test --test queue_waiting_estimate_tests --test queue_compute_lane_tests
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): files added: tests/queue_forecast_tests.rs — forecast gives 0 s where the start is not known, fixed here because T-511 changes src/queue.rs
+- note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-511-claude)
+- note (2027-01-02, claude-opus-5.5): files added: src/cmd/plain_run.rs — passes --all to the waiting estimate
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-511-claude)
 
 ### T-512 · The playbooks explain priority, estimates and the warning
