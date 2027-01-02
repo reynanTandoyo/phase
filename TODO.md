@@ -11660,10 +11660,8 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-515 · The README explains priority, estimates and the warning
-- status: claimed
+- status: done
 - owner: phase-T-515-claude
-- claimed: 2027-01-02T19:26+01:00
-- session: 9a057a9e-ed30-4212-b5ae-a2e388f9f1b0
 - priority: P1 · difficulty: 1 · type: feature
 - milestone: T-503
 - why: The README still says that nobody overtakes.
@@ -11679,9 +11677,12 @@
   5. Test: orchestrator.md, worker.md and SKILL.md in src/assets contain `--priority`, and orchestrator.md and SKILL.md contain `Leave it out unless it is necessary`.
 - accept: The README describes the new behaviour, and no sentence still says that nobody overtakes.
 - verify: cargo test --test help_priority_texts_tests
+- commit: b7a7ab94c2678c362cbebe5ad6af9465de7188aa
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): From T-509: with the tracer off (tracer setting in phase.toml), a Rust test call is not watched, because it also builds. Say so in half a sentence where the warning is explained. A shared call is named "<first test> and N more".
 - note (2027-01-02, claude-opus-5.5): From T-511: the expected time counts only the tests that phase test-changed selects. Test stages and deferred task checks of phase run test come on top. Say so in one sentence. Where a start is not known, phase queue says nothing.
+- note (2027-01-02, phase-T-515-claude): done — README explains --priority, queue start and end times, the slow-test warning and the 2.6.0 limit; new test tests/help_priority_texts_tests.rs checks the playbooks and skill
 
 ### T-516 · phase finish keeps the land check cache while the build cache is within its limit
 - status: done
