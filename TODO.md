@@ -11433,9 +11433,8 @@
 - note (2027-01-02, phase-T-505-antigravity): claimed beside T-506 (shared files)
 
 ### T-506 · phase remembers how long each test took
-- status: claimed
+- status: done
 - owner: phase-T-506-antigravity
-- claimed: 2027-01-02T19:00+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Each run picks other tests, so only the time of each test can say how long the next run takes and whether a test hangs.
@@ -11453,7 +11452,10 @@
   7. Tests: round trip, median of 5, an older store, two stores that add at the same time keep both, pruning, a failed unit leaves no time.
 - accept: After a run the store knows the usual time of each test that passed, an older store still loads, and no test is selected because of it.
 - verify: cargo test --test select_store_seconds_tests --test select_store_main_file_tests
+- commit: a62556324a8b559ea92db9ad2be4dfba95f19802
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-506-antigravity): done — Added seconds and run_times history to PassStore, recorded passing unit durations in Recorder::push_result, and added select_store_seconds_tests.
 
 ### T-507 · A running command can tell the queue its expected end and its slow tests
 - status: claimed
