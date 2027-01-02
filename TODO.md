@@ -11487,10 +11487,8 @@
 - note (2027-01-02, phase-T-507-antigravity): done — Added Progress and SlowTest types, <seat>.progress.json with token validation, Queue::report_progress and QueueGuard::report_progress, LaneSnapshot.progress, removal on guard drop, and integration tests (CODE; tests not run yet)
 
 ### T-508 · The end of a test run is estimated from the times of its selected tests
-- status: claimed
+- status: done
 - owner: phase-T-508-claude
-- claimed: 2027-01-02T19:10+01:00
-- session: 3e06259a-91e8-41f2-8b64-d5dd0951f7de
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: The time of the run before was wrong by more than a factor of two in 9 of 21 comparisons.
@@ -11507,8 +11505,11 @@
   5. Tests of the pure function: one worker, more workers than tests, one long test, unknown times, less than half known, correction and its limits. One test with fake runners: the second run prints an estimate.
 - accept: From the second run on a test run says about how long it takes, says nothing when it does not know enough, and reports at the end how good the estimate was.
 - verify: cargo test --test select_estimate_tests --test test_changed_estimate_tests
+- commit: 1396e706127ab45471a17c850b77e9ebc3cd4073
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-508-claude): claimed beside T-505 (shared files)
+- note (2027-01-02, phase-T-508-claude): done — test-changed estimates its time from the recorded unit times, prints it, reports the expected end to the queue and records how good the estimate was (CODE; tests not run yet)
 
 ### T-509 · A test that runs far longer than usual is named in a warning
 - status: open
@@ -11542,7 +11543,7 @@
 - summary: The queue report says about when each run starts and ends, and which one seems to hang.
 - final: Three reports must say the same thing, with honest unknowns
 - depends: T-507,T-505
-- files: src/queue.rs, src/cmd/queue.rs, src/cmd/status.rs, src/cmd/run.rs, tests/queue_forecast_tests.rs, tests/queue_cmd_creates_both_exe_tests.rs, tests/queue_cmd_holder_neighbour_tests.rs, tests/queue_cmd_status_tests.rs, tests/queue_four_seats_compute_tests.rs, tests/queue_run_helper_command_tests.rs, tests/support/queue.rs, tests/support/queue_cmd.rs
+- files: src/queue.rs, src/cmd/queue.rs, src/cmd/status.rs, src/cmd/run.rs, tests/queue_forecast_tests.rs, tests/queue_cmd_creates_both_exe_tests.rs, tests/queue_cmd_holder_neighbour_tests.rs, tests/queue_cmd_status_tests.rs, tests/queue_four_seats_compute_tests.rs, tests/queue_run_helper_command_tests.rs, tests/support/queue.rs, tests/support/queue_cmd.rs, tests/run_shared_needs_tests.rs
 - steps:
   1. New pure function in src/queue.rs: `forecast(lane snapshot, now) -> Vec of (starts_in_ms, ends_in_ms)` for the waiters, both optional. The end of a running command: `expected_end` of its progress, else for build, baseline and live-check its start plus expected_ms; for test and test-changed without progress it is unknown.
   2. The first waiter starts when the last running command ends, each further one when the one before it ends (its expected_ms). This is the careful answer, a free seat may come sooner. After the first unknown everything behind it is unknown. A screen claim is always unknown, because LIVE_TEST has no time limit.
@@ -11555,6 +11556,8 @@
 - verify: cargo test --test queue_forecast_tests --test queue_cmd_creates_both_exe_tests --test queue_cmd_holder_neighbour_tests --test queue_cmd_status_tests --test queue_four_seats_compute_tests
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): The doc comment "Waiters in order of arrival" at Lane waiting in src/cmd/queue.rs is out of date since T-504: the list is now sorted by level, then by arrival. Correct it here.
+- note (2027-01-02, claude-opus-5.5): files added: tests/run_shared_needs_tests.rs — the new field of WaitStatus breaks the struct literal in it
+- note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-510-antigravity)
 
 ### T-511 · A waiting test run estimates its own length
 - status: open
