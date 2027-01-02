@@ -11596,9 +11596,8 @@
 - note (2027-01-02, phase-T-511-claude): done — A waiting test run writes its own estimate into its ticket (test-changed --dry-run as a child process, killed when the turn comes); --dry-run has expected_seconds; forecast is unknown for an overdue command or an idle lane (CODE; tests not run yet)
 
 ### T-512 · The playbooks explain priority, estimates and the warning
-- status: claimed
+- status: done
 - owner: phase-T-512-antigravity
-- claimed: 2027-01-02T19:24+01:00
 - priority: P1 · difficulty: 1 · type: feature
 - milestone: T-503
 - why: Agents use the priority only when necessary when the texts say what that means.
@@ -11612,8 +11611,11 @@
   3. worker.md: a dispatched worker never uses --priority.
 - accept: The three texts describe the priority, when it is allowed, and the new lines of phase queue.
 - verify: cargo check --all-targets
+- commit: 55c5afeca819aa7c463718b20882929ee8297a16
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): From T-509: with the tracer off (tracer setting in phase.toml), a Rust test call is not watched, because it also builds. Say so in half a sentence where the warning is explained. A shared call is named "<first test> and N more".
+- note (2027-01-02, phase-T-512-antigravity): done — Updated orchestrator.md, worker.md, and SKILL.md to document --priority, queue time estimates, slow/hanging test warnings, and worker priority rules
 
 ### T-513 · Live check: priority, times and a hanging test with the real exe
 - status: claimed
