@@ -11458,9 +11458,8 @@
 - note (2027-01-02, phase-T-506-antigravity): done — Added seconds and run_times history to PassStore, recorded passing unit durations in Recorder::push_result, and added select_store_seconds_tests.
 
 ### T-507 · A running command can tell the queue its expected end and its slow tests
-- status: claimed
+- status: done
 - owner: phase-T-507-antigravity
-- claimed: 2027-01-02T19:05+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: The tests are chosen in a child process after the seat is taken, so the seat's data cannot hold the expected end yet.
@@ -11478,9 +11477,12 @@
   6. Tests: written by a child with the token, wrong token ignored, left-over file of an earlier run ignored, removed at the end, a neighbour that starts at the same time loses nothing in shared_with.
 - accept: phase queue can read the expected end and slow tests of each running command, and data of an earlier run never shows.
 - verify: cargo test --test queue_progress_tests --test queue_seat_run_tests
+- commit: 3c294097ed6df1d04a4a546cd418600c80928191
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): files added: tests/queue_cmd_holder_neighbour_tests.rs, tests/support/queue_cmd.rs — the new field of LaneSnapshot breaks the struct literals in them
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-507-antigravity)
+- note (2027-01-02, phase-T-507-antigravity): done — Added Progress and SlowTest types, <seat>.progress.json with token validation, Queue::report_progress and QueueGuard::report_progress, LaneSnapshot.progress, removal on guard drop, and integration tests (CODE; tests not run yet)
 
 ### T-508 · The end of a test run is estimated from the times of its selected tests
 - status: open
@@ -11692,10 +11694,8 @@
 - note (2027-01-02, phase-T-517-antigravity): done — Removed worktree target/ exclusion from shared_rust_target_dir, updated comments, and updated land and land --check tests
 
 ### T-518 · The next group check contains tasks that passed but have not landed yet
-- status: claimed
+- status: done
 - owner: phase-T-518-claude
-- claimed: 2027-01-02T19:04+01:00
-- session: 6ab0bbfe-922e-4bb5-9375-b5ff83923ff0
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-503
 - why: GitHub #90, seen in the landing record: T-1604 had passed and waited for a clean main checkout; the leader of the next group does not wait for that, so it checked six tasks without T-1604. When T-1604 landed, the result of all six was void.
@@ -11714,7 +11714,10 @@
   7. Tests with the Lab of tests/land_together_tests.rs: the first task waits for a clean main checkout while two others are checked; then it lands first and both keep their pass (status reused, one check for both). Also: its process dies, its commit landed in between, it conflicts.
 - accept: A group check that starts while a passed task is still being merged stays valid when that task lands.
 - verify: cargo test --test land_merging_members_tests --test land_together_tests --test land_batch_tests
+- commit: e38b86d28f4c4c19bd17cf0bd8a37a6792d7ac0a
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-518-claude): done — Waiting tasks keep their marker and are members of the next group check; 5 new exe tests in land_merging_members_tests, clippy clean, tests run in TEST; tests/support/land_exe.rs did not exist, so the Lab is copied
 
 ### T-519 · Tasks whose group check became void are checked again together, not one by one
 - status: open
@@ -11725,8 +11728,8 @@
 - summary: When a shared check loses its value, all waiting tasks share one new check.
 - final: Leaving and retaking the land lock needs every guarantee of DEC-070 to hold
 - depends: T-518
-- files: src/cmd/land.rs, tests/land_rejoin_tests.rs
-- read: tests/land_together_tests.rs, tests/support/land_exe.rs
+- files: src/cmd/land.rs, tests/land_rejoin_tests.rs, tests/land_merging_members_tests.rs, tests/support/land_lab.rs
+- read: tests/land_together_tests.rs, src/land_batch.rs
 - steps:
   1. Only for the built-in Rust check in the shared folder (shared_rust_target_dir is Some). Every other check repeats under the land lock as today (DEC-070).
   2. When reuse_or_repeat_passed_check finds GroupHold::Voided under the lock, or a saved or single pass of the shared check must be repeated, it returns ReuseError::NeedsBatch instead of running the check.
@@ -11738,6 +11741,7 @@
 - accept: When a foreign Rust commit lands during a group check, the whole group lands after one more shared check.
 - verify: cargo test --test land_rejoin_tests --test land_together_tests --test land_joining_uses_exe_tests
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): tests/support/land_exe.rs does not exist. Move the Lab (and Land, wait_until and what they need) of tests/land_merging_members_tests.rs unchanged into the new tests/support/land_lab.rs, use it there and in tests/land_rejoin_tests.rs, and add what you need. Leave tests/land_together_tests.rs as it is. No test file over 500 lines.
 
 ### T-520 · README and playbook describe the kept cache and the shared check
 - status: open
