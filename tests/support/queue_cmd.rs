@@ -33,6 +33,7 @@ pub fn entry(
         expected_ms,
         alone: false,
         expected_peak_bytes: None,
+        priority: Some(5),
     }
 }
 

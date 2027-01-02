@@ -1,14 +1,21 @@
 //! Machine-wide queue for the heavy commands of all repositories (DEC-083).
 //!
-//! Two independent lanes, [`Lane::Compute`] and [`Lane::Live`], are first come
-//! first served. Compute has four seats and Live has one. A seat is one OS file
-//! lock held for the whole run, so a killed run frees it at once. Every waiter
-//! keeps a locked ticket file whose name sorts by arrival.
+//! There are two independent lanes, [`Lane::Compute`] and [`Lane::Live`].
+//! Compute has four seats and Live has one. A seat is one OS file lock held for
+//! the whole run, so a killed run frees it at once. Every waiter keeps a locked
+//! ticket file whose name sorts by arrival.
 //!
-//! Only the first in line may start, and it keeps its ticket until its data is
-//! written. So no two runs start at the same moment. Beside running commands a
-//! Compute seat is given only when the PC has room for all of them, see
-//! [`WaitReason`].
+//! The line is sorted by priority level, 0 first, and by arrival within a
+//! level. A running command is never stopped for a more urgent one. An older
+//! phase writes no level and knows only the arrival. While such a ticket, or
+//! one that cannot be read, is in line, only the arrival counts for everybody:
+//! with both orders at once two runs could wait for each other for ever.
+//!
+//! Only the first in line may start. A more urgent run can arrive while another
+//! one starts, so a start also needs the start lock, and under it the run looks
+//! again whether it is still the first. So no two runs start at the same
+//! moment. Beside running commands a Compute seat is given only when the PC has
+//! room for all of them, see [`WaitReason`].
 //!
 //! An older phase knows only the first two Compute seats. It would not see a
 //! run in the third or fourth and start where this version refuses. But it
@@ -23,7 +30,9 @@
 //!   `compute.4`.
 //! - `<lane>.gate`: held only while a ticket is created. A ticket is therefore
 //!   always locked before a later one exists, so a waiter that finds an earlier
-//!   ticket unlocked knows that its process is gone.
+//!   ticket unlocked knows that its process is gone. A later one may just be
+//!   being created.
+//! - `<lane>.start`: held only while a run takes a seat and writes its data.
 //! - `<lane>/<arrival>-<pid>.ticket`: one waiter, with its data in `.json`.
 //!
 //! The Live lane also has `live.hold.json`, the screen claim: the project that
@@ -34,10 +43,11 @@
 //!
 //! [`LandLine`] uses the same tickets for `phase land` (DEC-070), with the files
 //! named `land` in the phase folder of one repository, and [`LandCheckLine`]
-//! uses them under `land-check` for shared Rust land checks (T-304). Neither
-//! shares anything with the two machine-wide lanes.
+//! uses them under `land-check` for shared Rust land checks (T-304). Both go by
+//! arrival only and share nothing with the two machine-wide lanes.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
@@ -73,6 +83,10 @@ pub const QUEUE_DIR_ENV: &str = "PHASE_QUEUE_DIR";
 const TEST_FREE_PC_ENV: &str = "PHASE_QUEUE_TEST_FREE_PC";
 /// Carries the tokens of the surrounding runs to child processes.
 pub const QUEUE_TOKEN_ENV: &str = "PHASE_QUEUE_TOKEN";
+
+/// The priority level of a run that asks for none: the last one. Level 0 goes
+/// first.
+pub const DEFAULT_PRIORITY: u8 = 5;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const REMINDER_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -186,10 +200,13 @@ pub struct Entry {
     pub alone: bool,
     #[serde(default)]
     pub expected_peak_bytes: Option<u64>,
+    /// The priority level, 0 first. `None` means that an older phase wrote it.
+    #[serde(default)]
+    pub priority: Option<u8>,
 }
 
 impl Entry {
-    fn new(request: &Request) -> Self {
+    fn new(request: &Request, priority: u8) -> Self {
         let root = &request.repo_root;
         let project = root.file_name().map_or_else(
             || root.display().to_string(),
@@ -204,6 +221,7 @@ impl Entry {
             expected_ms: request.expected_ms,
             alone: request.alone,
             expected_peak_bytes: request.expected_peak_bytes,
+            priority: Some(priority),
         }
     }
 
@@ -654,6 +672,7 @@ pub struct Queue {
     tokens: Vec<String>,
     reminder: Duration,
     meter: Arc<dyn Meter>,
+    priority: u8,
 }
 
 impl Queue {
@@ -668,6 +687,7 @@ impl Queue {
             tokens: Vec::new(),
             reminder: REMINDER_INTERVAL,
             meter: Arc::new(PcMeter),
+            priority: DEFAULT_PRIORITY,
         };
         queue.with_token(&std::env::var(QUEUE_TOKEN_ENV).unwrap_or_default())
     }
@@ -679,6 +699,7 @@ impl Queue {
             tokens: Vec::new(),
             reminder: REMINDER_INTERVAL,
             meter: Arc::new(PcMeter),
+            priority: DEFAULT_PRIORITY,
         }
     }
 
@@ -702,6 +723,13 @@ impl Queue {
     /// Replaces the measurement of the PC.
     pub fn with_meter(mut self, meter: Arc<dyn Meter>) -> Self {
         self.meter = meter;
+        self
+    }
+
+    /// Sets the priority level of the runs that ask through this queue, from 0
+    /// (first) to [`DEFAULT_PRIORITY`] (last).
+    pub fn with_priority(mut self, level: u8) -> Self {
+        self.priority = level;
         self
     }
 
@@ -751,7 +779,7 @@ impl Queue {
         on_event: &mut dyn FnMut(QueueEvent),
     ) -> Result<QueueGuard, PhaseError> {
         let record = Record {
-            entry: Entry::new(request),
+            entry: Entry::new(request, self.priority),
             token: new_token(),
             shared_with: Vec::new(),
             free_memory_at_start: None,
@@ -778,38 +806,53 @@ impl Queue {
                 return Ok(QueueGuard::without_lane(waited_ms, inherited));
             }
 
-            if ticket.is_none() {
-                match files.line().create_ticket(&record) {
-                    Ok(created) => ticket = Some(created),
+            let own_name = match &ticket {
+                Some(ticket) => ticket.name.clone(),
+                None => match files.line().create_ticket(&record) {
+                    Ok(created) => ticket.insert(created).name.clone(),
                     // Only the short-lived gate was busy.
                     Err(PhaseError::LockBusy { .. }) if wait => continue,
                     Err(err) => return Err(err),
-                }
-            }
+                },
+            };
             // Measured on every round, so that the average is known by the
             // time this run is the first in line.
             let load = measure();
-            let own_name = ticket.as_ref().map(|t| t.name.as_str());
-            let mut earlier: Vec<Option<Record>> = files.line().earlier_tickets(own_name)?;
-            // These have a seat, and the seats are looked at separately.
-            earlier.retain(|ticket| !ticket.as_ref().is_some_and(|ticket| ticket.is_running));
+            let mut ahead_in_line = files.waiters_before(&own_name, self.priority)?;
             let mut screen = files.screen();
-            let is_next = |screen: &Screen| match files.access(screen, &asker) {
-                Access::InLine => earlier.is_empty(),
-                Access::Owner => true,
-                Access::Blocked => false,
-            };
+            let is_next =
+                |ahead: &[Option<Record>], screen: &Screen| match files.access(screen, &asker) {
+                    Access::InLine => ahead.is_empty(),
+                    Access::Owner => true,
+                    Access::Blocked => false,
+                };
             let mut reason = None;
-            if is_next(&screen) {
-                let still_next = || is_next(&files.screen());
-                match files.try_start(
-                    &record,
-                    &mut ticket,
-                    &asker,
-                    load,
-                    &mut *measure,
-                    still_next,
-                ) {
+            if is_next(&ahead_in_line, &screen) {
+                let still_next = || {
+                    files
+                        .waiters_before(&own_name, self.priority)
+                        .is_ok_and(|ahead| is_next(&ahead, &files.screen()))
+                };
+                // Only a run that seems to have room takes the start lock.
+                let started = match files.find_seat(None, &record.entry, &asker, load) {
+                    Err(why) => Err(why.into()),
+                    Ok(_) => match files.lock_start(wait) {
+                        Ok(_start_lock) if still_next() => files.try_start(
+                            &record,
+                            &mut ticket,
+                            &asker,
+                            load,
+                            &mut *measure,
+                            still_next,
+                        ),
+                        Ok(_) => Err(NotStarted::Wait(None)),
+                        // Another run is just starting. The last reason stays
+                        // until the next round finds a new one.
+                        Err(PhaseError::LockBusy { .. }) => Err(NotStarted::Wait(written)),
+                        Err(err) => Err(err.into()),
+                    },
+                };
+                match started {
                     Ok(held) => {
                         return Ok(QueueGuard {
                             waited_ms,
@@ -820,6 +863,7 @@ impl Queue {
                     Err(NotStarted::Failed(err)) => return Err(err),
                     Err(NotStarted::Wait(why)) => {
                         reason = why.filter(|_| files.lane == Lane::Compute);
+                        ahead_in_line = files.waiters_before(&own_name, self.priority)?;
                         screen = files.screen();
                     }
                 }
@@ -828,12 +872,12 @@ impl Queue {
             let access = files.access(&screen, &asker);
             if access == Access::Owner {
                 // The owner of the screen waits for nobody in line.
-                earlier.clear();
+                ahead_in_line.clear();
             }
             let blocked_by = (access == Access::Blocked).then_some(&screen);
-            let status = files.wait_status(&earlier, blocked_by, reason, elapsed_ms(start));
+            let status = files.wait_status(&ahead_in_line, blocked_by, reason, elapsed_ms(start));
             if !wait {
-                return Err(busy_error(&status, earlier.first()));
+                return Err(busy_error(&status, ahead_in_line.first()));
             }
             if reason != written
                 && let Some(ticket) = &ticket
@@ -1051,19 +1095,24 @@ impl Line<'_> {
 
     /// The live tickets before `own_name`. Tickets of dead processes among
     /// them are removed.
-    fn earlier_tickets<T: DeserializeOwned>(
-        &self,
-        own_name: Option<&str>,
-    ) -> io::Result<Vec<Option<T>>> {
+    fn earlier_tickets<T: DeserializeOwned>(&self, own_name: &str) -> io::Result<Vec<Option<T>>> {
+        let live = self.remove_dead_tickets_before(own_name)?;
+        let data = live.iter().map(|path| read_record(&sibling(path, ".json")));
+        Ok(data.collect())
+    }
+
+    /// Removes the tickets of dead processes before `own_name` and returns the
+    /// paths of the live ones.
+    fn remove_dead_tickets_before(&self, own_name: &str) -> io::Result<Vec<PathBuf>> {
         let dir = self.ticket_dir();
         let mut live = Vec::new();
         for name in self.ticket_names()? {
-            if own_name.is_some_and(|own| name.as_str() >= own) {
+            if name.as_str() >= own_name {
                 break;
             }
             let path = dir.join(&name);
             if seems_locked(&path) {
-                live.push(read_record(&sibling(&path, ".json")));
+                live.push(path);
             } else {
                 for suffix in [".json", ".holder", ""] {
                     let _ = fs::remove_file(sibling(&path, suffix));
@@ -1073,16 +1122,23 @@ impl Line<'_> {
         Ok(live)
     }
 
-    /// The data of all live tickets, next one first. It changes nothing.
-    fn waiting<T: DeserializeOwned>(&self) -> Vec<T> {
+    /// The names and the data of all live tickets in order of arrival. It
+    /// changes nothing.
+    fn live_tickets<T: DeserializeOwned>(&self) -> io::Result<Vec<(String, Option<T>)>> {
         let dir = self.ticket_dir();
-        self.ticket_names()
-            .unwrap_or_default()
-            .iter()
-            .map(|name| dir.join(name))
-            .filter(|path| seems_locked(path))
-            .filter_map(|path| read_record(&sibling(&path, ".json")))
-            .collect()
+        let mut live = Vec::new();
+        for name in self.ticket_names()? {
+            if let Some(data) = read_live_ticket(&dir.join(&name)) {
+                live.push((name, data));
+            }
+        }
+        Ok(live)
+    }
+
+    /// The data of all live tickets in order of arrival. It changes nothing.
+    fn waiting<T: DeserializeOwned>(&self) -> Vec<T> {
+        let tickets = self.live_tickets().unwrap_or_default();
+        tickets.into_iter().filter_map(|(_, data)| data).collect()
     }
 }
 
@@ -1095,8 +1151,7 @@ struct Seat {
 
 /// Why [`LaneFiles::try_start`] took no seat.
 enum NotStarted {
-    /// The run has to wait. Without a reason, another project has just claimed
-    /// the screen.
+    /// The run has to wait. Without a reason, it is no longer the next one.
     Wait(Option<WaitReason>),
     Failed(PhaseError),
 }
@@ -1149,12 +1204,46 @@ impl<'a> LaneFiles<'a> {
             .collect()
     }
 
+    /// Takes the lock that only one starting run of the lane has. A waiter looks
+    /// again in its next round when it is busy. A run that does not `wait` has
+    /// no next round, so it gives the other start a moment to end.
+    fn lock_start(&self, wait: bool) -> Result<FileLock, PhaseError> {
+        let path = self.line().file("start");
+        if wait {
+            FileLock::try_acquire(path)
+        } else {
+            FileLock::acquire(path)
+        }
+    }
+
+    /// The waiters that go before the ticket `own_name` with the level
+    /// `own_priority`, next one first. Runs that have a seat are no waiters; the
+    /// seats are looked at separately. Dead tickets that came earlier are
+    /// removed.
+    fn waiters_before(&self, own_name: &str, own_priority: u8) -> io::Result<Vec<Option<Record>>> {
+        // A later ticket that is not locked may just be being created, so only
+        // the earlier ones are cleaned up.
+        self.line().remove_dead_tickets_before(own_name)?;
+        let mut others = self.line().live_tickets::<Record>()?;
+        others.retain(|(name, _)| name != own_name);
+        let seats = self.seats();
+        let by_priority = sort_waiters(&mut others, &seats);
+        others.retain(|(name, record)| {
+            let level = record.as_ref().and_then(|record| record.entry.priority);
+            match level {
+                Some(level) if by_priority => (level, name.as_str()) < (own_priority, own_name),
+                _ => name.as_str() < own_name,
+            }
+        });
+        Ok(others.into_iter().map(|(_, record)| record).collect())
+    }
+
     /// Takes a seat for the first in line, which `waiter` describes, and writes
-    /// its data. A run in a seat that an older phase does not know also takes
-    /// over `ticket`.
+    /// its data. The caller has the start lock. A run in a seat that an older
+    /// phase does not know also takes over `ticket`.
     ///
-    /// `still_next` tells whether the run is still the next one, which another
-    /// project ends by claiming the screen.
+    /// `still_next` tells whether the run is still the next one, which ends when
+    /// another project claims the screen or a more urgent run arrives.
     fn try_start(
         &self,
         waiter: &Record,
@@ -1301,8 +1390,9 @@ impl<'a> LaneFiles<'a> {
 
     fn snapshot(&self) -> LaneSnapshot {
         let seats = self.seats();
-        let mut waiters = self.line().waiting::<Record>();
-        waiters.retain(|ticket| !ticket.is_running && !has_seat(Some(ticket), &seats));
+        let mut waiters = self.line().live_tickets::<Record>().unwrap_or_default();
+        sort_waiters(&mut waiters, &seats);
+        let waiters: Vec<Record> = waiters.into_iter().filter_map(|(_, data)| data).collect();
         let reason = waiters.first().and_then(|record| record.reason);
         let waiting = waiters.into_iter().map(|record| record.entry).collect();
         let screen = self.screen();
@@ -1401,8 +1491,8 @@ fn memory_still_needed(running: &[&Record], free: u64, now: DateTime<Utc>) -> u6
 /// `token`. An entry from an earlier attempt to start is replaced. Returns
 /// false when that fails although the holder still runs.
 ///
-/// Nobody else writes that record: the holder wrote it once, and only the first
-/// in line, which `entry` is, starts and gets here.
+/// Nobody else writes that record: the holder wrote it once, and only the run
+/// with the start lock, which `entry` is, gets here.
 fn tell_neighbour(seat: &Line<'_>, token: &str, entry: &Entry) -> bool {
     let path = seat.record_path();
     let is_told = read_record::<Record>(&path)
@@ -1599,7 +1689,7 @@ impl TaskLine {
         };
         let mut reported: Option<(usize, Instant)> = None;
         loop {
-            let earlier = line.earlier_tickets::<LandEntry>(Some(&ticket.name))?;
+            let earlier = line.earlier_tickets::<LandEntry>(&ticket.name)?;
             if earlier.is_empty() && line.prepare_lock_file()? {
                 match FileLock::try_acquire(line.lock_path()) {
                     Ok(lock) => {
@@ -1825,6 +1915,48 @@ fn has_seat(ticket: Option<&Record>, seats: &[Seat]) -> bool {
         let mut records = seats.iter().filter_map(|seat| seat.record.as_ref());
         records.any(|holder| holder.token == ticket.token)
     })
+}
+
+/// Removes the tickets of runs that have a seat and puts the others in the order
+/// in which they start: by level and then by arrival, or only by arrival when
+/// one of them has no level that can be read. Returns whether the levels count.
+fn sort_waiters(tickets: &mut Vec<(String, Option<Record>)>, seats: &[Seat]) -> bool {
+    tickets.retain(|(_, record)| {
+        !record.as_ref().is_some_and(|record| record.is_running)
+            && !has_seat(record.as_ref(), seats)
+    });
+    let level = |record: &Option<Record>| record.as_ref()?.entry.priority;
+    let by_priority = tickets.iter().all(|(_, record)| level(record).is_some());
+    tickets.sort_by(|(name, record), (other_name, other)| {
+        let by_level = if by_priority {
+            level(record).cmp(&level(other))
+        } else {
+            Ordering::Equal
+        };
+        by_level.then_with(|| name.cmp(other_name))
+    });
+    by_priority
+}
+
+/// The data of the ticket at `path`, or `None` when nobody holds the ticket.
+///
+/// The data comes just after the ticket and goes just before it. So missing data
+/// is looked for again, and `Some(None)` means that it stays unreadable.
+fn read_live_ticket<T: DeserializeOwned>(path: &Path) -> Option<Option<T>> {
+    const ATTEMPTS: u32 = 5;
+    for attempt in 1..=ATTEMPTS {
+        if !seems_locked(path) {
+            return None;
+        }
+        let data = read_record(&sibling(path, ".json"));
+        if data.is_some() {
+            return Some(data);
+        }
+        if attempt < ATTEMPTS {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    Some(None)
 }
 
 /// An unreadable file counts as locked: waiting a little longer is safe,

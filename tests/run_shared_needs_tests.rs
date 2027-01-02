@@ -128,6 +128,7 @@ fn wait_line_appends_wait_reason_when_present() {
         expected_ms: None,
         alone: false,
         expected_peak_bytes: None,
+        priority: Some(5),
     };
     let mut status = WaitStatus {
         lane: Target::Test.lane(),

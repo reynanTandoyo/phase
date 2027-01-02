@@ -23,6 +23,7 @@ fn the_wait_line_names_the_running_command() {
             expected_ms: Some(12 * 60_000),
             alone: false,
             expected_peak_bytes: None,
+            priority: Some(5),
         }),
         reason: None,
         waited_ms: 0,
