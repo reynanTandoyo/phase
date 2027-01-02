@@ -11565,15 +11565,17 @@
 - note (2027-01-02, phase-T-510-antigravity): done — Added forecast, running/waiting estimates, priority display, hanging command and slow test warnings, JSON fields, WaitStatus::starts_in_ms, phase status Queue formatting, and tests; clippy clean (CODE)
 
 ### T-511 · A waiting test run estimates its own length
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-511-claude
+- claimed: 2027-01-02T19:20+01:00
+- session: 90ee4478-d8e8-4244-b619-f4682185bd92
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: Otherwise the end of a waiting test run, and the start of all runs behind it, comes from the run before, which is often wrong.
 - summary: A test run that waits says how long it will take, based on its own tests.
 - final: Choosing tests while waiting must never cost the run its place
 - depends: T-508,T-510
-- files: src/queue.rs, src/cmd/run.rs, src/cmd/test_changed.rs, tests/queue_waiting_estimate_tests.rs
+- files: src/queue.rs, src/cmd/run.rs, src/cmd/test_changed.rs, tests/queue_waiting_estimate_tests.rs, tests/queue_forecast_tests.rs
 - read: src/select/estimate.rs
 - steps:
   1. Add `Queue::acquire_with_estimate(request, wait, on_event, estimate: Option<Box<dyn FnOnce() -> Option<u64> + Send>>)`; `acquire` calls it with None. The estimate runs once on its own thread, after Started was reported, so the run keeps looking for its turn meanwhile. When it is there and the run still waits, write expected_ms into the ticket's data. When the turn comes first, the result is dropped and nobody waits for it.
@@ -11585,6 +11587,8 @@
 - accept: While a test run waits, phase queue shows a time for it that fits its selected tests, and the start is never later because of it.
 - verify: cargo test --test queue_waiting_estimate_tests --test queue_compute_lane_tests
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): files added: tests/queue_forecast_tests.rs — forecast gives 0 s where the start is not known, fixed here because T-511 changes src/queue.rs
+- note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-511-claude)
 
 ### T-512 · The playbooks explain priority, estimates and the warning
 - status: open
