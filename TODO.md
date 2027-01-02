@@ -11537,9 +11537,8 @@
 - note (2027-01-02, phase-T-509-claude): done — test-changed names a test command that runs over 3x its usual time (min 2 min; 5 min without a known time), again after each doubling, and reports it to the queue. Not watched: untraced Rust calls that also build (no tracer). Watch::start also takes limits and a warn callback (CODE; tests not run yet)
 
 ### T-510 · phase queue and phase status show level, start, end and what hangs
-- status: claimed
+- status: done
 - owner: phase-T-510-antigravity
-- claimed: 2027-01-02T19:12+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: phase queue shows only the usual time of what runs, and nothing about what waits.
@@ -11557,10 +11556,13 @@
   7. Update the tests that compare the old lines.
 - accept: phase queue, phase status and the waiting command say about when a run starts and ends where that is known, say nothing where it is not, and name what seems to hang.
 - verify: cargo test --test queue_forecast_tests --test queue_cmd_creates_both_exe_tests --test queue_cmd_holder_neighbour_tests --test queue_cmd_status_tests --test queue_four_seats_compute_tests
+- commit: a24a7aaddd74d7ea263db3398a5233e7f164a9e5
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): The doc comment "Waiters in order of arrival" at Lane waiting in src/cmd/queue.rs is out of date since T-504: the list is now sorted by level, then by arrival. Correct it here.
 - note (2027-01-02, claude-opus-5.5): files added: tests/run_shared_needs_tests.rs — the new field of WaitStatus breaks the struct literal in it
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-510-antigravity)
+- note (2027-01-02, phase-T-510-antigravity): done — Added forecast, running/waiting estimates, priority display, hanging command and slow test warnings, JSON fields, WaitStatus::starts_in_ms, phase status Queue formatting, and tests; clippy clean (CODE)
 
 ### T-511 · A waiting test run estimates its own length
 - status: open
@@ -11780,8 +11782,9 @@
 - note (2027-01-02, claude-opus-5.5): From T-519: a void group is checked again together (at most 2 rounds, then under the land lock). A task that passed alone while no other task waits keeps the land lock and repeats its check there.
 
 ### T-521 · Live check: the cache survives a cycle and waiting tasks share one check
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-521-antigravity
+- claimed: 2027-01-02T19:18+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Only real cargo and several real phase processes show whether the first landing is fast and nobody overtakes.
