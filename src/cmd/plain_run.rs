@@ -82,6 +82,7 @@ pub(super) struct PlainOptions {
     pub(super) no_wait: bool,
     pub(super) alone: bool,
     pub(super) all: bool,
+    pub(super) priority: Option<u8>,
 }
 
 /// Runs `options.target` (`Test`, `Build` or `LiveCheck`) as a plain run.
@@ -97,6 +98,7 @@ pub(super) fn run(
         no_wait,
         alone,
         all,
+        priority,
     } = options;
     // The cheap refusal comes first, so a refused run never waits.
     command(config, target)?;
@@ -104,7 +106,7 @@ pub(super) fn run(
     if let Some(warning) = &config_warning {
         echo_line(ctx, warning);
     }
-    let turn = take_turn_with(ctx, repo, store, target, no_wait, alone)?;
+    let turn = take_turn_with(ctx, repo, store, target, no_wait, alone, priority)?;
 
     // Config and state may have changed during the wait: read them again.
     let (config, state) = load_config_and_state(repo, store)?;
@@ -149,6 +151,7 @@ pub(super) fn run(
     let waited_ms = turn.waited_ms;
     let usage = turn.usage(ran.usage);
     let shared_with = turn.shared_with();
+    let priority = turn.non_default_priority();
     // The Live lane is held only while the command runs; a compute run keeps
     // its lane until its journal entry is written.
     let _compute_turn = (target != Target::LiveCheck).then_some(turn);
@@ -209,6 +212,9 @@ pub(super) fn run(
         details["changed_by_command"] = json!(changed);
     }
     usage.add_to(&mut details);
+    if let Some(level) = priority {
+        details["priority"] = json!(level);
+    }
     let mut data = details.clone();
     if let Some(tail) = &ran.tail {
         details["output_tail"] = json!(tail);

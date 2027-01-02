@@ -30,7 +30,7 @@ use crate::guard::{shell, whole_suite};
 use crate::integrity;
 use crate::owner;
 use crate::presets::StackPreset;
-use crate::queue::{Queue, QueueGuard, Request, Target};
+use crate::queue::{DEFAULT_PRIORITY, Queue, QueueGuard, Request, Target};
 use crate::select::rule;
 use crate::state::{
     CycleOutcome, CycleState, JournalEntry, PhaseKind, Stamp, StampOutcome, StateStore,
@@ -580,6 +580,10 @@ pub struct AdvanceData {
     pub cycle_time: Option<CycleTimes>,
     /// Milliseconds spent waiting for the screen in the machine-wide queue.
     pub waited_ms: u64,
+    /// Priority level in the machine-wide queue when not the default (5), on
+    /// entering LIVE_TEST.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
     /// The rules of the cycle that were loosened (set on entering DONE).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bypassed: Option<Vec<Bypass>>,
@@ -609,7 +613,14 @@ where
     let turn = if to == PhaseKind::LiveTest
         && let Some(ctx) = ctx.filter(|ctx| !ctx.quiet)
     {
-        let turn = take_turn(ctx, repo, &store, Target::LiveTest, args.no_wait)?;
+        let turn = take_turn(
+            ctx,
+            repo,
+            &store,
+            Target::LiveTest,
+            args.no_wait,
+            args.priority,
+        )?;
         state = store.read_unlocked()?;
         refuse_without_cycle(state.phase)?;
         if state.phase != PhaseKind::Build {
@@ -637,6 +648,9 @@ where
         None
     };
     let waited_ms = turn.as_ref().map_or(0, |turn| turn.waited_ms);
+    let priority = args
+        .priority
+        .filter(|&level| to == PhaseKind::LiveTest && level != DEFAULT_PRIORITY);
 
     let mut data = AdvanceData {
         from: state.phase,
@@ -645,6 +659,7 @@ where
         outcome,
         cycle_time: None,
         waited_ms,
+        priority,
         bypassed: None,
     };
     let entry = JournalEntry::new(ORCHESTRATOR_ACTOR, "advance", to_value(&data)?);

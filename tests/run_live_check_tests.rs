@@ -31,6 +31,7 @@ fn run_live_check_refuses_when_build_stamp_is_stale_or_wrong_phase() {
         &RunArgs {
             target: RunTarget::LiveCheck,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -48,6 +49,7 @@ fn run_live_check_refuses_when_build_stamp_is_stale_or_wrong_phase() {
         &RunArgs {
             target: RunTarget::LiveCheck,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )

@@ -47,6 +47,7 @@ fn run_test_with(env: &TestRepo, wave: &FakeWave) {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         wave,
@@ -70,6 +71,7 @@ fn run_test_retries_given_back_tasks_before_the_deferred_checks() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -134,6 +136,7 @@ fn run_test_fails_after_test_cmd_when_a_given_back_task_still_fails() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -178,6 +181,7 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -210,6 +214,7 @@ fn run_test_retries_nothing_when_no_task_was_given_back_or_checks_are_off() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -241,6 +246,7 @@ fn run_test_reports_scope_tasks_without_a_check_and_given_back() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -281,6 +287,7 @@ fn run_test_omits_without_check_parenthesis_when_scope_is_all() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -326,6 +333,7 @@ fn run_test_checks_only_the_cycle_tasks_by_default() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,

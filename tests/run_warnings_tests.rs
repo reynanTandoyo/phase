@@ -210,6 +210,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -228,6 +229,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -249,6 +251,7 @@ fn run_test_warns_about_a_rerun_that_repeats_steps_that_passed_before() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -281,6 +284,7 @@ fn run_test_quiet_still_records_the_steps_the_command_printed() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &ctx,
         &wave,
@@ -314,6 +318,7 @@ fn run_test_warns_nothing_after_a_passed_run() {
             &RunArgs {
                 target: RunTarget::Test(RunTestArgs::default()),
                 no_wait: false,
+                priority: None,
             },
             &env.ctx(),
             &wave,
@@ -345,6 +350,7 @@ fn run_test_warns_when_the_run_is_longer_than_max_test_minutes() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,

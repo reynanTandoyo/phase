@@ -38,6 +38,7 @@ fn run_test_checks_every_task_when_deferred_checks_is_all() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -60,6 +61,7 @@ fn run_test_skips_both_todo_steps_without_cycle_tasks() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -96,6 +98,7 @@ fn run_test_reports_the_tracked_file_its_command_changed() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -130,6 +133,7 @@ fn run_test_reports_no_changed_files_when_its_command_changes_nothing() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -162,6 +166,7 @@ fn run_test_does_not_report_a_clean_ignored_file() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -191,6 +196,7 @@ fn run_test_refuses_in_wrong_phase() {
             &RunArgs {
                 target: RunTarget::Test(RunTestArgs::default()),
                 no_wait: false,
+                priority: None,
             },
             &env.ctx(),
         )
@@ -217,6 +223,7 @@ fn run_build_stamps_head_when_test_stamp_is_fresh() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -247,6 +254,7 @@ fn todo_commit_does_not_make_test_stamp_stale_for_build() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -275,6 +283,7 @@ fn run_build_refuses_when_test_stamp_is_stale() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -298,6 +307,7 @@ fn run_build_failure_bounces_to_code_and_clears_stamps() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -325,6 +335,7 @@ fn run_build_refuses_in_wrong_phase() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -349,6 +360,7 @@ fn run_live_check_records_pass_and_fail_outcomes() {
         &RunArgs {
             target: RunTarget::LiveCheck,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -367,6 +379,7 @@ fn run_live_check_records_pass_and_fail_outcomes() {
         &RunArgs {
             target: RunTarget::LiveCheck,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )

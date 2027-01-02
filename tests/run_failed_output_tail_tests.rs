@@ -129,6 +129,7 @@ fn failed_build_records_output_tail_and_passes_integrity_check() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -201,6 +202,7 @@ fn passed_runs_do_not_record_output_tail() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )

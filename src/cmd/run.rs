@@ -196,7 +196,7 @@ where
     W: WaveVerifier + ?Sized,
 {
     if let RunTarget::Probe(probe_args) = &args.target {
-        return crate::cmd::probe::run(repo, probe_args, args.no_wait, ctx);
+        return crate::cmd::probe::run(repo, probe_args, args.no_wait, args.priority, ctx);
     }
 
     let store = StateStore::from_repo(repo);
@@ -209,18 +209,21 @@ where
                 no_wait: args.no_wait,
                 alone: test_args.alone,
                 all: test_args.all,
+                priority: args.priority,
             }),
             RunTarget::Build => Some(plain_run::PlainOptions {
                 target: Target::Build,
                 no_wait: args.no_wait,
                 alone: false,
                 all: false,
+                priority: args.priority,
             }),
             RunTarget::LiveCheck => Some(plain_run::PlainOptions {
                 target: Target::LiveCheck,
                 no_wait: args.no_wait,
                 alone: false,
                 all: false,
+                priority: args.priority,
             }),
             RunTarget::Probe(_) | RunTarget::Clean => None,
         };
@@ -262,11 +265,19 @@ where
             (Target::LiveCheck, false)
         }
         RunTarget::Probe(probe_args) => {
-            return crate::cmd::probe::run(repo, probe_args, args.no_wait, ctx);
+            return crate::cmd::probe::run(repo, probe_args, args.no_wait, args.priority, ctx);
         }
         RunTarget::Clean => return run_clean(repo, &config, &store, &state, ctx),
     };
-    let turn = take_turn_with(ctx, repo, &store, target, args.no_wait, alone)?;
+    let turn = take_turn_with(
+        ctx,
+        repo,
+        &store,
+        target,
+        args.no_wait,
+        alone,
+        args.priority,
+    )?;
 
     // Config, state and HEAD may have changed during the wait: read them again.
     // Each run function repeats its refusals.
@@ -284,7 +295,9 @@ where
         }
         RunTarget::Build => run_build(repo, &config, &store, &state, ctx, &turn),
         RunTarget::LiveCheck => run_live_check(repo, &config, &store, &state, ctx, turn),
-        RunTarget::Probe(probe_args) => crate::cmd::probe::run(repo, probe_args, args.no_wait, ctx),
+        RunTarget::Probe(probe_args) => {
+            crate::cmd::probe::run(repo, probe_args, args.no_wait, args.priority, ctx)
+        }
         RunTarget::Clean => run_clean(repo, &config, &store, &state, ctx),
     }
 }
@@ -389,6 +402,8 @@ pub(crate) struct Turn {
     guard: Option<QueueGuard>,
     /// True when no other compute run may be beside this one.
     alone: bool,
+    /// Priority level requested for this run (0 first, 5 last).
+    priority: u8,
     /// The runs that were beside this one in a seat it has given back.
     met_before: Vec<SharedWith>,
     /// Whole-run Job Object for compute runs started on the command line.
@@ -431,6 +446,19 @@ impl Turn {
             .collect()
     }
 
+    /// The requested priority level when it is not the default (5).
+    pub(crate) fn non_default_priority(&self) -> Option<u8> {
+        (self.priority != queue::DEFAULT_PRIORITY).then_some(self.priority)
+    }
+
+    /// Adds `"priority"` to `target` when this run asked for a level other
+    /// than the default (5).
+    pub(crate) fn add_priority(&self, target: &mut Value) {
+        if let Some(level) = self.non_default_priority() {
+            target["priority"] = json!(level);
+        }
+    }
+
     /// True when no other compute run may be beside this one.
     pub(super) fn is_alone(&self) -> bool {
         self.alone
@@ -457,7 +485,7 @@ impl Turn {
             expected_peak_bytes: None,
         };
         // `--no-wait` is only about the start of the run, which is over.
-        let guard = wait_for_seat(ctx, &request, false)?;
+        let guard = wait_for_seat(ctx, &request, false, Some(self.priority))?;
         self.waited_ms = self.waited_ms.saturating_add(guard.waited_ms);
         self.guard = Some(guard);
         self.alone = true;
@@ -490,8 +518,9 @@ pub(crate) fn take_turn(
     store: &StateStore,
     target: Target,
     no_wait: bool,
+    priority: Option<u8>,
 ) -> Result<Turn, PhaseError> {
-    take_turn_with(ctx, repo, store, target, no_wait, false)
+    take_turn_with(ctx, repo, store, target, no_wait, false, priority)
 }
 
 /// Like [`take_turn`], with `alone` waiting until no other compute run is
@@ -504,12 +533,15 @@ pub(crate) fn take_turn_with(
     target: Target,
     no_wait: bool,
     alone: bool,
+    priority: Option<u8>,
 ) -> Result<Turn, PhaseError> {
+    let level = priority.unwrap_or(queue::DEFAULT_PRIORITY);
     if ctx.quiet {
         return Ok(Turn {
             waited_ms: 0,
             guard: None,
             alone,
+            priority: level,
             met_before: Vec::new(),
             meter: None,
         });
@@ -522,7 +554,7 @@ pub(crate) fn take_turn_with(
         alone,
         expected_peak_bytes,
     };
-    let guard = wait_for_seat(ctx, &request, no_wait)?;
+    let guard = wait_for_seat(ctx, &request, no_wait, priority)?;
     let meter = if target.lane() == queue::Lane::Compute {
         if let Some(warning) = queue::lower_priority() {
             echo_line(ctx, &format!("warning: {warning}"));
@@ -535,6 +567,7 @@ pub(crate) fn take_turn_with(
         waited_ms: guard.waited_ms,
         guard: Some(guard),
         alone,
+        priority: level,
         met_before: Vec::new(),
         meter,
     })
@@ -542,27 +575,34 @@ pub(crate) fn take_turn_with(
 
 /// Waits in line for the seat of `request`, reports the wait and the
 /// neighbours, and hands the token of the seat to later child processes.
-fn wait_for_seat(ctx: &Ctx, request: &Request, no_wait: bool) -> Result<QueueGuard, PhaseError> {
+fn wait_for_seat(
+    ctx: &Ctx,
+    request: &Request,
+    no_wait: bool,
+    priority: Option<u8>,
+) -> Result<QueueGuard, PhaseError> {
     let mut waited = false;
     let mut screen_hint_printed = false;
-    let guard = queue::acquire(request, !no_wait, |event| match event {
-        QueueEvent::Started(status)
-        | QueueEvent::Moved(status)
-        | QueueEvent::StillWaiting(status) => {
-            waited = true;
-            echo_line(ctx, &wait_line(&status, Utc::now()));
-            if !screen_hint_printed
-                && status
-                    .holder
-                    .as_ref()
-                    .is_some_and(|holder| holder.target == Target::LiveTest)
-            {
-                screen_hint_printed = true;
-                echo_line(ctx, FREE_SCREEN_HINT);
+    let guard = queue::Queue::from_env()
+        .with_priority(priority.unwrap_or(queue::DEFAULT_PRIORITY))
+        .acquire(request, !no_wait, |event| match event {
+            QueueEvent::Started(status)
+            | QueueEvent::Moved(status)
+            | QueueEvent::StillWaiting(status) => {
+                waited = true;
+                echo_line(ctx, &wait_line(&status, Utc::now()));
+                if !screen_hint_printed
+                    && status
+                        .holder
+                        .as_ref()
+                        .is_some_and(|holder| holder.target == Target::LiveTest)
+                {
+                    screen_hint_printed = true;
+                    echo_line(ctx, FREE_SCREEN_HINT);
+                }
             }
-        }
-        QueueEvent::Unavailable(message) => echo_line(ctx, &format!("warning: {message}")),
-    })?;
+            QueueEvent::Unavailable(message) => echo_line(ctx, &format!("warning: {message}")),
+        })?;
     if waited {
         let time = queue::spoken_duration(guard.waited_ms);
         echo_line(ctx, &format!("Your turn after {time}."));
@@ -2108,6 +2148,7 @@ fn stage_failure(
         details["changed_by_command"] = json!(changed);
     }
     usage.add_to(&mut details);
+    turn.add_priority(&mut details);
     if let Some(tail) = &failed.output_tail {
         details["output_tail"] = json!(tail);
     }
@@ -2530,6 +2571,7 @@ where
             "shared_with": shared_with,
         });
         usage.add_to(&mut details);
+        turn.add_priority(&mut details);
         if let Some(permit) = permit {
             details["all"] = json!(true);
             details["reason"] = json!(permit.reason);
@@ -2712,6 +2754,7 @@ where
         "shared_with": shared_with,
     });
     usage.add_to(&mut journal_details);
+    turn.add_priority(&mut journal_details);
     if let Some(permit) = permit {
         journal_details["all"] = json!(true);
         journal_details["reason"] = json!(permit.reason);
@@ -2876,6 +2919,7 @@ fn run_build(
             "shared_with": shared_with,
         });
         usage.add_to(&mut details);
+        turn.add_priority(&mut details);
         if let Some(tail) = output_tail(&outcome.stdout, &outcome.stderr) {
             details["output_tail"] = json!(tail);
         }
@@ -2925,6 +2969,7 @@ fn run_build(
         "shared_with": shared_with,
     });
     usage.add_to(&mut journal_details);
+    turn.add_priority(&mut journal_details);
     let entry = JournalEntry::new("orchestrator", "run_build", journal_details);
 
     store.mutate_locked_with_journal(entry, |cycle| {
@@ -2983,6 +3028,7 @@ fn run_live_check(
     let outcome = runner::run_shell(cmd, &run_options(repo, ctx).keep_survivors(true));
     // The command lock covers only live_check_cmd; the screen claim stays until LIVE_TEST ends.
     let waited_ms = turn.waited_ms;
+    let priority = turn.non_default_priority();
     drop(turn);
     let outcome = outcome?;
     // A command that cannot be found is a misconfiguration, not a failed live
@@ -3041,6 +3087,9 @@ fn run_live_check(
         "waited_ms": waited_ms,
         "warnings": warnings,
     });
+    if let Some(level) = priority {
+        journal_details["priority"] = json!(level);
+    }
     if let Some(tail) = &tail {
         journal_details["output_tail"] = json!(tail);
     }

@@ -219,6 +219,16 @@ pub struct RunArgs {
     /// instead of waiting for its turn (`clean` never waits).
     #[arg(long, global = true)]
     pub no_wait: bool,
+
+    /// Place in the line of this PC: 0 goes first, 5 last (default 5); the same
+    /// level goes by arrival. Use it only when necessary.
+    #[arg(
+        long,
+        global = true,
+        value_name = "0-5",
+        value_parser = clap::value_parser!(u8).range(0..=5)
+    )]
+    pub priority: Option<u8>,
 }
 
 /// Arguments of `phase test-changed`.
@@ -245,6 +255,15 @@ pub struct TestChangedArgs {
     /// instead of waiting for its turn.
     #[arg(long)]
     pub no_wait: bool,
+
+    /// Place in the line of this PC: 0 goes first, 5 last (default 5); the same
+    /// level goes by arrival. Use it only when necessary.
+    #[arg(
+        long,
+        value_name = "0-5",
+        value_parser = clap::value_parser!(u8).range(0..=5)
+    )]
+    pub priority: Option<u8>,
 }
 
 /// Arguments of `phase run test`.
@@ -309,6 +328,15 @@ pub struct BaselineArgs {
     /// instead of waiting for its turn.
     #[arg(long)]
     pub no_wait: bool,
+
+    /// Place in the line of this PC: 0 goes first, 5 last (default 5); the same
+    /// level goes by arrival. Use it only when necessary.
+    #[arg(
+        long,
+        value_name = "0-5",
+        value_parser = clap::value_parser!(u8).range(0..=5)
+    )]
+    pub priority: Option<u8>,
 }
 
 /// The `phase baseline` subcommands.
@@ -333,6 +361,15 @@ pub struct AdvanceArgs {
     /// instead of waiting for its turn (only BUILD -> LIVE_TEST waits).
     #[arg(long)]
     pub no_wait: bool,
+
+    /// Place in the line of this PC: 0 goes first, 5 last (default 5); the same
+    /// level goes by arrival. Use it only when necessary.
+    #[arg(
+        long,
+        value_name = "0-5",
+        value_parser = clap::value_parser!(u8).range(0..=5)
+    )]
+    pub priority: Option<u8>,
 }
 
 /// Arguments of `phase back`.

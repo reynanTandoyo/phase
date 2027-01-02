@@ -376,6 +376,7 @@ pub fn live_check_run() -> RunArgs {
     RunArgs {
         target: RunTarget::LiveCheck,
         no_wait: false,
+        priority: None,
     }
 }
 
@@ -448,6 +449,7 @@ pub fn run_test_report(env: &TestRepo, wave: &FakeWave) -> phase::cmd::Report {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         wave,

@@ -341,7 +341,16 @@ pub fn run_with_runners(
         });
     }
 
-    let take_turn = || take_turn(ctx, &repo, &store, Target::TestChanged, args.no_wait);
+    let take_turn = || {
+        take_turn(
+            ctx,
+            &repo,
+            &store,
+            Target::TestChanged,
+            args.no_wait,
+            args.priority,
+        )
+    };
     // Only a run that starts something queues (DEC-083, T-368). After the turn
     // everything is read again, because it may have changed during the wait.
     // `turn` holds the seat until the report is done.

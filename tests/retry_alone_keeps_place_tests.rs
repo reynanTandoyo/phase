@@ -37,6 +37,7 @@ fn run_in_child() {
     let args = RunArgs {
         target: RunTarget::Test(RunTestArgs::default()),
         no_wait: false,
+        priority: None,
     };
     let ctx = Ctx {
         json: true,

@@ -109,6 +109,7 @@ fn retry_ids_for(tasks: Vec<TaskInfo>, deferred: &[&str]) -> Vec<String> {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,

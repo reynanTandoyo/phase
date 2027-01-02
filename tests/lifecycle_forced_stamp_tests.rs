@@ -337,7 +337,10 @@ fn quiet_advance_probe_child() {
         state.build_stamp = Some(stamp(&head, StampOutcome::Pass));
     });
 
-    let args = AdvanceArgs { no_wait: true };
+    let args = AdvanceArgs {
+        no_wait: true,
+        priority: None,
+    };
     let report = match mode.to_str().unwrap() {
         "no_ctx" => run_in_with_dossier(&Lifecycle::Advance(&args), &fx.repo(), &todo, &dossier),
         "quiet_ctx" => {

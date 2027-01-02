@@ -256,6 +256,98 @@ fn heavy_commands_take_no_wait() -> TestResult {
 }
 
 #[test]
+fn heavy_commands_take_priority() -> TestResult {
+    for target in ["test", "build", "live-check"] {
+        assert!(matches!(
+            command(&["run", target])?,
+            Command::Run(a) if a.priority.is_none()
+        ));
+        for (level, text) in [(0, "0"), (5, "5")] {
+            let after = command(&["run", target, "--priority", text])?;
+            let before = command(&["run", "--priority", text, target])?;
+            assert_eq!(before, after);
+            assert!(matches!(after, Command::Run(a) if a.priority == Some(level)));
+        }
+        assert!(parse(&["run", target, "--priority", "6"]).is_err());
+        assert!(parse(&["run", target, "--priority", "-1"]).is_err());
+    }
+
+    let probe_after = command(&[
+        "run",
+        "probe",
+        "--priority",
+        "0",
+        "--reason",
+        "measure",
+        "--",
+        "echo",
+        "--priority",
+        "5",
+    ])?;
+    let probe_before = command(&[
+        "run",
+        "--priority",
+        "0",
+        "probe",
+        "--reason",
+        "measure",
+        "--",
+        "echo",
+        "--priority",
+        "5",
+    ])?;
+    assert_eq!(probe_before, probe_after);
+    assert!(matches!(
+        probe_after,
+        Command::Run(a)
+            if a.priority == Some(0)
+                && a.target
+                    == RunTarget::Probe(RunProbeArgs {
+                        reason: "measure".to_owned(),
+                        command: vec!["echo".to_owned(), "--priority".to_owned(), "5".to_owned()],
+                    })
+    ));
+
+    assert!(matches!(command(&["test-changed"])?, Command::TestChanged(a) if a.priority.is_none()));
+    assert!(matches!(
+        command(&["test-changed", "--priority", "0"])?,
+        Command::TestChanged(a) if a.priority == Some(0)
+    ));
+    assert!(matches!(
+        command(&["test-changed", "--priority", "5"])?,
+        Command::TestChanged(a) if a.priority == Some(5)
+    ));
+    assert!(parse(&["test-changed", "--priority", "6"]).is_err());
+    assert!(parse(&["test-changed", "--priority", "-1"]).is_err());
+
+    assert!(matches!(command(&["baseline"])?, Command::Baseline(a) if a.priority.is_none()));
+    assert!(matches!(
+        command(&["baseline", "--priority", "0"])?,
+        Command::Baseline(a) if a.priority == Some(0)
+    ));
+    assert!(matches!(
+        command(&["baseline", "--priority", "5"])?,
+        Command::Baseline(a) if a.priority == Some(5)
+    ));
+    assert!(parse(&["baseline", "--priority", "6"]).is_err());
+    assert!(parse(&["baseline", "--priority", "-1"]).is_err());
+    assert!(parse(&["baseline", "accept", "--priority", "0"]).is_err());
+
+    assert!(matches!(command(&["advance"])?, Command::Advance(a) if a.priority.is_none()));
+    assert!(matches!(
+        command(&["advance", "--priority", "0"])?,
+        Command::Advance(a) if a.priority == Some(0)
+    ));
+    assert!(matches!(
+        command(&["advance", "--priority", "5"])?,
+        Command::Advance(a) if a.priority == Some(5)
+    ));
+    assert!(parse(&["advance", "--priority", "6"]).is_err());
+    assert!(parse(&["advance", "--priority", "-1"]).is_err());
+    Ok(())
+}
+
+#[test]
 fn test_changed_takes_all_dry_run_and_explain_paths() -> TestResult {
     let Command::TestChanged(plain) = command(&["test-changed"])? else {
         return Err("not test-changed".into());

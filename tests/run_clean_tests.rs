@@ -16,6 +16,7 @@ fn run_clean() -> RunArgs {
     RunArgs {
         target: RunTarget::Clean,
         no_wait: false,
+        priority: None,
     }
 }
 

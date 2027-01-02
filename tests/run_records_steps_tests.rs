@@ -27,6 +27,7 @@ fn run_test_records_and_journals_failed_run_with_steps() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -86,6 +87,7 @@ fn run_test_reports_steps_in_data_and_human_output() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -134,6 +136,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -153,6 +156,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -165,6 +169,7 @@ fn run_test_passes_rerun_steps_and_changed_since_to_second_run() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -204,6 +209,7 @@ fn run_build_and_live_check_record_run_records() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -228,6 +234,7 @@ fn run_build_and_live_check_record_run_records() {
         &RunArgs {
             target: RunTarget::Build,
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )

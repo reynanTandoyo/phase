@@ -77,6 +77,7 @@ fn run_test_fails_and_names_new_failure_outside_accepted_baseline() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -114,6 +115,7 @@ fn run_test_fails_when_baseline_is_proposed_but_not_accepted() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -151,6 +153,7 @@ fn run_test_fails_on_nonzero_exit_without_step_lines_even_with_accepted_baseline
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,

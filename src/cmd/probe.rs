@@ -46,6 +46,7 @@ pub fn run(
     repo: &Repo,
     args: &RunProbeArgs,
     no_wait: bool,
+    priority: Option<u8>,
     ctx: &Ctx,
 ) -> Result<Report, PhaseError> {
     let reason = check_reason(&args.reason)?;
@@ -64,7 +65,15 @@ pub fn run(
     // probe in `start_dir` (which may be a task worktree or subdirectory).
     let main_repo = main_checkout(repo);
     let turn_repo = main_repo.as_ref().unwrap_or(repo);
-    let turn = take_turn_with(ctx, turn_repo, &store, Target::Probe, no_wait, false)?;
+    let turn = take_turn_with(
+        ctx,
+        turn_repo,
+        &store,
+        Target::Probe,
+        no_wait,
+        false,
+        priority,
+    )?;
 
     // Config and state may have changed while waiting in the queue: re-read
     // config and validate again before reserving the probe slot under the lock.
@@ -134,6 +143,7 @@ pub fn run(
         details["task"] = json!(task_id);
     }
     usage.add_to(&mut details);
+    turn.add_priority(&mut details);
     let mut data = details.clone();
     data["target"] = json!("probe");
     data["agent"] = json!(agent);

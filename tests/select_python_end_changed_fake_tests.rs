@@ -205,6 +205,7 @@ impl PyListFixture {
             explain: Vec::new(),
             audit: false,
             no_wait: false,
+            priority: None,
         };
         let report = run_with_tracer(&args, &ctx, &move || {
             Box::new(PyFakeTracer { root: root.clone() })

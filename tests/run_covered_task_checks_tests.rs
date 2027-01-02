@@ -300,6 +300,7 @@ fn quiet_live_check_probe_child() {
         &RunArgs {
             target: RunTarget::LiveCheck,
             no_wait: true,
+            priority: None,
         },
         &env.ctx(),
     )

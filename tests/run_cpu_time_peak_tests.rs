@@ -118,6 +118,7 @@ fn run_build_records_its_usage_when_it_passes_and_when_it_fails() {
     let args = RunArgs {
         target: RunTarget::Build,
         no_wait: false,
+        priority: None,
     };
     let report = run_cmd(&args, &env.ctx()).unwrap();
     assert_usage(&report.data);
@@ -140,6 +141,7 @@ fn baseline_records_its_usage() {
     let args = BaselineArgs {
         action: None,
         no_wait: false,
+        priority: None,
     };
     let report = phase::cmd::baseline::run(&args, &env.ctx()).unwrap();
     assert_usage(&report.data);

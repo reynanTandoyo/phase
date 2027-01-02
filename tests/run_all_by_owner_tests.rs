@@ -26,6 +26,7 @@ fn run_test_all_args(alone: bool) -> RunArgs {
             reason: None,
         }),
         no_wait: false,
+        priority: None,
     }
 }
 

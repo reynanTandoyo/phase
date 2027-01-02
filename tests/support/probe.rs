@@ -260,6 +260,7 @@ impl Env {
                 command,
             }),
             no_wait: false,
+            priority: None,
         };
         let ctx = Ctx {
             json: true,

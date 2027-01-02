@@ -255,6 +255,7 @@ impl Fixture {
         let args = RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         };
         run_with_verifier(&args, &self.ctx(), &NoTasks)
     }

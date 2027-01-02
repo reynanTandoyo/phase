@@ -36,7 +36,7 @@ pub const OWNER_ACCEPT_COMMAND: &str = "phase baseline accept";
 /// Runs `phase baseline` or `phase baseline accept`.
 pub fn run(args: &BaselineArgs, ctx: &Ctx) -> Result<Report, PhaseError> {
     match &args.action {
-        None => record(ctx, args.no_wait),
+        None => record(ctx, args.no_wait, args.priority),
         Some(BaselineAction::Accept(args)) => accept(args.reason.as_deref(), ctx),
     }
 }
@@ -155,7 +155,7 @@ fn start_sha_and_command(repo: &Repo, store: &StateStore) -> Result<(String, Str
     Ok((start_sha.to_owned(), cmd.to_owned()))
 }
 
-fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
+fn record(ctx: &Ctx, no_wait: bool, priority: Option<u8>) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let store = StateStore::from_repo(&repo);
     // A refused run never waits; after the wait everything is read again,
@@ -163,7 +163,15 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
     start_sha_and_command(&repo, &store)?;
     // A baseline records accepted pre-cycle failures, so it must not share
     // the PC with another compute run (DEC-074).
-    let turn = take_turn_with(ctx, &repo, &store, Target::Baseline, no_wait, true)?;
+    let turn = take_turn_with(
+        ctx,
+        &repo,
+        &store,
+        Target::Baseline,
+        no_wait,
+        true,
+        priority,
+    )?;
     let (start_sha, cmd) = start_sha_and_command(&repo, &store)?;
 
     fs::create_dir_all(store.phase_dir())?;
@@ -206,6 +214,7 @@ fn record(ctx: &Ctx, no_wait: bool) -> Result<Report, PhaseError> {
         "waited_ms": turn.waited_ms,
     });
     usage.add_to(&mut details);
+    turn.add_priority(&mut details);
     let entry = JournalEntry::new("orchestrator", "baseline_record", details);
 
     store.mutate_locked_with_journal(entry, |cycle| {

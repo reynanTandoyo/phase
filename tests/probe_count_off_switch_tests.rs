@@ -105,6 +105,7 @@ fn two_concurrent_workers_cannot_both_take_the_last_probe_slot() {
                         command: helper_cmd(&["touch", &marker.display().to_string()]),
                     }),
                     no_wait: false,
+                    priority: None,
                 };
                 let ctx = Ctx {
                     json: true,

@@ -24,6 +24,7 @@ fn run_refuses_without_accepted_config() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
     )
@@ -52,6 +53,7 @@ fn run_test_stamps_head_on_success() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -111,6 +113,7 @@ fn run_test_uses_singular_noun_for_one_deferred_check() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -137,6 +140,7 @@ fn run_test_leaves_test_open_on_failure() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -166,6 +170,7 @@ fn run_test_runs_test_cmd_and_fails_without_stamp_when_deferred_checks_fail() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -220,6 +225,7 @@ fn run_test_reports_only_the_failed_test_cmd_while_it_is_red() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -255,6 +261,7 @@ fn run_test_journals_the_failed_task_checks_next_to_the_test_result() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -295,6 +302,7 @@ fn run_test_refuses_without_stamp_when_tasks_are_already_claimed() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,
@@ -330,6 +338,7 @@ fn run_test_stamps_when_deferred_checks_are_off() {
         &RunArgs {
             target: RunTarget::Test(RunTestArgs::default()),
             no_wait: false,
+            priority: None,
         },
         &env.ctx(),
         &wave,

@@ -270,6 +270,7 @@ fn unshared_run_test_and_run_build_record_empty_shared_with() {
     let build_args = RunArgs {
         target: RunTarget::Build,
         no_wait: false,
+        priority: None,
     };
     let build_report = run_cmd(&build_args, &env.ctx()).unwrap();
     assert_eq!(build_report.data["shared_with"], json!([]));

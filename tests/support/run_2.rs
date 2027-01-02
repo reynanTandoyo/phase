@@ -65,6 +65,7 @@ pub fn run_test_args() -> RunArgs {
     RunArgs {
         target: RunTarget::Test(RunTestArgs::default()),
         no_wait: false,
+        priority: None,
     }
 }
 

@@ -85,6 +85,7 @@ fn record_args() -> BaselineArgs {
     BaselineArgs {
         action: None,
         no_wait: false,
+        priority: None,
     }
 }
 
@@ -236,6 +237,7 @@ fn baseline_accept_is_refused_without_a_terminal_and_keeps_the_proposal() {
     let args = BaselineArgs {
         action: Some(BaselineAction::Accept(BaselineAcceptArgs { reason: None })),
         no_wait: false,
+        priority: None,
     };
     let err = run(&args, &ctx_for(&repo)).expect_err("accept without a terminal must refuse");
     assert!(
@@ -279,6 +281,7 @@ fn baseline_accept_with_a_reason_needs_no_terminal_and_records_it() {
             reason: Some("known failure".to_owned()),
         })),
         no_wait: false,
+        priority: None,
     };
     let report = run(&args, &ctx_for(&repo)).expect("accept with a reason");
     assert!(report.human.contains("Reason: known failure"));

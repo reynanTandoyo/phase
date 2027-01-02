@@ -174,6 +174,7 @@ impl Env {
         let args = RunArgs {
             target,
             no_wait: false,
+            priority: None,
         };
         run_with_verifier(&args, &ctx, &NoChecks)
     }
