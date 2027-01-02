@@ -53,8 +53,13 @@ command directly to skip the line, and do not start the app or test by hand befo
 `LIVE_TEST` has begun. After a failed shared `phase run test` that looks like a
 timeout, repeat it with `phase run test --alone`; do not use `--alone` by default.
 Finish `LIVE_TEST` without pauses; when a question to the user would keep the screen
-for long, tell the user that other projects wait. `phase queue` shows who has the
-screen and both lanes; the orchestrator can free the screen with
+for long, tell the user that other projects wait. `--priority <0-5>` sorts the waiting
+runs of all projects: 0 goes first, 5 last; the same level goes by arrival. The default
+is 5. Leave it out unless it is necessary: the user asked for it, or other projects or
+agents cannot go on until this run is done. Never use it only to wait less. Use the
+highest number that is enough. A running command is never stopped. `phase queue` shows
+who has the screen, both lanes, expected start/end times, and any `slow:` or `it may
+hang` warning; the orchestrator can free the screen with
 `phase queue free-screen --reason "<why>"` when the project that has it is stuck.
 
 ## Worker commands

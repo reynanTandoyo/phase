@@ -28,6 +28,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 - Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through the machine-wide queue (DEC-083): up to four projects share the compute lane when CPU and memory allow it, while `LIVE_TEST` stays one project at a time. Start `phase run ...`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background: the wait plus the run can outlast a tool call.
 - A `Waiting for ...` line is normal; `phase queue` shows who has the screen and who is ahead. Never kill or restart a waiting run or `phase advance`, since it then loses its place.
 - Never run the test or build command directly to skip the line, and never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
+- A dispatched worker never uses `--priority`.
 
 ## Rules Per Phase
 
