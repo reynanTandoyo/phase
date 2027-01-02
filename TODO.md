@@ -11663,9 +11663,8 @@
 - note (2027-01-02, phase-T-516-claude): done — finish keeps the land check cache while the build cache is within its limit; tests written, run in TEST
 
 ### T-517 · A worktree with its own target folder uses the shared land check too
-- status: claimed
+- status: done
 - owner: phase-T-517-antigravity
-- claimed: 2027-01-02T19:01+01:00
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-503
 - why: GitHub #90: cargo clippy in a worktree creates a target folder there. shared_rust_target_dir then returns None, so phase land ran a full check of its own beside the others and landed before tasks that had waited longer.
@@ -11678,7 +11677,10 @@
   4. Add the same for `phase land <id> --check` in a worktree with a target folder.
 - accept: phase land and phase land --check use target/phase-land-check and its line also when the worktree has a target folder; CARGO_TARGET_DIR set by the user still counts.
 - verify: cargo test --test land_cargo_dir_exe_tests --test land_fixed_folder_tests
+- commit: 66810f1d19348fccb62491acb4420a7f1d357899
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-517-antigravity): done — Removed worktree target/ exclusion from shared_rust_target_dir, updated comments, and updated land and land --check tests
 
 ### T-518 · The next group check contains tasks that passed but have not landed yet
 - status: open
