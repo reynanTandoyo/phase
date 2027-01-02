@@ -11384,8 +11384,10 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-504 · The line is sorted by priority level, then by arrival
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-504-claude
+- claimed: 2027-01-02T19:00+01:00
+- session: 69eaeb65-fafa-43a5-9098-bea1d6cc7662
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: Until now only the arrival counts, so an urgent run waits behind everything.
@@ -11428,8 +11430,9 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-506 · phase remembers how long each test took
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-506-antigravity
+- claimed: 2027-01-02T19:00+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Each run picks other tests, so only the time of each test can say how long the next run takes and whether a test hangs.
@@ -11635,8 +11638,10 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-516 · phase finish keeps the land check cache while the build cache is within its limit
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-516-claude
+- claimed: 2027-01-02T19:00+01:00
+- session: e38d7244-24fb-44b2-a69d-635cb0629925
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-503
 - why: GitHub #90: finish removes target/phase-land-check every time, so the first Rust landing of each cycle compiled about 30 crates from nothing (20 minutes instead of 1).
@@ -11657,8 +11662,9 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-517 · A worktree with its own target folder uses the shared land check too
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-517-antigravity
+- claimed: 2027-01-02T19:01+01:00
 - priority: P1 · difficulty: 1 · type: bug
 - milestone: T-503
 - why: GitHub #90: cargo clippy in a worktree creates a target folder there. shared_rust_target_dir then returns None, so phase land ran a full check of its own beside the others and landed before tasks that had waited longer.
