@@ -11790,9 +11790,8 @@
 - note (2027-01-02, claude-opus-5.5): From T-519: a void group is checked again together (at most 2 rounds, then under the land lock). A task that passed alone while no other task waits keeps the land lock and repeats its check there.
 
 ### T-521 · Live check: the cache survives a cycle and waiting tasks share one check
-- status: claimed
+- status: done
 - owner: phase-T-521-antigravity
-- claimed: 2027-01-02T19:18+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Only real cargo and several real phase processes show whether the first landing is fast and nobody overtakes.
@@ -11810,7 +11809,10 @@
   6. Every wait has a limit of 60 s and prints what it waited for. The script must stay below the 140 s that the live check takes now.
 - accept: The script passes with the new build, and its parts about the kept cache, the own folder and the shared check fail with 2.5.0.
 - verify: python -m py_compile live/land_cache.py live/run.py
+- commit: c2e7f445017126668f390391d7bac7cb1c834a02
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-521-antigravity): done — Added live/land_cache.py and registered it in live/run.py; py_compile clean, live run deferred to LIVE_TEST
 
 ## Ideas
 
