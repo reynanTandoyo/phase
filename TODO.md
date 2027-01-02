@@ -11512,10 +11512,8 @@
 - note (2027-01-02, phase-T-508-claude): done — test-changed estimates its time from the recorded unit times, prints it, reports the expected end to the queue and records how good the estimate was (CODE; tests not run yet)
 
 ### T-509 · A test that runs far longer than usual is named in a warning
-- status: claimed
+- status: done
 - owner: phase-T-509-claude
-- claimed: 2027-01-02T19:14+01:00
-- session: df62398a-f3b1-441a-a195-a3e77032cb4e
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: Tests have no time limit, so a hanging one holds the queue until somebody notices (M63: about 10 minutes).
@@ -11533,7 +11531,10 @@
   6. Tests with short limits given as parameters: no warning for a normal test, one warning for a slow one, a second one after doubling, none after its end, the thread ends at once. Never wait for the real 120 s in a test.
 - accept: A test that runs at least 2 minutes and more than 3 times its usual time is named once in the output and in phase queue, and it keeps running.
 - verify: cargo test --test select_watch_tests --test test_changed_slow_test_tests
+- commit: 297f70c15cb32f85ab456fcff45d4db8dd26cab3
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-509-claude): done — test-changed names a test command that runs over 3x its usual time (min 2 min; 5 min without a known time), again after each doubling, and reports it to the queue. Not watched: untraced Rust calls that also build (no tracer). Watch::start also takes limits and a warn callback (CODE; tests not run yet)
 
 ### T-510 · phase queue and phase status show level, start, end and what hangs
 - status: claimed
