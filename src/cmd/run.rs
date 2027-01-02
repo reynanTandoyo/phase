@@ -15,8 +15,10 @@
 //! [`crate::cmd::plain_run`].
 
 use std::collections::HashSet;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -33,8 +35,9 @@ use crate::config::{CompiledConfig, DeferredChecks, TestStage};
 use crate::error::PhaseError;
 use crate::gates::TodoInspector;
 use crate::git::{Repo, is_clean_ignored};
+use crate::guard::{shell, whole_suite};
 use crate::owner::{self, Permit};
-use crate::queue::{self, QueueEvent, QueueGuard, Request, Target, WaitStatus};
+use crate::queue::{self, QueueEvent, QueueGuard, Request, RunEstimate, Target, WaitStatus};
 use crate::runner::{self, RunOptions, RunOutcome};
 use crate::select::mark::{SELECTION_PATH_VAR, SelectionFile, TestSelection};
 use crate::select::rule;
@@ -234,7 +237,7 @@ where
 
     // The cheap refusals come first, so a refused run never waits.
     let mut permit = None;
-    let (target, alone) = match &args.target {
+    let (target, alone, all) = match &args.target {
         RunTarget::Test(test_args) => {
             test_command(&config, &state)?;
             if test_args.all {
@@ -254,30 +257,29 @@ where
                 });
             }
             cycle_test_rule(repo, &config, &state)?;
-            (Target::Test, test_args.alone)
+            (Target::Test, test_args.alone, test_args.all)
         }
         RunTarget::Build => {
             build_command(repo, &config, &state)?;
-            (Target::Build, false)
+            (Target::Build, false, false)
         }
         RunTarget::LiveCheck => {
             live_check_command(repo, &config, &state)?;
-            (Target::LiveCheck, false)
+            (Target::LiveCheck, false, false)
         }
         RunTarget::Probe(probe_args) => {
             return crate::cmd::probe::run(repo, probe_args, args.no_wait, args.priority, ctx);
         }
         RunTarget::Clean => return run_clean(repo, &config, &store, &state, ctx),
     };
-    let turn = take_turn_with(
-        ctx,
-        repo,
-        &store,
+    let options = TurnOptions {
         target,
-        args.no_wait,
+        no_wait: args.no_wait,
         alone,
-        args.priority,
-    )?;
+        priority: args.priority,
+        length: RunLength::OfTarget { all },
+    };
+    let turn = take_turn_for(ctx, repo, &store, &options)?;
 
     // Config, state and HEAD may have changed during the wait: read them again.
     // Each run function repeats its refusals.
@@ -485,7 +487,7 @@ impl Turn {
             expected_peak_bytes: None,
         };
         // `--no-wait` is only about the start of the run, which is over.
-        let guard = wait_for_seat(ctx, &request, false, Some(self.priority))?;
+        let guard = wait_for_seat(ctx, &request, false, Some(self.priority), None)?;
         self.waited_ms = self.waited_ms.saturating_add(guard.waited_ms);
         self.guard = Some(guard);
         self.alone = true;
@@ -505,6 +507,32 @@ impl Turn {
             peak_memory_bytes: peak_memory_bytes.or(fallback.peak_memory_bytes),
         }
     }
+}
+
+/// What a run that waits for its turn can find out about its own length.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RunLength {
+    /// Nothing more than the last run of the target tells.
+    Unknown,
+    /// The estimate that the caller has already, when there is one.
+    Seconds(Option<f64>),
+    /// `phase test-changed` selects its units, every one with `all`.
+    OfSelection { all: bool },
+    /// What the target starts. Only a `test_cmd` that is `phase test-changed`
+    /// tells its length; `all` is that of `phase run test --all`.
+    OfTarget { all: bool },
+}
+
+/// Who waits for a turn, and how.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TurnOptions {
+    pub(crate) target: Target,
+    pub(crate) no_wait: bool,
+    /// Waits until no other compute run is active and keeps the other compute
+    /// seats closed for the whole run (DEC-074).
+    pub(crate) alone: bool,
+    pub(crate) priority: Option<u8>,
+    pub(crate) length: RunLength,
 }
 
 /// Waits until `target` may run on this PC. A compute run then lowers the
@@ -535,6 +563,30 @@ pub(crate) fn take_turn_with(
     alone: bool,
     priority: Option<u8>,
 ) -> Result<Turn, PhaseError> {
+    let options = TurnOptions {
+        target,
+        no_wait,
+        alone,
+        priority,
+        length: RunLength::Unknown,
+    };
+    take_turn_for(ctx, repo, store, &options)
+}
+
+/// Like [`take_turn`], for a run that may estimate its own length while it waits.
+pub(crate) fn take_turn_for(
+    ctx: &Ctx,
+    repo: &Repo,
+    store: &StateStore,
+    options: &TurnOptions,
+) -> Result<Turn, PhaseError> {
+    let TurnOptions {
+        target,
+        no_wait,
+        alone,
+        priority,
+        length,
+    } = *options;
     let level = priority.unwrap_or(queue::DEFAULT_PRIORITY);
     if ctx.quiet {
         return Ok(Turn {
@@ -554,7 +606,13 @@ pub(crate) fn take_turn_with(
         alone,
         expected_peak_bytes,
     };
-    let guard = wait_for_seat(ctx, &request, no_wait, priority)?;
+    // Without a wait nothing asks for the estimate.
+    let estimate = if no_wait {
+        None
+    } else {
+        own_estimate(repo, target, length)
+    };
+    let guard = wait_for_seat(ctx, &request, no_wait, priority, estimate)?;
     let meter = if target.lane() == queue::Lane::Compute {
         if let Some(warning) = queue::lower_priority() {
             echo_line(ctx, &format!("warning: {warning}"));
@@ -573,36 +631,178 @@ pub(crate) fn take_turn_with(
     })
 }
 
+/// How a waiting run estimates its own length.
+struct OwnEstimate {
+    run: RunEstimate,
+    /// The process that `run` starts, when it needs one.
+    process: Option<DryRun>,
+}
+
+/// The estimate that `length` allows, or `None`. It only informs the queue, so
+/// every error counts as no estimate.
+fn own_estimate(repo: &Repo, target: Target, length: RunLength) -> Option<OwnEstimate> {
+    let all = match length {
+        RunLength::Unknown => return None,
+        RunLength::Seconds(seconds) => {
+            let ms = seconds.and_then(seconds_to_ms)?;
+            return Some(OwnEstimate {
+                run: Box::new(move || Some(ms)),
+                process: None,
+            });
+        }
+        RunLength::OfSelection { all } => all,
+        RunLength::OfTarget { all } => {
+            if target != Target::Test {
+                return None;
+            }
+            let config = accepted::load_accepted(repo).ok()??;
+            all || test_cmd_selection(config.raw.test_cmd.as_deref()?)?
+        }
+    };
+    let process = DryRun::default();
+    let own = process.clone();
+    let command = dry_run_command(repo.root(), all)?;
+    Some(OwnEstimate {
+        run: Box::new(move || own.expected_ms(command)),
+        process: Some(process),
+    })
+}
+
+/// Whether the `phase test-changed` that `test_cmd` starts runs every unit.
+/// `None` when it starts none.
+fn test_cmd_selection(test_cmd: &str) -> Option<bool> {
+    let starts = shell::command_starts(test_cmd)?;
+    starts
+        .iter()
+        .filter_map(|start| whole_suite::test_changed_args(start))
+        .find(|args| whole_suite::test_changed_runs(args))
+        .map(|args| args.contains(&"--all") || args.contains(&"--audit"))
+}
+
+/// `phase --json test-changed --dry-run`, which runs no test and never queues.
+fn dry_run_command(root: &Path, all: bool) -> Option<Command> {
+    let mut command = Command::new(std::env::current_exe().ok()?);
+    command
+        .arg("--json")
+        .arg("--dir")
+        .arg(root)
+        .args(["test-changed", "--dry-run"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if all {
+        command.arg("--all");
+    }
+    // The run itself does not inherit the variables of an outer run either.
+    for var in PHASE_RUN_VARS {
+        command.env_remove(var);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    Some(command)
+}
+
+/// The expected time in the JSON report of `phase test-changed --dry-run`.
+fn dry_run_ms(report: &str) -> Option<u64> {
+    let report: Value = serde_json::from_str(report).ok()?;
+    seconds_to_ms(report["data"]["expected_seconds"].as_f64()?)
+}
+
+fn seconds_to_ms(seconds: f64) -> Option<u64> {
+    (seconds.is_finite() && seconds >= 0.0).then_some((seconds * 1000.0) as u64)
+}
+
+/// The process that estimates a waiting run. The selection reads the process
+/// environment, which [`pass_token_to_children`] changes, so it does not run on
+/// a thread of this process.
+#[derive(Clone, Default)]
+struct DryRun(Arc<Mutex<DryRunState>>);
+
+#[derive(Default)]
+enum DryRunState {
+    #[default]
+    NotStarted,
+    Started(Child),
+    /// The turn came. Nothing starts any more.
+    Over,
+}
+
+impl DryRun {
+    /// Starts `command` and waits for its answer. Only the start reads the
+    /// environment of this process, and it happens under the lock, so never
+    /// after [`Self::stop`].
+    fn expected_ms(&self, mut command: Command) -> Option<u64> {
+        let stdout = {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(*state, DryRunState::Over) {
+                return None;
+            }
+            let mut child = command.spawn().ok()?;
+            let stdout = child.stdout.take();
+            *state = DryRunState::Started(child);
+            stdout
+        };
+        let mut report = String::new();
+        stdout?.read_to_string(&mut report).ok()?;
+        dry_run_ms(&report)
+    }
+
+    /// Ends the process, or keeps it from starting.
+    fn stop(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let DryRunState::Started(mut child) = std::mem::replace(&mut *state, DryRunState::Over) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// Waits in line for the seat of `request`, reports the wait and the
-/// neighbours, and hands the token of the seat to later child processes.
+/// neighbours, and hands the token of the seat to later child processes. With
+/// `estimate` the queue learns the length of this run while it waits.
 fn wait_for_seat(
     ctx: &Ctx,
     request: &Request,
     no_wait: bool,
     priority: Option<u8>,
+    estimate: Option<OwnEstimate>,
 ) -> Result<QueueGuard, PhaseError> {
+    let (estimate, dry_run) = match estimate {
+        Some(OwnEstimate { run, process }) => (Some(run), process),
+        None => (None, None),
+    };
     let mut waited = false;
     let mut screen_hint_printed = false;
+    let on_event = |event| match event {
+        QueueEvent::Started(status)
+        | QueueEvent::Moved(status)
+        | QueueEvent::StillWaiting(status) => {
+            waited = true;
+            echo_line(ctx, &wait_line(&status, Utc::now()));
+            if !screen_hint_printed
+                && status
+                    .holder
+                    .as_ref()
+                    .is_some_and(|holder| holder.target == Target::LiveTest)
+            {
+                screen_hint_printed = true;
+                echo_line(ctx, FREE_SCREEN_HINT);
+            }
+        }
+        QueueEvent::Unavailable(message) => echo_line(ctx, &format!("warning: {message}")),
+    };
     let guard = queue::Queue::from_env()
         .with_priority(priority.unwrap_or(queue::DEFAULT_PRIORITY))
-        .acquire(request, !no_wait, |event| match event {
-            QueueEvent::Started(status)
-            | QueueEvent::Moved(status)
-            | QueueEvent::StillWaiting(status) => {
-                waited = true;
-                echo_line(ctx, &wait_line(&status, Utc::now()));
-                if !screen_hint_printed
-                    && status
-                        .holder
-                        .as_ref()
-                        .is_some_and(|holder| holder.target == Target::LiveTest)
-                {
-                    screen_hint_printed = true;
-                    echo_line(ctx, FREE_SCREEN_HINT);
-                }
-            }
-            QueueEvent::Unavailable(message) => echo_line(ctx, &format!("warning: {message}")),
-        })?;
+        .acquire_with_estimate(request, !no_wait, on_event, estimate);
+    // Before the environment changes below.
+    if let Some(dry_run) = dry_run {
+        dry_run.stop();
+    }
+    let guard = guard?;
     if waited {
         let time = queue::spoken_duration(guard.waited_ms);
         echo_line(ctx, &format!("Your turn after {time}."));
@@ -623,8 +823,9 @@ fn wait_for_seat(
 /// it: the configured commands, `todo verify` and the test runners alike.
 fn pass_token_to_children(guard: &QueueGuard) {
     // SAFETY: only the command line gets here (in-process callers are quiet),
-    // on its main thread, and no other thread runs: `run_shell` joins the
-    // reader threads of a command before it returns.
+    // on its main thread, and no other thread uses the environment: `run_shell`
+    // joins the reader threads of a command before it returns, and after
+    // `DryRun::stop` the thread of an estimate only reads a pipe.
     unsafe {
         match guard.child_token() {
             Some(token) => std::env::set_var(queue::QUEUE_TOKEN_ENV, token),

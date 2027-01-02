@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use crate::accepted;
 use crate::cmd::run::{
-    CheckReport, RunUsage, StageRun, TestRunContext, attach_shared_failure_hint,
-    changed_by_command, configured_command, echo_line, live_check_not_found, load_config_and_state,
-    merge_steps, output_tail, run_options, run_stages, run_warnings, short_sha, take_turn_with,
-    test_options,
+    CheckReport, RunLength, RunUsage, StageRun, TestRunContext, TurnOptions,
+    attach_shared_failure_hint, changed_by_command, configured_command, echo_line,
+    live_check_not_found, load_config_and_state, merge_steps, output_tail, run_options, run_stages,
+    run_warnings, short_sha, take_turn_for, test_options,
 };
 use crate::cmd::{Ctx, Report};
 use crate::config::CompiledConfig;
@@ -106,7 +106,14 @@ pub(super) fn run(
     if let Some(warning) = &config_warning {
         echo_line(ctx, warning);
     }
-    let turn = take_turn_with(ctx, repo, store, target, no_wait, alone, priority)?;
+    let turn_options = TurnOptions {
+        target,
+        no_wait,
+        alone,
+        priority,
+        length: RunLength::OfTarget { all },
+    };
+    let turn = take_turn_for(ctx, repo, store, &turn_options)?;
 
     // Config and state may have changed during the wait: read them again.
     let (config, state) = load_config_and_state(repo, store)?;

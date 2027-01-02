@@ -204,6 +204,16 @@ fn forecast_uses_latest_holder_and_stops_after_first_unknown_or_claim() {
         vec![(Some(7 * 60_000), None), (None, None)]
     );
 
+    // A command past its expected end, or none while the first one still waits.
+    let late = now + TimeDelta::minutes(3);
+    assert_eq!(forecast(&lane, late), vec![(None, None), (None, None)]);
+    let idle = LaneSnapshot {
+        waiting: lane.waiting.clone(),
+        reason: Some(WaitReason::BusyCpu),
+        ..LaneSnapshot::default()
+    };
+    assert_eq!(forecast(&idle, now), vec![(None, None), (None, None)]);
+
     // Screen claim is always unknown.
     let claimed = LaneSnapshot {
         claim: Some(entry_with_priority(
@@ -295,8 +305,8 @@ fn queue_human_and_json_show_estimates_priority_slow_tests_and_hang_warning() ->
         "Compute: Zephium (test, running 6 min, about 4 min left)",
         "  slow: slow_case, running 4 min, usually 3 s; it may hang",
         "Compute: HangApp (build, running 10 min, longer than expected; far longer than usual, it may hang)",
-        "  1. phase (test, waiting 3 min, priority 0, starts in about 4 min, ends in about 14 min; waits because the CPU is busy)",
-        "  2. todo (build, waiting 1 min, starts in about 14 min)",
+        "  1. phase (test, waiting 3 min, priority 0; waits because the CPU is busy)",
+        "  2. todo (build, waiting 1 min)",
         "Live: free",
     ]
     .join("\n");
@@ -313,10 +323,10 @@ fn queue_human_and_json_show_estimates_priority_slow_tests_and_hang_warning() ->
     assert_eq!(compute["holders"][1]["ends_in_seconds"], json!(0));
     assert_eq!(compute["holders"][1]["slow"], json!([]));
     assert_eq!(compute["waiting"][0]["priority"], json!(0));
-    assert_eq!(compute["waiting"][0]["starts_in_seconds"], json!(240));
-    assert_eq!(compute["waiting"][0]["ends_in_seconds"], json!(840));
+    assert_eq!(compute["waiting"][0]["starts_in_seconds"], Value::Null);
+    assert_eq!(compute["waiting"][0]["ends_in_seconds"], Value::Null);
     assert_eq!(compute["waiting"][1]["priority"], json!(5));
-    assert_eq!(compute["waiting"][1]["starts_in_seconds"], json!(840));
+    assert_eq!(compute["waiting"][1]["starts_in_seconds"], Value::Null);
     assert_eq!(compute["waiting"][1]["ends_in_seconds"], Value::Null);
     Ok(())
 }

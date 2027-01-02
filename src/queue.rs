@@ -33,7 +33,9 @@
 //!   ticket unlocked knows that its process is gone. A later one may just be
 //!   being created.
 //! - `<lane>.start`: held only while a run takes a seat and writes its data.
-//! - `<lane>/<arrival>-<pid>.ticket`: one waiter, with its data in `.json`.
+//! - `<lane>/<arrival>-<pid>.ticket`: one waiter, with its data in `.json`. Its
+//!   expected time there becomes better when the waiter estimates itself, see
+//!   [`Queue::acquire_with_estimate`].
 //!
 //! The Live lane also has `live.hold.json`, the screen claim: the project that
 //! keeps the lane between its commands, for its whole LIVE_TEST. It counts only
@@ -56,7 +58,7 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -587,23 +589,25 @@ pub fn elapsed_ms_since(since: &str, now: DateTime<Utc>) -> u64 {
 ///
 /// The first waiter starts when the last running command ends, and each further
 /// waiter starts when the one before it ends (using its `expected_ms`). After
-/// the first unknown time everything behind it is unknown. A screen claim is
-/// always unknown, because LIVE_TEST has no time limit.
+/// the first unknown time everything behind it is unknown. All of them are
+/// unknown in these cases:
+/// - a screen claim, because LIVE_TEST has no time limit;
+/// - a running command without a known end, or past its expected end;
+/// - no running command: the first waiter then waits for memory or CPU.
 pub fn forecast(lane: &LaneSnapshot, now: DateTime<Utc>) -> Vec<(Option<u64>, Option<u64>)> {
     if lane.waiting.is_empty() {
         return Vec::new();
     }
-    if lane.claim.is_some() || (lane.busy && lane.holders.is_empty()) {
-        return vec![(None, None); lane.waiting.len()];
+    let unknown = vec![(None, None); lane.waiting.len()];
+    if lane.claim.is_some() || lane.holders.is_empty() {
+        return unknown;
     }
     let mut cursor: u64 = 0;
     for (index, holder) in lane.holders.iter().enumerate() {
         let progress = lane.progress.get(index).and_then(Option::as_ref);
-        let Some(end) = expected_end(holder, progress) else {
-            return vec![(None, None); lane.waiting.len()];
+        let Some(EndEstimate::Remaining(remaining)) = end_estimate(holder, progress, now) else {
+            return unknown;
         };
-        let remaining =
-            u64::try_from(end.signed_duration_since(now).num_milliseconds()).unwrap_or(0);
         cursor = cursor.max(remaining);
     }
     let mut cursor = Some(cursor);
@@ -816,6 +820,10 @@ impl Drop for Ticket {
     }
 }
 
+/// Estimates how many milliseconds a waiting run will take, see
+/// [`Queue::acquire_with_estimate`].
+pub type RunEstimate = Box<dyn FnOnce() -> Option<u64> + Send>;
+
 /// Access to the queue folder.
 #[derive(Debug, Clone)]
 pub struct Queue {
@@ -895,7 +903,24 @@ impl Queue {
         &self,
         request: &Request,
         wait: bool,
+        on_event: impl FnMut(QueueEvent),
+    ) -> Result<QueueGuard, PhaseError> {
+        self.acquire_with_estimate(request, wait, on_event, None)
+    }
+
+    /// Like [`Queue::acquire`], for a run that can estimate its own time better
+    /// than `request.expected_ms` does.
+    ///
+    /// A run that has to wait calls `estimate` once on a thread of its own, after
+    /// it reported [`QueueEvent::Started`], and writes the answer into its
+    /// ticket. `None` leaves the ticket as it is. When the turn comes first,
+    /// nobody waits for the thread, and its answer is dropped.
+    pub fn acquire_with_estimate(
+        &self,
+        request: &Request,
+        wait: bool,
         mut on_event: impl FnMut(QueueEvent),
+        estimate: Option<RunEstimate>,
     ) -> Result<QueueGuard, PhaseError> {
         let start = Instant::now();
         let result = match &self.dir {
@@ -904,7 +929,7 @@ impl Queue {
                     dir,
                     lane: request.target.lane(),
                 };
-                self.acquire_in(&files, request, wait, start, &mut on_event)
+                self.acquire_in(&files, request, wait, start, &mut on_event, estimate)
             }
             None => Err(PhaseError::config_error(format!(
                 "neither {QUEUE_DIR_ENV} nor LOCALAPPDATA is set"
@@ -928,6 +953,7 @@ impl Queue {
         wait: bool,
         start: Instant,
         on_event: &mut dyn FnMut(QueueEvent),
+        mut estimate: Option<RunEstimate>,
     ) -> Result<QueueGuard, PhaseError> {
         let record = Record {
             entry: Entry::new(request, self.priority),
@@ -941,8 +967,10 @@ impl Queue {
         let mut measure = self.meter.start();
         let mut ticket: Option<Ticket> = None;
         let mut reported: Option<(usize, Instant)> = None;
-        // The reason that the ticket's data holds now.
-        let mut written: Option<WaitReason> = None;
+        // The reason and the expected time that the ticket's data holds now.
+        let mut written: (Option<WaitReason>, Option<u64>) = (None, request.expected_ms);
+        let mut expected_ms = request.expected_ms;
+        let mut estimated: Option<mpsc::Receiver<u64>> = None;
 
         loop {
             let waited_ms = if reported.is_some() {
@@ -999,7 +1027,7 @@ impl Queue {
                         Ok(_) => Err(NotStarted::Wait(None)),
                         // Another run is just starting. The last reason stays
                         // until the next round finds a new one.
-                        Err(PhaseError::LockBusy { .. }) => Err(NotStarted::Wait(written)),
+                        Err(PhaseError::LockBusy { .. }) => Err(NotStarted::Wait(written.0)),
                         Err(err) => Err(err.into()),
                     },
                 };
@@ -1036,16 +1064,20 @@ impl Queue {
             if !wait {
                 return Err(busy_error(&status, ahead_in_line.first()));
             }
-            if reason != written
+            if let Some(own_ms) = estimated.as_ref().and_then(|answer| answer.try_recv().ok()) {
+                expected_ms = Some(own_ms);
+            }
+            if (reason, expected_ms) != written
                 && let Some(ticket) = &ticket
             {
-                let waiter = Record {
+                let mut waiter = Record {
                     reason,
                     ..record.clone()
                 };
+                waiter.entry.expected_ms = expected_ms;
                 // Only reports read it. A failed write is tried again.
                 if write_record(&sibling(&ticket.path, ".json"), &waiter).is_ok() {
-                    written = reason;
+                    written = (reason, expected_ms);
                 }
             }
             let ahead = status.ahead;
@@ -1063,6 +1095,9 @@ impl Queue {
                 on_event(event);
                 let lowest = reported.map_or(ahead, |(last, _)| last.min(ahead));
                 reported = Some((lowest, Instant::now()));
+            }
+            if let Some(estimate) = estimate.take() {
+                estimated = start_estimate(estimate);
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -1162,6 +1197,22 @@ impl Queue {
             live: read(Lane::Live),
         }
     }
+}
+
+/// Runs `estimate` on a thread of its own and gives the channel for its answer.
+/// `None` when the thread cannot start.
+fn start_estimate(estimate: RunEstimate) -> Option<mpsc::Receiver<u64>> {
+    let (sender, answer) = mpsc::channel();
+    thread::Builder::new()
+        .name("queue-estimate".to_owned())
+        .spawn(move || {
+            if let Some(ms) = estimate() {
+                // Nobody listens any more when the turn came first.
+                let _ = sender.send(ms);
+            }
+        })
+        .ok()?;
+    Some(answer)
 }
 
 /// [`Queue::acquire`] on the queue of this PC.

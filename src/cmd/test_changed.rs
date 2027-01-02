@@ -153,7 +153,8 @@
 //! Expected time (T-508): a run estimates its end from the recorded times of the
 //! selected units ([`select::estimate`]), prints it and reports it to the queue,
 //! once at the start and again when the tests start. The report compares it with
-//! the time the run took.
+//! the time the run took. `--dry-run --json` has it as `expected_seconds`, and a
+//! run that waits for its turn shows it in the queue (T-511).
 //!
 //! Slow tests (T-509): a test command that runs far longer than usual is named in
 //! a warning and reported to the queue ([`UnitWatch`]). It is never stopped.
@@ -192,7 +193,7 @@ use crate::accepted;
 use crate::atomic::write_atomic_str;
 use crate::cli::TestChangedArgs;
 use crate::cmd::retry_alone::{RETRY_ALONE_VAR, RUN_STARTED_AT_VAR};
-use crate::cmd::run::{TEST_ALL_VAR, take_turn};
+use crate::cmd::run::{RunLength, TEST_ALL_VAR, TurnOptions, take_turn_for};
 use crate::cmd::version::VERSION;
 use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig, TestSelectException, TracerMode};
@@ -358,25 +359,25 @@ pub fn run_with_limits(
         return Ok(if explaining {
             explain_report(&plan, &args.explain)
         } else {
-            dry_run_report(&plan, all)
+            dry_run_report(&plan, all, config.test_jobs())
         });
     }
 
-    let take_turn = || {
-        take_turn(
-            ctx,
-            &repo,
-            &store,
-            Target::TestChanged,
-            args.no_wait,
-            args.priority,
-        )
+    let take_turn = |length: RunLength| {
+        let options = TurnOptions {
+            target: Target::TestChanged,
+            no_wait: args.no_wait,
+            alone: false,
+            priority: args.priority,
+            length,
+        };
+        take_turn_for(ctx, &repo, &store, &options)
     };
     // Only a run that starts something queues (DEC-083, T-368). After the turn
     // everything is read again, because it may have changed during the wait.
     // `turn` holds the seat until the report is done.
     let (mut plan, jobs, turn, _ignore_env) = if all || args.audit {
-        let turn = take_turn()?;
+        let turn = take_turn(RunLength::OfSelection { all: true })?;
         let (state, config) = load()?;
         let ignore_env = trace::with_ignore_env(config.test_select_ignore_env());
         let plan = build(&state, &config, all, Asking::Always)?;
@@ -389,7 +390,10 @@ pub fn run_with_limits(
             (first, config.test_jobs(), None, ignore_env)
         } else {
             drop(ignore_env);
-            let turn = take_turn()?;
+            let expected = estimate_plan(&first, &first.store, config.test_jobs());
+            let turn = take_turn(RunLength::Seconds(
+                expected.map(|expected| expected.seconds),
+            ))?;
             let (new_state, new_config) = load()?;
             let ignore_env = trace::with_ignore_env(new_config.test_select_ignore_env());
             // A unit can also depend on files that git does not list. Nothing
@@ -1398,7 +1402,7 @@ struct DryRunHint {
     message: String,
 }
 
-fn dry_run_report(plan: &Plan, all: bool) -> Report {
+fn dry_run_report(plan: &Plan, all: bool, jobs: usize) -> Report {
     let hints = dry_run_hints(plan);
     let old_env_note = old_env_digest_line(plan);
     let mut human = selection_text(plan, &plan.selection);
@@ -1435,6 +1439,7 @@ fn dry_run_report(plan: &Plan, all: bool) -> Report {
             "message": hint.message,
         })).collect::<Vec<_>>(),
         "results": [],
+        "expected_seconds": estimate_plan(plan, &plan.store, jobs).map(|expected| expected.seconds),
     });
     if let Some(line) = old_env_note {
         data["note"] = json!(line);
@@ -2687,6 +2692,43 @@ fn owner(plan: &Plan, index: usize) -> Option<&StackEntry> {
     plan.owners.get(index).and_then(|i| plan.entries.get(*i))
 }
 
+/// Estimates the run of the units `parallel` and `serial` from their times in
+/// `store`.
+fn estimate_units<'u>(
+    store: &PassStore,
+    parallel: impl Iterator<Item = &'u TestUnit>,
+    serial: impl Iterator<Item = &'u TestUnit>,
+    jobs: usize,
+) -> Option<Estimate> {
+    let usual = |unit: &TestUnit| store.usual_seconds(&unit.id);
+    let parallel: Vec<Option<f64>> = parallel.map(usual).collect();
+    let serial: Vec<Option<f64>> = serial.map(usual).collect();
+    estimate(&parallel, &serial, jobs, store.run_times())
+}
+
+/// Estimates the whole run of the selected units of `plan`, before anything is
+/// built.
+fn estimate_plan(plan: &Plan, store: &PassStore, jobs: usize) -> Option<Estimate> {
+    let (mut parallel, mut serial) = (Vec::new(), Vec::new());
+    for (index, units) in selected_by_project(plan) {
+        let Some(project) = plan.projects.get(index) else {
+            continue;
+        };
+        for unit in units {
+            // Without the tracer the projects run one after the other.
+            let is_serial = !plan.tracing.traced()
+                || (plan.serial_cause(store, &unit.id).is_some()
+                    && !plan.is_offered(store, project, unit));
+            if is_serial {
+                serial.push(unit);
+            } else {
+                parallel.push(unit);
+            }
+        }
+    }
+    estimate_units(store, parallel.into_iter(), serial.into_iter(), jobs)
+}
+
 /// The expected and the real times of a run.
 struct Timing {
     start: Instant,
@@ -2752,43 +2794,16 @@ impl Recorder {
         }
     }
 
-    /// Estimates the run of the units `parallel` and `serial` from their times.
-    fn estimate<'u>(
-        &self,
-        parallel: impl Iterator<Item = &'u TestUnit>,
-        serial: impl Iterator<Item = &'u TestUnit>,
-        jobs: usize,
-    ) -> Option<Estimate> {
-        let usual = |unit: &TestUnit| self.store.usual_seconds(&unit.id);
-        let parallel: Vec<Option<f64>> = parallel.map(usual).collect();
-        let serial: Vec<Option<f64>> = serial.map(usual).collect();
-        estimate(&parallel, &serial, jobs, self.store.run_times())
-    }
-
     /// Estimates the whole run from the selection, before anything is built, and
     /// tells the user and the queue.
     fn estimate_run(&mut self, ctx: &Ctx, plan: &Plan, jobs: usize) {
-        let (mut parallel, mut serial) = (Vec::new(), Vec::new());
-        for (index, units) in selected_by_project(plan) {
-            let Some(project) = plan.projects.get(index) else {
-                continue;
-            };
-            for unit in units {
-                // Without the tracer the projects run one after the other.
-                let is_serial = !plan.tracing.traced()
-                    || (plan.serial_cause(&self.store, &unit.id).is_some()
-                        && !plan.is_offered(&self.store, project, unit));
-                if is_serial {
-                    serial.push(unit);
-                } else {
-                    parallel.push(unit);
-                }
-            }
-        }
-        let tests = parallel.len() + serial.len();
-        let Some(expected) = self.estimate(parallel.into_iter(), serial.into_iter(), jobs) else {
+        let Some(expected) = estimate_plan(plan, &self.store, jobs) else {
             return;
         };
+        let tests = selected_by_project(plan)
+            .iter()
+            .map(|(_, units)| units.len())
+            .sum();
         self.timing.expected_seconds = Some(expected.seconds);
         self.timing.raw_seconds = Some(expected.raw_seconds);
         if let Some(line) = estimate::start_line(expected.seconds, tests) {
@@ -3332,7 +3347,8 @@ fn run_traced(
         runs.skip(&skipped, recorder);
     }
     let in_calls = shared.iter().flat_map(|call| &call.jobs);
-    let expected = recorder.estimate(
+    let expected = estimate_units(
+        &recorder.store,
         in_calls.chain(&alone).map(|job| job.unit),
         serial
             .iter()

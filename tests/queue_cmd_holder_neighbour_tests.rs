@@ -94,8 +94,7 @@ fn render_human_formats_durations_and_unknown_holder() -> TestResult {
 #[test]
 fn queue_prints_every_holder_and_why_the_first_waiter_waits() -> TestResult {
     let now = Utc::now();
-    let waiters_busy = "\n  1. phase (build, waiting 15 s; waits because the CPU is busy)\n  2. dossier (build, waiting 15 s)";
-    let waiters_free = "\n  1. phase (build, waiting 15 s, starts in about 0 s; waits because the CPU is busy)\n  2. dossier (build, waiting 15 s)";
+    let waiters = "\n  1. phase (build, waiting 15 s; waits because the CPU is busy)\n  2. dossier (build, waiting 15 s)";
     for seats in 0..=SEAT_NAMES.len() {
         let head = if seats == 0 {
             "Compute: free".to_owned()
@@ -108,15 +107,7 @@ fn queue_prints_every_holder_and_why_the_first_waiter_waits() -> TestResult {
         };
         for waiting in [false, true] {
             let report = queue_cmd::run_with_snapshot(&compute_snapshot(now, seats, waiting), now)?;
-            let tail = if waiting {
-                if seats == 0 {
-                    waiters_free
-                } else {
-                    waiters_busy
-                }
-            } else {
-                ""
-            };
+            let tail = if waiting { waiters } else { "" };
             assert_eq!(report.human, format!("{head}{tail}\nLive: free"));
 
             let compute = &report.data["compute"];
