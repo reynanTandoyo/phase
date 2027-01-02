@@ -8,6 +8,8 @@ mod queue_support;
 mod support1;
 #[path = "support/test_changed_2.rs"]
 mod support2;
+#[path = "support/test_changed_3.rs"]
+mod support3;
 
 use phase::cli::TestChangedArgs;
 use phase::cmd::run::TEST_ALL_VAR;
@@ -19,6 +21,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 use support2::{PY_A, PY_B, PyProject};
+use support3::{install_fake_prereqs, path_with_prefix};
 use tempfile::TempDir;
 
 /// The time that [`request`] expects.
@@ -180,6 +183,9 @@ fn waiting_test_runs_show_their_own_estimate() {
     std::fs::create_dir_all(accepted.parent().unwrap()).unwrap();
     std::fs::copy(project.root().join("phase.toml"), accepted).unwrap();
 
+    let tools = TempDir::new().unwrap();
+    install_fake_prereqs(tools.path());
+
     for args in [&["test-changed", "--all"][..], &["run", "test", "--all"]] {
         let dir = TempDir::new().unwrap();
         let queue = Queue::at(dir.path());
@@ -189,6 +195,7 @@ fn waiting_test_runs_show_their_own_estimate() {
                 .arg("--dir")
                 .arg(project.root())
                 .args(args)
+                .env("PATH", path_with_prefix(tools.path()))
                 .env("PHASE_QUEUE_DIR", dir.path())
                 .env_remove("PHASE_QUEUE_TOKEN")
                 .env_remove(TEST_ALL_VAR)

@@ -261,6 +261,8 @@ fn entries_of_units_that_no_longer_exist_are_pruned() {
     let mut reloaded = folder.load();
     assert_eq!(reloaded.usual_seconds("gone"), None);
     assert_eq!(reloaded.usual_seconds("kept"), Some(2.0));
+    // A save without anything new writes nothing.
+    reloaded.record_seconds("kept", 2.0);
     reloaded.save().unwrap();
     assert!(folder.main_json()["seconds"].get("gone").is_none());
 }

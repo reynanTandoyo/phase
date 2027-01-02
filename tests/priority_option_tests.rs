@@ -1,9 +1,12 @@
 //! Tests for `--priority` on `run`, `test-changed`, `baseline` and `advance` (T-505).
 
+#[path = "support/fake_program.rs"]
+mod fake_program;
 #[path = "support/new_repo.rs"]
 mod new_repo;
 use new_repo::new_repo;
 
+use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -13,7 +16,8 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use phase::accepted;
 use phase::cli::{
-    AdvanceArgs, Cli, Command as CliCommand, RunArgs, RunProbeArgs, RunTarget, RunTestArgs,
+    AdvanceArgs, Cli, Command as CliCommand, Harness, HarnessArgs, HooksAction, HooksArgs, RunArgs,
+    RunProbeArgs, RunTarget, RunTestArgs,
 };
 use phase::cmd::Ctx;
 use phase::cmd::lifecycle::{self, Lifecycle};
@@ -114,6 +118,17 @@ fn init_repo() -> (TempDir, Repo, StateStore, String) {
         "live_check_cmd = \"echo ok\"\n",
     );
     fs::write(root.join("phase.toml"), phase_toml).expect("write phase.toml");
+    let hooks = HooksArgs {
+        action: HooksAction::Install(HarnessArgs {
+            harness: Harness::All,
+        }),
+    };
+    let ctx = Ctx {
+        json: true,
+        dir: root.to_path_buf(),
+        quiet: true,
+    };
+    phase::cmd::hooks::run(&hooks, &ctx).expect("install hooks");
     git(root, &["add", "."]);
     git(root, &["commit", "-m", "initial commit"]);
 
@@ -138,9 +153,13 @@ fn set_phase(store: &StateStore, phase: PhaseKind, sha: &str) {
             state.phase = phase;
             state.cycle_id = Some("cycle-priority-test".to_owned());
             state.start_sha = Some(sha.to_owned());
-            state.test_stamp =
+            state.test_stamp = matches!(
+                phase,
+                PhaseKind::Test | PhaseKind::Build | PhaseKind::LiveTest
+            )
+            .then(|| stamp("echo ok"));
+            state.build_stamp =
                 matches!(phase, PhaseKind::Build | PhaseKind::LiveTest).then(|| stamp("echo ok"));
-            state.build_stamp = (phase == PhaseKind::LiveTest).then(|| stamp("echo ok"));
             Ok(())
         })
         .expect("set phase");
@@ -310,7 +329,7 @@ fn journal_records_priority_only_when_not_5_for_plain_run_and_probe() {
         let args = RunArgs {
             target: RunTarget::Probe(RunProbeArgs {
                 reason: "measure".to_owned(),
-                command: vec!["echo".to_owned(), "ok".to_owned()],
+                command: vec!["echo".to_owned(), "measured".to_owned()],
             }),
             no_wait: false,
             priority,
@@ -331,8 +350,8 @@ fn journal_records_priority_only_when_not_5_for_advance_into_live_test() {
     let (_dir, repo, store, sha) = init_repo();
     let ctx = quiet_ctx(&repo);
 
-    // CODE -> TEST does not enter LIVE_TEST, so priority is never recorded.
-    set_phase(&store, PhaseKind::Code, &sha);
+    // TEST -> BUILD does not enter LIVE_TEST, so priority is never recorded.
+    set_phase(&store, PhaseKind::Test, &sha);
     let args = AdvanceArgs {
         no_wait: false,
         priority: Some(1),
@@ -344,33 +363,17 @@ fn journal_records_priority_only_when_not_5_for_advance_into_live_test() {
         &EmptyDossier,
         Some(&ctx),
     )
-    .expect("advance CODE -> TEST");
+    .expect("advance TEST -> BUILD");
     let entry = last_journal_entry(&store, "advance");
     assert!(
         entry.details.get("priority").is_none(),
-        "CODE -> TEST must not record priority: {}",
+        "TEST -> BUILD must not record priority: {}",
         entry.details
     );
 
     // BUILD -> LIVE_TEST records priority only when not 5.
     for (priority, expected) in [(None, None), (Some(5), None), (Some(1), Some(1))] {
         set_phase(&store, PhaseKind::Build, &sha);
-        let stamp = Stamp {
-            sha: sha.clone(),
-            at: "2027-01-02T12:00:00Z".to_owned(),
-            command: "echo ok".to_owned(),
-            exit_code: 0,
-            outcome: StampOutcome::Pass,
-        };
-        store
-            .mutate_locked_with_journal(
-                JournalEntry::new("test", "set_build_stamp", json!({})),
-                |state| {
-                    state.build_stamp = Some(stamp.clone());
-                    Ok(())
-                },
-            )
-            .expect("set build stamp");
         let args = AdvanceArgs {
             no_wait: false,
             priority,
@@ -401,6 +404,15 @@ fn queue_ticket_receives_requested_priority_and_defaults_to_5() {
     let queue_dir = TempDir::new().expect("queue tempdir");
     let queue_path = queue_dir.path().join("queue");
     let queue = Queue::at(&queue_path);
+    let tools = TempDir::new().expect("tools tempdir");
+    fake_program::install(
+        tools.path(),
+        &["todo", "dossier"],
+        r#"fn main() { println!("{{\"ok\": true, \"data\": {{\"running_version\": \"99.0.0\"}}}}"); }"#,
+    );
+    let mut path = vec![tools.path().to_path_buf()];
+    path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+    let path = env::join_paths(path).expect("join PATH");
 
     for (extra_args, expected_level) in [(&[][..], DEFAULT_PRIORITY), (&["--priority", "1"][..], 1)]
     {
@@ -424,6 +436,7 @@ fn queue_ticket_receives_requested_priority_and_defaults_to_5() {
             .arg(repo.root())
             .args(["run", "test"])
             .args(extra_args)
+            .env("PATH", &path)
             .env(QUEUE_DIR_ENV, &queue_path)
             .env_remove(QUEUE_TOKEN_ENV)
             .stdin(Stdio::null())
