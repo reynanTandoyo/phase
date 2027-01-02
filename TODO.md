@@ -11374,6 +11374,266 @@
 - note (2026-12-31, phase-T-501-antigravity): done — is_pub_version_list added and wired into observations, folder listings, and digest_matches; tests added in tests/select_trace_pub_cache_tests.rs
 - note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
+### T-503 · [M65] The queue has priorities, says when a run starts and ends, and names a test that hangs
+- status: open
+- owner: —
+- priority: P1 · type: milestone
+- goal: A run can ask for a priority level from 0 (first) to 5 (last, the default); the line is sorted by it, and by arrival within a level. phase queue and the waiting run say about when a run starts and ends, from the recorded time of each selected test. A test or run that takes far longer than usual is named in a warning and never stopped. Released as 2.6.0.
+- why: The owner often asks how long a run still takes, single waits lasted up to 69 minutes, and a hanging test holds the queue without a word (M63: about 10 minutes). In the last 21 comparisons between test runs of four projects the time of the run before was wrong by more than a factor of two 9 times, because each run picks another number of tests. Ideas from github.com/tavurth/agentq.
+- summary: Urgent runs can go first, you can see about when a run starts and ends, and a hanging test is named.
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-504 · The line is sorted by priority level, then by arrival
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-503
+- why: Until now only the arrival counts, so an urgent run waits behind everything.
+- summary: Waiting runs are ordered by their priority level; runs of the same level keep the order in which they came.
+- final: Several processes must agree on one order without a service; a mistake blocks all projects
+- files: src/queue.rs, tests/queue_priority_tests.rs, tests/queue_run_helper_command_tests.rs, tests/run_shared_needs_tests.rs, tests/support/queue_cmd.rs
+- read: tests/support/queue.rs, tests/queue_four_seats_compute_tests.rs, tests/queue_compute_lane_tests.rs
+- steps:
+  1. Entry gets `priority: Option<u8>` with `#[serde(default)]`; None means that an older phase wrote it. Add `pub const DEFAULT_PRIORITY: u8 = 5` and `Queue::with_priority(level: u8)`; Entry::new writes Some(level). Do not add a field to Request.
+  2. For the two lanes, a new function returns the waiters that go before the own ticket. It looks at ALL live tickets of waiters, also later ones, without those with is_running and without those that have a seat. When each of them has a readable priority, a ticket goes before the own one when (priority, name) is smaller. When one of them has None or cannot be read, only the arrival counts for everybody in this round. Mixing both orders could make two runs wait for each other for ever.
+  3. Delete files of dead tickets only for tickets with a name before the own one, as today. A later ticket that looks unlocked may just be being created: ignore it, never delete it.
+  4. Two waiters could now start at the same moment, because a more urgent one can arrive while another one starts. So take a new lock file `<lane>.start` around try_start, and inside it look again with the new function whether this run is still the next one (still_next must read the tickets again). A busy start lock means: wait for the next round.
+  5. The land lines (TaskLine) keep earlier_tickets and the order of arrival. The owner of the screen claim still goes before everybody. A running command is never stopped.
+  6. LaneFiles::snapshot returns `waiting` in the same order; `reason` is the one of the first waiter in that order. Update the module comment.
+  7. Tests with tests/support/queue.rs and own folders, each with a time limit of 60 seconds: level 0 passes a waiting level 5; same level by arrival; a waiter of an older phase in line (a ticket whose data has no priority) gives the order of arrival and nobody waits for ever; a level 0 that arrives during a start does not start at the same moment; the order in the Live lane; the screen owner goes first against level 0.
+- accept: A waiting run with a lower level starts first, equal levels start by arrival, no running command is stopped, and with an older phase in line all runs still start, in order of arrival.
+- verify: cargo test --test queue_priority_tests --test queue_compute_lane_tests --test queue_four_seats_compute_tests --test queue_claim_live_tests --test queue_seat_run_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-505 · --priority on run, test-changed, baseline and advance
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-503
+- why: Agents need a way to ask for a place further ahead, and only when it is necessary.
+- summary: Each command that waits in the line accepts an optional priority level from 0 to 5.
+- final: Many call sites and tests with the same small change; not splittable without breaking the build
+- depends: T-504
+- files: src/cli.rs, src/cmd/run.rs, src/cmd/plain_run.rs, src/cmd/probe.rs, src/cmd/baseline.rs, src/cmd/lifecycle.rs, src/cmd/test_changed.rs, tests/priority_option_tests.rs, tests/cli_parse_command_args_tests.rs, tests/baseline_tests.rs, tests/lifecycle_forced_stamp_tests.rs, tests/probe_count_off_switch_tests.rs, tests/retry_alone_keeps_place_tests.rs, tests/run_all_by_owner_tests.rs, tests/run_baseline_failures_tests.rs, tests/run_build_stale_tests.rs, tests/run_clean_tests.rs, tests/run_covered_task_checks_tests.rs, tests/run_cpu_time_peak_tests.rs, tests/run_deferred_already_tests.rs, tests/run_failed_output_tail_tests.rs, tests/run_given_back_created_tests.rs, tests/run_given_back_tests.rs, tests/run_live_check_tests.rs, tests/run_records_steps_tests.rs, tests/run_shared_needs_tests.rs, tests/run_warnings_tests.rs, tests/select_python_end_changed_fake_tests.rs, tests/support/plain_run.rs, tests/support/probe.rs, tests/support/retry_alone.rs, tests/support/run_1.rs, tests/support/run_2.rs, tests/support/test_rule.rs
+- read: tests/support/queue.rs
+- steps:
+  1. In src/cli.rs add `priority: Option<u8>` beside each `no_wait` (RunArgs with global = true, TestChangedArgs, BaselineArgs, AdvanceArgs): `#[arg(long, value_name = "0-5", value_parser = clap::value_parser!(u8).range(0..=5))]`. Help text: `Place in the line of this PC: 0 goes first, 5 last (default 5); the same level goes by arrival. Use it only when necessary.`
+  2. Pass it where no_wait is passed (take_turn, take_turn_with, wait_for_seat in src/cmd/run.rs and their callers in plain_run, probe, baseline, lifecycle, test_changed) and use `Queue::from_env().with_priority(level.unwrap_or(DEFAULT_PRIORITY)).acquire(...)`.
+  3. The repeat of a failed test without neighbours (src/cmd/retry_alone.rs asks through run.rs) uses the level of its run.
+  4. When the level is not 5, write `priority` into the journal details of the run (run_test, run_build, run_live_check, plain_run, probe) and of the advance into LIVE_TEST. Write nothing for 5.
+  5. In the tests that build RunArgs, TestChangedArgs or BaselineArgs with no_wait, add `priority: None`. This is one mechanical line per place; use cargo check --all-targets to find them all.
+  6. New tests: 0 and 5 are accepted, 6 and -1 are refused with exit 2, no option means 5, `phase run --priority 0 test` and `phase run test --priority 0` mean the same, the journal has the level only when it is not 5.
+- accept: phase run, test-changed, baseline and advance accept --priority 0 to 5, everything else is refused with exit 2, and the level reaches the ticket and the journal.
+- verify: cargo test --test priority_option_tests --test cli_parse_command_args_tests --test baseline_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-506 · phase remembers how long each test took
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-503
+- why: Each run picks other tests, so only the time of each test can say how long the next run takes and whether a test hangs.
+- summary: The usual time of each test is stored after every run.
+- final: The store is shared by parallel runs and read by older versions
+- files: src/select/store.rs, src/cmd/test_changed.rs, tests/select_store_seconds_tests.rs
+- read: tests/select_store_main_file_tests.rs, tests/support/select_store.rs
+- steps:
+  1. Give the pass store a new optional map `seconds`: unit ID -> the times of its last 5 passes, newest last. Follow how `env_paths` is stored, loaded, merged from pending and pruned; an older store without the map still loads, STORE_VERSION stays. Do not add a field to PassRecord.
+  2. Add `record_seconds(&mut self, id: &str, seconds: f64)` (ignores values that are not finite or not above 0) and `usual_seconds(&self, id: &str) -> Option<f64>` (the median).
+  3. Add also `run_times`: the last 5 entries of { raw_seconds, actual_seconds, prepare_seconds } with `record_run_times` and a getter; the task for the estimate fills it.
+  4. In src/cmd/test_changed.rs call record_seconds at the one place where results enter the Recorder, for units that passed, traced and untraced. A unit that was skipped or failed is not recorded.
+  5. Entries of units that no longer exist go away where the store prunes their passes.
+  6. The new map is no input of any test: selection and digests stay as they are.
+  7. Tests: round trip, median of 5, an older store, two stores that add at the same time keep both, pruning, a failed unit leaves no time.
+- accept: After a run the store knows the usual time of each test that passed, an older store still loads, and no test is selected because of it.
+- verify: cargo test --test select_store_seconds_tests --test select_store_main_file_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-507 · A running command can tell the queue its expected end and its slow tests
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-503
+- why: The tests are chosen in a child process after the seat is taken, so the seat's data cannot hold the expected end yet.
+- summary: A run writes its expected end and its slow tests where the queue report can read them.
+- final: Written by one process and read by others at the same time
+- depends: T-504
+- files: src/queue.rs, tests/queue_progress_tests.rs
+- read: tests/support/queue.rs
+- steps:
+  1. New public type `Progress { expected_end: Option<String> (RFC 3339, UTC), slow: Vec<SlowTest { name, since, usual_seconds: Option<f64> }> }` with serde defaults.
+  2. It is stored in its own file `<seat>.progress.json` beside the seat's record, together with the token of the run. Never write it into the seat's record: a run that starts beside this one changes that record too (tell_neighbour), and one change would be lost.
+  3. `Queue::report_progress(&self, &Progress)`: finds the Compute seat whose record has one of the inherited tokens (PHASE_QUEUE_TOKEN, see `surrounding`), writes the file with write_atomic and returns quietly when there is no seat or the write fails. The command that holds the seat itself can use its QueueGuard for the same.
+  4. LaneSnapshot gets `progress: Vec<Option<Progress>>`, one per entry of `holders`. A file whose token is not the one of the seat's record counts as missing. Dropping the guard removes the file.
+  5. The token is never part of a report or of Snapshot.
+  6. Tests: written by a child with the token, wrong token ignored, left-over file of an earlier run ignored, removed at the end, a neighbour that starts at the same time loses nothing in shared_with.
+- accept: phase queue can read the expected end and slow tests of each running command, and data of an earlier run never shows.
+- verify: cargo test --test queue_progress_tests --test queue_seat_run_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-508 · The end of a test run is estimated from the times of its selected tests
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-503
+- why: The time of the run before was wrong by more than a factor of two in 9 of 21 comparisons.
+- summary: A test run says how long it will take, based on the tests that it really runs.
+- final: Needs the order in which the tests run: in parallel, in shared calls and one by one
+- depends: T-506,T-507
+- files: src/select/estimate.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_estimate_tests.rs, tests/test_changed_estimate_tests.rs
+- read: src/select/store.rs, src/queue.rs, tests/support/test_changed_3.rs
+- steps:
+  1. New pure module src/select/estimate.rs: `estimate(parallel: &[Option<f64>], serial: &[Option<f64>], workers, history: &[RunTimes]) -> Option<Estimate { seconds, raw_seconds }>`. Raw time: give the parallel units in their order to the worker that is free first, then add the serial ones. An unknown time counts as the median of the known ones. When less than half of the units have a known time, the result is None.
+  2. Correct the raw time with the history: times the median of actual/raw of the last 5 runs, kept between 0.5 and 3, plus the median of prepare_seconds (the time before the first test starts, which is mostly the build). Without history the factor is 1 and the preparation 0.
+  3. In src/cmd/test_changed.rs compute it when the jobs are fixed, print `About 9 min for 339 tests.` (spoken, whole minutes from one minute on; no line for None or below 30 s) and call Queue::report_progress with the expected end. After the preparation ends, report the end again from that moment.
+  4. At the end record raw, actual and preparation with record_run_times, but only for a run in which all units ran to their end. Add `expected_seconds` and `seconds` to the JSON data and `Expected about 9 min, took 10 min.` to the human report when there was an estimate.
+  5. Tests of the pure function: one worker, more workers than tests, one long test, unknown times, less than half known, correction and its limits. One test with fake runners: the second run prints an estimate.
+- accept: From the second run on a test run says about how long it takes, says nothing when it does not know enough, and reports at the end how good the estimate was.
+- verify: cargo test --test select_estimate_tests --test test_changed_estimate_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-509 · A test that runs far longer than usual is named in a warning
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-503
+- why: Tests have no time limit, so a hanging one holds the queue until somebody notices (M63: about 10 minutes).
+- summary: When a test seems to hang, phase says which one; it never stops it.
+- final: A second thread beside all ways in which tests run
+- depends: T-508
+- files: src/select/watch.rs, src/select/mod.rs, src/cmd/test_changed.rs, tests/select_watch_tests.rs, tests/test_changed_slow_test_tests.rs
+- read: src/queue.rs, src/select/store.rs, src/cmd/run.rs
+- steps:
+  1. New module src/select/watch.rs: `Watch::start(report: impl Fn(&[SlowTest]) + Send)` runs one thread that looks once a second. `watch.running(name, usual_seconds) -> guard` marks a running command; dropping the guard removes it. Dropping the Watch ends its thread at once (Condvar, no sleep to wait for).
+  2. Pure function `is_slow(elapsed, usual: Option<f64>) -> bool`: with a usual time more than 3 times it and at least 120 s; without one at least 300 s.
+  3. Use the guard in each way a test command runs in src/cmd/test_changed.rs: run_batch_job, run_job, run_job_untraced and the untraced run_project. A shared call (Vitest, Flutter, pytest) is one entry named after its first unit and `and N more`, with the sum of the usual times of its units. Building is not watched.
+  4. When an entry becomes slow print once `warning: <name> has run for 4 min, usually 3 s. It may hang; phase does not stop it.` (without a usual time: `its usual time is not known`), again after each doubling of its time, and call Queue::report_progress with all slow entries and the same expected end. When it ends, report the list without it. In JSON mode the line goes to stderr like other warnings.
+  5. The thread starts after the turn in the queue is taken, because pass_token_to_children changes the environment and needs a single thread.
+  6. Tests with short limits given as parameters: no warning for a normal test, one warning for a slow one, a second one after doubling, none after its end, the thread ends at once. Never wait for the real 120 s in a test.
+- accept: A test that runs at least 2 minutes and more than 3 times its usual time is named once in the output and in phase queue, and it keeps running.
+- verify: cargo test --test select_watch_tests --test test_changed_slow_test_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-510 · phase queue and phase status show level, start, end and what hangs
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-503
+- why: phase queue shows only the usual time of what runs, and nothing about what waits.
+- summary: The queue report says about when each run starts and ends, and which one seems to hang.
+- final: Three reports must say the same thing, with honest unknowns
+- depends: T-507,T-505
+- files: src/queue.rs, src/cmd/queue.rs, src/cmd/status.rs, src/cmd/run.rs, tests/queue_forecast_tests.rs, tests/queue_cmd_creates_both_exe_tests.rs, tests/queue_cmd_holder_neighbour_tests.rs, tests/queue_cmd_status_tests.rs, tests/queue_four_seats_compute_tests.rs, tests/queue_run_helper_command_tests.rs, tests/support/queue.rs, tests/support/queue_cmd.rs
+- steps:
+  1. New pure function in src/queue.rs: `forecast(lane snapshot, now) -> Vec of (starts_in_ms, ends_in_ms)` for the waiters, both optional. The end of a running command: `expected_end` of its progress, else for build, baseline and live-check its start plus expected_ms; for test and test-changed without progress it is unknown.
+  2. The first waiter starts when the last running command ends, each further one when the one before it ends (its expected_ms). This is the careful answer, a free seat may come sooner. After the first unknown everything behind it is unknown. A screen claim is always unknown, because LIVE_TEST has no time limit.
+  3. Running line: `Zephium (test, running 6 min, about 4 min left)`; `longer than expected` instead when the end has passed; without a known end as today with `usually`. Waiting line: `1. phase (test, waiting 3 min, priority 0, starts in about 4 min, ends in about 14 min; waits because ...)`. Leave out what is not known and the level 5.
+  4. A build, baseline or live check that runs more than 3 times its usual time and at least 2 minutes gets `; far longer than usual, it may hang`. For tests list each slow test on its own line: `slow: <name>, running 4 min, usually 3 s; it may hang`.
+  5. phase status uses the same functions for its Queue line. WaitStatus gets `starts_in_ms: Option<u64>` and its line ends with `; you start in about 4 min.` when it is known.
+  6. --json: each running entry has `ends_in_seconds` and `slow`, each waiting entry `priority`, `starts_in_seconds`, `ends_in_seconds`, with null for unknown.
+  7. Update the tests that compare the old lines.
+- accept: phase queue, phase status and the waiting command say about when a run starts and ends where that is known, say nothing where it is not, and name what seems to hang.
+- verify: cargo test --test queue_forecast_tests --test queue_cmd_creates_both_exe_tests --test queue_cmd_holder_neighbour_tests --test queue_cmd_status_tests --test queue_four_seats_compute_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-511 · A waiting test run estimates its own length
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: feature
+- milestone: T-503
+- why: Otherwise the end of a waiting test run, and the start of all runs behind it, comes from the run before, which is often wrong.
+- summary: A test run that waits says how long it will take, based on its own tests.
+- final: Choosing tests while waiting must never cost the run its place
+- depends: T-508,T-510
+- files: src/queue.rs, src/cmd/run.rs, src/cmd/test_changed.rs, tests/queue_waiting_estimate_tests.rs
+- read: src/select/estimate.rs
+- steps:
+  1. Add `Queue::acquire_with_estimate(request, wait, on_event, estimate: Option<Box<dyn FnOnce() -> Option<u64> + Send>>)`; `acquire` calls it with None. The estimate runs once on its own thread, after Started was reported, so the run keeps looking for its turn meanwhile. When it is there and the run still waits, write expected_ms into the ticket's data. When the turn comes first, the result is dropped and nobody waits for it.
+  2. For `phase run test` with a test_cmd that is phase test-changed, and for phase test-changed itself, the estimate is the selection as in --dry-run (Asking::Never, it starts no program) plus the function of src/select/estimate.rs. For test-changed the first selection exists already, so use it.
+  3. The thread must not read or change the process environment while the main thread sets the token: take what it needs before it starts, and join or drop it before pass_token_to_children. When that is not possible without waiting, run `phase test-changed --dry-run --json` as a child process, take `expected_seconds` from it and kill it when the turn comes.
+  4. Put `expected_seconds` into the JSON data of --dry-run.
+  5. Any error means no estimate, never a failed run.
+  6. Tests: the ticket gets the estimate while it waits, a slow estimate does not delay the start, an error changes nothing.
+- accept: While a test run waits, phase queue shows a time for it that fits its selected tests, and the start is never later because of it.
+- verify: cargo test --test queue_waiting_estimate_tests --test queue_compute_lane_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-512 · The playbooks explain priority, estimates and the warning
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature
+- milestone: T-503
+- why: Agents use the priority only when necessary when the texts say what that means.
+- summary: Agents can read when a priority is allowed and what the new lines mean.
+- depends: T-505,T-509,T-510,T-511
+- files: src/assets/orchestrator.md, src/assets/worker.md, src/assets/SKILL.md
+- read: src/cli.rs, src/cmd/queue.rs
+- steps:
+  1. orchestrator.md and SKILL.md, in the part about the machine queue, add: `--priority <0-5>` sorts the waiting runs of all projects: 0 goes first, 5 last; the same level goes by arrival. The default is 5. Leave it out unless it is necessary: the user asked for it, or other projects or agents cannot go on until this run is done. Never use it only to wait less. Use the highest number that is enough. A running command is never stopped.
+  2. orchestrator.md: when a run takes longer than expected, look at `phase queue`. A line `slow:` or `it may hang` names the test. phase never stops it; look at that test first, and stop the run only when it really hangs.
+  3. worker.md: a dispatched worker never uses --priority.
+- accept: The three texts describe the priority, when it is allowed, and the new lines of phase queue.
+- verify: cargo check --all-targets
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-513 · Live check: priority, times and a hanging test with the real exe
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-503
+- why: Only real processes show that several runs agree on one order.
+- summary: The live check proves order, times and warning with real runs.
+- final: Real processes with timing
+- depends: T-515
+- files: live/queue_order.py, live/run.py
+- read: live/repeat.py, live/environment.py, tests/support/fake_program.rs
+- steps:
+  1. New live/queue_order.py in the form of live/repeat.py, registered in SCRIPTS of live/run.py. It uses its own PHASE_QUEUE_DIR below its lab folder and removes PHASE_QUEUE_TOKEN for its runs, so the real queue of this PC is not touched.
+  2. Order: one sample project holds the lane with a build_cmd that waits for a file. Start a level 5 run of a second project, wait until phase queue --json shows it, then a level 0 run of a third one. Check the order in phase queue --json, release the first one, and check that the third one starts before the second.
+  3. Times: a Python sample project with a few short tests that runs twice; the second run has expected_seconds in its JSON.
+  4. Hang: a test that takes 1 s in the first run and 130 s in the second one, without CPU load. Expect the warning with its name in the output and `slow` in phase queue --json while it runs, and that the run still passes. Run this part beside the others, so the live check as a whole stays near its 140 s.
+  5. Every wait in the script has a limit of 60 s (the hanging test: 200 s) and prints what it waited for.
+  6. Files may use CRLF: normalise line endings before changing multi-line text.
+- accept: The script passes with the new build, and its order, times and hang parts fail with 2.5.0.
+- verify: python -m py_compile live/queue_order.py live/run.py
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-514 · Version 2.6.0 and its changelog
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature
+- milestone: T-503
+- why: Each release has its number and a changelog entry.
+- summary: The new version has its number and its changes written down.
+- depends: T-513
+- files: Cargo.toml, Cargo.lock, CHANGELOG.md
+- steps:
+  1. Set the version 2.6.0 in Cargo.toml and run cargo check so that Cargo.lock follows.
+  2. Add `## 2.6.0 (<date of the release>)` on top of CHANGELOG.md in the form of 2.5.0: one line for M65, a note that every project on the PC needs 2.6.0 for the priority to work and that phase agents install and phase skill install bring the new texts, then one bullet per change with its task ID.
+- accept: phase version says 2.6.0 and the changelog has an entry for it.
+- verify: cargo check --all-targets
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-515 · The README explains priority, estimates and the warning
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature
+- milestone: T-503
+- why: The README still says that nobody overtakes.
+- summary: The README describes the priority levels, the expected times and the warning about a hanging test.
+- depends: T-512
+- files: README.md, tests/help_priority_texts_tests.rs
+- read: src/cli.rs, src/cmd/queue.rs, src/assets/orchestrator.md
+- steps:
+  1. README.md, Machine queue: change `nobody overtakes` and the Order bullet to the new order; say that an older phase in line makes everybody go by arrival.
+  2. Describe start and end times: about, from the times of the selected tests; nothing is shown when it is not known; LIVE_TEST has no known end.
+  3. Describe the warning: at least 2 minutes and more than 3 times the usual time, 5 minutes without a usual time; phase never stops the test.
+  4. Add --priority to the command table and the new JSON fields to the queue row. Limits: every project needs phase 2.6.0 for the priority to work.
+  5. Test: orchestrator.md, worker.md and SKILL.md in src/assets contain `--priority`, and orchestrator.md and SKILL.md contain `Leave it out unless it is necessary`.
+- accept: The README describes the new behaviour, and no sentence still says that nobody overtakes.
+- verify: cargo test --test help_priority_texts_tests
+- note (2027-01-02, claude-opus-5.5): added
+
 ## Ideas
 
 ### T-344 · phase test-changed: leave phase's own machine queue files (%LOCALAPPDATA%\phase\queue) out of what a test observed. They change with every phase run, so 11 of the 89 test groups of this repository run again each time although nothing changed. The safe way has to be checked: a test that really reads the queue must not be skipped wrongly.
