@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.6.0 (2027-01-02)
+
+M65: Queue priorities, expected run times, warnings for hanging tests, and faster landings (GitHub #90). **Note:** every project on the PC needs 2.6.0 for queue priorities to work; run `phase agents install` and `phase skill install` once in each project to get the new texts.
+
+- The machine queue sorts waiting runs by priority level from `0` (first) to `5` (last, the default), and by arrival within a level (T-504).
+- `--priority <0..5>` is available on `phase run`, `phase test-changed`, `phase baseline` and `phase advance` (T-505).
+- `phase` records how long each test took so future runs can estimate their length (T-506).
+- A running command reports its expected end time and any slow tests to the queue (T-507).
+- The end of a test run is estimated from the recorded times of its selected tests (T-508).
+- A test or run that takes far longer than usual is named in a warning and never stopped (T-509).
+- `phase queue` and `phase status` show priority level, expected start and end times, and any hanging tests (T-510).
+- A waiting test run estimates its own length before it starts (T-511).
+- Updated the built-in playbooks and the README to explain queue priorities, time estimates and hanging-test warnings (T-512, T-515).
+- `phase finish` keeps the land check cache while the build cache is within its limit (T-516, #90).
+- A worktree with its own target folder uses the shared built-in Rust land check too, so only one check runs at a time (T-517, #90).
+- The next group land check includes tasks that passed but have not landed yet, and tasks whose group check became void are checked again together instead of one by one (T-518, T-519, #90).
+- Updated the README and playbooks to describe the kept land check cache and the shared check (T-520, #90).
+- Added live checks for queue priority, time estimates, hanging tests, the kept land check cache, and shared group checks (T-513, T-521).
+
 ## 2.5.0 (2026-12-31)
 
 M64: A new terminal, another `PATH` or a phase update runs only the tests that it can change. **Note:** each test runs once more with this version before a changed `PATH` can be compared.
