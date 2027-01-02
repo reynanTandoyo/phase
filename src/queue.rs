@@ -25,9 +25,9 @@
 //! for the number of runs ahead and in the list of waiters.
 //!
 //! Files in the queue folder, per lane:
-//! - `<lane>.lock`: held by the running command, with its data in `<lane>.json`.
-//!   The other Compute seats have the same files under the names `compute.2` to
-//!   `compute.4`.
+//! - `<lane>.lock`: held by the running command, with its data in `<lane>.json`
+//!   and optional live progress in `<lane>.progress.json`. The other Compute
+//!   seats have the same files under the names `compute.2` to `compute.4`.
 //! - `<lane>.gate`: held only while a ticket is created. A ticket is therefore
 //!   always locked before a later one exists, so a waiter that finds an earlier
 //!   ticket unlocked knows that its process is gone. A later one may just be
@@ -234,6 +234,37 @@ impl Entry {
     fn is_same_run(&self, other: &Self) -> bool {
         self.pid == other.pid && self.repo_root == other.repo_root
     }
+}
+
+/// A test that has been running far longer than usual.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlowTest {
+    pub name: String,
+    /// Start of the test (RFC 3339, UTC).
+    pub since: String,
+    /// Usual duration of this test in seconds, when known.
+    #[serde(default)]
+    pub usual_seconds: Option<f64>,
+}
+
+/// Progress reported by a running command for its queue seat.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    /// Estimated end of the run (RFC 3339, UTC).
+    #[serde(default)]
+    pub expected_end: Option<String>,
+    /// Tests that have been running far longer than usual.
+    #[serde(default)]
+    pub slow: Vec<SlowTest>,
+}
+
+/// The stored form of a [`Progress`]. The token stays out of `Progress` so
+/// that no report prints it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ProgressRecord {
+    #[serde(flatten)]
+    progress: Progress,
+    token: String,
 }
 
 /// The stored form of an [`Entry`]. The token stays out of `Entry` so that no
@@ -498,7 +529,7 @@ pub enum QueueEvent {
 }
 
 /// Holders and waiters of one lane.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LaneSnapshot {
     /// True while a run holds a seat, even if its data cannot be read, and
     /// while a project has the screen.
@@ -508,6 +539,8 @@ pub struct LaneSnapshot {
     /// The running commands in the order of their seats. Only the Compute lane
     /// can have more than one.
     pub holders: Vec<Entry>,
+    /// Progress reported for each entry of `holders`, in the same order.
+    pub progress: Vec<Option<Progress>>,
     /// The project that has the screen, since the start of its claim. Only the
     /// Live lane has one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -519,7 +552,7 @@ pub struct LaneSnapshot {
 }
 
 /// Both lanes at one moment.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Snapshot {
     pub compute: LaneSnapshot,
     pub live: LaneSnapshot,
@@ -620,6 +653,20 @@ impl QueueGuard {
         }
     }
 
+    /// Reports the progress of this run for its own seat. Writes
+    /// `<seat>.progress.json` atomically and returns quietly when this guard
+    /// holds no seat or the write fails.
+    pub fn report_progress(&self, progress: &Progress) {
+        let Some(held) = &self.held else {
+            return;
+        };
+        let stored = ProgressRecord {
+            progress: progress.clone(),
+            token: held.token.clone(),
+        };
+        let _ = write_record(&held.progress_path, &stored);
+    }
+
     fn live_lane(&self) -> Option<&HeldLane> {
         self.held
             .as_ref()
@@ -635,6 +682,7 @@ struct HeldLane {
     /// The runs that were active when this one started.
     neighbours: Vec<Entry>,
     record_path: PathBuf,
+    progress_path: PathBuf,
     token: String,
     /// Released after [`Drop::drop`] removed the record.
     _lock: FileLock,
@@ -645,6 +693,7 @@ struct HeldLane {
 
 impl Drop for HeldLane {
     fn drop(&mut self) {
+        let _ = fs::remove_file(&self.progress_path);
         let _ = fs::remove_file(&self.record_path);
     }
 }
@@ -966,6 +1015,34 @@ impl Queue {
         }
     }
 
+    /// Reports the progress of the surrounding Compute run whose token is in
+    /// [`QUEUE_TOKEN_ENV`]. Writes `<seat>.progress.json` atomically and
+    /// returns quietly when there is no matching seat or the write fails.
+    pub fn report_progress(&self, progress: &Progress) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        if self.tokens.is_empty() {
+            return;
+        }
+        let files = LaneFiles {
+            dir,
+            lane: Lane::Compute,
+        };
+        for (seat_files, seat) in files.seat_files().into_iter().zip(files.seats()) {
+            if let Some(record) = seat.record
+                && self.tokens.contains(&record.token)
+            {
+                let stored = ProgressRecord {
+                    progress: progress.clone(),
+                    token: record.token,
+                };
+                let _ = write_record(&seat_files.progress_path(), &stored);
+                return;
+            }
+        }
+    }
+
     /// Reads both lanes. It creates, removes and locks nothing.
     pub fn snapshot(&self) -> Snapshot {
         let Some(dir) = &self.dir else {
@@ -993,6 +1070,11 @@ pub fn snapshot() -> Snapshot {
     Queue::from_env().snapshot()
 }
 
+/// [`Queue::report_progress`] on the queue of this PC.
+pub fn report_progress(progress: &Progress) {
+    Queue::from_env().report_progress(progress);
+}
+
 /// [`Queue::remove_screen_claim`] on the queue of this PC.
 pub fn remove_screen_claim() -> Result<Option<Entry>, PhaseError> {
     Queue::from_env().remove_screen_claim()
@@ -1016,6 +1098,10 @@ impl Line<'_> {
 
     fn record_path(&self) -> PathBuf {
         self.file("json")
+    }
+
+    fn progress_path(&self) -> PathBuf {
+        self.file("progress.json")
     }
 
     fn ticket_dir(&self) -> PathBuf {
@@ -1284,6 +1370,7 @@ impl<'a> LaneFiles<'a> {
             entry: record.entry.clone(),
             neighbours: record.shared_with.clone(),
             record_path: files[own].record_path(),
+            progress_path: files[own].progress_path(),
             token: record.token.clone(),
             _lock: lock,
             _ticket: None,
@@ -1389,6 +1476,7 @@ impl<'a> LaneFiles<'a> {
     }
 
     fn snapshot(&self) -> LaneSnapshot {
+        let seat_files = self.seat_files();
         let seats = self.seats();
         let mut waiters = self.line().live_tickets::<Record>().unwrap_or_default();
         sort_waiters(&mut waiters, &seats);
@@ -1397,11 +1485,22 @@ impl<'a> LaneFiles<'a> {
         let waiting = waiters.into_iter().map(|record| record.entry).collect();
         let screen = self.screen();
         let is_taken = seats.iter().any(|seat| seat.is_taken);
-        let holders: Vec<Entry> = holders(seats).collect();
+        let mut holders = Vec::new();
+        let mut progress = Vec::new();
+        for (files, seat) in seat_files.iter().zip(seats) {
+            if let Some(record) = seat.record {
+                let seat_progress = read_record::<ProgressRecord>(&files.progress_path())
+                    .filter(|stored| stored.token == record.token)
+                    .map(|stored| stored.progress);
+                holders.push(record.entry);
+                progress.push(seat_progress);
+            }
+        }
         LaneSnapshot {
             busy: is_taken || !matches!(screen, Screen::Free),
             holder: holders.first().cloned(),
             holders,
+            progress,
             claim: screen.claim().map(|claim| claim.entry.clone()),
             waiting,
             reason,

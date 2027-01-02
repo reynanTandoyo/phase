@@ -43,6 +43,7 @@ pub fn busy_lane(holder: Option<Entry>, waiting: Vec<Entry>) -> LaneSnapshot {
         busy: true,
         holders: holder.iter().cloned().collect(),
         holder,
+        progress: Vec::new(),
         claim: None,
         waiting,
         reason: None,

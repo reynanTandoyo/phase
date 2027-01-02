@@ -43,6 +43,7 @@ fn compute_snapshot(now: DateTime<Utc>, seats: usize, waiting: bool) -> Snapshot
             busy: seats > 0,
             holder: holders.first().cloned(),
             holders,
+            progress: Vec::new(),
             claim: None,
             waiting: waiters,
             reason: waiting.then_some(WaitReason::BusyCpu),
