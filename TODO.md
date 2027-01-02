@@ -11465,7 +11465,7 @@
 - summary: A run writes its expected end and its slow tests where the queue report can read them.
 - final: Written by one process and read by others at the same time
 - depends: T-504
-- files: src/queue.rs, tests/queue_progress_tests.rs
+- files: src/queue.rs, tests/queue_progress_tests.rs, tests/queue_cmd_holder_neighbour_tests.rs, tests/support/queue_cmd.rs
 - read: tests/support/queue.rs
 - steps:
   1. New public type `Progress { expected_end: Option<String> (RFC 3339, UTC), slow: Vec<SlowTest { name, since, usual_seconds: Option<f64> }> }` with serde defaults.
@@ -11477,6 +11477,8 @@
 - accept: phase queue can read the expected end and slow tests of each running command, and data of an earlier run never shows.
 - verify: cargo test --test queue_progress_tests --test queue_seat_run_tests
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): files added: tests/queue_cmd_holder_neighbour_tests.rs, tests/support/queue_cmd.rs — the new field of LaneSnapshot breaks the struct literals in them
+- note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-507-antigravity)
 
 ### T-508 · The end of a test run is estimated from the times of its selected tests
 - status: open
