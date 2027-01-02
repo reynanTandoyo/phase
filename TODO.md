@@ -11375,13 +11375,16 @@
 - note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
 ### T-503 · [M65] Queue priorities, expected times, hanging tests, and faster landings (GitHub #90)
-- status: open
-- owner: —
+- status: done
+- owner: claude-opus-5.5
 - priority: P1 · type: milestone
 - goal: A run can ask for a priority level from 0 (first) to 5 (last, the default); the line is sorted by it, and by arrival within a level. phase queue and the waiting run say about when a run starts and ends, from the recorded time of each selected test. A test or run that takes far longer than usual is named in a warning and never stopped. GitHub #90: the land check cache survives phase finish while the build cache is within its limit, only one built-in Rust check runs at a time, and a shared check stays useful when another task lands. Released as 2.6.0.
 - why: The owner often asks how long a run still takes, single waits lasted up to 69 minutes, and a hanging test holds the queue without a word (M63: about 10 minutes). In the last 21 comparisons between test runs of four projects the time of the run before was wrong by more than a factor of two 9 times, because each run picks another number of tests. Ideas from github.com/tavurth/agentq.
 - summary: Urgent runs can go first, you can see about when a run starts and ends, a hanging test is named, and finished Rust tasks land faster.
+- commit: a565e5d
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): done
 
 ### T-504 · The line is sorted by priority level, then by arrival
 - status: done
