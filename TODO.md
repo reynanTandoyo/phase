@@ -11409,8 +11409,9 @@
 - note (2027-01-02, phase-T-504-claude): done — Queue::with_priority and Entry.priority; both lanes go by level, then arrival; by arrival only while an older or unreadable ticket waits; new <lane>.start lock around a start, taken only when a seat and room seem free; tests written, not run yet (CODE)
 
 ### T-505 · --priority on run, test-changed, baseline and advance
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-505-antigravity
+- claimed: 2027-01-02T19:05+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Agents need a way to ask for a place further ahead, and only when it is necessary.
@@ -11429,6 +11430,7 @@
 - accept: phase run, test-changed, baseline and advance accept --priority 0 to 5, everything else is refused with exit 2, and the level reaches the ticket and the journal.
 - verify: cargo test --test priority_option_tests --test cli_parse_command_args_tests --test baseline_tests
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-505-antigravity): claimed beside T-506 (shared files)
 
 ### T-506 · phase remembers how long each test took
 - status: claimed
@@ -11454,8 +11456,9 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-507 · A running command can tell the queue its expected end and its slow tests
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-507-antigravity
+- claimed: 2027-01-02T19:05+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: The tests are chosen in a child process after the seat is taken, so the seat's data cannot hold the expected end yet.
@@ -11539,6 +11542,7 @@
 - accept: phase queue, phase status and the waiting command say about when a run starts and ends where that is known, say nothing where it is not, and name what seems to hang.
 - verify: cargo test --test queue_forecast_tests --test queue_cmd_creates_both_exe_tests --test queue_cmd_holder_neighbour_tests --test queue_cmd_status_tests --test queue_four_seats_compute_tests
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): The doc comment "Waiters in order of arrival" at Lane waiting in src/cmd/queue.rs is out of date since T-504: the list is now sorted by level, then by arrival. Correct it here.
 
 ### T-511 · A waiting test run estimates its own length
 - status: open
