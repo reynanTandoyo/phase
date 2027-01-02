@@ -11611,7 +11611,7 @@
 - why: Only real processes show that several runs agree on one order.
 - summary: The live check proves order, times and warning with real runs.
 - final: Real processes with timing
-- depends: T-515
+- depends: T-515,T-521
 - files: live/queue_order.py, live/run.py
 - read: live/repeat.py, live/environment.py, tests/support/fake_program.rs
 - steps:
@@ -11787,7 +11787,7 @@
 - why: Only real cargo and several real phase processes show whether the first landing is fast and nobody overtakes.
 - summary: The live check proves the faster landings with real projects.
 - final: Real processes with timing
-- depends: T-516,T-519,T-513
+- depends: T-516,T-519
 - files: live/land_cache.py, live/run.py
 - read: live/rust_workspace.py
 - steps:
