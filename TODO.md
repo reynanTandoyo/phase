@@ -11374,13 +11374,13 @@
 - note (2026-12-31, phase-T-501-antigravity): done — is_pub_version_list added and wired into observations, folder listings, and digest_matches; tests added in tests/select_trace_pub_cache_tests.rs
 - note (2026-12-31, phase): verified — marked without running: covered by test_cmd `phase test-changed`, which passed on commit 4b92ba95de1d60ca174d43faeefda47988625e42
 
-### T-503 · [M65] The queue has priorities, says when a run starts and ends, and names a test that hangs
+### T-503 · [M65] Queue priorities, expected times, hanging tests, and faster landings (GitHub #90)
 - status: open
 - owner: —
 - priority: P1 · type: milestone
-- goal: A run can ask for a priority level from 0 (first) to 5 (last, the default); the line is sorted by it, and by arrival within a level. phase queue and the waiting run say about when a run starts and ends, from the recorded time of each selected test. A test or run that takes far longer than usual is named in a warning and never stopped. Released as 2.6.0.
+- goal: A run can ask for a priority level from 0 (first) to 5 (last, the default); the line is sorted by it, and by arrival within a level. phase queue and the waiting run say about when a run starts and ends, from the recorded time of each selected test. A test or run that takes far longer than usual is named in a warning and never stopped. GitHub #90: the land check cache survives phase finish while the build cache is within its limit, only one built-in Rust check runs at a time, and a shared check stays useful when another task lands. Released as 2.6.0.
 - why: The owner often asks how long a run still takes, single waits lasted up to 69 minutes, and a hanging test holds the queue without a word (M63: about 10 minutes). In the last 21 comparisons between test runs of four projects the time of the run before was wrong by more than a factor of two 9 times, because each run picks another number of tests. Ideas from github.com/tavurth/agentq.
-- summary: Urgent runs can go first, you can see about when a run starts and ends, and a hanging test is named.
+- summary: Urgent runs can go first, you can see about when a run starts and ends, a hanging test is named, and finished Rust tasks land faster.
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-504 · The line is sorted by priority level, then by arrival
@@ -11605,7 +11605,7 @@
 - milestone: T-503
 - why: Each release has its number and a changelog entry.
 - summary: The new version has its number and its changes written down.
-- depends: T-513
+- depends: T-513,T-520,T-521
 - files: Cargo.toml, Cargo.lock, CHANGELOG.md
 - steps:
   1. Set the version 2.6.0 in Cargo.toml and run cargo check so that Cargo.lock follows.
@@ -11632,6 +11632,131 @@
   5. Test: orchestrator.md, worker.md and SKILL.md in src/assets contain `--priority`, and orchestrator.md and SKILL.md contain `Leave it out unless it is necessary`.
 - accept: The README describes the new behaviour, and no sentence still says that nobody overtakes.
 - verify: cargo test --test help_priority_texts_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-516 · phase finish keeps the land check cache while the build cache is within its limit
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: bug
+- milestone: T-503
+- why: GitHub #90: finish removes target/phase-land-check every time, so the first Rust landing of each cycle compiled about 30 crates from nothing (20 minutes instead of 1).
+- summary: The compiled files for the check before a merge survive the end of a cycle, as long as there is room.
+- final: Order of cleaning and several old tests change together
+- files: src/cmd/finish.rs, src/cli.rs, tests/finish_clean_runs_tests.rs, tests/finish_follow_links_tests.rs, tests/finish_worktree_recorded_tests.rs, tests/land_fixed_folder_tests.rs, tests/finish_keeps_land_cache_tests.rs
+- steps:
+  1. In src/cmd/finish.rs move clean_land_check_cache behind the measurement. The size that counts includes target/phase-land-check, as measure_build_cache already does.
+  2. At or below max_build_cache_gb: keep the folder, say `Land check cache: kept (<size of the whole build cache> of <limit>).`
+  3. Above the limit: when the folder alone is larger than half of the limit, remove it first and measure again. When it is still above, run the clean command and measure again. When it is then still above, remove the folder too and measure once more. The warning that the cache is still above the limit looks at the last measurement.
+  4. With max_build_cache_gb = 0 or without a cache folder of a preset the folder is removed as today. Without a clean command the measurement still decides about the folder.
+  5. --dry-run changes and stores nothing and says what would happen: kept, would be removed first, or would be removed if the clean command is not enough. Links are never followed, as today.
+  6. JSON: land_check_cache gets `kept: true` and `reason` (under_limit, over_limit, no_limit); `removed` stays.
+  7. Update the help text of finish in src/cli.rs and the tests that expect the removal every time.
+  8. New tests: below the limit it stays, also tree/ and tree.index; above it by the folder itself; above it by the rest and the clean command is enough; above it and the clean is not enough; limit 0; dry run of each.
+- accept: After phase finish below the limit target/phase-land-check still exists; above it the cache ends below the limit when that is possible, and the report says what was done and why.
+- verify: cargo test --test finish_keeps_land_cache_tests --test finish_clean_runs_tests --test finish_follow_links_tests --test finish_worktree_recorded_tests --test land_fixed_folder_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-517 · A worktree with its own target folder uses the shared land check too
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: bug
+- milestone: T-503
+- why: GitHub #90: cargo clippy in a worktree creates a target folder there. shared_rust_target_dir then returns None, so phase land ran a full check of its own beside the others and landed before tasks that had waited longer.
+- summary: All Rust checks before a merge share one folder and one line, whatever a worker compiled before.
+- files: src/cmd/land.rs, tests/land_cargo_dir_exe_tests.rs
+- steps:
+  1. In src/cmd/land.rs, function shared_rust_target_dir, delete the block `if land.worktree.root().join("target").is_dir() { return None; }`. Keep the other three conditions (preset, CARGO_TARGET_DIR, git ignores the folder).
+  2. Correct the two comments that name this condition: above shared_rust_target_dir and above execute_land_check (`in a fresh worktree without its own target/ folder`).
+  3. In tests/land_cargo_dir_exe_tests.rs turn worktree_with_own_target_folder_does_not_wait_and_gets_no_cargo_target_dir around and rename it to worktree_with_own_target_folder_waits_and_uses_the_shared_folder: hold LandCheckLine, start phase land in a thread or child, see `waiting for the land check` in its stderr, release the line, and expect the shared folder as CARGO_TARGET_DIR. Use the test fresh_worktrees_share_cargo_target_dir_and_check_one_after_the_other as the pattern.
+  4. Add the same for `phase land <id> --check` in a worktree with a target folder.
+- accept: phase land and phase land --check use target/phase-land-check and its line also when the worktree has a target folder; CARGO_TARGET_DIR set by the user still counts.
+- verify: cargo test --test land_cargo_dir_exe_tests --test land_fixed_folder_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-518 · The next group check contains tasks that passed but have not landed yet
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-503
+- why: GitHub #90, seen in the landing record: T-1604 had passed and waited for a clean main checkout; the leader of the next group does not wait for that, so it checked six tasks without T-1604. When T-1604 landed, the result of all six was void.
+- summary: A task that is just being merged no longer spoils the check of the tasks behind it.
+- final: Several processes at once; a mistake here lets broken code land
+- depends: T-517
+- files: src/cmd/land.rs, src/land_batch.rs, tests/land_merging_members_tests.rs
+- read: tests/land_together_tests.rs, tests/support/land_exe.rs
+- steps:
+  1. MergingMarker gets the data of land_batch::Ready of its task (commit, merge base, check command) as optional fields with serde defaults; write_merging takes them from the judged member.
+  2. Today remove_merging_if_pid deletes the marker when the task waits for a clean main checkout (FfOutcome::LocalChanges). Keep the marker instead and mark it `is_waiting: true`, so wait_for_merging still does not wait for it. It is deleted when the task has landed, ends with an error or its process is gone.
+  3. After wait_for_merging the leader reads the living markers with a commit and the same check command, and puts them in front of the members for land_batch::combine, in the order of the land line. A marker whose commit is already on the target is left out.
+  4. These tasks count as members of the group: they are in checked_with and passed_commits, so group_pass_holds recognises their landing. They get no result file and no new marker, because they already passed.
+  5. When judge finds one of them as the failing member, leave it out and judge the rest again; never write a failure for a task that already passed.
+  6. When such a task conflicts in combine, it is left out as today.
+  7. Tests with the Lab of tests/land_together_tests.rs: the first task waits for a clean main checkout while two others are checked; then it lands first and both keep their pass (status reused, one check for both). Also: its process dies, its commit landed in between, it conflicts.
+- accept: A group check that starts while a passed task is still being merged stays valid when that task lands.
+- verify: cargo test --test land_merging_members_tests --test land_together_tests --test land_batch_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-519 · Tasks whose group check became void are checked again together, not one by one
+- status: open
+- owner: —
+- priority: P1 · difficulty: 3 · type: bug
+- milestone: T-503
+- why: GitHub #90: when another Rust change lands during a group check, each task repeats the check alone while it holds the land lock. In the landing record of that cycle 16 of the first 17 checked landings were repeated.
+- summary: When a shared check loses its value, all waiting tasks share one new check.
+- final: Leaving and retaking the land lock needs every guarantee of DEC-070 to hold
+- depends: T-518
+- files: src/cmd/land.rs, tests/land_rejoin_tests.rs
+- read: tests/land_together_tests.rs, tests/support/land_exe.rs
+- steps:
+  1. Only for the built-in Rust check in the shared folder (shared_rust_target_dir is Some). Every other check repeats under the land lock as today (DEC-070).
+  2. When reuse_or_repeat_passed_check finds GroupHold::Voided under the lock, or a saved or single pass of the shared check must be repeated, it returns ReuseError::NeedsBatch instead of running the check.
+  3. land then drops the land guard and its marker, and goes back to the check before the lock with the branch as it is now rebased: pre_lock_land_check, then LandLine again. The other members of the void group find the same thing when it is their turn and join the same line, so the next leader checks them together.
+  4. Print `Checking again together with the waiting tasks: <reason>.` The report counts all runs; the status is `repeated` with the reason.
+  5. At most 2 such rounds per phase land. After that the check runs under the land lock as today, so a task cannot go round for ever while others keep landing.
+  6. Everything that is read after taking the lock today (cycle, worktree, follow-up, todo) is read again after each new lock.
+  7. Tests with the Lab of tests/land_together_tests.rs: three tasks pass together, a commit made by hand in another crate lands before them, all three land after exactly one more check; the same with a hand-made commit before each round ends under the lock after 2 rounds; a task that fails in the second check gets the error and the others land; an own land_check_cmd repeats under the lock as before.
+- accept: When a foreign Rust commit lands during a group check, the whole group lands after one more shared check.
+- verify: cargo test --test land_rejoin_tests --test land_together_tests --test land_joining_uses_exe_tests
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-520 · README and playbook describe the kept cache and the shared check
+- status: open
+- owner: —
+- priority: P1 · difficulty: 1 · type: feature
+- milestone: T-503
+- why: The README says that finish deletes the folder and that only a worktree without a target folder uses it.
+- summary: The documentation fits the new behaviour of landings and clean-up.
+- depends: T-516,T-519,T-515
+- files: README.md, src/assets/orchestrator.md
+- steps:
+  1. README.md, paragraph `Shared dependencies`: remove `no target/ folder of its own` and the last sentence; say that every built-in Rust check uses the folder, also when the worktree has its own target folder, and that phase finish keeps it while the build cache is within max_build_cache_gb.
+  2. README.md, paragraph `Waiting tasks`: add that a task which passed but is still being merged is part of the next shared check, and that tasks whose shared check became void are checked again together (at most 2 rounds, then alone).
+  3. README.md, `Cleaning up after DONE`: replace `Then it deletes <main checkout>/target/phase-land-check and measures` with the new order: measure; within the limit keep everything; above it remove the folder first when it alone is larger than half of the limit, else run the clean command, and remove the folder last when that is not enough. Add `kept` and `reason` of land_check_cache to the JSON paragraph.
+  4. Row `finish` of the command table and the line about phase finish in src/assets/orchestrator.md: the same in one sentence.
+- accept: No text says any more that finish always deletes target/phase-land-check or that a target folder in the worktree changes the check.
+- verify: cargo check --all-targets
+- note (2027-01-02, claude-opus-5.5): added
+
+### T-521 · Live check: the cache survives a cycle and waiting tasks share one check
+- status: open
+- owner: —
+- priority: P1 · difficulty: 2 · type: feature
+- milestone: T-503
+- why: Only real cargo and several real phase processes show whether the first landing is fast and nobody overtakes.
+- summary: The live check proves the faster landings with real projects.
+- final: Real processes with timing
+- depends: T-516,T-519,T-513
+- files: live/land_cache.py, live/run.py
+- read: live/rust_workspace.py
+- steps:
+  1. New script live/land_cache.py, registered in SCRIPTS of live/run.py. Take the small workspace, the stand-in todo and the helpers of live/rust_workspace.py as the pattern; import what can be imported, copy nothing large.
+  2. Cycle 1: land one task, bring the cycle to DONE, run phase finish. target/phase-land-check must still exist. Cycle 2: the first landing compiles only the changed crate (count the `Checking` lines of cargo; the crates that did not change must not appear).
+  3. Own folder: run cargo clippy in one of two worktrees, then land both at the same time. Both use the shared folder, and there are never two cargo check processes of this project at once.
+  4. Shared check: three tasks wait together, a commit by hand in another crate lands during their check; the three land after exactly one more check.
+  5. Over the limit: a very small max_build_cache_gb removes the folder in phase finish.
+  6. Every wait has a limit of 60 s and prints what it waited for. The script must stay below the 140 s that the live check takes now.
+- accept: The script passes with the new build, and its parts about the kept cache, the own folder and the shared check fail with 2.5.0.
+- verify: python -m py_compile live/land_cache.py live/run.py
 - note (2027-01-02, claude-opus-5.5): added
 
 ## Ideas
