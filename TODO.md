@@ -11787,10 +11787,8 @@
 - note (2027-01-02, phase-T-519-claude): done — Void group checks are repeated together: the task gives the land lock back and joins the next group check, at most 2 rounds, then under the lock. Different from step 2: a task that passed alone keeps the lock when no other task waits, because land_joining_uses_exe_tests requires it. Markers stay as is_rejoining until the task is in the check line, so the next leader waits for all members. 4 new tests in land_rejoin_tests, Lab moved to support/land_lab.rs; clippy clean, tests not run yet (CODE).
 
 ### T-520 · README and playbook describe the kept cache and the shared check
-- status: claimed
+- status: done
 - owner: phase-T-520-claude
-- claimed: 2027-01-02T19:30+01:00
-- session: ce7e5681-0fb1-4bd9-9f65-688d49b7a583
 - priority: P1 · difficulty: 1 · type: feature
 - milestone: T-503
 - why: The README says that finish deletes the folder and that only a worktree without a target folder uses it.
@@ -11804,8 +11802,11 @@
   4. Row `finish` of the command table and the line about phase finish in src/assets/orchestrator.md: the same in one sentence.
 - accept: No text says any more that finish always deletes target/phase-land-check or that a target folder in the worktree changes the check.
 - verify: cargo check --all-targets
+- commit: 434ec04cb957b09072df97413cbf7d4430ec4d55
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): From T-519: a void group is checked again together (at most 2 rounds, then under the land lock). A task that passed alone while no other task waits keeps the land lock and repeats its check there.
+- note (2027-01-02, phase-T-520-claude): done — README: shared dependencies, waiting tasks, cache cleanup order and finish JSON updated; orchestrator finish line matches. Docs only, 2 files.
 
 ### T-521 · Live check: the cache survives a cycle and waiting tasks share one check
 - status: done
