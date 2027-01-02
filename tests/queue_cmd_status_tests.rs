@@ -171,7 +171,7 @@ fn status_queue_shows_when_this_repo_runs_or_waits_in_any_phase() {
     assert!(q.relevant);
     assert_eq!(
         q.summary.as_deref(),
-        Some("running baseline on compute lane (40 s, usually 2 min)")
+        Some("running baseline on compute lane (40 s, about 1 min left)")
     );
 
     // This repo is waiting on Compute behind another project and one earlier waiter.

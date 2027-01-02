@@ -27,13 +27,20 @@ fn the_wait_line_names_the_running_command() {
         }),
         reason: None,
         waited_ms: 0,
+        starts_in_ms: None,
     };
     assert_eq!(
         status.line(now),
         "Waiting for Zephium (test, running 6 min, usually 12 min); 1 ahead of you."
     );
+    status.starts_in_ms = Some(4 * 60_000 + 20_000);
+    assert_eq!(
+        status.line(now),
+        "Waiting for Zephium (test, running 6 min, usually 12 min); 1 ahead of you; you start in about 4 min."
+    );
     status.holder = None;
     status.ahead = 2;
+    status.starts_in_ms = None;
     assert_eq!(
         status.line(now),
         "Waiting for another phase run; 2 ahead of you."

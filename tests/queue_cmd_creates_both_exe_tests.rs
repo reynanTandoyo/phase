@@ -175,7 +175,8 @@ fn queue_shows_running_holders_and_waiters_in_order() -> TestResult {
         lines
             .iter()
             .any(|l| l.starts_with("Live: Dashboard (live-check, running ")
-                && l.contains("usually 45 s)")),
+                && l.contains(", about ")
+                && l.ends_with(" left)")),
         "{out}"
     );
 

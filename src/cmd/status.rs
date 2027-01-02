@@ -319,7 +319,7 @@ pub fn bypass_lines(bypassed: &[Bypass]) -> Vec<String> {
 }
 
 /// Machine-wide queue state included in `phase status` (DEC-074).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatusQueueData {
     /// The lane this repository needs in its current phase (`compute` in TEST
     /// and BUILD, `live` in LIVE_TEST, `None` otherwise).
@@ -1679,6 +1679,13 @@ fn header_lines(data: &StatusData) -> Vec<String> {
     }
     if let Some(summary) = &data.queue.summary {
         lines.push(format!("Queue: {summary}"));
+        if data.queue.needed_lane == Some(Lane::Compute) || summary.contains("compute lane") {
+            for holder in &data.queue.lanes.compute.holders {
+                for slow in &holder.slow {
+                    lines.push(format!("  {}", queue_cmd::format_slow_test(slow)));
+                }
+            }
+        }
     }
     lines.extend(land_line(&data.land, Utc::now()));
     lines.extend(checking_line(&data.land_check_line, Utc::now()));
@@ -2413,8 +2420,15 @@ fn queue_status(
         .live
         .holder
         .iter()
-        .chain(&lanes.live.waiting)
-        .any(|entry| same_repo(&entry.entry.repo_root, repo_root));
+        .map(|entry| entry.entry.repo_root.as_path())
+        .chain(
+            lanes
+                .live
+                .waiting
+                .iter()
+                .map(|entry| entry.entry.repo_root.as_path()),
+        )
+        .any(|root| same_repo(root, repo_root));
     let lacks_screen = usable && phase == PhaseKind::LiveTest && !has_screen && !in_live_lane;
     let mut parts = Vec::new();
     for (lane, view) in [(Lane::Compute, &lanes.compute), (Lane::Live, &lanes.live)] {
@@ -2479,7 +2493,7 @@ fn lane_summary_for_repo(
             .map_or_else(String::new, |holder| {
                 format!(
                     ", running live-check ({})",
-                    spoken_duration(holder.elapsed_ms)
+                    queue_cmd::format_running_time(holder)
                 )
             });
         return Some(format!(
@@ -2501,10 +2515,7 @@ fn lane_summary_for_repo(
         .enumerate()
         .find(|(_, entry)| same_repo(&entry.entry.repo_root, repo_root))
     {
-        let running = spoken_duration(holder.elapsed_ms);
-        let usually = holder.entry.expected_ms.map_or_else(String::new, |ms| {
-            format!(", usually {}", spoken_duration(ms))
-        });
+        let running = queue_cmd::format_running_time(holder);
         let neighbours: Vec<String> = view
             .holders
             .iter()
@@ -2518,7 +2529,7 @@ fn lane_summary_for_repo(
             format!(", beside {}", neighbours.join(", "))
         };
         return Some(format!(
-            "running {} on {} lane ({running}{usually}){beside}",
+            "running {} on {} lane ({running}){beside}",
             holder.entry.target.as_str(),
             lane.as_str()
         ));
@@ -2531,6 +2542,7 @@ fn lane_summary_for_repo(
         .find(|(_, entry)| same_repo(&entry.entry.repo_root, repo_root))
     {
         let waited = spoken_duration(waiter.elapsed_ms);
+        let extras = queue_cmd::format_waiter_extras(waiter);
         let ahead = index + view.holders.len().max(usize::from(view.busy));
         let position = if ahead == 0 {
             "next in line".to_owned()
@@ -2544,7 +2556,7 @@ fn lane_summary_for_repo(
             (None, None) => String::new(),
         };
         return Some(format!(
-            "waiting for {} on {} lane ({waited}; {position}{held_by})",
+            "waiting for {} on {} lane ({waited}{extras}; {position}{held_by})",
             waiter.entry.target.as_str(),
             lane.as_str()
         ));

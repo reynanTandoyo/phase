@@ -136,6 +136,7 @@ fn wait_line_appends_wait_reason_when_present() {
         holder: Some(holder),
         reason: None,
         waited_ms: 0,
+        starts_in_ms: None,
     };
     assert_eq!(
         wait_line(&status, now),

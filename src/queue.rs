@@ -466,6 +466,8 @@ pub struct WaitStatus {
     /// `None` for all other waits.
     pub reason: Option<WaitReason>,
     pub waited_ms: u64,
+    /// Estimated milliseconds until this run starts, when known.
+    pub starts_in_ms: Option<u64>,
 }
 
 impl WaitStatus {
@@ -486,7 +488,10 @@ impl WaitStatus {
                 )
             },
         );
-        format!("Waiting for {who}; {} ahead of you.", self.ahead)
+        let starts = self.starts_in_ms.map_or_else(String::new, |ms| {
+            format!("; you start in about {}", rough_duration(ms))
+        });
+        format!("Waiting for {who}; {} ahead of you{starts}.", self.ahead)
     }
 }
 
@@ -506,13 +511,110 @@ pub fn spoken_duration(ms: u64) -> String {
 }
 
 /// [`spoken_duration`] in whole minutes from one minute on.
-fn rough_duration(ms: u64) -> String {
+pub fn rough_duration(ms: u64) -> String {
     const MINUTE_MS: u64 = 60_000;
     if ms < MINUTE_MS {
         spoken_duration(ms)
     } else {
         spoken_duration(ms - ms % MINUTE_MS)
     }
+}
+
+/// Remaining time of a running command at `now`, when its end is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndEstimate {
+    /// Still before (or at) the expected end; milliseconds remaining.
+    Remaining(u64),
+    /// The expected end has passed.
+    Overdue,
+}
+
+/// Expected end of a running command: `expected_end` of its progress, else for
+/// `build`, `baseline` and `live-check` its start (`since`) plus `expected_ms`;
+/// for `test` and `test-changed` without progress it is unknown.
+pub fn expected_end(entry: &Entry, progress: Option<&Progress>) -> Option<DateTime<Utc>> {
+    if let Some(end) = progress
+        .and_then(|p| p.expected_end.as_deref())
+        .and_then(parse_rfc3339)
+    {
+        return Some(end);
+    }
+    if matches!(
+        entry.target,
+        Target::Build | Target::Baseline | Target::LiveCheck
+    ) {
+        let expected_ms = i64::try_from(entry.expected_ms?).ok()?;
+        let start = parse_rfc3339(&entry.since)?;
+        return start.checked_add_signed(chrono::TimeDelta::milliseconds(expected_ms));
+    }
+    None
+}
+
+/// How long a running command has left at `now`, when its end is known.
+pub fn end_estimate(
+    entry: &Entry,
+    progress: Option<&Progress>,
+    now: DateTime<Utc>,
+) -> Option<EndEstimate> {
+    let end = expected_end(entry, progress)?;
+    let diff = end.signed_duration_since(now).num_milliseconds();
+    match u64::try_from(diff) {
+        Ok(remaining) => Some(EndEstimate::Remaining(remaining)),
+        Err(_) => Some(EndEstimate::Overdue),
+    }
+}
+
+/// True when a `build`, `baseline` or `live-check` has run more than 3 times
+/// its usual time and at least 2 minutes.
+pub fn is_hanging_command(entry: &Entry, elapsed_ms: u64) -> bool {
+    const MIN_HANG_MS: u64 = 2 * 60 * 1000;
+    const HANG_FACTOR: u64 = 3;
+    matches!(
+        entry.target,
+        Target::Build | Target::Baseline | Target::LiveCheck
+    ) && elapsed_ms >= MIN_HANG_MS
+        && entry
+            .expected_ms
+            .is_some_and(|usual| elapsed_ms > usual.saturating_mul(HANG_FACTOR))
+}
+
+/// Milliseconds from `since` (RFC 3339) to `now`, or 0 when it cannot be read.
+pub fn elapsed_ms_since(since: &str, now: DateTime<Utc>) -> u64 {
+    ms_since(since, now)
+}
+
+/// Estimates `(starts_in_ms, ends_in_ms)` for each waiter in `lane` at `now`.
+///
+/// The first waiter starts when the last running command ends, and each further
+/// waiter starts when the one before it ends (using its `expected_ms`). After
+/// the first unknown time everything behind it is unknown. A screen claim is
+/// always unknown, because LIVE_TEST has no time limit.
+pub fn forecast(lane: &LaneSnapshot, now: DateTime<Utc>) -> Vec<(Option<u64>, Option<u64>)> {
+    if lane.waiting.is_empty() {
+        return Vec::new();
+    }
+    if lane.claim.is_some() || (lane.busy && lane.holders.is_empty()) {
+        return vec![(None, None); lane.waiting.len()];
+    }
+    let mut cursor: u64 = 0;
+    for (index, holder) in lane.holders.iter().enumerate() {
+        let progress = lane.progress.get(index).and_then(Option::as_ref);
+        let Some(end) = expected_end(holder, progress) else {
+            return vec![(None, None); lane.waiting.len()];
+        };
+        let remaining =
+            u64::try_from(end.signed_duration_since(now).num_milliseconds()).unwrap_or(0);
+        cursor = cursor.max(remaining);
+    }
+    let mut cursor = Some(cursor);
+    let mut result = Vec::with_capacity(lane.waiting.len());
+    for waiter in &lane.waiting {
+        let starts = cursor;
+        let ends = starts.and_then(|start| waiter.expected_ms.map(|dur| start.saturating_add(dur)));
+        result.push((starts, ends));
+        cursor = ends;
+    }
+    result
 }
 
 /// What [`Queue::acquire`] reports while it works.
@@ -924,7 +1026,13 @@ impl Queue {
                 ahead_in_line.clear();
             }
             let blocked_by = (access == Access::Blocked).then_some(&screen);
-            let status = files.wait_status(&ahead_in_line, blocked_by, reason, elapsed_ms(start));
+            let status = files.wait_status(
+                &record.entry,
+                &ahead_in_line,
+                blocked_by,
+                reason,
+                elapsed_ms(start),
+            );
             if !wait {
                 return Err(busy_error(&status, ahead_in_line.first()));
             }
@@ -1452,17 +1560,58 @@ impl<'a> LaneFiles<'a> {
     /// and its running live check count as one.
     fn wait_status(
         &self,
+        own: &Entry,
         earlier: &[Option<Record>],
         blocked_by: Option<&Screen>,
         reason: Option<WaitReason>,
         waited_ms: u64,
     ) -> WaitStatus {
+        let seat_files = self.seat_files();
         let seats = self.seats();
         let running = seats.iter().filter(|seat| seat.is_taken).count();
         let waiting = earlier
             .iter()
             .filter(|ticket| !has_seat(ticket.as_ref(), &seats))
             .count();
+        let unreadable_seat = seats
+            .iter()
+            .any(|seat| seat.is_taken && seat.record.is_none());
+        let starts_in_ms = if blocked_by.is_some() || unreadable_seat {
+            None
+        } else {
+            let mut line_before = Vec::with_capacity(waiting + 1);
+            let mut all_known = true;
+            for ticket in earlier {
+                if has_seat(ticket.as_ref(), &seats) {
+                    continue;
+                }
+                match ticket {
+                    Some(record) => line_before.push(record.entry.clone()),
+                    None => {
+                        all_known = false;
+                        break;
+                    }
+                }
+            }
+            if all_known {
+                line_before.push(own.clone());
+                let (running_holders, progress) = holders_with_progress(&seat_files, &seats);
+                let snap = LaneSnapshot {
+                    busy: running > 0,
+                    holder: running_holders.first().cloned(),
+                    holders: running_holders,
+                    progress,
+                    claim: None,
+                    waiting: line_before,
+                    reason,
+                };
+                forecast(&snap, Utc::now())
+                    .last()
+                    .and_then(|&(starts, _)| starts)
+            } else {
+                None
+            }
+        };
         WaitStatus {
             lane: self.lane,
             ahead: (waiting + running.max(usize::from(blocked_by.is_some()))).max(1),
@@ -1472,6 +1621,7 @@ impl<'a> LaneFiles<'a> {
                 .or_else(|| holders(seats).next()),
             reason,
             waited_ms,
+            starts_in_ms,
         }
     }
 
@@ -1485,17 +1635,7 @@ impl<'a> LaneFiles<'a> {
         let waiting = waiters.into_iter().map(|record| record.entry).collect();
         let screen = self.screen();
         let is_taken = seats.iter().any(|seat| seat.is_taken);
-        let mut holders = Vec::new();
-        let mut progress = Vec::new();
-        for (files, seat) in seat_files.iter().zip(seats) {
-            if let Some(record) = seat.record {
-                let seat_progress = read_record::<ProgressRecord>(&files.progress_path())
-                    .filter(|stored| stored.token == record.token)
-                    .map(|stored| stored.progress);
-                holders.push(record.entry);
-                progress.push(seat_progress);
-            }
-        }
+        let (holders, progress) = holders_with_progress(&seat_files, &seats);
         LaneSnapshot {
             busy: is_taken || !matches!(screen, Screen::Free),
             holder: holders.first().cloned(),
@@ -2008,6 +2148,25 @@ fn holders(seats: Vec<Seat>) -> impl Iterator<Item = Entry> {
         .filter_map(|seat| Some(seat.record?.entry))
 }
 
+/// The running commands and their optional progress records, in seat order.
+fn holders_with_progress(
+    seat_files: &[Line<'_>],
+    seats: &[Seat],
+) -> (Vec<Entry>, Vec<Option<Progress>>) {
+    let mut holders = Vec::new();
+    let mut progress = Vec::new();
+    for (files, seat) in seat_files.iter().zip(seats) {
+        if let Some(record) = &seat.record {
+            let seat_progress = read_record::<ProgressRecord>(&files.progress_path())
+                .filter(|stored| stored.token == record.token)
+                .map(|stored| stored.progress);
+            holders.push(record.entry.clone());
+            progress.push(seat_progress);
+        }
+    }
+    (holders, progress)
+}
+
 /// True for the ticket of a run that has just taken one of `seats`.
 fn has_seat(ticket: Option<&Record>, seats: &[Seat]) -> bool {
     ticket.is_some_and(|ticket| {
@@ -2102,12 +2261,18 @@ fn is_lock_violation(_err: &io::Error) -> bool {
     false
 }
 
+/// Parses an RFC 3339 timestamp as UTC.
+fn parse_rfc3339(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
 /// Milliseconds from `since` (RFC 3339) to `now`, or 0 when it cannot be read.
 fn ms_since(since: &str, now: DateTime<Utc>) -> u64 {
-    DateTime::parse_from_rfc3339(since)
-        .ok()
+    parse_rfc3339(since)
         .and_then(|since| {
-            let elapsed = now.signed_duration_since(since.with_timezone(&Utc));
+            let elapsed = now.signed_duration_since(since);
             u64::try_from(elapsed.num_milliseconds()).ok()
         })
         .unwrap_or(0)
