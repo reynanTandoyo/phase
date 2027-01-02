@@ -11650,7 +11650,7 @@
 - milestone: T-503
 - why: Each release has its number and a changelog entry.
 - summary: The new version has its number and its changes written down.
-- depends: T-513,T-520,T-521
+- depends: T-513,T-521
 - files: Cargo.toml, Cargo.lock, CHANGELOG.md
 - steps:
   1. Set the version 2.6.0 in Cargo.toml and run cargo check so that Cargo.lock follows.
@@ -11658,6 +11658,7 @@
 - accept: phase version says 2.6.0 and the changelog has an entry for it.
 - verify: cargo check --all-targets
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): Release date in the changelog: 2027-01-02. T-520 (README for #90) lands beside this task; list it with the #90 changes.
 
 ### T-515 · The README explains priority, estimates and the warning
 - status: done
