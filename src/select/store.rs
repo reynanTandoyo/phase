@@ -84,6 +84,8 @@ const ADDED_FRACTION: u64 = 4;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The id of a main file stands within its first bytes, see [`MainFile`].
 const ID_WITHIN: u64 = 128;
+/// How many recent pass times per unit and full run times are kept (T-506).
+const MAX_TIME_HISTORY: usize = 5;
 
 /// Untraceable reason recorded when a unit fails alone under the tracer but
 /// passes when run without the tracer (M25, T-216, DEC-045).
@@ -292,6 +294,51 @@ pub struct ProgramPass {
     pub observations: Observations,
 }
 
+/// How long one full test run took compared to its raw estimate (T-506, T-508).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RunTimes {
+    /// Expected test time before correction, in seconds.
+    pub raw_seconds: f64,
+    /// Actual wall-clock time of the run's tests, in seconds.
+    pub actual_seconds: f64,
+    /// Time before the first test started (mostly building), in seconds.
+    pub prepare_seconds: f64,
+}
+
+fn is_valid_seconds(seconds: f64) -> bool {
+    seconds.is_finite() && seconds > 0.0
+}
+
+fn is_valid_run_times(times: &RunTimes) -> bool {
+    is_valid_seconds(times.raw_seconds)
+        && is_valid_seconds(times.actual_seconds)
+        && times.prepare_seconds.is_finite()
+        && times.prepare_seconds >= 0.0
+}
+
+fn push_seconds(map: &mut BTreeMap<String, Vec<f64>>, unit: &str, seconds: f64) {
+    if !is_valid_seconds(seconds) {
+        return;
+    }
+    let times = map.entry(unit.to_string()).or_default();
+    times.push(seconds);
+    if times.len() > MAX_TIME_HISTORY {
+        let drop = times.len() - MAX_TIME_HISTORY;
+        times.drain(..drop);
+    }
+}
+
+fn push_run_times(list: &mut Vec<RunTimes>, times: RunTimes) {
+    if !is_valid_run_times(&times) {
+        return;
+    }
+    list.push(times);
+    if list.len() > MAX_TIME_HISTORY {
+        let drop = list.len() - MAX_TIME_HISTORY;
+        list.drain(..drop);
+    }
+}
+
 /// The last answer of a project's own test runner about its test files
 /// (DEC-081).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +475,14 @@ struct MainFile {
     /// [`list_key`] -> the last answer of the project's runner (DEC-081).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     lists: BTreeMap<String, TestList>,
+    /// Unit id -> how long its last passes took, in seconds, newest last
+    /// (T-506). Older stores have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    seconds: BTreeMap<String, Vec<f64>>,
+    /// How long the last full runs took, newest last (T-506). Older stores have
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    run_times: Vec<RunTimes>,
 }
 
 /// The first line of the second file.
@@ -472,6 +527,13 @@ enum Change {
     List {
         key: String,
         list: TestList,
+    },
+    Seconds {
+        unit: String,
+        seconds: f64,
+    },
+    RunTime {
+        times: RunTimes,
     },
 }
 
@@ -909,7 +971,7 @@ pub enum ClashKind {
 }
 
 /// What the store knows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Contents {
     records: BTreeMap<String, PassRecord>,
     /// The programs of the passes in `records`, for the Rust units that have one.
@@ -927,6 +989,10 @@ struct Contents {
     env_paths: BTreeMap<String, String>,
     /// The last answer of every project's runner, by [`list_key`] (DEC-081).
     lists: BTreeMap<String, TestList>,
+    /// Unit id -> how long its last passes took, in seconds, newest last (T-506).
+    seconds: BTreeMap<String, Vec<f64>>,
+    /// How long the last full runs took, newest last (T-506).
+    run_times: Vec<RunTimes>,
 }
 
 impl Contents {
@@ -972,7 +1038,16 @@ impl Contents {
         self.envs.extend(pending.envs.clone());
         self.env_paths.extend(pending.env_paths.clone());
         self.lists.extend(pending.lists.clone());
+        for (unit, times) in &pending.seconds {
+            for &seconds in times {
+                push_seconds(&mut self.seconds, unit, seconds);
+            }
+        }
+        for &times in &pending.run_times {
+            push_run_times(&mut self.run_times, times);
+        }
         self.prune_envs();
+        self.prune_seconds();
     }
 
     /// Drops every environment that no traced record refers to.
@@ -991,10 +1066,19 @@ impl Contents {
         let envs = &self.envs;
         self.env_paths.retain(|digest, _| envs.contains_key(digest));
     }
+
+    /// Drops pass times of units that have neither a pass nor a failure record
+    /// in the store.
+    fn prune_seconds(&mut self) {
+        let records = &self.records;
+        let failed = &self.failed;
+        self.seconds
+            .retain(|unit, _| records.contains_key(unit) || failed.contains(unit));
+    }
 }
 
 /// What changed since the store was last loaded or written.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Pending {
     /// Records set (`Some`) or removed by a failure (`None`).
     units: BTreeMap<String, Option<PassRecord>>,
@@ -1006,6 +1090,10 @@ struct Pending {
     envs: BTreeMap<String, EnvVars>,
     env_paths: BTreeMap<String, String>,
     lists: BTreeMap<String, TestList>,
+    /// New pass times recorded since the last load or save, newest last.
+    seconds: BTreeMap<String, Vec<f64>>,
+    /// New full run times recorded since the last load or save, newest last.
+    run_times: Vec<RunTimes>,
 }
 
 /// The two files as a store last read or wrote them.
@@ -1021,6 +1109,10 @@ struct Files {
     /// The environments in the files, also those no record refers to now.
     envs: BTreeMap<String, EnvVars>,
     env_paths: BTreeMap<String, String>,
+    /// The unit pass times in the files, before applying pending changes.
+    seconds: BTreeMap<String, Vec<f64>>,
+    /// The full run times in the files, before applying pending changes.
+    run_times: Vec<RunTimes>,
 }
 
 impl Files {
@@ -1046,7 +1138,10 @@ impl Files {
         }
         contents.envs.extend(self.envs.clone());
         contents.env_paths.extend(self.env_paths.clone());
+        contents.seconds = self.seconds.clone();
+        contents.run_times = self.run_times.clone();
         contents.prune_envs();
+        contents.prune_seconds();
     }
 
     /// Applies one line. Returns false and changes nothing when it refers to a
@@ -1079,6 +1174,12 @@ impl Files {
             }
             Change::List { key, list } => {
                 contents.lists.insert(key, list);
+            }
+            Change::Seconds { unit, seconds } => {
+                push_seconds(&mut self.seconds, &unit, seconds);
+            }
+            Change::RunTime { times } => {
+                push_run_times(&mut self.run_times, times);
             }
         }
         true
@@ -1173,6 +1274,8 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
                 envs: old.envs,
                 env_paths: BTreeMap::new(),
                 lists: old.lists,
+                seconds: BTreeMap::new(),
+                run_times: Vec::new(),
             };
             return (old.version == OLD_VERSION).then(|| (contents, Files::default()));
         }
@@ -1181,6 +1284,8 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
         main: Some((main.id, length(bytes))),
         envs: main.envs,
         env_paths: main.env_paths,
+        seconds: main.seconds,
+        run_times: main.run_times,
         ..Files::default()
     };
     let sets = main.tables.sets.len();
@@ -1195,7 +1300,7 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
         programs.extend(program.map(|it| (unit.clone(), it)));
         records.insert(unit, entry.into_record(&files.tables, &mut shared));
     }
-    let contents = Contents {
+    let mut contents = Contents {
         records,
         programs,
         failed: main.failed,
@@ -1204,7 +1309,10 @@ fn read_main(bytes: &[u8]) -> Option<(Contents, Files)> {
         envs: files.envs.clone(),
         env_paths: files.env_paths.clone(),
         lists: main.lists,
+        seconds: files.seconds.clone(),
+        run_times: files.run_times.clone(),
     };
+    contents.prune_seconds();
     Some((contents, files))
 }
 
@@ -1264,8 +1372,6 @@ impl PartialEq for PassStore {
         self.path == other.path && self.contents == other.contents && self.pending == other.pending
     }
 }
-
-impl Eq for PassStore {}
 
 impl PassStore {
     /// `<phase_dir>/test-select/passes.json`.
@@ -1405,6 +1511,67 @@ impl PassStore {
         self.pending.lists.insert(key, list);
     }
 
+    /// The recorded durations of unit `id`'s last passes (up to 5, newest
+    /// last), empty when none were recorded (T-506).
+    pub fn seconds(&self, id: &str) -> &[f64] {
+        self.contents
+            .seconds
+            .get(id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The usual duration of unit `id` in seconds: the median of its recorded
+    /// pass times, `None` when none were recorded (T-506).
+    pub fn usual_seconds(&self, id: &str) -> Option<f64> {
+        let mut values: Vec<f64> = self
+            .contents
+            .seconds
+            .get(id)?
+            .iter()
+            .copied()
+            .filter(|seconds| is_valid_seconds(*seconds))
+            .collect();
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_by(f64::total_cmp);
+        let mid = values.len() / 2;
+        if values.len().is_multiple_of(2) {
+            Some((values[mid - 1] + values[mid]) / 2.0)
+        } else {
+            Some(values[mid])
+        }
+    }
+
+    /// Records how long a passing run of unit `id` took, in seconds (T-506).
+    /// Keeps the last 5 values, newest last. Ignores values that are not finite
+    /// or not above 0.
+    pub fn record_seconds(&mut self, id: &str, seconds: f64) {
+        if !is_valid_seconds(seconds) {
+            return;
+        }
+        push_seconds(&mut self.contents.seconds, id, seconds);
+        push_seconds(&mut self.pending.seconds, id, seconds);
+    }
+
+    /// How long the last full runs took, up to 5 entries, newest last (T-506).
+    pub fn run_times(&self) -> &[RunTimes] {
+        &self.contents.run_times
+    }
+
+    /// Records how long one full run took compared to its raw estimate (T-506).
+    /// Keeps the last 5 entries, newest last. Ignores entries with non-finite
+    /// values, non-positive `raw_seconds` or `actual_seconds`, or negative
+    /// `prepare_seconds`.
+    pub fn record_run_times(&mut self, times: RunTimes) {
+        if !is_valid_run_times(&times) {
+            return;
+        }
+        push_run_times(&mut self.contents.run_times, times);
+        push_run_times(&mut self.pending.run_times, times);
+    }
+
     /// True when no unit has a pass, failure or serial record.
     pub fn is_empty(&self) -> bool {
         let Contents {
@@ -1536,6 +1703,7 @@ impl PassStore {
         // `self.files` stays empty when a step fails, so the next write reads
         // both files again.
         let mut files = self.catch_up()?;
+        self.contents.prune_seconds();
         let lines = self.pending_lines(&mut files)?;
         let added = files.added + length(lines.as_bytes());
         match files.main.clone() {
@@ -1614,6 +1782,24 @@ impl PassStore {
             let (key, list) = (key.clone(), list.clone());
             push(Rows::default(), Change::List { key, list })?;
         }
+        for (unit, times) in &self.pending.seconds {
+            if self.contents.seconds.contains_key(unit) {
+                for &seconds in times {
+                    push_seconds(&mut files.seconds, unit, seconds);
+                    push(
+                        Rows::default(),
+                        Change::Seconds {
+                            unit: unit.clone(),
+                            seconds,
+                        },
+                    )?;
+                }
+            }
+        }
+        for &times in &self.pending.run_times {
+            push_run_times(&mut files.run_times, times);
+            push(Rows::default(), Change::RunTime { times })?;
+        }
         Ok(lines)
     }
 
@@ -1621,6 +1807,7 @@ impl PassStore {
     /// rows that its records use.
     fn write_main(&mut self) -> Result<Files, PhaseError> {
         self.contents.prune_envs();
+        self.contents.prune_seconds();
         let contents = &self.contents;
         let mut tables = Tables::default();
         let units = contents.records.iter();
@@ -1645,6 +1832,8 @@ impl PassStore {
             envs: contents.envs.clone(),
             env_paths: contents.env_paths.clone(),
             lists: contents.lists.clone(),
+            seconds: contents.seconds.clone(),
+            run_times: contents.run_times.clone(),
         })?;
         write_atomic_str(&self.path, &text)?;
         // Its lines are in the main file now. One that cannot be removed is
@@ -1656,6 +1845,8 @@ impl PassStore {
             tables,
             envs: contents.envs.clone(),
             env_paths: contents.env_paths.clone(),
+            seconds: contents.seconds.clone(),
+            run_times: contents.run_times.clone(),
         })
     }
 }

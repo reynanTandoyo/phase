@@ -2566,6 +2566,15 @@ impl Recorder {
         }
     }
 
+    /// Records the finished result of one unit: keeps it for the report and,
+    /// when it passed, remembers how long it took (T-506).
+    fn push_result(&mut self, result: UnitResult) {
+        if result.passed {
+            self.store.record_seconds(&result.id, result.seconds);
+        }
+        self.results.push(result);
+    }
+
     /// Adds the new results to the store when the last time is long enough ago,
     /// see [`pause_after_save`].
     fn save_now_and_then(&mut self) -> Result<(), PhaseError> {
@@ -2603,7 +2612,7 @@ fn run_untraced(
                     .store
                     .record_result(choice, result.passed, &recorder.sha, &recorder.at);
             }
-            recorder.results.push(result);
+            recorder.push_result(result);
         }
         if let Some(error) = error {
             return Err(error);
@@ -3023,7 +3032,7 @@ fn run_traced(
     for result in build_failures {
         echo_line(ctx, &format_step_line(&result));
         recorder.store.record_fail(&result.id);
-        recorder.results.push(result);
+        recorder.push_result(result);
     }
 
     let runs = TracedRuns {
@@ -3117,7 +3126,7 @@ fn run_traced(
                     &recorder.at,
                 );
             }
-            recorder.results.push(result);
+            recorder.push_result(result);
         }
         if let Some(error) = error {
             return Err(error);
@@ -3804,7 +3813,7 @@ impl TracedRuns<'_> {
         let command = Some(job.command.command.as_str());
         let result = unit_not_started(self.ctx, job.unit, failure, command, recorder);
         recorder.store.record_fail(&job.unit.id);
-        recorder.results.push(result);
+        recorder.push_result(result);
     }
 
     /// Records the pass of a unit that ran alone in the batch, and returns it
@@ -3839,7 +3848,7 @@ impl TracedRuns<'_> {
             echo_output(echo, outcome);
             echo_line(self.ctx, &format_step_line(&result));
             self.record_tracer_only(job, project, recorder);
-            recorder.results.push(result);
+            recorder.push_result(result);
             return Vec::new();
         }
         let files = trace_files(
@@ -3878,7 +3887,7 @@ impl TracedRuns<'_> {
         echo_line(self.ctx, &format_step_line(&result));
         self.record_passes(&files.passes, &files.shared_only_pubspec, recorder);
         self.record_program(job, trace, recorder);
-        recorder.results.push(result);
+        recorder.push_result(result);
         Vec::new()
     }
 
@@ -3941,7 +3950,7 @@ impl TracedRuns<'_> {
         self.record_passes(&files.passes, &files.shared_only_pubspec, recorder);
         for result in passed.iter().filter_map(|job| passed_result(job)) {
             echo_line(self.ctx, &format_step_line(result));
-            recorder.results.push(result.clone());
+            recorder.push_result(result.clone());
         }
         failed.into_iter().map(retry(true)).collect()
     }
@@ -4044,7 +4053,7 @@ impl TracedRuns<'_> {
         }
         for result in results {
             echo_line(self.ctx, &format_step_line(&result));
-            recorder.results.push(result);
+            recorder.push_result(result);
         }
         again
     }
@@ -4119,7 +4128,7 @@ impl TracedRuns<'_> {
             if let Some(cause) = cause {
                 recorder.store.mark_serial_because(&job.unit.id, cause);
             }
-            recorder.results.push(result);
+            recorder.push_result(result);
         } else {
             self.run_without_tracer(job, recorder)?;
         }
@@ -4172,7 +4181,7 @@ impl TracedRuns<'_> {
         } else {
             recorder.store.record_fail(&job.unit.id);
         }
-        recorder.results.push(result);
+        recorder.push_result(result);
         Ok(passed)
     }
 
