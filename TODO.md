@@ -11638,10 +11638,8 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-516 · phase finish keeps the land check cache while the build cache is within its limit
-- status: claimed
+- status: done
 - owner: phase-T-516-claude
-- claimed: 2027-01-02T19:00+01:00
-- session: e38d7244-24fb-44b2-a69d-635cb0629925
 - priority: P1 · difficulty: 2 · type: bug
 - milestone: T-503
 - why: GitHub #90: finish removes target/phase-land-check every time, so the first Rust landing of each cycle compiled about 30 crates from nothing (20 minutes instead of 1).
@@ -11659,7 +11657,10 @@
   8. New tests: below the limit it stays, also tree/ and tree.index; above it by the folder itself; above it by the rest and the clean command is enough; above it and the clean is not enough; limit 0; dry run of each.
 - accept: After phase finish below the limit target/phase-land-check still exists; above it the cache ends below the limit when that is possible, and the report says what was done and why.
 - verify: cargo test --test finish_keeps_land_cache_tests --test finish_clean_runs_tests --test finish_follow_links_tests --test finish_worktree_recorded_tests --test land_fixed_folder_tests
+- commit: 8baa408b45311a9b85d62d842a68c6557f79f716
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-516-claude): done — finish keeps the land check cache while the build cache is within its limit; tests written, run in TEST
 
 ### T-517 · A worktree with its own target folder uses the shared land check too
 - status: claimed
