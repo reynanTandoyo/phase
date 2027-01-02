@@ -2758,15 +2758,11 @@ fn land_check_changed_files(
 }
 
 /// Returns `<main checkout>/target/phase-land-check` when the check should
-/// share compiled Rust dependencies (T-304): only for the built-in Rust check,
-/// when the task worktree has no `target/` folder of its own at its root,
-/// `CARGO_TARGET_DIR` is not set, and git ignores `target/phase-land-check/`
-/// in the main checkout.
+/// share compiled Rust dependencies (T-304, T-517): only for the built-in Rust
+/// check, when `CARGO_TARGET_DIR` is not set, and git ignores
+/// `target/phase-land-check/` in the main checkout.
 fn shared_rust_target_dir(land: &LandContext, source: LandCheckSource) -> Option<PathBuf> {
     if source != LandCheckSource::Preset(StackPreset::Rust) {
-        return None;
-    }
-    if land.worktree.root().join("target").is_dir() {
         return None;
     }
     if env::var_os(CARGO_TARGET_DIR_ENV).is_some_and(|value| !value.is_empty()) {
@@ -2846,14 +2842,13 @@ fn clear_legacy_land_check_cache(
 /// `PHASE_CHANGED_FILES_PATH` and (when truncated)
 /// `PHASE_CHANGED_FILES_TRUNCATED` (DEC-063).
 ///
-/// For the built-in Rust check in a fresh worktree without its own `target/`
-/// folder (when `CARGO_TARGET_DIR` is unset and git ignores
-/// `target/phase-land-check/` in the main checkout), sets `CARGO_TARGET_DIR`
-/// to `<main checkout>/target/phase-land-check`, takes [`LandCheckLine`] from
-/// before preparing the tree until the check has ended (also under
-/// [`LandLine`]), checks out the tree to check into
+/// For the built-in Rust check (when `CARGO_TARGET_DIR` is unset and git
+/// ignores `target/phase-land-check/` in the main checkout), sets
+/// `CARGO_TARGET_DIR` to `<main checkout>/target/phase-land-check`, takes
+/// [`LandCheckLine`] from before preparing the tree until the check has ended
+/// (also under [`LandLine`]), checks out the tree to check into
 /// `<main checkout>/target/phase-land-check/tree`, and runs the check there
-/// (T-304, T-459). Every other check runs in `land.worktree` as before.
+/// (T-304, T-459, T-517). Every other check runs in `land.worktree` as before.
 fn execute_land_check(
     ctx: &Ctx,
     land: &LandContext,

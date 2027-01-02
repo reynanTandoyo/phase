@@ -265,7 +265,7 @@ fn fresh_worktrees_share_cargo_target_dir_and_check_one_after_the_other() {
 }
 
 #[test]
-fn worktree_with_own_target_folder_does_not_wait_and_gets_no_cargo_target_dir() {
+fn worktree_with_own_target_folder_waits_and_uses_the_shared_folder() {
     let env = TestRepo::new();
     setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
     env.use_builtin_rust_land_check();
@@ -276,12 +276,29 @@ fn worktree_with_own_target_folder_does_not_wait_and_gets_no_cargo_target_dir() 
 
     let fake_cargo = install_fake_cargo(env.tmp.path());
     let log = env.tmp.path().join("cargo-events.log");
-    let _check_holder = LandCheckLine::at(env.repo.phase_dir())
-        .acquire("T-009", |_| {})
-        .unwrap();
+    let check_line = LandCheckLine::at(env.repo.phase_dir());
+    let check_holder = check_line.acquire("T-009", |_| {}).unwrap();
 
-    let out =
-        run_phase_land_with_fake_cargo(&wt, &fake_cargo, &log, None, None, &["land", "T-001"]);
+    let out = thread::scope(|scope| {
+        let t = scope.spawn(|| {
+            run_phase_land_with_fake_cargo(&wt, &fake_cargo, &log, None, None, &["land", "T-001"])
+        });
+        let deadline = Instant::now();
+        while !check_line
+            .snapshot()
+            .waiting
+            .iter()
+            .any(|entry| entry.task == "T-001")
+        {
+            assert!(
+                deadline.elapsed() < Duration::from_secs(120),
+                "T-001 never joined land-check line"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(check_holder);
+        t.join().unwrap()
+    });
     assert!(
         out.status.success(),
         "phase land failed:\nstdout={}\nstderr={}",
@@ -289,19 +306,89 @@ fn worktree_with_own_target_folder_does_not_wait_and_gets_no_cargo_target_dir() 
         String::from_utf8_lossy(&out.stderr)
     );
 
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("waiting for the land check, held by T-009 (pid "),
+        "{stderr}"
+    );
+
     let events = parse_cargo_events(&log);
     assert_eq!(events.len(), 2, "{events:?}");
-    assert_eq!(events[0].2, UNSET_TARGET_DIR, "{events:?}");
+    let expected_dir = shared_land_check_target_dir(env.root());
     assert!(
-        !String::from_utf8_lossy(&out.stderr).contains("waiting for the land check"),
-        "{}",
+        same_path(Path::new(&events[0].2), &expected_dir),
+        "expected {}, got {} in {events:?}",
+        expected_dir.display(),
+        events[0].2
+    );
+    assert!(expected_dir.join("tree/crates/app/src/one.rs").is_file());
+}
+
+#[test]
+fn worktree_with_own_target_folder_check_only_waits_and_uses_the_shared_folder() {
+    let env = TestRepo::new();
+    setup_virtual_rust_workspace(&env, "pub fn ok() -> i32 { 1 }\n");
+    env.use_builtin_rust_land_check();
+
+    let wt = add_rust_worktree(&env, "t-001", "one.rs");
+    fs::create_dir_all(wt.join("target")).unwrap();
+    env.set_state(PhaseKind::Code, vec![record("T-001", &wt, "t-001")]);
+
+    let fake_cargo = install_fake_cargo(env.tmp.path());
+    let log = env.tmp.path().join("cargo-events.log");
+    let check_line = LandCheckLine::at(env.repo.phase_dir());
+    let check_holder = check_line.acquire("T-009", |_| {}).unwrap();
+
+    let out = thread::scope(|scope| {
+        let t = scope.spawn(|| {
+            run_phase_land_with_fake_cargo(
+                &wt,
+                &fake_cargo,
+                &log,
+                None,
+                None,
+                &["land", "T-001", "--check"],
+            )
+        });
+        let deadline = Instant::now();
+        while !check_line
+            .snapshot()
+            .waiting
+            .iter()
+            .any(|entry| entry.task == "T-001")
+        {
+            assert!(
+                deadline.elapsed() < Duration::from_secs(120),
+                "T-001 never joined land-check line"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(check_holder);
+        t.join().unwrap()
+    });
+    assert!(
+        out.status.success(),
+        "phase land --check failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !shared_land_check_target_dir(env.root())
-            .join("tree")
-            .exists()
+        stderr.contains("waiting for the land check, held by T-009 (pid "),
+        "{stderr}"
     );
+
+    let events = parse_cargo_events(&log);
+    assert_eq!(events.len(), 2, "{events:?}");
+    let expected_dir = shared_land_check_target_dir(env.root());
+    assert!(
+        same_path(Path::new(&events[0].2), &expected_dir),
+        "expected {}, got {} in {events:?}",
+        expected_dir.display(),
+        events[0].2
+    );
+    assert!(expected_dir.join("tree/crates/app/src/one.rs").is_file());
 }
 
 #[test]
