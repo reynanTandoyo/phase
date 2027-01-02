@@ -155,6 +155,9 @@
 //! once at the start and again when the tests start. The report compares it with
 //! the time the run took.
 //!
+//! Slow tests (T-509): a test command that runs far longer than usual is named in
+//! a warning and reported to the queue ([`UnitWatch`]). It is never stopped.
+//!
 //! Task checks (T-386, DEC-087): every run adds the ID of every pending task
 //! check that it covered to the file `phase run test` named, see
 //! [`select::covered`], so these tests do not run a second time, and says why
@@ -178,7 +181,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Condvar, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -195,7 +198,7 @@ use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig, TestSelectException, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::queue::{self, Progress, Target};
+use crate::queue::{self, Progress, SlowTest, Target};
 use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
 use crate::select::covered::{CheckFiles, Proof, passed_units};
 use crate::select::dart_run::{shared_only_pubspec, without_tool_inputs};
@@ -225,6 +228,7 @@ use crate::select::trace::{
     self, DigestContext, EnvSnapshot, Normalizer, Observation, SplitTrace, TraceLog, TraceRoots,
     Tracer,
 };
+use crate::select::watch::{Limits, Running, Watch};
 use crate::select::{
     self, Choice, Deps, FileUniverse, ListRequest, PassedUnit, Project, Reason, Selection,
     SharedCommand, Stack, StackEntry, TestFiles, TestUnit, UnitCommand, UnitResult, default_ignore,
@@ -312,6 +316,17 @@ pub fn run_with_runners(
     tracers: &TracerFactory,
     untraced: &UntracedRunner,
 ) -> Result<Report, PhaseError> {
+    run_with_limits(args, ctx, tracers, untraced, Limits::default())
+}
+
+/// [`run_with_runners`] with other limits for a slow test.
+pub fn run_with_limits(
+    args: &TestChangedArgs,
+    ctx: &Ctx,
+    tracers: &TracerFactory,
+    untraced: &UntracedRunner,
+    limits: Limits,
+) -> Result<Report, PhaseError> {
     let repo = Repo::discover(&ctx.dir)?;
     let store = StateStore::from_repo(&repo);
     let explaining = !args.explain.is_empty();
@@ -360,7 +375,7 @@ pub fn run_with_runners(
     // Only a run that starts something queues (DEC-083, T-368). After the turn
     // everything is read again, because it may have changed during the wait.
     // `turn` holds the seat until the report is done.
-    let (plan, jobs, turn, _ignore_env) = if all || args.audit {
+    let (mut plan, jobs, turn, _ignore_env) = if all || args.audit {
         let turn = take_turn()?;
         let (state, config) = load()?;
         let ignore_env = trace::with_ignore_env(config.test_select_ignore_env());
@@ -394,6 +409,7 @@ pub fn run_with_runners(
         }
     };
 
+    plan.slow_limits = limits;
     let mut report = if args.audit {
         run_audit(&repo, ctx, plan, tracers, untraced, jobs)?
     } else {
@@ -819,6 +835,8 @@ struct Plan {
     no_history: Option<NoHistoryBase>,
     /// `--all` or `--audit`: every unit is tried under the tracer.
     whole: bool,
+    /// When a running test counts as slow.
+    slow_limits: Limits,
 }
 
 impl Plan {
@@ -938,6 +956,7 @@ impl Plan {
             path_folders,
             no_history,
             whole: asking == Asking::Always,
+            slow_limits: Limits::default(),
         })
     }
 
@@ -2228,7 +2247,7 @@ fn execute(
     untraced: &UntracedRunner,
     jobs: usize,
 ) -> Executed {
-    let mut recorder = Recorder::new(repo, plan);
+    let mut recorder = Recorder::new(repo, ctx, plan);
     recorder.estimate_run(ctx, plan, jobs);
     let outcome = if plan.tracing.traced() {
         run_traced(repo, ctx, plan, tracers, untraced, jobs, &mut recorder)
@@ -2247,6 +2266,7 @@ fn execute(
             "warning: the passes of this run could not be saved: {error}"
         ));
     }
+    recorder.warnings.extend(recorder.watch.take_warnings());
     Executed {
         results: recorder.results,
         failed_once: recorder.failed_once,
@@ -2297,20 +2317,98 @@ fn report_times(outcome: &Executed, report: &mut Report) {
     }
 }
 
-/// Tells the queue that this run ends in about `seconds`. An in-process caller
-/// (`quiet`) has no seat of its own, so it reports nothing.
-fn report_expected_end(ctx: &Ctx, seconds: f64) {
-    if ctx.quiet {
-        return;
+/// The [`Watch`] over the test commands of one run, and what this run reported
+/// to the queue. It starts a thread, so a run makes it only after its turn in the
+/// queue, which changes the environment of this process.
+struct UnitWatch {
+    watch: Watch,
+    /// An in-process caller (`quiet`) has no seat of its own, so it reports
+    /// nothing.
+    quiet: bool,
+    /// Unit id -> its usual seconds, for the selected units with a known time.
+    usual: BTreeMap<String, f64>,
+    /// The expected end that the queue knows, sent again with every slow test.
+    expected_end: Arc<Mutex<Option<String>>>,
+    /// The printed warnings, for the report.
+    warnings: Arc<Mutex<Vec<String>>>,
+}
+
+impl UnitWatch {
+    fn start(ctx: &Ctx, plan: &Plan) -> Self {
+        let usual = selected_by_project(plan)
+            .into_iter()
+            .flat_map(|(_, units)| units)
+            .filter_map(|unit| Some((unit.id.clone(), plan.store.usual_seconds(&unit.id)?)))
+            .collect();
+        let quiet = ctx.quiet;
+        let expected_end = Arc::new(Mutex::new(None));
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let (end, lines) = (Arc::clone(&expected_end), Arc::clone(&warnings));
+        let warn = move |line: &str| {
+            warn_unless(quiet, line);
+            lines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(line.to_string());
+        };
+        let report = move |slow: &[SlowTest]| {
+            let end = end.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            report_progress(quiet, end, slow);
+        };
+        Self {
+            watch: Watch::start(plan.slow_limits, warn, report),
+            quiet,
+            usual,
+            expected_end,
+            warnings,
+        }
     }
-    let end = Duration::try_from_secs_f64(seconds)
-        .ok()
-        .and_then(|left| TimeDelta::from_std(left).ok())
-        .and_then(|left| Utc::now().checked_add_signed(left));
-    if let Some(end) = end {
+
+    /// Watches one command that runs `units` until the guard is dropped. Units
+    /// without a known time count as the mean of the others; when less than half
+    /// are known, the time of the command is not.
+    fn running(&self, units: &[&TestUnit]) -> Running {
+        let name = match units {
+            [] => String::new(),
+            [only] => only.id.clone(),
+            [first, rest @ ..] => format!("{} and {} more", first.id, rest.len()),
+        };
+        let known: Vec<f64> = units
+            .iter()
+            .filter_map(|unit| self.usual.get(&unit.id).copied())
+            .collect();
+        let usual = (!known.is_empty() && known.len() * 2 >= units.len())
+            .then(|| known.iter().sum::<f64>() * units.len() as f64 / known.len() as f64);
+        self.watch.running(name, usual)
+    }
+
+    /// Tells the queue that this run ends in about `seconds`. No test runs yet,
+    /// so none is slow.
+    fn report_expected_end(&self, seconds: f64) {
+        let end = Duration::try_from_secs_f64(seconds)
+            .ok()
+            .and_then(|left| TimeDelta::from_std(left).ok())
+            .and_then(|left| Utc::now().checked_add_signed(left));
+        if let Some(end) = end {
+            let end = Some(end.to_rfc3339_opts(SecondsFormat::Secs, true));
+            self.expected_end
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone_from(&end);
+            report_progress(self.quiet, end, &[]);
+        }
+    }
+
+    fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut *self.warnings.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn report_progress(quiet: bool, expected_end: Option<String>, slow: &[SlowTest]) {
+    if !quiet {
         queue::report_progress(&Progress {
-            expected_end: Some(end.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            slow: Vec::new(),
+            expected_end,
+            slow: slow.to_vec(),
         });
     }
 }
@@ -2624,10 +2722,11 @@ struct Recorder {
     /// How long after `last_save` the next one is due.
     save_pause: Duration,
     timing: Timing,
+    watch: Arc<UnitWatch>,
 }
 
 impl Recorder {
-    fn new(repo: &Repo, plan: &Plan) -> Self {
+    fn new(repo: &Repo, ctx: &Ctx, plan: &Plan) -> Self {
         let start = Instant::now();
         Self {
             store: plan.store.clone(),
@@ -2649,6 +2748,7 @@ impl Recorder {
                 raw_seconds: None,
                 has_build_failure: false,
             },
+            watch: Arc::new(UnitWatch::start(ctx, plan)),
         }
     }
 
@@ -2694,17 +2794,18 @@ impl Recorder {
         if let Some(line) = estimate::start_line(expected.seconds, tests) {
             echo_line(ctx, &line);
         }
-        report_expected_end(ctx, expected.seconds);
+        self.watch.report_expected_end(expected.seconds);
     }
 
     /// Notes that the preparation is over and only the units of `expected` are
     /// left to run, and tells the queue the new end.
-    fn tests_start(&mut self, ctx: &Ctx, expected: Option<Estimate>) {
+    fn tests_start(&mut self, expected: Option<Estimate>) {
         self.timing.tests_start = Instant::now();
         self.timing.raw_seconds = expected.map(|expected| expected.raw_seconds);
         if let Some(expected) = expected {
             let preparation = estimate::preparation(self.store.run_times());
-            report_expected_end(ctx, expected.seconds - preparation);
+            self.watch
+                .report_expected_end(expected.seconds - preparation);
         }
     }
 
@@ -2889,6 +2990,9 @@ fn call_not_started(
 /// Runs `units` of `project` with the runner of `entry` in one go and returns
 /// one result per unit, in the order of `units`. What a Rust run learned about
 /// its lib and doc units goes to `recorder`.
+///
+/// The call is watched, except one that also builds Rust test programs: nobody
+/// knows how long a build takes, and it is no test that hangs.
 fn run_units(
     repo: &Repo,
     ctx: &Ctx,
@@ -2898,6 +3002,8 @@ fn run_units(
     units: &[&TestUnit],
     recorder: &mut Recorder,
 ) -> Result<Vec<UnitResult>, PhaseError> {
+    let builds = entry.stack == Stack::Rust && units.iter().any(|unit| unit.run.kind != "doc");
+    let _running = (!builds).then(|| recorder.watch.running(units));
     let reported = if entry.stack == Stack::Rust {
         let (results, findings) = RustRunner::new(plan.rust_args.clone()).run_with_findings(
             repo.root(),
@@ -2975,6 +3081,13 @@ impl BatchJob<'_> {
         match self {
             BatchJob::Alone(job) => &job.command,
             BatchJob::Shared(call) => &call.command,
+        }
+    }
+
+    fn units(&self) -> Vec<&TestUnit> {
+        match self {
+            BatchJob::Alone(job) => vec![job.unit],
+            BatchJob::Shared(call) => call.jobs.iter().map(|job| job.unit).collect(),
         }
     }
 
@@ -3208,6 +3321,7 @@ fn run_traced(
         listings: PytestListings::new(root, &plan.universe, &plan.projects),
         outputs,
         untraced: untraced_runner,
+        watch: Arc::clone(&recorder.watch),
     };
     recorder.same_programs = runs.same_programs(alone.iter().chain(&serial))?;
     if !plan.whole {
@@ -3226,7 +3340,7 @@ fn run_traced(
             .chain(untraced.iter().flat_map(|(_, units)| units.iter().copied())),
         jobs,
     );
-    recorder.tests_start(ctx, expected);
+    recorder.tests_start(expected);
     let mut one_by_one: Vec<&TracedJob<'_>> = Vec::new();
     let workers = jobs.clamp(1, (shared.len() + alone.len()).max(1));
     let mut batch: Vec<BatchJob<'_>> = shared.iter().map(BatchJob::Shared).collect();
@@ -3495,6 +3609,7 @@ fn run_pool(
     workers: usize,
     tracers: &TracerFactory,
     untraced: &UntracedRunner,
+    watch: &UnitWatch,
     mut done: impl FnMut(usize, BatchOutcome) -> bool,
 ) {
     if jobs.is_empty() {
@@ -3529,7 +3644,7 @@ fn run_pool(
                     let Some(job) = jobs.get(index) else {
                         break;
                     };
-                    let outcome = run_batch_job(tracer.as_ref(), untraced, job);
+                    let outcome = run_batch_job(tracer.as_ref(), untraced, watch, job);
                     {
                         let mut state = queue.lock().unwrap_or_else(PoisonError::into_inner);
                         state.finish(job);
@@ -3557,17 +3672,19 @@ fn run_pool(
 fn run_batch_job(
     tracer: &dyn Tracer,
     untraced: &UntracedRunner,
+    watch: &UnitWatch,
     job: &BatchJob<'_>,
 ) -> BatchOutcome {
     if let BatchJob::Alone(job) = job
         && job.untraced
     {
-        let outcome = run_job_untraced(untraced, job, Echo::Silent)?;
+        let outcome = run_job_untraced(untraced, watch, job, Echo::Silent)?;
         return Ok((outcome, SplitTrace::default()));
     }
     let log_dir = fresh_log_dir(job.dir())?;
     let command = job.command();
     let options = run_options(command, Echo::Silent);
+    let _running = watch.running(&job.units());
     if let BatchJob::Shared(call) = job
         && call.is_split_by_worker()
     {
@@ -3580,19 +3697,22 @@ fn run_batch_job(
 }
 
 /// Runs one unit under `tracer` in a fresh folder of its own.
-fn run_job(tracer: &dyn Tracer, job: &TracedJob<'_>, echo: Echo) -> JobOutcome {
+fn run_job(tracer: &dyn Tracer, watch: &UnitWatch, job: &TracedJob<'_>, echo: Echo) -> JobOutcome {
     let log_dir = fresh_log_dir(&job.dir)?;
     let options = run_options(&job.command, echo);
+    let _running = watch.running(&[job.unit]);
     tracer.run_split(&job.command.command, &options, &log_dir)
 }
 
 /// Runs one unit without the tracer in a fresh folder of its own.
 fn run_job_untraced(
     untraced: &UntracedRunner,
+    watch: &UnitWatch,
     job: &TracedJob<'_>,
     echo: Echo,
 ) -> Result<RunOutcome, PhaseError> {
     fresh_dir(&job.dir)?;
+    let _running = watch.running(&[job.unit]);
     untraced(&job.command.command, &run_options(&job.command, echo))
 }
 
@@ -3639,6 +3759,7 @@ struct TracedRuns<'a> {
     /// Runs a unit without the tracer: one that just failed under it, or one
     /// that is known to ([`TracedJob::untraced`]).
     untraced: &'a UntracedRunner,
+    watch: Arc<UnitWatch>,
 }
 
 impl TracedRuns<'_> {
@@ -3835,44 +3956,53 @@ impl TracedRuns<'_> {
         let mut failure: Option<PhaseError> = None;
         let mut traces: Vec<(&str, trace::Observed)> = Vec::new();
         let mut todo: Vec<(usize, Again<'j>)> = Vec::new();
-        run_pool(batch, workers, tracers, self.untraced, |index, outcome| {
-            let Some(&job) = batch.get(index) else {
-                return true;
-            };
-            let again = match outcome {
-                Ok((outcome, trace)) => Ok(match job {
-                    BatchJob::Alone(job) => self
-                        .finish_unit(job, &outcome, &trace, &mut traces, recorder)
-                        .into(),
-                    BatchJob::Shared(call) if call.is_split_by_worker() => {
-                        self.finish_split_call(call, &outcome, trace, &mut traces, recorder)
+        run_pool(
+            batch,
+            workers,
+            tracers,
+            self.untraced,
+            &self.watch,
+            |index, outcome| {
+                let Some(&job) = batch.get(index) else {
+                    return true;
+                };
+                let again = match outcome {
+                    Ok((outcome, trace)) => Ok(match job {
+                        BatchJob::Alone(job) => self
+                            .finish_unit(job, &outcome, &trace, &mut traces, recorder)
+                            .into(),
+                        BatchJob::Shared(call) if call.is_split_by_worker() => {
+                            self.finish_split_call(call, &outcome, trace, &mut traces, recorder)
+                        }
+                        BatchJob::Shared(call) => self
+                            .finish_call(call, &outcome, &trace, &mut traces, recorder)
+                            .into(),
+                    }),
+                    Err(error) => match runner::start_failure(&error) {
+                        Some(failure) => {
+                            Ok(self.finish_not_started(job, &failure, recorder).into())
+                        }
+                        None => Err(error),
+                    },
+                };
+                let done = again.and_then(|again: Again<'j>| {
+                    let failed = again.retries.iter().filter(|retry| retry.failed_itself);
+                    recorder
+                        .failed_once
+                        .extend(failed.map(|retry| retry.job.unit.id.clone()));
+                    todo.push((index, again));
+                    recorder.save_now_and_then()
+                });
+                let _ = fs::remove_dir_all(job.dir());
+                match done {
+                    Ok(()) => true,
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                        false
                     }
-                    BatchJob::Shared(call) => self
-                        .finish_call(call, &outcome, &trace, &mut traces, recorder)
-                        .into(),
-                }),
-                Err(error) => match runner::start_failure(&error) {
-                    Some(failure) => Ok(self.finish_not_started(job, &failure, recorder).into()),
-                    None => Err(error),
-                },
-            };
-            let done = again.and_then(|again: Again<'j>| {
-                let failed = again.retries.iter().filter(|retry| retry.failed_itself);
-                recorder
-                    .failed_once
-                    .extend(failed.map(|retry| retry.job.unit.id.clone()));
-                todo.push((index, again));
-                recorder.save_now_and_then()
-            });
-            let _ = fs::remove_dir_all(job.dir());
-            match done {
-                Ok(()) => true,
-                Err(error) => {
-                    failure.get_or_insert(error);
-                    false
                 }
-            }
-        });
+            },
+        );
         if let Some(error) = failure {
             return Err(error);
         }
@@ -4274,7 +4404,7 @@ impl TracedRuns<'_> {
             return recorder.save_now_and_then();
         }
         let echo = self.ctx.echo();
-        let (outcome, trace) = match run_job(tracer, job, echo) {
+        let (outcome, trace) = match run_job(tracer, &self.watch, job, echo) {
             Ok(done) => done,
             Err(error) => {
                 let Some(failure) = runner::start_failure(&error) else {
@@ -4328,7 +4458,7 @@ impl TracedRuns<'_> {
             return Ok(false);
         };
         let echo = self.ctx.echo();
-        let outcome = match run_job_untraced(self.untraced, job, echo) {
+        let outcome = match run_job_untraced(self.untraced, &self.watch, job, echo) {
             Ok(outcome) => outcome,
             Err(error) => {
                 let Some(failure) = runner::start_failure(&error) else {
@@ -5714,7 +5844,12 @@ fn step_line(id: &str, status: &str, seconds: f64) -> String {
 
 /// Prints a warning line to stderr, unless quiet.
 fn warn_line(ctx: &Ctx, line: &str) {
-    if ctx.quiet {
+    warn_unless(ctx.quiet, line);
+}
+
+/// [`warn_line`] for a thread, which cannot borrow the [`Ctx`].
+fn warn_unless(quiet: bool, line: &str) {
+    if quiet {
         return;
     }
     let mut err = io::stderr().lock();

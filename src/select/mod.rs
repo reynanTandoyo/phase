@@ -28,7 +28,8 @@
 //! [`store`] keeps the record of every unit's last pass; [`mark`] tells
 //! `phase run test` what was picked, and [`rule`] judges by it whether a cycle
 //! gets its test stamp. [`covered`] tells it which task checks need not run any
-//! more. [`estimate`] says how long the selected units will take.
+//! more. [`estimate`] says how long the selected units will take, and [`watch`]
+//! names one that runs far longer than usual.
 
 pub mod covered;
 pub mod engine;
@@ -40,6 +41,7 @@ pub mod store;
 pub mod trace;
 #[cfg(windows)]
 pub mod trace_windows;
+pub mod watch;
 
 // Stack modules. Each stack task replaces only its own `// stack:` line with
 // its `pub mod` lines; the blank lines between them keep the edits apart, so
