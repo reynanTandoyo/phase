@@ -1,14 +1,17 @@
 //! `phase finish` (DEC-077): the end-of-cycle cleanup after `DONE`.
 //!
 //! It removes the linked worktrees that `phase dispatch` started and whose
-//! branch is fully merged into `target_branch`, together with that branch,
-//! removes `<main checkout>/target/phase-land-check`, then measures the build
-//! cache fresh ([`crate::build_cache::measure_build_cache`]) and runs the
-//! effective clean command only when the build cache is above
-//! `max_build_cache_gb` (keeping the cache at or below the limit, and cleaning
-//! every time when `max_build_cache_gb` is `0` or no preset defines a
-//! build-cache folder). After the clean command runs, it measures again and
-//! stores the new size so `phase status` does not warn with the old one.
+//! branch is fully merged into `target_branch`, together with that branch, then
+//! measures the build cache fresh
+//! ([`crate::build_cache::measure_build_cache`], `target/phase-land-check`
+//! included). At or below `max_build_cache_gb` the cache and the land check
+//! cache are kept. Above it, `<main checkout>/target/phase-land-check` is
+//! removed first when it alone is larger than half of the limit; then the
+//! effective clean command runs while the cache is still above the limit; then
+//! the folder is removed when that was not enough. With `max_build_cache_gb` at
+//! `0`, or without a preset build-cache folder, the folder is removed and the
+//! clean command runs every time. Every new size is stored so `phase status`
+//! does not warn with an old one.
 //!
 //! A worktree is only ever removed when all of these hold:
 //!
@@ -27,9 +30,9 @@
 //! "kept" with the reason. Removal never forces: Orca removes the worktrees it
 //! manages (`orca worktree rm --delete-branch`), git removes the rest
 //! (`git worktree remove` and `git branch -d`). One failure does not stop the
-//! others. `--dry-run` lists the same entries, leaves out the worktrees and
-//! `target/phase-land-check` folder it would remove when measuring, reports
-//! whether it would clean and why, and changes and stores nothing.
+//! others. `--dry-run` lists the same entries, leaves out what it would remove
+//! when measuring, reports what it would do with the land check cache and
+//! whether it would clean, and changes and stores nothing.
 
 use std::env;
 use std::ffi::OsStr;
@@ -41,12 +44,15 @@ use chrono::Utc;
 use serde::Serialize;
 
 use crate::accepted;
-use crate::build_cache::{format_bytes, format_gb, is_link_or_junction, measure_build_cache};
+use crate::build_cache::{
+    BuildCacheStatus, format_bytes, format_gb, is_link_or_junction, measure_build_cache,
+};
 use crate::cli::FinishArgs;
 use crate::cmd::land::shared_land_check_target_dir;
 use crate::cmd::lifecycle::{ORCHESTRATOR_ACTOR, format_cycle_times};
 use crate::cmd::status::{Bypass, bypass_lines, bypassed};
 use crate::cmd::{Ctx, Report};
+use crate::config::CompiledConfig;
 use crate::error::PhaseError;
 use crate::git::{Repo, Worktree, normalize_path};
 use crate::integrity;
@@ -139,7 +145,7 @@ pub struct CleanData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<CleanReason>,
     /// Freshly measured build-cache size in bytes before cleaning (after
-    /// removing worktrees and `target/phase-land-check`). Omitted when the
+    /// removing worktrees, and `target/phase-land-check` when removed first). Omitted when the
     /// cache was not measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_bytes: Option<u64>,
@@ -148,7 +154,8 @@ pub struct CleanData {
     /// preset defines a build-cache folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_gb: Option<f64>,
-    /// Freshly measured build-cache size in bytes after the clean command ran.
+    /// Last measured build-cache size in bytes after the clean command ran (and
+    /// after the land check cache was removed when that was not enough).
     /// Omitted when the command did not run or the cache was not measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_bytes_after: Option<u64>,
@@ -172,6 +179,18 @@ impl CleanData {
     }
 }
 
+/// Why `phase finish` kept or removed the land check cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandCheckReason {
+    /// The build cache is at or below `max_build_cache_gb`.
+    UnderLimit,
+    /// The build cache is above `max_build_cache_gb`.
+    OverLimit,
+    /// No limit applies (`0`, or no preset build-cache folder): always removed.
+    NoLimit,
+}
+
 /// What happened with `<main checkout>/target/phase-land-check`, the shared
 /// target folder and fixed checkout tree of the built-in Rust land check
 /// (T-304, T-459).
@@ -181,6 +200,16 @@ pub struct LandCheckCacheData {
     pub path: String,
     /// True when the folder was deleted (never true with `--dry-run`).
     pub removed: bool,
+    /// True when the folder stays (with `--dry-run`: would surely stay) because
+    /// the build cache is within its limit.
+    pub kept: bool,
+    /// Why it was kept or removed. Omitted when the folder was left alone
+    /// without a decision (a link, or not a directory).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<LandCheckReason>,
+    /// The report line, when it is not the plain removal line.
+    #[serde(skip)]
+    pub line: Option<String>,
     /// Why the folder was left alone without trying to delete it (for example
     /// because it or `target` is a link).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -361,57 +390,14 @@ pub fn run_in(
         }
     }
 
-    data.land_check_cache = clean_land_check_cache(&main_root, args.dry_run);
-    if args.dry_run
-        && data
-            .land_check_cache
-            .as_ref()
-            .is_some_and(|cache| cache.skipped.is_none() && cache.error.is_none())
-    {
-        dry_run_left_out.push(shared_land_check_target_dir(&main_root));
-    }
-
-    let mut still_over_after_clean = false;
-    if let Some(command) = data.clean.command.clone() {
-        let limit_gb = config.max_build_cache_gb();
-        let has_cache_dirs = !config.build_cache_dirs().is_empty();
-        let (reason, should_clean, measured) = if limit_gb <= 0.0 {
-            (CleanReason::NoLimit, true, None)
-        } else if !has_cache_dirs {
-            (CleanReason::NoCacheFolder, true, None)
-        } else {
-            if args.dry_run && dry_run_left_out.is_empty() {
-                // `measure_build_cache` stores to `build-cache.json` whenever
-                // `left_out` is empty; pass a non-existent path inside the
-                // phase directory so `--dry-run` stores nothing (DEC-077).
-                dry_run_left_out.push(repo.phase_dir().join("dry-run"));
-            }
-            let left_out: &[PathBuf] = if args.dry_run { &dry_run_left_out } else { &[] };
-            let status = measure_build_cache(&repo, &config, left_out);
-            let reason = if status.over {
-                CleanReason::OverLimit
-            } else {
-                CleanReason::UnderLimit
-            };
-            (reason, status.over, Some(status))
-        };
-
-        data.clean.reason = Some(reason);
-        if let Some(status) = &measured {
-            data.clean.cache_bytes = Some(status.bytes);
-            data.clean.limit_gb = Some(status.limit_gb);
-        }
-
-        if !args.dry_run && should_clean {
-            run_clean(&command, &main_root, ctx.echo(), &mut data.clean);
-            data.clean.failed = data.clean.failed();
-            if data.clean.ran && measured.is_some() {
-                let after = measure_build_cache(&repo, &config, &[]);
-                data.clean.cache_bytes_after = Some(after.bytes);
-                still_over_after_clean = after.over;
-            }
-        }
-    }
+    let still_over_after_clean = clean_caches(
+        &repo,
+        &config,
+        &main_root,
+        ctx.echo(),
+        dry_run_left_out,
+        &mut data,
+    );
 
     if !args.dry_run {
         let details = serde_json::to_value(&data).map_err(|error| {
@@ -683,34 +669,169 @@ fn restore_line_endings(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Inspects and (unless `dry_run`) removes `<main_root>/target/phase-land-check`
-/// (including its `tree/` checkout and `tree.index`) without following any
-/// symlinks or Windows junctions (T-304, T-459).
-///
-/// `cargo clean --profile dev` keeps `target/phase-land-check`, so `phase finish`
-/// deletes it itself. Returns `None` when the folder does not exist.
-fn clean_land_check_cache(main_root: &Path, dry_run: bool) -> Option<LandCheckCacheData> {
+/// Decides about the land check cache and the clean command: both are driven by
+/// one measurement of the whole build cache. Returns true when the cache is
+/// still above the limit after the clean command ran.
+fn clean_caches(
+    repo: &Repo,
+    config: &CompiledConfig,
+    main_root: &Path,
+    echo: Echo,
+    mut left_out: Vec<PathBuf>,
+    data: &mut FinishData,
+) -> bool {
+    let dry_run = data.dry_run;
+    let mut cache = inspect_land_check_cache(main_root);
+    let command = data.clean.command.clone();
+    let limit_gb = config.max_build_cache_gb();
+    let has_cache_dirs = !config.build_cache_dirs().is_empty();
+
+    if limit_gb <= 0.0 || !has_cache_dirs {
+        if let Some(cache) = cache.as_mut().filter(|cache| removable(cache)) {
+            cache.reason = Some(LandCheckReason::NoLimit);
+            if !dry_run {
+                remove_land_check_cache(cache, main_root);
+            }
+        }
+        data.land_check_cache = cache;
+        if let Some(command) = command {
+            data.clean.reason = Some(if limit_gb <= 0.0 {
+                CleanReason::NoLimit
+            } else {
+                CleanReason::NoCacheFolder
+            });
+            if !dry_run {
+                run_clean(&command, main_root, echo, &mut data.clean);
+                data.clean.failed = data.clean.failed();
+            }
+        }
+        return false;
+    }
+
+    let cache_dir = shared_land_check_target_dir(main_root);
+    if dry_run && left_out.is_empty() {
+        // `measure_build_cache` stores to `build-cache.json` whenever
+        // `left_out` is empty; pass a non-existent path inside the phase
+        // directory so `--dry-run` stores nothing (DEC-077).
+        left_out.push(repo.phase_dir().join("dry-run"));
+    }
+    // Outside a dry run `left_out` is empty, so each measurement is stored.
+    let measure =
+        |left_out: &[PathBuf]| -> BuildCacheStatus { measure_build_cache(repo, config, left_out) };
+    let mut status = measure(&left_out);
+    let first_over = status.over;
+    let mut removed_first = false;
+    if first_over && let Some(cache) = cache.as_mut().filter(|cache| removable(cache)) {
+        let mut without = left_out.clone();
+        without.push(cache_dir.clone());
+        let rest = measure(&without);
+        let folder = status.bytes.saturating_sub(rest.bytes);
+        // Larger than half of the limit (the limit is in SI gigabytes).
+        if folder as f64 > limit_gb * 500_000_000.0 {
+            removed_first = true;
+            if dry_run {
+                status = rest;
+            } else {
+                remove_land_check_cache(cache, main_root);
+                status = measure(&left_out);
+            }
+        }
+    }
+
+    if let Some(command) = command.as_deref() {
+        data.clean.reason = Some(if status.over {
+            CleanReason::OverLimit
+        } else {
+            CleanReason::UnderLimit
+        });
+        data.clean.cache_bytes = Some(status.bytes);
+        data.clean.limit_gb = Some(status.limit_gb);
+        if !dry_run && status.over {
+            run_clean(command, main_root, echo, &mut data.clean);
+            data.clean.failed = data.clean.failed();
+            status = measure(&left_out);
+        }
+    }
+
+    if !dry_run
+        && status.over
+        && let Some(cache) = cache
+            .as_mut()
+            .filter(|cache| removable(cache) && !cache.removed)
+    {
+        remove_land_check_cache(cache, main_root);
+        status = measure(&left_out);
+    }
+
+    if let Some(cache) = cache.as_mut().filter(|cache| removable(cache)) {
+        cache.reason = Some(if first_over {
+            LandCheckReason::OverLimit
+        } else {
+            LandCheckReason::UnderLimit
+        });
+        let size = format!(
+            "{} of {} GB",
+            format_bytes(status.bytes),
+            format_gb(limit_gb)
+        );
+        if dry_run {
+            if removed_first {
+                cache.line = Some(format!(
+                    "Land check cache: would be removed first: {}.",
+                    cache.path
+                ));
+            } else if !status.over {
+                cache.kept = true;
+                cache.line = Some(format!("Land check cache: would be kept ({size})."));
+            } else if command.is_some() {
+                cache.line = Some(format!(
+                    "Land check cache: would be removed if the clean command is not enough: {}.",
+                    cache.path
+                ));
+            }
+        } else if !cache.removed {
+            cache.kept = true;
+            cache.line = Some(format!("Land check cache: kept ({size})."));
+        }
+    }
+    data.land_check_cache = cache;
+
+    let mut still_over = false;
+    if data.clean.ran {
+        data.clean.cache_bytes_after = Some(status.bytes);
+        still_over = status.over;
+    }
+    still_over
+}
+
+/// Looks at `<main_root>/target/phase-land-check` (with its `tree/` checkout
+/// and `tree.index`) without following any symlinks or Windows junctions
+/// (T-304, T-459). Returns `None` when the folder does not exist, and `skipped`
+/// or `error` when it must not be touched.
+fn inspect_land_check_cache(main_root: &Path) -> Option<LandCheckCacheData> {
     let target_dir = main_root.join("target");
     let cache_dir = shared_land_check_target_dir(main_root);
+    let found = |skipped: Option<&str>, error: Option<String>| {
+        Some(LandCheckCacheData {
+            path: display(&cache_dir),
+            removed: false,
+            kept: false,
+            reason: None,
+            line: None,
+            skipped: skipped.map(str::to_owned),
+            error,
+        })
+    };
     let target_meta = match fs::symlink_metadata(&target_dir) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
         Err(err) => {
-            return Some(LandCheckCacheData {
-                path: display(&cache_dir),
-                removed: false,
-                skipped: None,
-                error: Some(format!("cannot inspect {}: {err}", target_dir.display())),
-            });
+            let error = format!("cannot inspect {}: {err}", target_dir.display());
+            return found(None, Some(error));
         }
     };
     if is_link_or_junction(&target_meta) {
-        return Some(LandCheckCacheData {
-            path: display(&cache_dir),
-            removed: false,
-            skipped: Some("target is a link; not followed".to_owned()),
-            error: None,
-        });
+        return found(Some("target is a link; not followed"), None);
     }
     if !target_meta.is_dir() {
         return None;
@@ -720,51 +841,30 @@ fn clean_land_check_cache(main_root: &Path, dry_run: bool) -> Option<LandCheckCa
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
         Err(err) => {
-            return Some(LandCheckCacheData {
-                path: display(&cache_dir),
-                removed: false,
-                skipped: None,
-                error: Some(format!("cannot inspect {}: {err}", cache_dir.display())),
-            });
+            let error = format!("cannot inspect {}: {err}", cache_dir.display());
+            return found(None, Some(error));
         }
     };
     if is_link_or_junction(&cache_meta) {
-        return Some(LandCheckCacheData {
-            path: display(&cache_dir),
-            removed: false,
-            skipped: Some("path is a link; not followed".to_owned()),
-            error: None,
-        });
+        return found(Some("path is a link; not followed"), None);
     }
     if !cache_meta.is_dir() {
-        return Some(LandCheckCacheData {
-            path: display(&cache_dir),
-            removed: false,
-            skipped: Some("path is not a directory".to_owned()),
-            error: None,
-        });
+        return found(Some("path is not a directory"), None);
     }
-    if dry_run {
-        return Some(LandCheckCacheData {
-            path: display(&cache_dir),
-            removed: false,
-            skipped: None,
-            error: None,
-        });
-    }
-    match remove_dir_no_follow(&cache_dir) {
-        Ok(()) => Some(LandCheckCacheData {
-            path: display(&cache_dir),
-            removed: true,
-            skipped: None,
-            error: None,
-        }),
-        Err(err) => Some(LandCheckCacheData {
-            path: display(&cache_dir),
-            removed: false,
-            skipped: None,
-            error: Some(err.to_string()),
-        }),
+    found(None, None)
+}
+
+/// True when the folder may be deleted: a real folder with no earlier failure.
+fn removable(cache: &LandCheckCacheData) -> bool {
+    cache.skipped.is_none() && cache.error.is_none()
+}
+
+/// Deletes the land check cache. `cargo clean --profile dev` keeps it, so
+/// `phase finish` deletes it itself.
+fn remove_land_check_cache(cache: &mut LandCheckCacheData, main_root: &Path) {
+    match remove_dir_no_follow(&shared_land_check_target_dir(main_root)) {
+        Ok(()) => cache.removed = true,
+        Err(err) => cache.error = Some(err.to_string()),
     }
 }
 
@@ -929,6 +1029,9 @@ fn render_land_check_cache(cache: &LandCheckCacheData, dry_run: bool) -> String 
     }
     if let Some(error) = &cache.error {
         return format!("Land check cache: could not remove {}: {error}", cache.path);
+    }
+    if let Some(line) = &cache.line {
+        return line.clone();
     }
     if dry_run {
         format!("Land check cache: would remove {}.", cache.path)

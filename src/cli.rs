@@ -54,11 +54,13 @@ pub enum Command {
     Back(BackArgs),
     /// After DONE: remove merged worktrees started by phase dispatch, and clean if over max_build_cache_gb.
     ///
-    /// Removes merged, clean worktrees started by `phase dispatch` and `target/phase-land-check`,
-    /// then measures the build cache fresh. Runs `clean_cmd` (or the preset default) only when the
-    /// build cache is above `max_build_cache_gb`; at or below the limit the cache is kept. When
-    /// `max_build_cache_gb` is 0 or no preset defines a build-cache folder, `clean_cmd` runs every
-    /// time.
+    /// Removes merged, clean worktrees started by `phase dispatch`, then measures the build
+    /// cache fresh, `target/phase-land-check` included. At or below `max_build_cache_gb` the cache
+    /// and the land check cache are kept. Above it, the land check cache is removed first when it
+    /// alone is larger than half of the limit; then `clean_cmd` (or the preset default) runs while
+    /// the cache is still above the limit; then the land check cache is removed when that was not
+    /// enough. When `max_build_cache_gb` is 0 or no preset defines a build-cache folder, the land
+    /// check cache is removed and `clean_cmd` runs every time.
     Finish(FinishArgs),
     /// Worker: rebase, check, merge and push the task branch, then finish the task (DEC-037).
     Land(LandArgs),
