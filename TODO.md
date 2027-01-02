@@ -11601,6 +11601,7 @@
 - accept: The three texts describe the priority, when it is allowed, and the new lines of phase queue.
 - verify: cargo check --all-targets
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): From T-509: with the tracer off (tracer setting in phase.toml), a Rust test call is not watched, because it also builds. Say so in half a sentence where the warning is explained. A shared call is named "<first test> and N more".
 
 ### T-513 · Live check: priority, times and a hanging test with the real exe
 - status: open
@@ -11659,6 +11660,7 @@
 - accept: The README describes the new behaviour, and no sentence still says that nobody overtakes.
 - verify: cargo test --test help_priority_texts_tests
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): From T-509: with the tracer off (tracer setting in phase.toml), a Rust test call is not watched, because it also builds. Say so in half a sentence where the warning is explained. A shared call is named "<first test> and N more".
 
 ### T-516 · phase finish keeps the land check cache while the build cache is within its limit
 - status: done
