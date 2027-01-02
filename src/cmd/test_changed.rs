@@ -150,6 +150,11 @@
 //! [`select::mark`]. An audit also writes [`LastAudit`]. A file that cannot be
 //! written is a warning, never a failure.
 //!
+//! Expected time (T-508): a run estimates its end from the recorded times of the
+//! selected units ([`select::estimate`]), prints it and reports it to the queue,
+//! once at the start and again when the tests start. The report compares it with
+//! the time the run took.
+//!
 //! Task checks (T-386, DEC-087): every run adds the ID of every pending task
 //! check that it covered to the file `phase run test` named, see
 //! [`select::covered`], so these tests do not run a second time, and says why
@@ -177,7 +182,7 @@ use std::sync::{Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
 
 use crate::accepted;
@@ -190,7 +195,7 @@ use crate::cmd::{Ctx, Report};
 use crate::config::{self, CompiledConfig, PhaseConfig, TestSelectException, TracerMode};
 use crate::error::PhaseError;
 use crate::git::Repo;
-use crate::queue::Target;
+use crate::queue::{self, Progress, Target};
 use crate::runner::{self, Echo, RunOptions, RunOutcome, StartFailure};
 use crate::select::covered::{CheckFiles, Proof, passed_units};
 use crate::select::dart_run::{shared_only_pubspec, without_tool_inputs};
@@ -198,6 +203,7 @@ use crate::select::engine::{
     NoHistoryBase, PathFolders, TraceContext, changed_paths, select_since, select_traced_since,
     traced_inputs,
 };
+use crate::select::estimate::{self, Estimate, estimate};
 use crate::select::js::NODE_KIND;
 use crate::select::js_run::{JsRunner, JsRunnerKind};
 use crate::select::mark::{LastAudit, Mark, SELECTION_PATH_VAR};
@@ -212,8 +218,8 @@ use crate::select::rust_run::{
 };
 pub use crate::select::store::TRACER_ONLY_FAILURE_REASON;
 use crate::select::store::{
-    CLASH_RULE, ClashKind, OtherClash, PassRecord, PassStore, STORE_DIR, SerialCause, TestList,
-    TracedPass, TracedPassInput, timestamp_now,
+    CLASH_RULE, ClashKind, OtherClash, PassRecord, PassStore, RunTimes, STORE_DIR, SerialCause,
+    TestList, TracedPass, TracedPassInput, timestamp_now,
 };
 use crate::select::trace::{
     self, DigestContext, EnvSnapshot, Normalizer, Observation, SplitTrace, TraceLog, TraceRoots,
@@ -2185,10 +2191,13 @@ fn run_selected(
     let outcome = execute(repo, ctx, &plan, tracers, untraced, jobs);
     skip_same_programs(&mut plan.selection, &outcome.same_programs);
     if let Some(error) = &outcome.ended_by {
-        return Ok(early_end_report(&plan, all, false, &outcome, error));
+        let mut report = early_end_report(&plan, all, false, &outcome, error);
+        report_times(&outcome, &mut report);
+        return Ok(report);
     }
     leave_mark(ctx, &plan, all, false);
     let mut report = run_report(&plan, all, &outcome);
+    report_times(&outcome, &mut report);
     report_covered_checks(repo, ctx, &plan, &outcome, &mut report);
     Ok(report)
 }
@@ -2220,11 +2229,16 @@ fn execute(
     jobs: usize,
 ) -> Executed {
     let mut recorder = Recorder::new(repo, plan);
+    recorder.estimate_run(ctx, plan, jobs);
     let outcome = if plan.tracing.traced() {
         run_traced(repo, ctx, plan, tracers, untraced, jobs, &mut recorder)
     } else {
         run_untraced(repo, ctx, plan, &mut recorder)
     };
+    let seconds = recorder.timing.start.elapsed().as_secs_f64();
+    if outcome.is_ok() {
+        recorder.record_run_times();
+    }
     // An early end keeps the passes recorded so far, in the main file as after
     // every other run; the original error is the one that ended the run.
     let saved = recorder.store.save();
@@ -2241,6 +2255,8 @@ fn execute(
         clashes: recorder.clashes,
         findings: recorder.findings,
         store: recorder.store,
+        expected_seconds: recorder.timing.expected_seconds,
+        seconds,
         ended_by: outcome.and(saved).err(),
     }
 }
@@ -2260,8 +2276,43 @@ struct Executed {
     findings: RunFindings,
     /// The pass store after the run.
     store: PassStore,
+    /// See [`Timing::expected_seconds`].
+    expected_seconds: Option<f64>,
+    /// How long the run took, with its preparation.
+    seconds: f64,
     /// The error that ended the run before every unit had a result.
     ended_by: Option<PhaseError>,
+}
+
+/// Adds the expected and the real time of the run to the JSON data of `report`
+/// and, when it ran to its end, to the human text.
+fn report_times(outcome: &Executed, report: &mut Report) {
+    report.data["expected_seconds"] = json!(outcome.expected_seconds);
+    report.data["seconds"] = json!(outcome.seconds);
+    if outcome.ended_by.is_none()
+        && let Some(expected) = outcome.expected_seconds
+        && let Some(line) = estimate::end_line(expected, outcome.seconds)
+    {
+        report.human.push_str(&format!("\n{line}"));
+    }
+}
+
+/// Tells the queue that this run ends in about `seconds`. An in-process caller
+/// (`quiet`) has no seat of its own, so it reports nothing.
+fn report_expected_end(ctx: &Ctx, seconds: f64) {
+    if ctx.quiet {
+        return;
+    }
+    let end = Duration::try_from_secs_f64(seconds)
+        .ok()
+        .and_then(|left| TimeDelta::from_std(left).ok())
+        .and_then(|left| Utc::now().checked_add_signed(left));
+    if let Some(end) = end {
+        queue::report_progress(&Progress {
+            expected_end: Some(end.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            slow: Vec::new(),
+        });
+    }
 }
 
 // ---------------------------------------------------------------- audit
@@ -2293,7 +2344,9 @@ fn run_audit(
     let outcome = execute(repo, ctx, &plan, tracers, untraced, jobs);
     skip_same_programs(&mut chosen, &outcome.same_programs);
     if let Some(error) = &outcome.ended_by {
-        return Ok(early_end_report(&plan, false, true, &outcome, error));
+        let mut report = early_end_report(&plan, false, true, &outcome, error);
+        report_times(&outcome, &mut report);
+        return Ok(report);
     }
     leave_mark(ctx, &plan, false, true);
     let missed = missed_units(&chosen, &outcome.results);
@@ -2310,6 +2363,7 @@ fn run_audit(
         );
     }
     let mut report = audit_report(&plan, &chosen, &outcome, &missed);
+    report_times(&outcome, &mut report);
     report_covered_checks(repo, ctx, &plan, &outcome, &mut report);
     Ok(report)
 }
@@ -2535,6 +2589,20 @@ fn owner(plan: &Plan, index: usize) -> Option<&StackEntry> {
     plan.owners.get(index).and_then(|i| plan.entries.get(*i))
 }
 
+/// The expected and the real times of a run.
+struct Timing {
+    start: Instant,
+    /// When the preparation, mostly the build, was over. A run without the
+    /// tracer builds inside the calls of its runner, so there it is `start`.
+    tests_start: Instant,
+    /// The time of the whole run as estimated at its start.
+    expected_seconds: Option<f64>,
+    /// [`Estimate::raw_seconds`] of the units that really run.
+    raw_seconds: Option<f64>,
+    /// True when a unit never ran because it could not be built.
+    has_build_failure: bool,
+}
+
 /// Records the results of a run and keeps the pass store.
 struct Recorder {
     store: PassStore,
@@ -2555,10 +2623,12 @@ struct Recorder {
     last_save: Instant,
     /// How long after `last_save` the next one is due.
     save_pause: Duration,
+    timing: Timing,
 }
 
 impl Recorder {
     fn new(repo: &Repo, plan: &Plan) -> Self {
+        let start = Instant::now();
         Self {
             store: plan.store.clone(),
             results: Vec::new(),
@@ -2572,7 +2642,92 @@ impl Recorder {
             at: timestamp_now(),
             last_save: Instant::now(),
             save_pause: SAVE_INTERVAL,
+            timing: Timing {
+                start,
+                tests_start: start,
+                expected_seconds: None,
+                raw_seconds: None,
+                has_build_failure: false,
+            },
         }
+    }
+
+    /// Estimates the run of the units `parallel` and `serial` from their times.
+    fn estimate<'u>(
+        &self,
+        parallel: impl Iterator<Item = &'u TestUnit>,
+        serial: impl Iterator<Item = &'u TestUnit>,
+        jobs: usize,
+    ) -> Option<Estimate> {
+        let usual = |unit: &TestUnit| self.store.usual_seconds(&unit.id);
+        let parallel: Vec<Option<f64>> = parallel.map(usual).collect();
+        let serial: Vec<Option<f64>> = serial.map(usual).collect();
+        estimate(&parallel, &serial, jobs, self.store.run_times())
+    }
+
+    /// Estimates the whole run from the selection, before anything is built, and
+    /// tells the user and the queue.
+    fn estimate_run(&mut self, ctx: &Ctx, plan: &Plan, jobs: usize) {
+        let (mut parallel, mut serial) = (Vec::new(), Vec::new());
+        for (index, units) in selected_by_project(plan) {
+            let Some(project) = plan.projects.get(index) else {
+                continue;
+            };
+            for unit in units {
+                // Without the tracer the projects run one after the other.
+                let is_serial = !plan.tracing.traced()
+                    || (plan.serial_cause(&self.store, &unit.id).is_some()
+                        && !plan.is_offered(&self.store, project, unit));
+                if is_serial {
+                    serial.push(unit);
+                } else {
+                    parallel.push(unit);
+                }
+            }
+        }
+        let tests = parallel.len() + serial.len();
+        let Some(expected) = self.estimate(parallel.into_iter(), serial.into_iter(), jobs) else {
+            return;
+        };
+        self.timing.expected_seconds = Some(expected.seconds);
+        self.timing.raw_seconds = Some(expected.raw_seconds);
+        if let Some(line) = estimate::start_line(expected.seconds, tests) {
+            echo_line(ctx, &line);
+        }
+        report_expected_end(ctx, expected.seconds);
+    }
+
+    /// Notes that the preparation is over and only the units of `expected` are
+    /// left to run, and tells the queue the new end.
+    fn tests_start(&mut self, ctx: &Ctx, expected: Option<Estimate>) {
+        self.timing.tests_start = Instant::now();
+        self.timing.raw_seconds = expected.map(|expected| expected.raw_seconds);
+        if let Some(expected) = expected {
+            let preparation = estimate::preparation(self.store.run_times());
+            report_expected_end(ctx, expected.seconds - preparation);
+        }
+    }
+
+    /// Records how long the finished run took compared to its estimate, unless a
+    /// unit did not run: it could not be built, or its command could not be
+    /// started ([`missing_result`]).
+    fn record_run_times(&mut self) {
+        let all_ran = !self.timing.has_build_failure
+            && self
+                .results
+                .iter()
+                .all(|result| result.passed || result.seconds > 0.0);
+        let Some(raw_seconds) = self.timing.raw_seconds.filter(|_| all_ran) else {
+            return;
+        };
+        let Timing {
+            start, tests_start, ..
+        } = self.timing;
+        self.store.record_run_times(RunTimes {
+            raw_seconds,
+            actual_seconds: tests_start.elapsed().as_secs_f64(),
+            prepare_seconds: tests_start.duration_since(start).as_secs_f64(),
+        });
     }
 
     /// Records the finished result of one unit: keeps it for the report and,
@@ -3039,6 +3194,7 @@ fn run_traced(
         }
     }
     for result in build_failures {
+        recorder.timing.has_build_failure = true;
         echo_line(ctx, &format_step_line(&result));
         recorder.store.record_fail(&result.id);
         recorder.push_result(result);
@@ -3061,6 +3217,16 @@ fn run_traced(
         skipped.extend(serial.extract_if(.., is_same));
         runs.skip(&skipped, recorder);
     }
+    let in_calls = shared.iter().flat_map(|call| &call.jobs);
+    let expected = recorder.estimate(
+        in_calls.chain(&alone).map(|job| job.unit),
+        serial
+            .iter()
+            .map(|job| job.unit)
+            .chain(untraced.iter().flat_map(|(_, units)| units.iter().copied())),
+        jobs,
+    );
+    recorder.tests_start(ctx, expected);
     let mut one_by_one: Vec<&TracedJob<'_>> = Vec::new();
     let workers = jobs.clamp(1, (shared.len() + alone.len()).max(1));
     let mut batch: Vec<BatchJob<'_>> = shared.iter().map(BatchJob::Shared).collect();

@@ -28,10 +28,11 @@
 //! [`store`] keeps the record of every unit's last pass; [`mark`] tells
 //! `phase run test` what was picked, and [`rule`] judges by it whether a cycle
 //! gets its test stamp. [`covered`] tells it which task checks need not run any
-//! more.
+//! more. [`estimate`] says how long the selected units will take.
 
 pub mod covered;
 pub mod engine;
+pub mod estimate;
 pub mod files;
 pub mod mark;
 pub mod rule;
