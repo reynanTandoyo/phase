@@ -53,8 +53,13 @@ command directly to skip the line, and do not start the app or test by hand befo
 `LIVE_TEST` has begun. After a failed shared `phase run test` that looks like a
 timeout, repeat it with `phase run test --alone`; do not use `--alone` by default.
 Finish `LIVE_TEST` without pauses; when a question to the user would keep the screen
-for long, tell the user that other projects wait. `phase queue` shows who has the
-screen and both lanes; the orchestrator can free the screen with
+for long, tell the user that other projects wait. `--priority <0-5>` sorts the waiting
+runs of all projects: 0 goes first, 5 last; the same level goes by arrival. The default
+is 5. Leave it out unless it is necessary: the user asked for it, or other projects or
+agents cannot go on until this run is done. Never use it only to wait less. Use the
+highest number that is enough. A running command is never stopped. `phase queue` shows
+who has the screen, both lanes, expected start/end times, and any `slow:` or `it may
+hang` warning; the orchestrator can free the screen with
 `phase queue free-screen --reason "<why>"` when the project that has it is stuck.
 
 ## Worker commands
@@ -75,7 +80,7 @@ You operate every command of `phase` yourself. The commands that loosen a rule t
 
 1. Check state at any time with `phase status --json` (your single source of truth). Without `--json`, DONE and OFF print a short report; `phase status --full` prints all of it. `phase help <command>` explains a command.
 2. Follow the `next` commands in every JSON envelope, and fix every item in `error.fixes` on refusal.
-   - Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through the machine-wide queue (DEC-083): up to four projects share the compute lane when CPU and memory allow it, while `LIVE_TEST` stays one project at a time. Start `phase run`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background (waiting for another project's live test can take hours and outlast a tool call). A `Waiting for` line is normal; never kill or restart a waiting run or `phase advance` (it loses its place), never run the test or build command directly to skip the line, never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
+   - Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through the machine-wide queue (DEC-083): up to four projects share the compute lane when CPU and memory allow it, while `LIVE_TEST` stays one project at a time. Start `phase run`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background (waiting for another project's live test can take hours and outlast a tool call). A `Waiting for` line is normal; never kill or restart a waiting run or `phase advance` (it loses its place), never run the test or build command directly to skip the line, never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`. `--priority <0-5>` sorts the waiting runs of all projects: 0 goes first, 5 last; the same level goes by arrival. The default is 5. Leave it out unless it is necessary: the user asked for it, or other projects or agents cannot go on until this run is done. Never use it only to wait less. Use the highest number that is enough. A running command is never stopped. `phase queue` and `phase status` show about when a running command ends and when a waiting one starts and ends. When a run takes longer than expected, look at `phase queue`: a line `slow:` or `it may hang` names the test (a shared call is named `<first test> and N more`; with the tracer off in `phase.toml`, a Rust test call is not watched because it also builds). `phase` never stops it; look at that test first, and stop the run only when it really hangs.
 3. Start a cycle with `phase start` (optional `--only <ID>` or `--exclude <ID>`; scope is frozen once started). Scope a cycle with `phase start --only <top milestone>`: a milestone ID covers every task below it at any depth, through nested sub-milestones.
 4. In `CODE`:
    - Dispatch each ready in-scope task with `phase dispatch <id>`. Never dispatch a milestone; `phase dispatch` refuses one.
@@ -101,7 +106,7 @@ You operate every command of `phase` yourself. The commands that loosen a rule t
    - If it fails, or you find a bug by hand while checking, file each bug with `todo add`, then record the same bug with `dossier found "<what was seen>" --task <new task id> --topic <topic> --evidence "<how it was seen>" --agent <name>`. The `LIVE_TEST -> DONE` gate refuses until every task filed during `LIVE_TEST` has a linked finding (DEC-027). Then run `phase advance` to reach `DONE`.
    - A task deferred out of the cycle (`phase defer`) is closed after its hand check. `phase status` prints the exact command under each deferred task and in `next`: `todo done <id> --from-blocked --no-verify --force --commit HEAD --note "<what the hand check showed>" --agent <agent>`. It is one step: `--from-blocked` lets `todo done` take a blocked task (the status drops it for a task that is only open), and `--no-verify --force` skips the manual verify that would otherwise stop it. Run it only after you did the hand check, and put the result in `--note`.
 8. In `DONE`:
-   - Run `phase finish` (preview with `phase finish --dry-run`). It removes every linked worktree started by `phase dispatch` whose branch is merged into the target branch and that has no uncommitted changes, deletes that branch, then runs the clean command only when the build cache is above `max_build_cache_gb` (DEC-077; `phase run clean` cleans whatever the size is). Only worktrees recorded by `phase dispatch` are ever removed; unmerged or dirty ones are kept and listed, and worktrees phase did not start are listed and left alone. It never forces a removal; exit `1` means a removal failed: fix what it lists and run it again. A failed clean command is only a warning.
+   - Run `phase finish` (preview with `phase finish --dry-run`). It removes every linked worktree started by `phase dispatch` whose branch is merged into the target branch and that has no uncommitted changes, deletes that branch, then keeps the build cache and the land check cache while the build cache is within `max_build_cache_gb`, and cleans them above that limit (DEC-077; `phase run clean` cleans whatever the size is). Only worktrees recorded by `phase dispatch` are ever removed; unmerged or dirty ones are kept and listed, and worktrees phase did not start are listed and left alone. It never forces a removal; exit `1` means a removal failed: fix what it lists and run it again. A failed clean command is only a warning.
    - After fixes outside a cycle (`DONE` or `OFF`), use `phase run test`, `phase run build` and `phase run live-check` instead of the commands themselves. These plain runs are queued and recorded; they give no stamp, open no gate and run no task checks.
    - Start the next cycle with `phase start`.
 
@@ -186,6 +191,7 @@ Follow the rules for the active phase and report back to your orchestrator.
 - Heavy commands and `LIVE_TEST` phases of all projects on this PC coordinate through the machine-wide queue (DEC-083): up to four projects share the compute lane when CPU and memory allow it, while `LIVE_TEST` stays one project at a time. Start `phase run ...`, `phase baseline`, `phase test-changed`, and `phase advance` from `BUILD` in the background: the wait plus the run can outlast a tool call.
 - A `Waiting for ...` line is normal; `phase queue` shows who has the screen and who is ahead. Never kill or restart a waiting run or `phase advance`, since it then loses its place.
 - Never run the test or build command directly to skip the line, and never set `PHASE_QUEUE_DIR` or `PHASE_QUEUE_TOKEN`.
+- A dispatched worker never uses `--priority`.
 
 ## Rules Per Phase
 
