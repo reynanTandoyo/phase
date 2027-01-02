@@ -11618,9 +11618,8 @@
 - note (2027-01-02, phase-T-512-antigravity): done — Updated orchestrator.md, worker.md, and SKILL.md to document --priority, queue time estimates, slow/hanging test warnings, and worker priority rules
 
 ### T-513 · Live check: priority, times and a hanging test with the real exe
-- status: claimed
+- status: done
 - owner: phase-T-513-antigravity
-- claimed: 2027-01-02T19:24+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Only real processes show that several runs agree on one order.
@@ -11638,8 +11637,11 @@
   6. Files may use CRLF: normalise line endings before changing multi-line text.
 - accept: The script passes with the new build, and its order, times and hang parts fail with 2.5.0.
 - verify: python -m py_compile live/queue_order.py live/run.py
+- commit: 60d2877279094883069c83df1334bd5abf44db97
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): live/land_cache.py (T-521) is a pattern for the fake tools, wait limits and checks. phase says nothing about a start that it does not know (a running command past its expected end, or a wait for memory or CPU).
+- note (2027-01-02, phase-T-513-antigravity): done — Added live/queue_order.py and registered it in live/run.py; py_compile clean, live run deferred to LIVE_TEST
 
 ### T-514 · Version 2.6.0 and its changelog
 - status: open
@@ -11658,8 +11660,10 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-515 · The README explains priority, estimates and the warning
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-515-claude
+- claimed: 2027-01-02T19:26+01:00
+- session: 9a057a9e-ed30-4212-b5ae-a2e388f9f1b0
 - priority: P1 · difficulty: 1 · type: feature
 - milestone: T-503
 - why: The README still says that nobody overtakes.
