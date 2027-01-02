@@ -11512,8 +11512,10 @@
 - note (2027-01-02, phase-T-508-claude): done — test-changed estimates its time from the recorded unit times, prints it, reports the expected end to the queue and records how good the estimate was (CODE; tests not run yet)
 
 ### T-509 · A test that runs far longer than usual is named in a warning
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-509-claude
+- claimed: 2027-01-02T19:14+01:00
+- session: df62398a-f3b1-441a-a195-a3e77032cb4e
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: Tests have no time limit, so a hanging one holds the queue until somebody notices (M63: about 10 minutes).
@@ -11729,10 +11731,8 @@
 - note (2027-01-02, phase-T-518-claude): done — Waiting tasks keep their marker and are members of the next group check; 5 new exe tests in land_merging_members_tests, clippy clean, tests run in TEST; tests/support/land_exe.rs did not exist, so the Lab is copied
 
 ### T-519 · Tasks whose group check became void are checked again together, not one by one
-- status: claimed
+- status: done
 - owner: phase-T-519-claude
-- claimed: 2027-01-02T19:10+01:00
-- session: 37f75f78-565a-4903-ace6-a39806b37cef
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-503
 - why: GitHub #90: when another Rust change lands during a group check, each task repeats the check alone while it holds the land lock. In the landing record of that cycle 16 of the first 17 checked landings were repeated.
@@ -11751,8 +11751,11 @@
   7. Tests with the Lab of tests/land_together_tests.rs: three tasks pass together, a commit made by hand in another crate lands before them, all three land after exactly one more check; the same with a hand-made commit before each round ends under the lock after 2 rounds; a task that fails in the second check gets the error and the others land; an own land_check_cmd repeats under the lock as before.
 - accept: When a foreign Rust commit lands during a group check, the whole group lands after one more shared check.
 - verify: cargo test --test land_rejoin_tests --test land_together_tests --test land_joining_uses_exe_tests
+- commit: 372720003307e2686a50a083443f14ecb9064066
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): tests/support/land_exe.rs does not exist. Move the Lab (and Land, wait_until and what they need) of tests/land_merging_members_tests.rs unchanged into the new tests/support/land_lab.rs, use it there and in tests/land_rejoin_tests.rs, and add what you need. Leave tests/land_together_tests.rs as it is. No test file over 500 lines.
+- note (2027-01-02, phase-T-519-claude): done — Void group checks are repeated together: the task gives the land lock back and joins the next group check, at most 2 rounds, then under the lock. Different from step 2: a task that passed alone keeps the lock when no other task waits, because land_joining_uses_exe_tests requires it. Markers stay as is_rejoining until the task is in the check line, so the next leader waits for all members. 4 new tests in land_rejoin_tests, Lab moved to support/land_lab.rs; clippy clean, tests not run yet (CODE).
 
 ### T-520 · README and playbook describe the kept cache and the shared check
 - status: open
@@ -11771,6 +11774,7 @@
 - accept: No text says any more that finish always deletes target/phase-land-check or that a target folder in the worktree changes the check.
 - verify: cargo check --all-targets
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): From T-519: a void group is checked again together (at most 2 rounds, then under the land lock). A task that passed alone while no other task waits keeps the land lock and repeats its check there.
 
 ### T-521 · Live check: the cache survives a cycle and waiting tasks share one check
 - status: open
