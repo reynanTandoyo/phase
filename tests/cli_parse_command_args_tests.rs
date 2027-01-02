@@ -308,42 +308,22 @@ fn heavy_commands_take_priority() -> TestResult {
                     })
     ));
 
-    assert!(matches!(command(&["test-changed"])?, Command::TestChanged(a) if a.priority.is_none()));
-    assert!(matches!(
-        command(&["test-changed", "--priority", "0"])?,
-        Command::TestChanged(a) if a.priority == Some(0)
-    ));
-    assert!(matches!(
-        command(&["test-changed", "--priority", "5"])?,
-        Command::TestChanged(a) if a.priority == Some(5)
-    ));
-    assert!(parse(&["test-changed", "--priority", "6"]).is_err());
-    assert!(parse(&["test-changed", "--priority", "-1"]).is_err());
-
-    assert!(matches!(command(&["baseline"])?, Command::Baseline(a) if a.priority.is_none()));
-    assert!(matches!(
-        command(&["baseline", "--priority", "0"])?,
-        Command::Baseline(a) if a.priority == Some(0)
-    ));
-    assert!(matches!(
-        command(&["baseline", "--priority", "5"])?,
-        Command::Baseline(a) if a.priority == Some(5)
-    ));
-    assert!(parse(&["baseline", "--priority", "6"]).is_err());
-    assert!(parse(&["baseline", "--priority", "-1"]).is_err());
+    fn level(command: Command) -> Option<u8> {
+        match command {
+            Command::TestChanged(a) => a.priority,
+            Command::Baseline(a) => a.priority,
+            Command::Advance(a) => a.priority,
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+    for name in ["test-changed", "baseline", "advance"] {
+        assert_eq!(level(command(&[name])?), None);
+        assert_eq!(level(command(&[name, "--priority", "0"])?), Some(0));
+        assert_eq!(level(command(&[name, "--priority", "5"])?), Some(5));
+        assert!(parse(&[name, "--priority", "6"]).is_err());
+        assert!(parse(&[name, "--priority", "-1"]).is_err());
+    }
     assert!(parse(&["baseline", "accept", "--priority", "0"]).is_err());
-
-    assert!(matches!(command(&["advance"])?, Command::Advance(a) if a.priority.is_none()));
-    assert!(matches!(
-        command(&["advance", "--priority", "0"])?,
-        Command::Advance(a) if a.priority == Some(0)
-    ));
-    assert!(matches!(
-        command(&["advance", "--priority", "5"])?,
-        Command::Advance(a) if a.priority == Some(5)
-    ));
-    assert!(parse(&["advance", "--priority", "6"]).is_err());
-    assert!(parse(&["advance", "--priority", "-1"]).is_err());
     Ok(())
 }
 

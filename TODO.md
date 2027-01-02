@@ -11533,8 +11533,9 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-510 · phase queue and phase status show level, start, end and what hangs
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-510-antigravity
+- claimed: 2027-01-02T19:12+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: phase queue shows only the usual time of what runs, and nothing about what waits.
