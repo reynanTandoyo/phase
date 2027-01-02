@@ -119,6 +119,32 @@ fn checking_single_reason(task: &str) -> String {
     format!("{CHECKING_SINGLE_PREFIX}{task}")
 }
 
+/// The `LandEntry.reason` while `own_task` checks `tasks`; `None` when it checks
+/// only itself.
+fn checking_reason(tasks: &[String], own_task: &str) -> Option<String> {
+    match tasks {
+        [] => None,
+        [only] if only.eq_ignore_ascii_case(own_task) => None,
+        [only] => Some(checking_single_reason(only)),
+        _ => Some(checking_together_reason(tasks)),
+    }
+}
+
+/// The task IDs in the trees of `combined`, in batch order.
+fn combined_task_ids(combined: &land_batch::Combined) -> Vec<String> {
+    combined
+        .trees
+        .iter()
+        .map(|entry| entry.member.task.clone())
+        .collect()
+}
+
+fn is_member(members: &[land_batch::Ready], task: &str) -> bool {
+    members
+        .iter()
+        .any(|member| member.task.eq_ignore_ascii_case(task))
+}
+
 /// Extracts the task IDs currently being checked from a `LandCheckLine`
 /// holder's `reason` when a grouped check is running (DEC-099).
 pub(crate) fn checking_tasks(reason: Option<&str>) -> Option<Vec<&str>> {
@@ -476,11 +502,8 @@ fn run_land_inner(
                 .with_fix(format!("phase land {}", land.record.task_id)));
             }
             FfOutcome::LocalChanges(message) => {
-                remove_merging_if_pid(
-                    &land.main.phase_dir(),
-                    &land.record.task_id,
-                    std::process::id(),
-                );
+                // The next group check contains this task, but does not wait for it.
+                mark_merging_waiting(&land.main.phase_dir(), &land.record.task_id);
                 let wait_start = *dirty_wait_started.get_or_insert_with(Instant::now);
                 let elapsed = wait_start.elapsed();
                 if elapsed >= clean_wait.wait_limit {
@@ -521,9 +544,10 @@ fn run_land_inner(
     let push = push_target(&land);
     let is_follow_up = follow_up.is_some();
     let checked_commit = match &check_state {
+        // Also after a check of this task alone: a later group may contain it.
         CheckState::Passed {
             group: Some(group), ..
-        } if group.tasks.len() > 1 => Some(group.own_commit.as_str()),
+        } => Some(group.own_commit.as_str()),
         _ => None,
     };
     record_land(
@@ -2251,6 +2275,9 @@ fn run_shared_rust_batch_check(
         // finish fast-forwarding the target branch before reading target HEAD.
         wait_for_merging(&phase_dir, task);
 
+        // Read before the target: a task that lands in between is then on the
+        // target and left out, instead of missing from both.
+        let mut already_passed = passed_not_landed(&phase_dir, task, check.command);
         let batch_target = check_ctx
             .land
             .main
@@ -2259,22 +2286,24 @@ fn run_shared_rust_batch_check(
         if batch_members.is_empty() {
             batch_members.push(own_ready.clone());
         }
-        let combined =
-            land_batch::combine(check_ctx.land.main.root(), &batch_target, &batch_members)?;
+        already_passed.retain(|passed| {
+            !is_member(&batch_members, &passed.task)
+                && check_ctx
+                    .land
+                    .main
+                    .is_ancestor(&passed.commit, &batch_target)
+                    .is_ok_and(|is_on_target| !is_on_target)
+        });
+        let mut combined = land_batch::combine_behind_passed(
+            check_ctx.land.main.root(),
+            &batch_target,
+            &mut already_passed,
+            &batch_members,
+        )?;
 
         if !combined.trees.is_empty() {
-            let combined_tasks: Vec<String> = combined
-                .trees
-                .iter()
-                .map(|entry| entry.member.task.clone())
-                .collect();
-            if combined_tasks.len() > 1 {
-                check_guard.set_reason(Some(checking_together_reason(&combined_tasks)));
-            } else if let Some(only) = combined_tasks.first()
-                && !only.eq_ignore_ascii_case(task)
-            {
-                check_guard.set_reason(Some(checking_single_reason(only)));
-            }
+            let combined_tasks = combined_task_ids(&combined);
+            check_guard.set_reason(checking_reason(&combined_tasks, task));
 
             clear_legacy_land_check_cache(
                 check_ctx.land.main.root(),
@@ -2299,20 +2328,46 @@ fn run_shared_rust_batch_check(
 
             let mut outcomes: HashMap<String, runner::RunOutcome> = HashMap::new();
             let mut runs: u32 = 0;
-            let verdict = land_batch::judge(&combined.trees, |tree| {
-                let folder = land_tree::prepare(check_ctx.land.main.root(), tree)?;
-                runs = runs.saturating_add(1);
-                let outcome = run_check_command(
-                    check_ctx.land,
-                    &folder,
-                    Some(shared_target_dir),
-                    check.command,
-                    &current_changed,
+            let verdict = loop {
+                let verdict = land_batch::judge(&combined.trees, |tree| {
+                    if let Some(outcome) = outcomes.get(tree) {
+                        return Ok(outcome.success());
+                    }
+                    let folder = land_tree::prepare(check_ctx.land.main.root(), tree)?;
+                    runs = runs.saturating_add(1);
+                    let outcome = run_check_command(
+                        check_ctx.land,
+                        &folder,
+                        Some(shared_target_dir),
+                        check.command,
+                        &current_changed,
+                    )?;
+                    let passed = outcome.success();
+                    outcomes.insert(tree.to_owned(), outcome);
+                    Ok(passed)
+                })?;
+                // A task that already passed never gets a failure from here: it
+                // is left out and the rest is judged again.
+                let Some(breaking) = verdict
+                    .failed
+                    .as_ref()
+                    .filter(|failed| is_member(&already_passed, &failed.task))
+                else {
+                    break verdict;
+                };
+                (check_ctx.echo)(&format!(
+                    "{} passed before but breaks on the current {}; checking the rest without it...",
+                    breaking.task, check_ctx.land.target
+                ));
+                already_passed.retain(|passed| passed.task != breaking.task);
+                combined = land_batch::combine_behind_passed(
+                    check_ctx.land.main.root(),
+                    &batch_target,
+                    &mut already_passed,
+                    &batch_members,
                 )?;
-                let passed = outcome.success();
-                outcomes.insert(tree.to_owned(), outcome);
-                Ok(passed)
-            })?;
+                check_guard.set_reason(checking_reason(&combined_task_ids(&combined), task));
+            };
 
             // Write merging markers and results for all judged members BEFORE
             // releasing the LandCheckLine lock.
@@ -2328,7 +2383,11 @@ fn run_shared_rust_batch_check(
                 .collect();
             let mut own_passed = false;
             for member in &verdict.passed {
-                let _ = write_merging(&phase_dir, &member.task, member.pid);
+                if is_member(&already_passed, &member.task) {
+                    // It has its pass and its marker from an earlier check.
+                    continue;
+                }
+                let _ = write_merging(&phase_dir, member);
                 if member.task.eq_ignore_ascii_case(task) {
                     own_passed = true;
                 } else {
@@ -2512,12 +2571,38 @@ fn batch_failed_error(
         .with_fix(format!("phase land {task}"))
 }
 
-/// Marker for a task that just passed a shared batch check and is currently
-/// fast-forwarding onto the target branch.
+/// Marker for a task that passed a shared batch check and has not landed yet.
+/// The next group check contains it (GitHub #90).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MergingMarker {
     task: String,
     pid: u32,
+    /// The commit that passed, as in [`land_batch::Ready`]. Missing in markers of
+    /// older versions, like the next two.
+    #[serde(default)]
+    commit: Option<String>,
+    /// Merge base of `commit` with the target.
+    #[serde(default)]
+    base: Option<String>,
+    /// The check command that passed.
+    #[serde(default)]
+    command: Option<String>,
+    /// True while the task waits for a clean main checkout, which can take long:
+    /// the next leader does not wait for it.
+    #[serde(default)]
+    is_waiting: bool,
+}
+
+impl MergingMarker {
+    fn into_ready(self) -> Option<land_batch::Ready> {
+        Some(land_batch::Ready {
+            task: self.task,
+            commit: self.commit?,
+            base: self.base?,
+            command: self.command?,
+            pid: self.pid,
+        })
+    }
 }
 
 fn merging_dir(phase_dir: &Path) -> PathBuf {
@@ -2528,15 +2613,63 @@ fn merging_path(phase_dir: &Path, task: &str) -> PathBuf {
     merging_dir(phase_dir).join(format!("{}.json", safe_task_name(task)))
 }
 
-fn write_merging(phase_dir: &Path, task: &str, pid: u32) -> Result<(), PhaseError> {
-    let marker = MergingMarker {
-        task: task.to_owned(),
-        pid,
-    };
-    let bytes = serde_json::to_vec(&marker).map_err(|err| {
+fn write_merging(phase_dir: &Path, member: &land_batch::Ready) -> Result<(), PhaseError> {
+    write_merging_marker(
+        phase_dir,
+        &MergingMarker {
+            task: member.task.clone(),
+            pid: member.pid,
+            commit: Some(member.commit.clone()),
+            base: Some(member.base.clone()),
+            command: Some(member.command.clone()),
+            is_waiting: false,
+        },
+    )
+}
+
+/// Marks the marker of this process, when it has one, as waiting for a clean
+/// main checkout.
+fn mark_merging_waiting(phase_dir: &Path, task: &str) {
+    let marker = land_batch::read_file_retrying(&merging_path(phase_dir, task))
+        .and_then(|bytes| serde_json::from_slice::<MergingMarker>(&bytes).ok());
+    if let Some(mut marker) = marker
+        && marker.pid == std::process::id()
+        && !marker.is_waiting
+    {
+        marker.is_waiting = true;
+        let _ = write_merging_marker(phase_dir, &marker);
+    }
+}
+
+/// The tasks that passed `command` in an earlier check and have not landed yet,
+/// in the order of the land line; those not in the line yet come last.
+fn passed_not_landed(phase_dir: &Path, own_task: &str, command: &str) -> Vec<land_batch::Ready> {
+    let mut passed: Vec<land_batch::Ready> = read_living_merging(&merging_dir(phase_dir), own_task)
+        .into_iter()
+        .filter_map(MergingMarker::into_ready)
+        .filter(|ready| ready.command == command)
+        .collect();
+    let line = LandLine::at(phase_dir).snapshot();
+    let order: Vec<&str> = line
+        .holder
+        .iter()
+        .chain(&line.waiting)
+        .map(|entry| entry.task.as_str())
+        .collect();
+    passed.sort_by_key(|ready| {
+        order
+            .iter()
+            .position(|task| task.eq_ignore_ascii_case(&ready.task))
+            .unwrap_or(order.len())
+    });
+    passed
+}
+
+fn write_merging_marker(phase_dir: &Path, marker: &MergingMarker) -> Result<(), PhaseError> {
+    let bytes = serde_json::to_vec(marker).map_err(|err| {
         PhaseError::command_failed(format!("cannot encode land merging marker: {err}"))
     })?;
-    write_atomic(merging_path(phase_dir, task), &bytes)
+    write_atomic(merging_path(phase_dir, &marker.task), &bytes)
 }
 
 fn remove_merging_if_pid(phase_dir: &Path, task: &str, pid: u32) {
@@ -2562,7 +2695,7 @@ fn read_living_merging(dir: &Path, own_task: &str) -> Vec<MergingMarker> {
         if path.extension().and_then(OsStr::to_str) != Some("json") {
             continue;
         }
-        let Ok(bytes) = fs::read(&path) else {
+        let Some(bytes) = land_batch::read_file_retrying(&path) else {
             continue;
         };
         let Ok(marker) = serde_json::from_slice::<MergingMarker>(&bytes) else {
@@ -2588,7 +2721,8 @@ fn wait_for_merging(phase_dir: &Path, own_task: &str) {
     let dir = merging_dir(phase_dir);
     let started = Instant::now();
     loop {
-        let entries = read_living_merging(&dir, own_task);
+        let mut entries = read_living_merging(&dir, own_task);
+        entries.retain(|entry| !entry.is_waiting);
         if entries.is_empty() || started.elapsed() >= MERGING_WAIT_LIMIT {
             return;
         }

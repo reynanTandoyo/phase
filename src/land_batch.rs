@@ -290,6 +290,42 @@ pub fn combine(main_root: &Path, target: &str, members: &[Ready]) -> Result<Comb
     combine_with_git(OsStr::new("git"), main_root, target, members)
 }
 
+/// Combines `passed` (tasks that passed an earlier check but have not landed yet)
+/// and `members` behind them with [`combine`].
+///
+/// A passed task that conflicts with the first member, the one that leads the
+/// check, is removed from `passed`: otherwise the leader would be left out and
+/// nothing new would be checked.
+pub fn combine_behind_passed(
+    main_root: &Path,
+    target: &str,
+    passed: &mut Vec<Ready>,
+    members: &[Ready],
+) -> Result<Combined, PhaseError> {
+    loop {
+        let all: Vec<Ready> = passed.iter().chain(members).cloned().collect();
+        let combined = combine(main_root, target, &all)?;
+        let Some(leader) = members
+            .first()
+            .filter(|leader| !passed.is_empty() && combined.left_out.contains(leader))
+        else {
+            return Ok(combined);
+        };
+        let mut fitting = Vec::new();
+        for task in passed.iter() {
+            let pair = [task.clone(), leader.clone()];
+            if combine(main_root, target, &pair)?.left_out.is_empty() {
+                fitting.push(task.clone());
+            }
+        }
+        if fitting.len() == passed.len() {
+            // The leader fits each of them, but not all of them together.
+            fitting.clear();
+        }
+        *passed = fitting;
+    }
+}
+
 fn combine_with_git(
     git_program: &OsStr,
     main_root: &Path,
@@ -506,7 +542,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
 
 /// Reads a file, retrying briefly on transient Windows sharing errors while
 /// another process atomically replaces it.
-fn read_file_retrying(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_file_retrying(path: &Path) -> Option<Vec<u8>> {
     const ATTEMPTS: u32 = 5;
     for attempt in 1..=ATTEMPTS {
         match fs::read(path) {
