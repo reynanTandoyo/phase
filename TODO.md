@@ -11644,8 +11644,8 @@
 - note (2027-01-02, phase-T-513-antigravity): done — Added live/queue_order.py and registered it in live/run.py; py_compile clean, live run deferred to LIVE_TEST
 
 ### T-514 · Version 2.6.0 and its changelog
-- status: open
-- owner: —
+- status: done
+- owner: phase-T-514-antigravity
 - priority: P1 · difficulty: 1 · type: feature
 - milestone: T-503
 - why: Each release has its number and a changelog entry.
@@ -11657,8 +11657,11 @@
   2. Add `## 2.6.0 (<date of the release>)` on top of CHANGELOG.md in the form of 2.5.0: one line for M65, a note that every project on the PC needs 2.6.0 for the priority to work and that phase agents install and phase skill install bring the new texts, then one bullet per change with its task ID.
 - accept: phase version says 2.6.0 and the changelog has an entry for it.
 - verify: cargo check --all-targets
+- commit: f50425be9c325000b1ab5633c505291f237cce15
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): Release date in the changelog: 2027-01-02. T-520 (README for #90) lands beside this task; list it with the #90 changes.
+- note (2027-01-02, phase-T-514-antigravity): done — Set version 2.6.0 in Cargo.toml and Cargo.lock and added 2.6.0 changelog entry for M65
 
 ### T-515 · The README explains priority, estimates and the warning
 - status: done
