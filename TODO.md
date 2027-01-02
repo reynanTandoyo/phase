@@ -11409,9 +11409,8 @@
 - note (2027-01-02, phase-T-504-claude): done — Queue::with_priority and Entry.priority; both lanes go by level, then arrival; by arrival only while an older or unreadable ticket waits; new <lane>.start lock around a start, taken only when a seat and room seem free; tests written, not run yet (CODE)
 
 ### T-505 · --priority on run, test-changed, baseline and advance
-- status: claimed
+- status: done
 - owner: phase-T-505-antigravity
-- claimed: 2027-01-02T19:05+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Agents need a way to ask for a place further ahead, and only when it is necessary.
@@ -11429,8 +11428,11 @@
   6. New tests: 0 and 5 are accepted, 6 and -1 are refused with exit 2, no option means 5, `phase run --priority 0 test` and `phase run test --priority 0` mean the same, the journal has the level only when it is not 5.
 - accept: phase run, test-changed, baseline and advance accept --priority 0 to 5, everything else is refused with exit 2, and the level reaches the ticket and the journal.
 - verify: cargo test --test priority_option_tests --test cli_parse_command_args_tests --test baseline_tests
+- commit: 944417d081a3a6a19afd74865fef04b228bb6551
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, phase-T-505-antigravity): claimed beside T-506 (shared files)
+- note (2027-01-02, phase-T-505-antigravity): done — Added --priority (0-5, default 5) to run, test-changed, baseline and advance, wired through queue acquisition and retry-alone, logged non-default priority in journal entries, and added CLI/journal/queue tests; clippy clean (CODE)
 
 ### T-506 · phase remembers how long each test took
 - status: done
@@ -11485,8 +11487,10 @@
 - note (2027-01-02, phase-T-507-antigravity): done — Added Progress and SlowTest types, <seat>.progress.json with token validation, Queue::report_progress and QueueGuard::report_progress, LaneSnapshot.progress, removal on guard drop, and integration tests (CODE; tests not run yet)
 
 ### T-508 · The end of a test run is estimated from the times of its selected tests
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-508-claude
+- claimed: 2027-01-02T19:10+01:00
+- session: 3e06259a-91e8-41f2-8b64-d5dd0951f7de
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: The time of the run before was wrong by more than a factor of two in 9 of 21 comparisons.
@@ -11504,6 +11508,7 @@
 - accept: From the second run on a test run says about how long it takes, says nothing when it does not know enough, and reports at the end how good the estimate was.
 - verify: cargo test --test select_estimate_tests --test test_changed_estimate_tests
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-508-claude): claimed beside T-505 (shared files)
 
 ### T-509 · A test that runs far longer than usual is named in a warning
 - status: open
@@ -11720,8 +11725,10 @@
 - note (2027-01-02, phase-T-518-claude): done — Waiting tasks keep their marker and are members of the next group check; 5 new exe tests in land_merging_members_tests, clippy clean, tests run in TEST; tests/support/land_exe.rs did not exist, so the Lab is copied
 
 ### T-519 · Tasks whose group check became void are checked again together, not one by one
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-519-claude
+- claimed: 2027-01-02T19:10+01:00
+- session: 37f75f78-565a-4903-ace6-a39806b37cef
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-503
 - why: GitHub #90: when another Rust change lands during a group check, each task repeats the check alone while it holds the land lock. In the landing record of that cycle 16 of the first 17 checked landings were repeated.
