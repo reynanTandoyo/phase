@@ -11596,8 +11596,9 @@
 - note (2027-01-02, phase-T-511-claude): done — A waiting test run writes its own estimate into its ticket (test-changed --dry-run as a child process, killed when the turn comes); --dry-run has expected_seconds; forecast is unknown for an overdue command or an idle lane (CODE; tests not run yet)
 
 ### T-512 · The playbooks explain priority, estimates and the warning
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-512-antigravity
+- claimed: 2027-01-02T19:24+01:00
 - priority: P1 · difficulty: 1 · type: feature
 - milestone: T-503
 - why: Agents use the priority only when necessary when the texts say what that means.
@@ -11615,8 +11616,9 @@
 - note (2027-01-02, claude-opus-5.5): From T-509: with the tracer off (tracer setting in phase.toml), a Rust test call is not watched, because it also builds. Say so in half a sentence where the warning is explained. A shared call is named "<first test> and N more".
 
 ### T-513 · Live check: priority, times and a hanging test with the real exe
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-513-antigravity
+- claimed: 2027-01-02T19:24+01:00
 - priority: P1 · difficulty: 2 · type: feature
 - milestone: T-503
 - why: Only real processes show that several runs agree on one order.
@@ -11673,6 +11675,7 @@
 - verify: cargo test --test help_priority_texts_tests
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): From T-509: with the tracer off (tracer setting in phase.toml), a Rust test call is not watched, because it also builds. Say so in half a sentence where the warning is explained. A shared call is named "<first test> and N more".
+- note (2027-01-02, claude-opus-5.5): From T-511: the expected time counts only the tests that phase test-changed selects. Test stages and deferred task checks of phase run test come on top. Say so in one sentence. Where a start is not known, phase queue says nothing.
 
 ### T-516 · phase finish keeps the land check cache while the build cache is within its limit
 - status: done
