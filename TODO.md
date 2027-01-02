@@ -11784,8 +11784,10 @@
 - note (2027-01-02, phase-T-519-claude): done — Void group checks are repeated together: the task gives the land lock back and joins the next group check, at most 2 rounds, then under the lock. Different from step 2: a task that passed alone keeps the lock when no other task waits, because land_joining_uses_exe_tests requires it. Markers stay as is_rejoining until the task is in the check line, so the next leader waits for all members. 4 new tests in land_rejoin_tests, Lab moved to support/land_lab.rs; clippy clean, tests not run yet (CODE).
 
 ### T-520 · README and playbook describe the kept cache and the shared check
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-520-claude
+- claimed: 2027-01-02T19:30+01:00
+- session: ce7e5681-0fb1-4bd9-9f65-688d49b7a583
 - priority: P1 · difficulty: 1 · type: feature
 - milestone: T-503
 - why: The README says that finish deletes the folder and that only a worktree without a target folder uses it.
