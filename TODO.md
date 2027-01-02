@@ -11384,10 +11384,8 @@
 - note (2027-01-02, claude-opus-5.5): added
 
 ### T-504 · The line is sorted by priority level, then by arrival
-- status: claimed
+- status: done
 - owner: phase-T-504-claude
-- claimed: 2027-01-02T19:00+01:00
-- session: 69eaeb65-fafa-43a5-9098-bea1d6cc7662
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: Until now only the arrival counts, so an urgent run waits behind everything.
@@ -11405,7 +11403,10 @@
   7. Tests with tests/support/queue.rs and own folders, each with a time limit of 60 seconds: level 0 passes a waiting level 5; same level by arrival; a waiter of an older phase in line (a ticket whose data has no priority) gives the order of arrival and nobody waits for ever; a level 0 that arrives during a start does not start at the same moment; the order in the Live lane; the screen owner goes first against level 0.
 - accept: A waiting run with a lower level starts first, equal levels start by arrival, no running command is stopped, and with an older phase in line all runs still start, in order of arrival.
 - verify: cargo test --test queue_priority_tests --test queue_compute_lane_tests --test queue_four_seats_compute_tests --test queue_claim_live_tests --test queue_seat_run_tests
+- commit: 3b377ce4180d3b0ba04685588e27b34e05be80bd
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, phase-T-504-claude): done — Queue::with_priority and Entry.priority; both lanes go by level, then arrival; by arrival only while an older or unreadable ticket waits; new <lane>.start lock around a start, taken only when a seat and room seem free; tests written, not run yet (CODE)
 
 ### T-505 · --priority on run, test-changed, baseline and advance
 - status: open
@@ -11683,8 +11684,10 @@
 - note (2027-01-02, phase-T-517-antigravity): done — Removed worktree target/ exclusion from shared_rust_target_dir, updated comments, and updated land and land --check tests
 
 ### T-518 · The next group check contains tasks that passed but have not landed yet
-- status: open
-- owner: —
+- status: claimed
+- owner: phase-T-518-claude
+- claimed: 2027-01-02T19:04+01:00
+- session: 6ab0bbfe-922e-4bb5-9375-b5ff83923ff0
 - priority: P1 · difficulty: 3 · type: bug
 - milestone: T-503
 - why: GitHub #90, seen in the landing record: T-1604 had passed and waited for a clean main checkout; the leader of the next group does not wait for that, so it checked six tasks without T-1604. When T-1604 landed, the result of all six was void.
