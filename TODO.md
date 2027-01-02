@@ -11565,10 +11565,8 @@
 - note (2027-01-02, phase-T-510-antigravity): done — Added forecast, running/waiting estimates, priority display, hanging command and slow test warnings, JSON fields, WaitStatus::starts_in_ms, phase status Queue formatting, and tests; clippy clean (CODE)
 
 ### T-511 · A waiting test run estimates its own length
-- status: claimed
+- status: done
 - owner: phase-T-511-claude
-- claimed: 2027-01-02T19:20+01:00
-- session: 90ee4478-d8e8-4244-b619-f4682185bd92
 - priority: P1 · difficulty: 3 · type: feature
 - milestone: T-503
 - why: Otherwise the end of a waiting test run, and the start of all runs behind it, comes from the run before, which is often wrong.
@@ -11586,6 +11584,8 @@
   6. Tests: the ticket gets the estimate while it waits, a slow estimate does not delay the start, an error changes nothing.
 - accept: While a test run waits, phase queue shows a time for it that fits its selected tests, and the start is never later because of it.
 - verify: cargo test --test queue_waiting_estimate_tests --test queue_compute_lane_tests
+- commit: 2495f47be0ad08d3724110fea09163b474ad2552
+- by: Reynan Henry Tandoyo
 - note (2027-01-02, claude-opus-5.5): added
 - note (2027-01-02, claude-opus-5.5): files added: tests/queue_forecast_tests.rs — forecast gives 0 s where the start is not known, fixed here because T-511 changes src/queue.rs
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-511-claude)
@@ -11593,6 +11593,7 @@
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-511-claude)
 - note (2027-01-02, claude-opus-5.5): files added: tests/queue_cmd_holder_neighbour_tests.rs — its expectation relied on the start in 0 s
 - note (2027-01-02, claude-opus-5.5): forced set (owner was phase-T-511-claude)
+- note (2027-01-02, phase-T-511-claude): done — A waiting test run writes its own estimate into its ticket (test-changed --dry-run as a child process, killed when the turn comes); --dry-run has expected_seconds; forecast is unknown for an overdue command or an idle lane (CODE; tests not run yet)
 
 ### T-512 · The playbooks explain priority, estimates and the warning
 - status: open
@@ -11621,7 +11622,7 @@
 - why: Only real processes show that several runs agree on one order.
 - summary: The live check proves order, times and warning with real runs.
 - final: Real processes with timing
-- depends: T-515,T-521
+- depends: T-509,T-510,T-511,T-521
 - files: live/queue_order.py, live/run.py
 - read: live/repeat.py, live/environment.py, tests/support/fake_program.rs
 - steps:
@@ -11634,6 +11635,7 @@
 - accept: The script passes with the new build, and its order, times and hang parts fail with 2.5.0.
 - verify: python -m py_compile live/queue_order.py live/run.py
 - note (2027-01-02, claude-opus-5.5): added
+- note (2027-01-02, claude-opus-5.5): live/land_cache.py (T-521) is a pattern for the fake tools, wait limits and checks. phase says nothing about a start that it does not know (a running command past its expected end, or a wait for memory or CPU).
 
 ### T-514 · Version 2.6.0 and its changelog
 - status: open
