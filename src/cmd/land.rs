@@ -19,10 +19,13 @@
 //! a whole passed the check, its members land within seconds, and the next
 //! check always starts from the newest target commit.
 //!
-//! Under the land lock it rebases again when the target moved, repeating the
-//! check (for this task alone) only when the incoming commits changed a file
-//! the check depends on outside a valid group pass, runs `todo done --dry-run`
-//! for the rebased commit (T-138), fast-forwards the target branch in the main
+//! Under the land lock it rebases again when the target moved. The check is
+//! repeated only when the incoming commits changed a file the check depends on
+//! outside a valid group pass. For the shared built-in Rust check the task then
+//! gives the lock back and joins the next group check, at most twice. Any other
+//! check, and a check that no other task could share, is repeated under the lock
+//! for this task alone. It then runs `todo done --dry-run` for the rebased
+//! commit (T-138), fast-forwards the target branch in the main
 //! checkout (retrying up to three rounds when the target keeps moving), and
 //! pushes the target when the main checkout tracks it on an upstream. It
 //! records the landed commit in the cycle state and the journal, then runs
@@ -50,6 +53,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -103,6 +107,10 @@ const CHECKING_SINGLE_PREFIX: &str = "checking: ";
 /// itself (for example after being placed in `left_out`) before falling back to
 /// a solo check (T-472).
 const MAX_BATCH_ROUNDS_WITHOUT_RESULT: u32 = 2;
+/// How often one `phase land` gives the land lock back to repeat the shared check
+/// together with other tasks. After that it repeats the check under the lock, so
+/// it cannot go round for ever while others keep landing (GitHub #90).
+const MAX_REJOIN_ROUNDS: u32 = 2;
 /// Maximum time a new batch leader waits for just-checked tasks from the
 /// previous batch to finish fast-forwarding the target branch (DEC-099).
 const MERGING_WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -362,7 +370,7 @@ fn run_land_inner(
     ensure_target_checked_out(&land)?;
     let note = args.note.as_deref().unwrap_or(DEFAULT_DONE_NOTE);
     let todo = TodoCli::new(todo_program);
-    let follow_up = find_follow_up(&land, &todo)?;
+    let mut follow_up = find_follow_up(&land, &todo)?;
     if let Some(landed) = &follow_up {
         // Before the branch is rebased, so a refusal moves nothing.
         refuse_follow_up_without_commit(&land, landed)?;
@@ -374,7 +382,7 @@ fn run_land_inner(
     // and run (or skip) the land check so other workers never wait for it.
     squash_merged_branch(&land, echo)?;
     refuse_empty_from_main(&land)?;
-    let head_before_rebase = land.worktree.head_sha()?;
+    let mut head_before_rebase = land.worktree.head_sha()?;
     let pre_target = land.worktree.merge_base(&land.target, &land.target)?;
     rebase_onto_or_refuse(&land, &pre_target)?;
     if let Some(landed) = &follow_up {
@@ -392,152 +400,184 @@ fn run_land_inner(
     }
 
     let mut check_report = LandCheckReport::none();
-    let mut check_state = {
-        let mut check_ctx = CheckCtx {
-            ctx,
-            land: &land,
-            report: &mut check_report,
-            echo,
-        };
-        pre_lock_land_check(
-            &mut check_ctx,
-            &pre_target,
-            &head_before_rebase,
-            &pre_head,
-            &DoneCheck {
-                todo_program,
-                note,
-                follow_up: follow_up.as_ref(),
-            },
-        )?
-    };
-
-    // Held until this function returns, so lands never overlap (DEC-037, DEC-070).
-    let mut land_guard =
-        LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, write_wait_line)?;
-    // Always check the cycle and worktree again after acquiring the lock: the
-    // pre-lock check or wait has no time limit, so either may have changed.
-    land = resolve(&args.task, &ctx.dir)?;
-    ensure_target_checked_out(&land)?;
-    // The task may have been reopened or finished during the wait as well.
-    let follow_up = find_follow_up(&land, &todo)?;
-    if let Some(landed) = &follow_up {
-        refuse_follow_up_without_commit(&land, landed)?;
-    }
-    squash_merged_branch(&land, echo)?;
-
-    let mut attempt = 1;
-    let mut no_repo_change = false;
-    let mut dirty_wait_started: Option<Instant> = None;
-    let mut last_dirty_printed: Option<Vec<String>> = None;
-    let mut last_todo_checked_sha: Option<String> = None;
-    let landed_on = loop {
-        ensure_target_checked_out(&land)?;
-        refuse_empty_from_main(&land)?;
-        let target_now = land.main.head_sha()?;
-        let head_before_under_lock_rebase = land.worktree.head_sha()?;
-        let base = land.worktree.merge_base("HEAD", &target_now)?;
-        if base != target_now {
-            land_guard.set_reason(None);
-            rebase_onto_or_refuse(&land, &target_now)?;
-        }
-        if let Some(landed) = &follow_up {
-            refuse_follow_up_without_commit(&land, landed)?;
-        }
-        if land.worktree.commits_ahead(&target_now)? == 0 {
-            refuse_empty_from_main(&land)?;
-        }
-        let current_head = land.worktree.head_sha()?;
-        {
+    let mut check_target = pre_target;
+    let mut check_head = pre_head;
+    let mut rejoin_rounds = 0;
+    // The report of the rounds before, and why the check is repeated.
+    let mut rejoined: Option<(LandCheckReport, String)> = None;
+    // Each round checks before the lock and then lands under it. A round ends
+    // early when the shared check has to be repeated together with other tasks.
+    let (_land_guard, check_state, no_repo_change, landed_on) = 'rounds: loop {
+        let mut check_state = {
             let mut check_ctx = CheckCtx {
                 ctx,
                 land: &land,
                 report: &mut check_report,
                 echo,
             };
-            under_lock_land_check(
+            pre_lock_land_check(
                 &mut check_ctx,
-                &target_now,
-                &head_before_under_lock_rebase,
-                &current_head,
-                &mut check_state,
-            )?;
+                &check_target,
+                &head_before_rebase,
+                &check_head,
+                &DoneCheck {
+                    todo_program,
+                    note,
+                    follow_up: follow_up.as_ref(),
+                },
+            )?
+        };
+        if let Some((before, reason)) = rejoined.take() {
+            check_report.add_earlier_rounds(before, reason);
+            remove_rejoining_marker(&land.main.phase_dir(), &land.record.task_id);
         }
-        if land.worktree.commits_ahead(&target_now)? == 0 {
+
+        // Held until this function returns, so lands never overlap (DEC-037, DEC-070).
+        let mut land_guard =
+            LandLine::at(land.main.phase_dir()).acquire(&land.record.task_id, write_wait_line)?;
+        // Always check the cycle and worktree again after acquiring the lock: the
+        // pre-lock check or wait has no time limit, so either may have changed.
+        land = resolve(&args.task, &ctx.dir)?;
+        ensure_target_checked_out(&land)?;
+        // The task may have been reopened or finished during the wait as well.
+        follow_up = find_follow_up(&land, &todo)?;
+        if let Some(landed) = &follow_up {
+            refuse_follow_up_without_commit(&land, landed)?;
+        }
+        squash_merged_branch(&land, echo)?;
+
+        let mut attempt = 1;
+        let mut no_repo_change = false;
+        let mut dirty_wait_started: Option<Instant> = None;
+        let mut last_dirty_printed: Option<Vec<String>> = None;
+        let mut last_todo_checked_sha: Option<String> = None;
+        let landed_on = loop {
+            ensure_target_checked_out(&land)?;
             refuse_empty_from_main(&land)?;
-            let message = format!(
-                "{}: no repository change (landed by phase land)",
-                land.record.task_id
-            );
-            land.worktree.commit_empty(&message)?;
-            no_repo_change = true;
-        }
-        let head_for_merge = land.worktree.head_sha()?;
-        if last_todo_checked_sha.as_deref() != Some(head_for_merge.as_str()) {
-            if follow_up.is_some() {
-                check_follow_up_files(&land, &todo, &target_now, &head_for_merge)?;
-            } else {
-                check_todo_done(&land, todo_program, note, &head_for_merge)?;
-            }
-            last_todo_checked_sha = Some(head_for_merge.clone());
-        }
-        match fast_forward(&land, echo)? {
-            FfOutcome::Merged => {
+            let target_now = land.main.head_sha()?;
+            let head_before_under_lock_rebase = land.worktree.head_sha()?;
+            let base = land.worktree.merge_base("HEAD", &target_now)?;
+            if base != target_now {
                 land_guard.set_reason(None);
-                remove_merging_if_pid(
-                    &land.main.phase_dir(),
-                    &land.record.task_id,
-                    std::process::id(),
+                rebase_onto_or_refuse(&land, &target_now)?;
+            }
+            if let Some(landed) = &follow_up {
+                refuse_follow_up_without_commit(&land, landed)?;
+            }
+            if land.worktree.commits_ahead(&target_now)? == 0 {
+                refuse_empty_from_main(&land)?;
+            }
+            let current_head = land.worktree.head_sha()?;
+            let check_again = {
+                let mut check_ctx = CheckCtx {
+                    ctx,
+                    land: &land,
+                    report: &mut check_report,
+                    echo,
+                };
+                under_lock_land_check(
+                    &mut check_ctx,
+                    &target_now,
+                    &head_before_under_lock_rebase,
+                    &current_head,
+                    &mut check_state,
+                    rejoin_rounds < MAX_REJOIN_ROUNDS,
+                )?
+            };
+            if let Some(reason) = check_again {
+                rejoin_rounds += 1;
+                echo(&format!(
+                    "Checking again together with the waiting tasks: {reason}."
+                ));
+                // Before the lock is free, so that the next leader waits for this
+                // task to join the line.
+                mark_rejoining(&land.main.phase_dir(), &land.record.task_id);
+                let before = mem::replace(&mut check_report, LandCheckReport::none());
+                rejoined = Some((before, reason));
+                check_target = target_now;
+                head_before_rebase = current_head.clone();
+                check_head = current_head;
+                // Drops the land guard.
+                continue 'rounds;
+            }
+            if land.worktree.commits_ahead(&target_now)? == 0 {
+                refuse_empty_from_main(&land)?;
+                let message = format!(
+                    "{}: no repository change (landed by phase land)",
+                    land.record.task_id
                 );
-                break target_now;
+                land.worktree.commit_empty(&message)?;
+                no_repo_change = true;
             }
-            FfOutcome::NotFastForward if attempt < MAX_LAND_ATTEMPTS => {
-                land_guard.set_reason(None);
-                attempt += 1;
-            }
-            FfOutcome::NotFastForward => {
-                return Err(PhaseError::command_failed(
-                    "the target branch kept moving; run phase land again",
-                )
-                .with_fix(format!("phase land {}", land.record.task_id)));
-            }
-            FfOutcome::LocalChanges(message) => {
-                // The next group check contains this task, but does not wait for it.
-                mark_merging_waiting(&land.main.phase_dir(), &land.record.task_id);
-                let wait_start = *dirty_wait_started.get_or_insert_with(Instant::now);
-                let elapsed = wait_start.elapsed();
-                if elapsed >= clean_wait.wait_limit {
-                    return Err(local_changes_refusal(&message));
+            let head_for_merge = land.worktree.head_sha()?;
+            if last_todo_checked_sha.as_deref() != Some(head_for_merge.as_str()) {
+                if follow_up.is_some() {
+                    check_follow_up_files(&land, &todo, &target_now, &head_for_merge)?;
+                } else {
+                    check_todo_done(&land, todo_program, note, &head_for_merge)?;
                 }
-                let mut dirty = overlapping_main_dirty_paths(&land, &target_now, &head_for_merge)?;
-                if dirty.is_empty() {
-                    dirty = paths_from_merge_message(&message);
-                }
-                if last_dirty_printed.as_ref() != Some(&dirty) {
-                    let line = if dirty.is_empty() {
-                        "Waiting for a clean main checkout...".to_owned()
-                    } else {
-                        format!(
-                            "Waiting for a clean main checkout ({})...",
-                            dirty.join(", ")
-                        )
-                    };
-                    echo(&line);
-                    last_dirty_printed = Some(dirty.clone());
-                }
-                land_guard.set_reason(Some(clean_main_reason(&dirty)));
-                let remaining = clean_wait.wait_limit.saturating_sub(elapsed);
-                thread::sleep(clean_wait.retry_interval.min(remaining));
+                last_todo_checked_sha = Some(head_for_merge.clone());
             }
-            FfOutcome::Busy(message) => {
-                return Err(PhaseError::command_failed(format!(
-                    "the main checkout is busy: {}",
-                    message.trim()
-                ))
-                .with_hint("another git process holds its index lock; run phase land again")
-                .with_fix(format!("phase land {}", land.record.task_id)));
+            match fast_forward(&land, echo)? {
+                FfOutcome::Merged => {
+                    land_guard.set_reason(None);
+                    remove_merging_if_pid(
+                        &land.main.phase_dir(),
+                        &land.record.task_id,
+                        std::process::id(),
+                    );
+                    break target_now;
+                }
+                FfOutcome::NotFastForward if attempt < MAX_LAND_ATTEMPTS => {
+                    land_guard.set_reason(None);
+                    attempt += 1;
+                }
+                FfOutcome::NotFastForward => {
+                    return Err(PhaseError::command_failed(
+                        "the target branch kept moving; run phase land again",
+                    )
+                    .with_fix(format!("phase land {}", land.record.task_id)));
+                }
+                FfOutcome::LocalChanges(message) => {
+                    // The next group check contains this task, but does not wait for it.
+                    mark_merging_waiting(&land.main.phase_dir(), &land.record.task_id);
+                    let wait_start = *dirty_wait_started.get_or_insert_with(Instant::now);
+                    let elapsed = wait_start.elapsed();
+                    if elapsed >= clean_wait.wait_limit {
+                        return Err(local_changes_refusal(&message));
+                    }
+                    let mut dirty =
+                        overlapping_main_dirty_paths(&land, &target_now, &head_for_merge)?;
+                    if dirty.is_empty() {
+                        dirty = paths_from_merge_message(&message);
+                    }
+                    if last_dirty_printed.as_ref() != Some(&dirty) {
+                        let line = if dirty.is_empty() {
+                            "Waiting for a clean main checkout...".to_owned()
+                        } else {
+                            format!(
+                                "Waiting for a clean main checkout ({})...",
+                                dirty.join(", ")
+                            )
+                        };
+                        echo(&line);
+                        last_dirty_printed = Some(dirty.clone());
+                    }
+                    land_guard.set_reason(Some(clean_main_reason(&dirty)));
+                    let remaining = clean_wait.wait_limit.saturating_sub(elapsed);
+                    thread::sleep(clean_wait.retry_interval.min(remaining));
+                }
+                FfOutcome::Busy(message) => {
+                    return Err(PhaseError::command_failed(format!(
+                        "the main checkout is busy: {}",
+                        message.trim()
+                    ))
+                    .with_hint("another git process holds its index lock; run phase land again")
+                    .with_fix(format!("phase land {}", land.record.task_id)));
+                }
             }
-        }
+        };
+        break (land_guard, check_state, no_repo_change, landed_on);
     };
 
     let sha = land.worktree.head_sha()?;
@@ -1277,6 +1317,25 @@ impl LandCheckReport {
         self.checked_with.clear();
     }
 
+    /// Adds what the rounds before this one did, when the task gave the land lock
+    /// back because of `reason` and was checked again together with others.
+    fn add_earlier_rounds(&mut self, before: Self, reason: String) {
+        if self.status == "skipped" && before.runs > 0 {
+            *self = before;
+            return;
+        }
+        self.runs = self.runs.saturating_add(before.runs);
+        for item in before.referenced {
+            if !self.referenced.contains(&item) {
+                self.referenced.push(item);
+            }
+        }
+        if self.status == "passed" {
+            self.status = "repeated";
+            self.reason = Some(reason);
+        }
+    }
+
     fn note_ran_under_lock(&mut self, reason: String) {
         self.status = if self.runs > 0 { "repeated" } else { "passed" };
         self.runs = self.runs.saturating_add(1);
@@ -1349,9 +1408,9 @@ enum ReuseError {
     /// A commit recorded in `run/land-check-<task>.json` is no longer readable;
     /// callers fall back to running the check fresh.
     StaleCache,
-    /// A saved pass for the shared built-in Rust check needs a fresh check, so
-    /// pre-lock runs it through the shared batch path instead of solo.
-    NeedsBatch,
+    /// The shared built-in Rust check has to be repeated for this reason, and runs
+    /// through the shared batch path before the lock instead of alone.
+    NeedsBatch(String),
     Phase(PhaseError),
 }
 
@@ -1576,7 +1635,7 @@ fn pre_lock_land_check(
         match reuse_or_repeat_passed_check(check_ctx, &req, &mut state, shared_target_dir.is_some())
         {
             Ok(()) => return Ok(state),
-            Err(ReuseError::StaleCache | ReuseError::NeedsBatch) => {}
+            Err(ReuseError::StaleCache | ReuseError::NeedsBatch(_)) => {}
             Err(ReuseError::Phase(err)) => return Err(err),
         }
     }
@@ -1657,15 +1716,20 @@ fn pre_lock_land_check(
 /// are all members of the group or non-dependent files), differs from a passing
 /// commit only in files the check does not depend on, or passes a repeated
 /// check now for this task alone (DEC-070, DEC-099).
+///
+/// With `may_rejoin` the shared built-in Rust check is not repeated here when
+/// other tasks can share it: the reason is returned, and the caller gives the
+/// lock back and joins the next group check (GitHub #90).
 fn under_lock_land_check(
     check_ctx: &mut CheckCtx<'_, '_>,
     target_now: &str,
     head_before_rebase: &str,
     current_head: &str,
     state: &mut CheckState,
-) -> Result<(), PhaseError> {
+    may_rejoin: bool,
+) -> Result<Option<String>, PhaseError> {
     let Some(check) = check_ctx.land.config.effective_land_check() else {
-        return Ok(());
+        return Ok(None);
     };
     let branch_changed = check_ctx.land.worktree.changed_paths(target_now)?;
     let dependency = match check.source {
@@ -1684,7 +1748,7 @@ fn under_lock_land_check(
                 *check_ctx.report = LandCheckReport::skipped(reason);
             }
         }
-        return Ok(());
+        return Ok(None);
     }
 
     if let CheckState::Passed {
@@ -1701,10 +1765,11 @@ fn under_lock_land_check(
             current_head,
             from_saved_pass: false,
         };
-        match reuse_or_repeat_passed_check(check_ctx, &req, state, false) {
-            Ok(()) => return Ok(()),
+        match reuse_or_repeat_passed_check(check_ctx, &req, state, may_rejoin) {
+            Ok(()) => return Ok(None),
             Err(ReuseError::Phase(err)) => return Err(err),
-            Err(ReuseError::StaleCache | ReuseError::NeedsBatch) => {}
+            Err(ReuseError::NeedsBatch(reason)) => return Ok(Some(reason)),
+            Err(ReuseError::StaleCache) => {}
         }
     }
 
@@ -1741,7 +1806,7 @@ fn under_lock_land_check(
         verified_head: current_head.to_owned(),
         group: None,
     };
-    Ok(())
+    Ok(None)
 }
 
 /// Applies the DEC-070 and DEC-099 moved-target rules to an existing
@@ -1793,6 +1858,15 @@ fn reuse_or_repeat_passed_check(
                 return Ok(());
             }
             Ok(GroupHold::Voided(reason)) => {
+                if use_batch_on_repeat
+                    && can_share_repeated_check(
+                        check_ctx.land,
+                        req.check.source,
+                        Some(&*group_pass),
+                    )
+                {
+                    return Err(ReuseError::NeedsBatch(reason));
+                }
                 (check_ctx.echo)(&format!("Repeating land check: {reason}."));
                 remove_merging_if_pid(
                     &check_ctx.land.main.phase_dir(),
@@ -1964,8 +2038,11 @@ fn reuse_or_repeat_passed_check(
                     "{subject} moved and check dependencies could not be determined ({detail})"
                 ),
             };
-            if use_batch_on_repeat {
-                return Err(ReuseError::NeedsBatch);
+            if use_batch_on_repeat
+                && (req.from_saved_pass
+                    || can_share_repeated_check(check_ctx.land, req.check.source, group.as_deref()))
+            {
+                return Err(ReuseError::NeedsBatch(reason));
             }
             (check_ctx.echo)(&format!("Repeating land check: {reason}."));
             remove_merging_if_pid(
@@ -1998,11 +2075,29 @@ fn reuse_or_repeat_passed_check(
     }
 }
 
+/// True when a check that has to be repeated under the land lock is the shared
+/// built-in Rust check and other tasks can share it: the other members of the
+/// group lost their pass too, or another task waits for a check or to land. With
+/// nobody to share it, giving the lock back would only cost time.
+fn can_share_repeated_check(
+    land: &LandContext,
+    source: LandCheckSource,
+    group: Option<&GroupPass>,
+) -> bool {
+    if shared_rust_target_dir(land, source).is_none() {
+        return false;
+    }
+    let phase_dir = land.main.phase_dir();
+    group.is_some_and(|group| group.tasks.len() > 1)
+        || !LandLine::at(&phase_dir).snapshot().waiting.is_empty()
+        || !LandCheckLine::at(&phase_dir).snapshot().waiting.is_empty()
+}
+
 /// Outcome of checking whether a [`GroupPass`] still holds under the land lock.
 enum GroupHold {
     /// Pass holds; `Some(reason)` when the target moved and the pass is reused.
     Held(Option<String>),
-    /// Pass no longer holds; repeat the check alone with this reason.
+    /// Pass no longer holds; repeat the check with this reason.
     Voided(String),
 }
 
@@ -2591,6 +2686,10 @@ struct MergingMarker {
     /// the next leader does not wait for it.
     #[serde(default)]
     is_waiting: bool,
+    /// True when the pass is void and the task is on its way back to the
+    /// land-check line: the next leader waits until it is there.
+    #[serde(default)]
+    is_rejoining: bool,
 }
 
 impl MergingMarker {
@@ -2623,6 +2722,7 @@ fn write_merging(phase_dir: &Path, member: &land_batch::Ready) -> Result<(), Pha
             base: Some(member.base.clone()),
             command: Some(member.command.clone()),
             is_waiting: false,
+            is_rejoining: false,
         },
     )
 }
@@ -2638,6 +2738,35 @@ fn mark_merging_waiting(phase_dir: &Path, task: &str) {
     {
         marker.is_waiting = true;
         let _ = write_merging_marker(phase_dir, &marker);
+    }
+}
+
+/// Replaces the marker of this process: its pass is void, and it joins the
+/// land-check line again. Without a commit it is no member of a group check.
+fn mark_rejoining(phase_dir: &Path, task: &str) {
+    let marker = MergingMarker {
+        task: task.to_owned(),
+        pid: std::process::id(),
+        commit: None,
+        base: None,
+        command: None,
+        is_waiting: false,
+        is_rejoining: true,
+    };
+    if write_merging_marker(phase_dir, &marker).is_err() {
+        // An old marker would claim a pass that is void.
+        remove_merging_if_pid(phase_dir, task, marker.pid);
+    }
+}
+
+/// Removes the marker of [`mark_rejoining`], unless the new check has replaced
+/// it with the marker of a pass.
+fn remove_rejoining_marker(phase_dir: &Path, task: &str) {
+    let is_rejoining = land_batch::read_file_retrying(&merging_path(phase_dir, task))
+        .and_then(|bytes| serde_json::from_slice::<MergingMarker>(&bytes).ok())
+        .is_some_and(|marker| marker.is_rejoining);
+    if is_rejoining {
+        remove_merging_if_pid(phase_dir, task, std::process::id());
     }
 }
 
@@ -2716,13 +2845,24 @@ fn read_living_merging(dir: &Path, own_task: &str) -> Vec<MergingMarker> {
 
 /// Waits briefly for tasks that just passed the previous batch check to finish
 /// fast-forwarding the target branch, so the next batch starts from the target
-/// commit that already contains them.
+/// commit that already contains them. Tasks that lost their pass are waited for
+/// until they are in the land-check line, so the next check contains them all.
 fn wait_for_merging(phase_dir: &Path, own_task: &str) {
     let dir = merging_dir(phase_dir);
     let started = Instant::now();
     loop {
         let mut entries = read_living_merging(&dir, own_task);
-        entries.retain(|entry| !entry.is_waiting);
+        let check_waiting = LandCheckLine::at(phase_dir).snapshot().waiting;
+        // A task that repeats its check under the land lock needs the line this
+        // process holds: nobody behind it can land before it gets the line.
+        let is_blocked_by_us = |task: &str| {
+            check_waiting
+                .iter()
+                .any(|waiter| waiter.task.eq_ignore_ascii_case(task))
+        };
+        entries.retain(|entry| {
+            !entry.is_waiting && !(entry.is_rejoining && is_blocked_by_us(&entry.task))
+        });
         if entries.is_empty() || started.elapsed() >= MERGING_WAIT_LIMIT {
             return;
         }
@@ -2734,14 +2874,6 @@ fn wait_for_merging(phase_dir: &Path, own_task: &str) {
         {
             return;
         }
-        let check_waiting = LandCheckLine::at(phase_dir).snapshot().waiting;
-        // A task that repeats its check under the land lock needs the line this
-        // process holds: nobody behind it can land before it gets the line.
-        let is_blocked_by_us = |task: &str| {
-            check_waiting
-                .iter()
-                .any(|waiter| waiter.task.eq_ignore_ascii_case(task))
-        };
         if land_snap
             .holder
             .as_ref()
